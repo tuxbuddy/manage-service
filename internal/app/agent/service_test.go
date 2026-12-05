@@ -1,0 +1,291 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yi-nology/manage-service/internal/conf"
+	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
+	"github.com/yi-nology/manage-service/internal/repo/db"
+	"github.com/yi-nology/manage-service/internal/repo/db/dao"
+	"github.com/yi-nology/manage-service/internal/repo/db/model"
+)
+
+// newTestService 用内存 SQLite 构造一个独立的资产域服务。
+func newTestService(t *testing.T, threshold time.Duration) *Service {
+	t.Helper()
+	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
+		t.Fatalf("init db: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.AutoMigrate(); err != nil {
+		t.Fatalf("auto migrate: %v", err)
+	}
+	return &Service{repo: dao.NewAgentRepository(), offlineThreshold: threshold}
+}
+
+func sampleInput() RegisterInput {
+	return RegisterInput{
+		AgentUUID:    "uuid-0001",
+		Hostname:     "node-a",
+		IP:           "10.0.0.11",
+		MAC:          "AA:BB:CC:DD:EE:01",
+		OSName:       "Ubuntu 24.04.5 LTS",
+		OSFamily:     "debian",
+		OSVersionID:  "24.04",
+		Arch:         "amd64",
+		AgentVersion: "0.1.0",
+	}
+}
+
+// assertBizError 断言错误是带指定业务码的 BizError。
+func assertBizError(t *testing.T, err error, code int) {
+	t.Helper()
+	var biz *apperrors.AppError
+	if !errors.As(err, &biz) {
+		t.Fatalf("error = %v, want BizError %d", err, code)
+	}
+	if biz.BizCode != code {
+		t.Fatalf("biz code = %d, want %d (message %q)", biz.BizCode, code, biz.Message)
+	}
+}
+
+func TestRegisterIsIdempotent(t *testing.T) {
+	svc := newTestService(t, time.Minute)
+	ctx := context.Background()
+
+	first, err := svc.Register(ctx, sampleInput())
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if first.ID == 0 || first.Status != model.AgentStatusAllowed || first.Online != model.AgentOnline {
+		t.Fatalf("unexpected view: %+v", first)
+	}
+	if first.MAC != "aa:bb:cc:dd:ee:01" {
+		t.Fatalf("mac should be normalized to lower case, got %q", first.MAC)
+	}
+
+	// 同一 uuid 重复注册：更新字段而不是新增
+	again := sampleInput()
+	again.Hostname = "node-a-renamed"
+	second, err := svc.Register(ctx, again)
+	if err != nil {
+		t.Fatalf("re-register: %v", err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("re-register created a new row: %d != %d", second.ID, first.ID)
+	}
+	if second.Hostname != "node-a-renamed" {
+		t.Fatalf("hostname not updated: %q", second.Hostname)
+	}
+
+	_, total, _, _, err := svc.List(ctx, 1, 20, "", "")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if total != 1 {
+		t.Fatalf("total = %d, want 1", total)
+	}
+}
+
+func TestRegisterValidation(t *testing.T) {
+	svc := newTestService(t, time.Minute)
+	ctx := context.Background()
+
+	cases := []struct {
+		name   string
+		mutate func(*RegisterInput)
+	}{
+		{"missing uuid", func(in *RegisterInput) { in.AgentUUID = " " }},
+		{"missing mac", func(in *RegisterInput) { in.MAC = "" }},
+		{"invalid ip", func(in *RegisterInput) { in.IP = "10.0.0.999" }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			in := sampleInput()
+			c.mutate(&in)
+			_, err := svc.Register(ctx, in)
+			assertBizError(t, err, apperrors.CodeBadRequest)
+		})
+	}
+
+	// 同一 MAC 属于另一个 uuid：冲突（先注册一台基线节点）
+	if _, err := svc.Register(ctx, sampleInput()); err != nil {
+		t.Fatalf("register baseline: %v", err)
+	}
+	other := sampleInput()
+	other.AgentUUID = "uuid-0002"
+	other.Hostname = "node-b"
+	_, err := svc.Register(ctx, other)
+	assertBizError(t, err, apperrors.CodeConflict)
+}
+
+func TestHeartbeatUpdatesLastSeenAndOnlineState(t *testing.T) {
+	svc := newTestService(t, time.Minute)
+	ctx := context.Background()
+
+	view, err := svc.Register(ctx, sampleInput())
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	// 直接改库把最后心跳推到阈值之外
+	old := time.Now().UTC().Add(-2 * time.Minute)
+	if err := db.GetDB().Model(&model.Agent{}).Where("id = ?", view.ID).Update("last_seen_at", old).Error; err != nil {
+		t.Fatalf("update last_seen: %v", err)
+	}
+	got, err := svc.Get(ctx, view.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.Online != model.AgentOffline {
+		t.Fatalf("online = %q, want offline after threshold", got.Online)
+	}
+
+	beat, err := svc.Heartbeat(ctx, view.ID, "0.1.1")
+	if err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	if beat.Online != model.AgentOnline {
+		t.Fatalf("online = %q, want online after heartbeat", beat.Online)
+	}
+	if beat.AgentVersion != "0.1.1" {
+		t.Fatalf("agent version = %q, want 0.1.1", beat.AgentVersion)
+	}
+
+	// 不存在的节点
+	_, err = svc.Heartbeat(ctx, 99999, "")
+	assertBizError(t, err, apperrors.CodeNotFound)
+}
+
+func TestBlockedAgentRejectsRegistrationAndHeartbeat(t *testing.T) {
+	svc := newTestService(t, time.Minute)
+	ctx := context.Background()
+
+	view, err := svc.Register(ctx, sampleInput())
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	blocked, err := svc.UpdateStatus(ctx, view.ID, model.AgentStatusBlocked)
+	if err != nil {
+		t.Fatalf("block: %v", err)
+	}
+	if blocked.Status != model.AgentStatusBlocked || blocked.Online != model.AgentOffline {
+		t.Fatalf("blocked view = %+v, want status blocked and online offline", blocked)
+	}
+
+	_, err = svc.Heartbeat(ctx, view.ID, "")
+	assertBizError(t, err, apperrors.CodeForbidden)
+
+	_, err = svc.Register(ctx, sampleInput())
+	assertBizError(t, err, apperrors.CodeForbidden)
+
+	// 解除封禁后恢复
+	if _, err := svc.UpdateStatus(ctx, view.ID, model.AgentStatusAllowed); err != nil {
+		t.Fatalf("unblock: %v", err)
+	}
+	if _, err := svc.Heartbeat(ctx, view.ID, ""); err != nil {
+		t.Fatalf("heartbeat after unblock: %v", err)
+	}
+
+	_, err = svc.UpdateStatus(ctx, view.ID, "unknown")
+	assertBizError(t, err, apperrors.CodeBadRequest)
+}
+
+func TestListFilterPagingAndKeyword(t *testing.T) {
+	svc := newTestService(t, time.Minute)
+	ctx := context.Background()
+
+	inputs := []RegisterInput{
+		{AgentUUID: "u1", Hostname: "db-01", IP: "10.1.0.1", MAC: "aa:00:00:00:00:01", OSFamily: "debian"},
+		{AgentUUID: "u2", Hostname: "db-02", IP: "10.1.0.2", MAC: "aa:00:00:00:00:02", OSFamily: "debian"},
+		{AgentUUID: "u3", Hostname: "web-01", IP: "10.1.0.3", MAC: "aa:00:00:00:00:03", OSFamily: "rhel"},
+	}
+	for _, in := range inputs {
+		if _, err := svc.Register(ctx, in); err != nil {
+			t.Fatalf("register %s: %v", in.Hostname, err)
+		}
+	}
+	// 封禁第二台，验证状态过滤
+	if _, err := svc.UpdateStatus(ctx, 2, model.AgentStatusBlocked); err != nil {
+		t.Fatalf("block: %v", err)
+	}
+
+	views, total, page, pageSize, err := svc.List(ctx, 0, 0, "", "")
+	if err != nil {
+		t.Fatalf("list all: %v", err)
+	}
+	if total != 3 || len(views) != 3 || page != 1 || pageSize != defaultPageSize {
+		t.Fatalf("list all = %d views, total %d, page %d, pageSize %d", len(views), total, page, pageSize)
+	}
+
+	views, total, _, _, err = svc.List(ctx, 1, 20, model.AgentStatusBlocked, "")
+	if err != nil || total != 1 || len(views) != 1 || views[0].Hostname != "db-02" {
+		t.Fatalf("blocked filter = %+v total %d err %v", views, total, err)
+	}
+
+	views, total, _, _, err = svc.List(ctx, 1, 20, "", "web")
+	if err != nil || total != 1 || views[0].Hostname != "web-01" {
+		t.Fatalf("keyword filter = %+v total %d err %v", views, total, err)
+	}
+
+	// 分页边界
+	views, _, page, pageSize, err = svc.List(ctx, 2, 1, "", "")
+	if err != nil || len(views) != 1 || page != 2 || pageSize != 1 {
+		t.Fatalf("paging = %d views, page %d, pageSize %d, err %v", len(views), page, pageSize, err)
+	}
+	_, _, _, pageSize, err = svc.List(ctx, 1, 1000, "", "")
+	if err != nil || pageSize != maxPageSize {
+		t.Fatalf("pageSize cap = %d, err %v", pageSize, err)
+	}
+
+	_, _, _, _, err = svc.List(ctx, 1, 20, "unknown", "")
+	assertBizError(t, err, apperrors.CodeBadRequest)
+}
+
+func TestNewServiceUsesGlobalConfigThreshold(t *testing.T) {
+	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
+		t.Fatalf("init db: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.AutoMigrate(); err != nil {
+		t.Fatalf("auto migrate: %v", err)
+	}
+	old := conf.GlobalConfig
+	conf.GlobalConfig = &conf.Config{Agent: conf.AgentConfig{OfflineThresholdSec: 1}}
+	t.Cleanup(func() { conf.GlobalConfig = old })
+
+	svc := NewService()
+	if svc.offlineThreshold != time.Second {
+		t.Fatalf("offline threshold = %s, want 1s", svc.offlineThreshold)
+	}
+	view, err := svc.Register(context.Background(), sampleInput())
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if err := db.GetDB().Model(&model.Agent{}).Where("id = ?", view.ID).
+		Update("last_seen_at", time.Now().UTC().Add(-2*time.Second)).Error; err != nil {
+		t.Fatalf("update last_seen: %v", err)
+	}
+	got, err := svc.Get(context.Background(), view.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.Online != model.AgentOffline {
+		t.Fatalf("online = %q, want offline with 1s threshold", got.Online)
+	}
+}
+
+func TestParseID(t *testing.T) {
+	if id, err := ParseID(" 42 "); err != nil || id != 42 {
+		t.Fatalf("ParseID(42) = %d, %v", id, err)
+	}
+	for _, raw := range []string{"", "0", "-1", "abc", "1.5"} {
+		if _, err := ParseID(raw); err == nil || !strings.Contains(err.Error(), "positive integer") {
+			t.Fatalf("ParseID(%q) error = %v, want bad request", raw, err)
+		}
+	}
+}

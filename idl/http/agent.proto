@@ -1,0 +1,119 @@
+syntax = "proto3";
+
+package http.agent;
+
+option go_package = "agent";
+
+import "api/api.proto";
+
+// ==================== 受管节点（agent） ====================
+
+// Agent 是受管节点在控制面的资产视图：
+//   - agent_uuid 与 mac 用于识别同一台机器，重复注册按 uuid 幂等更新；
+//   - status 为资产准入状态（allowed / blocked），blocked 的节点不允许注册与心跳；
+//   - online 由服务端按 last_seen_at 与离线阈值推导，blocked 节点恒为 offline。
+message Agent {
+    uint64 id = 1 [(api.body) = "id"];
+    string agent_uuid = 2 [(api.body) = "agent_uuid"];
+    string hostname = 3 [(api.body) = "hostname"];
+    string ip = 4 [(api.body) = "ip"];
+    string mac = 5 [(api.body) = "mac"];
+    string os_name = 6 [(api.body) = "os_name"];
+    string os_family = 7 [(api.body) = "os_family"];
+    string os_version_id = 8 [(api.body) = "os_version_id"];
+    string arch = 9 [(api.body) = "arch"];
+    string agent_version = 10 [(api.body) = "agent_version"];
+    string status = 11 [(api.body) = "status"];
+    string online = 12 [(api.body) = "online"];
+    int64 registered_at = 13 [(api.body) = "registered_at"];
+    int64 last_seen_at = 14 [(api.body) = "last_seen_at"];
+}
+
+// ==================== 注册 / 心跳 ====================
+
+message RegisterAgentReq {
+    string agent_uuid = 1 [(api.body) = "agent_uuid"];
+    string hostname = 2 [(api.body) = "hostname"];
+    string ip = 3 [(api.body) = "ip"];
+    string mac = 4 [(api.body) = "mac"];
+    string os_name = 5 [(api.body) = "os_name"];
+    string os_family = 6 [(api.body) = "os_family"];
+    string os_version_id = 7 [(api.body) = "os_version_id"];
+    string arch = 8 [(api.body) = "arch"];
+    string agent_version = 9 [(api.body) = "agent_version"];
+}
+
+message RegisterAgentResp {
+    Agent agent = 1 [(api.body) = "agent"];
+}
+
+message HeartbeatReq {
+    string agent_id = 1 [(api.path) = "agent_id"];
+    string agent_version = 2 [(api.body) = "agent_version"];
+}
+
+message HeartbeatResp {
+    Agent agent = 1 [(api.body) = "agent"];
+}
+
+// ==================== 查询 / 状态 ====================
+
+message GetAgentReq {
+    string agent_id = 1 [(api.path) = "agent_id"];
+}
+
+message GetAgentResp {
+    Agent agent = 1 [(api.body) = "agent"];
+}
+
+message ListAgentsReq {
+    int32 page = 1 [(api.query) = "page"];
+    int32 page_size = 2 [(api.query) = "page_size"];
+    string status = 3 [(api.query) = "status"];
+    string keyword = 4 [(api.query) = "keyword"];
+}
+
+message ListAgentsResp {
+    repeated Agent list = 1 [(api.body) = "list"];
+    int64 total = 2 [(api.body) = "total"];
+    int32 page = 3 [(api.body) = "page"];
+    int32 page_size = 4 [(api.body) = "page_size"];
+}
+
+message UpdateAgentStatusReq {
+    string agent_id = 1 [(api.path) = "agent_id"];
+    string status = 2 [(api.body) = "status"];
+}
+
+message UpdateAgentStatusResp {
+    Agent agent = 1 [(api.body) = "agent"];
+}
+
+// ==================== 服务定义 ====================
+
+service AgentService {
+    // 注册受管节点；同一 agent_uuid 重复注册为幂等更新
+    rpc RegisterAgent(RegisterAgentReq) returns (RegisterAgentResp) {
+        option (api.post) = "/api/v1/agents/register";
+    }
+
+    // 节点心跳：刷新 last_seen_at，blocked 节点返回 403
+    rpc Heartbeat(HeartbeatReq) returns (HeartbeatResp) {
+        option (api.post) = "/api/v1/agents/:agent_id/heartbeat";
+    }
+
+    // 查询单个节点
+    rpc GetAgent(GetAgentReq) returns (GetAgentResp) {
+        option (api.get) = "/api/v1/agents/:agent_id";
+    }
+
+    // 分页查询节点，支持按状态过滤与关键字（主机名 / IP / MAC）
+    rpc ListAgents(ListAgentsReq) returns (ListAgentsResp) {
+        option (api.get) = "/api/v1/agents";
+    }
+
+    // 修改节点准入状态（allowed / blocked）
+    rpc UpdateAgentStatus(UpdateAgentStatusReq) returns (UpdateAgentStatusResp) {
+        option (api.patch) = "/api/v1/agents/:agent_id/status";
+    }
+}

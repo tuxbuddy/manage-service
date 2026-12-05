@@ -1,0 +1,82 @@
+syntax = "proto3";
+
+package http.auth;
+
+option go_package = "auth";
+
+import "api/api.proto";
+
+// ==================== 登录 / 当前用户 ====================
+
+message LoginReq {
+    string username = 1 [(api.body) = "username"];
+    string password = 2 [(api.body) = "password"];
+}
+
+message LoginResp {
+    string token = 1 [(api.body) = "token"];
+    UserInfo user = 2 [(api.body) = "user"];
+}
+
+message UserInfo {
+    uint64 id = 1 [(api.body) = "id"];
+    string username = 2 [(api.body) = "username"];
+    string display_name = 3 [(api.body) = "display_name"];
+    bool is_super_admin = 4 [(api.body) = "is_super_admin"];
+    int32 status = 5 [(api.body) = "status"];
+    int64 created_at = 6 [(api.body) = "created_at"];
+}
+
+message MeReq {}
+
+message MeResp {
+    UserInfo user = 1 [(api.body) = "user"];
+}
+
+// ==================== 用户管理（超级管理员） ====================
+
+message CreateUserReq {
+    string username = 1 [(api.body) = "username"];
+    string password = 2 [(api.body) = "password"];
+    string display_name = 3 [(api.body) = "display_name"];
+    bool is_super_admin = 4 [(api.body) = "is_super_admin"];
+}
+
+message CreateUserResp {
+    UserInfo user = 1 [(api.body) = "user"];
+}
+
+message ListUsersReq {
+    int32 page = 1 [(api.query) = "page"];
+    int32 page_size = 2 [(api.query) = "page_size"];
+    string keyword = 3 [(api.query) = "keyword"];
+}
+
+message ListUsersResp {
+    repeated UserInfo list = 1 [(api.body) = "list"];
+    int64 total = 2 [(api.body) = "total"];
+    int32 page = 3 [(api.body) = "page"];
+    int32 page_size = 4 [(api.body) = "page_size"];
+}
+
+service AuthService {
+    // 登录换取 JWT
+    rpc Login(LoginReq) returns (LoginResp) {
+        option (api.post) = "/api/v1/auth/login";
+    }
+
+    // 当前登录用户
+    rpc Me(MeReq) returns (MeResp) {
+        option (api.get) = "/api/v1/auth/me";
+    }
+
+    // 创建用户（超级管理员）
+    rpc CreateUser(CreateUserReq) returns (CreateUserResp) {
+        option (api.post) = "/api/v1/users";
+    }
+
+    // 用户列表（超级管理员）
+    rpc ListUsers(ListUsersReq) returns (ListUsersResp) {
+        option (api.get) = "/api/v1/users";
+    }
+}

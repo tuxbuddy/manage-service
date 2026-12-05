@@ -1,0 +1,116 @@
+syntax = "proto3";
+
+package http.project;
+
+option go_package = "project";
+
+import "api/api.proto";
+
+// ==================== 项目 ====================
+
+message Project {
+    uint64 id = 1 [(api.body) = "id"];
+    string name = 2 [(api.body) = "name"];
+    string en_name = 3 [(api.body) = "en_name"];
+    string description = 4 [(api.body) = "description"];
+    uint64 owner_id = 5 [(api.body) = "owner_id"];
+    string my_role = 6 [(api.body) = "my_role"];
+    int32 member_count = 7 [(api.body) = "member_count"];
+    int64 created_at = 8 [(api.body) = "created_at"];
+    int64 updated_at = 9 [(api.body) = "updated_at"];
+}
+
+message CreateProjectReq {
+    string name = 1 [(api.body) = "name"];
+    string en_name = 2 [(api.body) = "en_name"];
+    string description = 3 [(api.body) = "description"];
+}
+
+message CreateProjectResp {
+    Project project = 1 [(api.body) = "project"];
+}
+
+message ListProjectsReq {
+    int32 page = 1 [(api.query) = "page"];
+    int32 page_size = 2 [(api.query) = "page_size"];
+    string keyword = 3 [(api.query) = "keyword"];
+}
+
+message ListProjectsResp {
+    repeated Project list = 1 [(api.body) = "list"];
+    int64 total = 2 [(api.body) = "total"];
+    int32 page = 3 [(api.body) = "page"];
+    int32 page_size = 4 [(api.body) = "page_size"];
+}
+
+message GetProjectReq {
+    string project_id = 1 [(api.path) = "project_id"];
+}
+
+message GetProjectResp {
+    Project project = 1 [(api.body) = "project"];
+}
+
+message UpdateProjectReq {
+    string project_id = 1 [(api.path) = "project_id"];
+    string name = 2 [(api.body) = "name"];
+    string description = 3 [(api.body) = "description"];
+}
+
+message UpdateProjectResp {
+    Project project = 1 [(api.body) = "project"];
+}
+
+// ==================== 项目成员 ====================
+
+message ProjectMember {
+    uint64 user_id = 1 [(api.body) = "user_id"];
+    string username = 2 [(api.body) = "username"];
+    string display_name = 3 [(api.body) = "display_name"];
+    string role = 4 [(api.body) = "role"];
+    int64 joined_at = 5 [(api.body) = "joined_at"];
+}
+
+message AddMemberReq {
+    string project_id = 1 [(api.path) = "project_id"];
+    uint64 user_id = 2 [(api.body) = "user_id"];
+    string role = 3 [(api.body) = "role"];
+}
+
+message AddMemberResp {
+    ProjectMember member = 1 [(api.body) = "member"];
+}
+
+message ListMembersReq {
+    string project_id = 1 [(api.path) = "project_id"];
+}
+
+message ListMembersResp {
+    repeated ProjectMember list = 1 [(api.body) = "list"];
+}
+
+service ProjectService {
+    rpc CreateProject(CreateProjectReq) returns (CreateProjectResp) {
+        option (api.post) = "/api/v1/projects";
+    }
+
+    rpc ListProjects(ListProjectsReq) returns (ListProjectsResp) {
+        option (api.get) = "/api/v1/projects";
+    }
+
+    rpc GetProject(GetProjectReq) returns (GetProjectResp) {
+        option (api.get) = "/api/v1/projects/:project_id";
+    }
+
+    rpc UpdateProject(UpdateProjectReq) returns (UpdateProjectResp) {
+        option (api.patch) = "/api/v1/projects/:project_id";
+    }
+
+    rpc AddMember(AddMemberReq) returns (AddMemberResp) {
+        option (api.post) = "/api/v1/projects/:project_id/members";
+    }
+
+    rpc ListMembers(ListMembersReq) returns (ListMembersResp) {
+        option (api.get) = "/api/v1/projects/:project_id/members";
+    }
+}

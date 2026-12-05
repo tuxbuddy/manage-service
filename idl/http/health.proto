@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package http.health;
+
+option go_package = "health";
+
+import "api/api.proto";
+
+// 运维探针 /ping /health /buildVersion 由 oekit/hertz/health 在 bootstrap 注册
+// （含 DB checker 与统一信封）。本 IDL 只保留业务侧补充端点。
+
+// ==================== 就绪检查（业务扩展） ====================
+
+message ReadinessReq {}
+
+message ReadinessResp {
+    string status = 1 [(api.body) = "status"];
+    bool database = 2 [(api.body) = "database"];
+    bool redis = 3 [(api.body) = "redis"];
+}
+
+// ==================== 存活检查（业务扩展） ====================
+
+message LivenessReq {}
+
+message LivenessResp {
+    string status = 1 [(api.body) = "status"];
+}
+
+// ==================== 版本信息 ====================
+
+message VersionReq {}
+
+message VersionResp {
+    string name = 1 [(api.body) = "name"];
+    string version = 2 [(api.body) = "version"];
+    string build_time = 3 [(api.body) = "build_time"];
+    string git_commit = 4 [(api.body) = "git_commit"];
+    string go_version = 5 [(api.body) = "go_version"];
+}
+
+// ==================== 服务定义 ====================
+
+service HealthService {
+    // 就绪检查 - K8s readinessProbe（业务视角；依赖探活走 /health）
+    rpc Readiness(ReadinessReq) returns (ReadinessResp) {
+        option (api.get) = "/ready";
+    }
+
+    // 存活检查 - K8s livenessProbe
+    rpc Liveness(LivenessReq) returns (LivenessResp) {
+        option (api.get) = "/live";
+    }
+
+    // 版本信息（业务字段；构建元数据另见 /buildVersion）
+    rpc Version(VersionReq) returns (VersionResp) {
+        option (api.get) = "/version";
+    }
+}

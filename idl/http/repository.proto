@@ -1,0 +1,222 @@
+syntax = "proto3";
+
+package http.repository;
+
+option go_package = "repository";
+
+import "api/api.proto";
+
+// ==================== 软件仓库 ====================
+
+// Repository 是项目下的私有软件仓库。
+// package_format 从第一天就显式区分 rpm / deb，后续同步、发布与节点安装按格式分流。
+message Repository {
+    uint64 id = 1 [(api.body) = "id"];
+    uint64 project_id = 2 [(api.body) = "project_id"];
+    string name = 3 [(api.body) = "name"];
+    string package_format = 4 [(api.body) = "package_format"];
+    string arch = 5 [(api.body) = "arch"];
+    string mirror_path = 6 [(api.body) = "mirror_path"];
+    string description = 7 [(api.body) = "description"];
+    string status = 8 [(api.body) = "status"];
+    int32 source_count = 9 [(api.body) = "source_count"];
+    int64 created_at = 10 [(api.body) = "created_at"];
+    int64 updated_at = 11 [(api.body) = "updated_at"];
+}
+
+message CreateRepositoryReq {
+    string project_id = 1 [(api.path) = "project_id"];
+    string name = 2 [(api.body) = "name"];
+    string package_format = 3 [(api.body) = "package_format"];
+    string arch = 4 [(api.body) = "arch"];
+    string mirror_path = 5 [(api.body) = "mirror_path"];
+    string description = 6 [(api.body) = "description"];
+}
+
+message CreateRepositoryResp {
+    Repository repository = 1 [(api.body) = "repository"];
+}
+
+message ListRepositoriesReq {
+    string project_id = 1 [(api.path) = "project_id"];
+    int32 page = 2 [(api.query) = "page"];
+    int32 page_size = 3 [(api.query) = "page_size"];
+    string package_format = 4 [(api.query) = "package_format"];
+    string keyword = 5 [(api.query) = "keyword"];
+}
+
+message ListRepositoriesResp {
+    repeated Repository list = 1 [(api.body) = "list"];
+    int64 total = 2 [(api.body) = "total"];
+    int32 page = 3 [(api.body) = "page"];
+    int32 page_size = 4 [(api.body) = "page_size"];
+}
+
+message GetRepositoryReq {
+    string repository_id = 1 [(api.path) = "repository_id"];
+}
+
+message GetRepositoryResp {
+    Repository repository = 1 [(api.body) = "repository"];
+}
+
+message UpdateRepositoryReq {
+    string repository_id = 1 [(api.path) = "repository_id"];
+    string name = 2 [(api.body) = "name"];
+    string description = 3 [(api.body) = "description"];
+    string status = 4 [(api.body) = "status"];
+}
+
+message UpdateRepositoryResp {
+    Repository repository = 1 [(api.body) = "repository"];
+}
+
+// ==================== 上游源 ====================
+
+message UpstreamSource {
+    uint64 id = 1 [(api.body) = "id"];
+    uint64 repository_id = 2 [(api.body) = "repository_id"];
+    string name = 3 [(api.body) = "name"];
+    string url = 4 [(api.body) = "url"];
+    bool enabled = 5 [(api.body) = "enabled"];
+    int64 created_at = 6 [(api.body) = "created_at"];
+}
+
+message CreateSourceReq {
+    string repository_id = 1 [(api.path) = "repository_id"];
+    string name = 2 [(api.body) = "name"];
+    string url = 3 [(api.body) = "url"];
+}
+
+message CreateSourceResp {
+    UpstreamSource source = 1 [(api.body) = "source"];
+}
+
+message ListSourcesReq {
+    string repository_id = 1 [(api.path) = "repository_id"];
+}
+
+message ListSourcesResp {
+    repeated UpstreamSource list = 1 [(api.body) = "list"];
+}
+
+// ==================== 任务（检查 / 后续同步复用） ====================
+
+// RepositoryTask 记录一次仓库操作的结果；sync/publish 后续复用同一结构。
+message RepositoryTask {
+    uint64 id = 1 [(api.body) = "id"];
+    uint64 repository_id = 2 [(api.body) = "repository_id"];
+    string type = 3 [(api.body) = "type"];
+    string status = 4 [(api.body) = "status"];
+    string summary = 5 [(api.body) = "summary"];
+    int32 total = 6 [(api.body) = "total"];
+    int32 succeeded = 7 [(api.body) = "succeeded"];
+    int32 failed = 8 [(api.body) = "failed"];
+    int64 created_at = 9 [(api.body) = "created_at"];
+    int64 finished_at = 10 [(api.body) = "finished_at"];
+}
+
+message TriggerCheckReq {
+    string repository_id = 1 [(api.path) = "repository_id"];
+}
+
+message TriggerCheckResp {
+    RepositoryTask task = 1 [(api.body) = "task"];
+}
+
+message ListTasksReq {
+    string repository_id = 1 [(api.path) = "repository_id"];
+    int32 page = 2 [(api.query) = "page"];
+    int32 page_size = 3 [(api.query) = "page_size"];
+}
+
+message ListTasksResp {
+    repeated RepositoryTask list = 1 [(api.body) = "list"];
+    int64 total = 2 [(api.body) = "total"];
+    int32 page = 3 [(api.body) = "page"];
+    int32 page_size = 4 [(api.body) = "page_size"];
+}
+
+// ==================== 包索引（RPM 同步结果） ====================
+
+message RepositoryPackage {
+    uint64 id = 1 [(api.body) = "id"];
+    uint64 repository_id = 2 [(api.body) = "repository_id"];
+    string name = 3 [(api.body) = "name"];
+    string version = 4 [(api.body) = "version"];
+    string release = 5 [(api.body) = "release"];
+    string arch = 6 [(api.body) = "arch"];
+    string location = 7 [(api.body) = "location"];
+    string checksum_type = 8 [(api.body) = "checksum_type"];
+    string checksum = 9 [(api.body) = "checksum"];
+    int64 size = 10 [(api.body) = "size"];
+    string summary = 11 [(api.body) = "summary"];
+}
+
+message TriggerSyncReq {
+    string repository_id = 1 [(api.path) = "repository_id"];
+}
+
+message TriggerSyncResp {
+    RepositoryTask task = 1 [(api.body) = "task"];
+}
+
+message ListPackagesReq {
+    string repository_id = 1 [(api.path) = "repository_id"];
+    int32 page = 2 [(api.query) = "page"];
+    int32 page_size = 3 [(api.query) = "page_size"];
+    string keyword = 4 [(api.query) = "keyword"];
+}
+
+message ListPackagesResp {
+    repeated RepositoryPackage list = 1 [(api.body) = "list"];
+    int64 total = 2 [(api.body) = "total"];
+    int32 page = 3 [(api.body) = "page"];
+    int32 page_size = 4 [(api.body) = "page_size"];
+}
+
+service RepositoryService {
+    rpc CreateRepository(CreateRepositoryReq) returns (CreateRepositoryResp) {
+        option (api.post) = "/api/v1/projects/:project_id/repositories";
+    }
+
+    rpc ListRepositories(ListRepositoriesReq) returns (ListRepositoriesResp) {
+        option (api.get) = "/api/v1/projects/:project_id/repositories";
+    }
+
+    rpc GetRepository(GetRepositoryReq) returns (GetRepositoryResp) {
+        option (api.get) = "/api/v1/repositories/:repository_id";
+    }
+
+    rpc UpdateRepository(UpdateRepositoryReq) returns (UpdateRepositoryResp) {
+        option (api.patch) = "/api/v1/repositories/:repository_id";
+    }
+
+    rpc CreateSource(CreateSourceReq) returns (CreateSourceResp) {
+        option (api.post) = "/api/v1/repositories/:repository_id/sources";
+    }
+
+    rpc ListSources(ListSourcesReq) returns (ListSourcesResp) {
+        option (api.get) = "/api/v1/repositories/:repository_id/sources";
+    }
+
+    // 触发上游源可达性检查（同步执行，结果落任务记录）
+    rpc TriggerCheck(TriggerCheckReq) returns (TriggerCheckResp) {
+        option (api.post) = "/api/v1/repositories/:repository_id/checks";
+    }
+
+    // 仓库任务列表
+    rpc ListTasks(ListTasksReq) returns (ListTasksResp) {
+        option (api.get) = "/api/v1/repositories/:repository_id/tasks";
+    }
+
+    // 同步 RPM 包索引（repomd → primary，仅 gzip 格式）
+    rpc TriggerSync(TriggerSyncReq) returns (TriggerSyncResp) {
+        option (api.post) = "/api/v1/repositories/:repository_id/sync";
+    }
+
+    // 包索引分页查询
+    rpc ListPackages(ListPackagesReq) returns (ListPackagesResp) {
+        option (api.get) = "/api/v1/repositories/:repository_id/packages";
+    }
+}
