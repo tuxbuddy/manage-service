@@ -1,0 +1,369 @@
+package integration
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	agentsvc "github.com/yi-nology/manage-service/internal/app/agent"
+	artifactsvc "github.com/yi-nology/manage-service/internal/app/artifact"
+	auditsvc "github.com/yi-nology/manage-service/internal/app/audit"
+	instancesvc "github.com/yi-nology/manage-service/internal/app/instance"
+	metricsvc "github.com/yi-nology/manage-service/internal/app/metric"
+	aiapp "github.com/yi-nology/manage-service/internal/app/ai"
+	opssvc "github.com/yi-nology/manage-service/internal/app/ops"
+	repoapp "github.com/yi-nology/manage-service/internal/app/repository"
+	"github.com/yi-nology/manage-service/internal/conf"
+	"github.com/yi-nology/manage-service/internal/repo/db"
+	"github.com/yi-nology/manage-service/internal/repo/db/dao"
+	"github.com/yi-nology/manage-service/internal/repo/db/model"
+)
+
+type env struct {
+	admin   *model.User
+	project *model.Project
+	agent   *model.Agent
+}
+
+func setup(t *testing.T) *env {
+	t.Helper()
+	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
+		t.Fatalf("db init: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.AutoMigrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	old := conf.GlobalConfig
+	conf.GlobalConfig = &conf.Config{
+		Auth:     conf.AuthConfig{JWTSecret: "test", TokenTTLHours: 1, AdminInitialPassword: "test-pass"},
+		Artifact: conf.ArtifactConfig{Root: t.TempDir(), MaxBytes: 1 << 20, ChunkBytes: 4},
+		Repository: conf.RepositoryConfig{PublishRoot: t.TempDir(), MaxPackageBytes: 1 << 20,
+			DownloadWorkers: 1},
+		Command: conf.CommandConfig{DefaultTimeoutSec: 30, MaxTimeoutSec: 300, MaxOutputBytes: 1024,
+			PendingTTLMinutes: 60},
+	}
+	t.Cleanup(func() { conf.GlobalConfig = old })
+
+	ctx := context.Background()
+	admin := &model.User{Username: "root", PasswordHash: "x", DisplayName: "root",
+		IsSuperAdmin: true, Status: model.UserStatusActive}
+	if err := dao.NewUserRepository().Create(ctx, admin); err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	project := &model.Project{Name: "demo", OwnerID: admin.ID}
+	member := &model.ProjectMember{UserID: admin.ID, Role: model.ProjectRoleAdmin}
+	if err := dao.NewProjectRepository().CreateWithMember(ctx, project, member); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	now := time.Now().UTC()
+	agent := &model.Agent{AgentUUID: "uuid-1", ProjectID: project.ID, Hostname: "node-1",
+		IP: "10.0.0.1", MAC: "aa:bb:cc:dd:ee:01", Status: model.AgentStatusAllowed,
+		AgentInstalled: true, RegisteredAt: now, LastSeenAt: now}
+	if err := dao.NewAgentRepository().Create(ctx, agent); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	return &env{admin: admin, project: project, agent: agent}
+}
+
+func TestInstanceClusterInventoryAndOverview(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := instancesvc.NewService()
+	cluster, err := svc.CreateCluster(ctx, e.admin, e.project.ID, "c1", "demo")
+	if err != nil {
+		t.Fatalf("create cluster: %v", err)
+	}
+	clusters, err := svc.ListClusters(ctx, e.admin, e.project.ID)
+	if err != nil || len(clusters) != 1 {
+		t.Fatalf("clusters = %+v err %v", clusters, err)
+	}
+	manual, err := agentsvc.NewService().CreateManual(ctx, e.admin, agentsvc.ManualInput{
+		ProjectID: e.project.ID, ClusterID: cluster.ID, Hostname: "manual-1", IP: "10.0.0.2",
+		MAC: "aa:bb:cc:dd:ee:02", ServerSubType: "physical",
+	})
+	if err != nil || manual.AgentInstalled {
+		t.Fatalf("manual import = %+v err %v", manual, err)
+	}
+	if err := svc.ReplaceInventory(ctx, e.agent.ID, instancesvc.InventoryPayload{
+		OSKernel: "6.6", CPUCount: 8, MemoryKB: 1024, DiskKB: 2048,
+		Packages:   []instancesvc.InventoryPackage{{Name: "nginx", Version: "1.24", Arch: "x86_64", Source: "rpm"}},
+		SystemArgs: []instancesvc.InventorySystemArg{{Name: "quiet", Value: ""}},
+	}); err != nil {
+		t.Fatalf("inventory: %v", err)
+	}
+	inventory, err := svc.GetInventory(ctx, e.admin, e.agent.ID)
+	if err != nil || len(inventory.Packages) != 1 || len(inventory.SystemArgs) != 1 {
+		t.Fatalf("inventory view = %+v err %v", inventory, err)
+	}
+	overview, err := svc.Overview(ctx, e.admin, e.project.ID)
+	if err != nil || overview.MachineCount != 2 || overview.ClusterCount != 1 {
+		t.Fatalf("overview = %+v err %v", overview, err)
+	}
+	if err := svc.DeleteCluster(ctx, e.admin, cluster.ID); err == nil {
+		t.Fatal("deleted cluster with agent")
+	}
+}
+
+func TestOpsTaskLifecycle(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := opssvc.NewService()
+	task, err := svc.Create(ctx, e.admin, e.project.ID, "restart", []uint64{e.agent.ID},
+		json.RawMessage(`{"reason":"test"}`))
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	tasks, err := svc.Pull(ctx, e.agent.ID, 5)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("pull = %+v err %v", tasks, err)
+	}
+	if err := svc.Report(ctx, e.agent.ID, tasks[0].TargetID, "success", "ok",
+		json.RawMessage(`{"restart":true}`)); err != nil {
+		t.Fatalf("report: %v", err)
+	}
+	got, err := svc.Get(ctx, e.admin, task.ID)
+	if err != nil || got.Status != model.OpsTaskSuccess {
+		t.Fatalf("task = %+v err %v", got, err)
+	}
+	if _, err := svc.Retry(ctx, e.admin, task.ID); err == nil {
+		t.Fatal("retry succeeded with no failed targets")
+	}
+}
+
+func TestArtifactCASAndChunkedUpload(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := artifactsvc.NewService()
+	artifact, err := svc.Save(ctx, e.admin, "script", "run.sh", "text/plain",
+		bytes.NewReader([]byte("echo hi\n")), int64(len("echo hi\n")))
+	if err != nil || artifact.Size != 8 {
+		t.Fatalf("save = %+v err %v", artifact, err)
+	}
+	upload, err := svc.BeginUpload(ctx, e.admin, "chunked", "blob.bin", 10, 4)
+	if err != nil {
+		t.Fatalf("begin upload: %v", err)
+	}
+	for index, chunk := range [][]byte{[]byte("0123"), []byte("4567"), []byte("89")} {
+		if _, err := svc.PutChunk(ctx, e.admin, upload.ID, index, chunk); err != nil {
+			t.Fatalf("put chunk %d: %v", index, err)
+		}
+	}
+	assembled, err := svc.CompleteUpload(ctx, e.admin, upload.ID, "assembled")
+	if err != nil || assembled.Size != 10 {
+		t.Fatalf("complete = %+v err %v", assembled, err)
+	}
+	if err := svc.Delete(ctx, artifact.ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+}
+
+func TestMetricsIngestQueryAndNames(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := metricsvc.NewService()
+	if err := svc.Ingest(ctx, e.agent.ID, []metricsvc.Sample{
+		{Metric: "cpu_usage", Value: 12.5, TS: time.Now().Unix()},
+		{Metric: "mem_usage", Value: 40, TS: time.Now().Unix()},
+	}); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	rows, err := svc.Query(ctx, e.admin, metricsvc.Query{ProjectID: e.project.ID, AgentID: e.agent.ID,
+		Metric: "cpu_usage"})
+	if err != nil || len(rows) != 1 || rows[0].Value != 12.5 {
+		t.Fatalf("query = %+v err %v", rows, err)
+	}
+	names, err := svc.Names(ctx, e.admin, e.project.ID)
+	if err != nil || len(names) != 2 {
+		t.Fatalf("names = %+v err %v", names, err)
+	}
+	latest, err := svc.Latest(ctx, e.admin, e.agent.ID)
+	if err != nil || len(latest) != 2 {
+		t.Fatalf("latest = %+v err %v", latest, err)
+	}
+}
+
+func TestAuditAndPermissions(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := auditsvc.NewService()
+	svc.Record(ctx, auditsvc.Entry{UserID: e.admin.ID, Username: e.admin.Username,
+		Action: model.AuditActionWrite, Method: "POST", Path: "/api/v1/test", Status: 200})
+	rows, total, err := svc.List(ctx, e.admin, auditsvc.Filter{Page: 1, PageSize: 20})
+	if err != nil || total != 1 || len(rows) != 1 {
+		t.Fatalf("audit list = %+v/%d err %v", rows, total, err)
+	}
+	menus, err := svc.Menus(ctx, e.admin)
+	if err != nil || len(menus) == 0 {
+		t.Fatalf("menus = %+v err %v", menus, err)
+	}
+	allowed, err := svc.HasPermission(ctx, e.admin, "/manage/users")
+	if err != nil || !allowed {
+		t.Fatalf("permission = %v err %v", allowed, err)
+	}
+}
+
+func TestRepositoryExtras(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := repoapp.NewService()
+	repo, err := svc.Create(ctx, e.admin, e.project.ID, repoapp.CreateInput{
+		Name: "repo", PackageFormat: "rpm", Arch: "x86_64", MirrorPath: "/repo",
+	})
+	if err != nil {
+		t.Fatalf("create repo: %v", err)
+	}
+	source, err := svc.CreateSource(ctx, e.admin, repo.ID, "upstream", "https://example.com/repo")
+	if err != nil {
+		t.Fatalf("create source: %v", err)
+	}
+	name := "renamed"
+	updated, err := svc.UpdateSource(ctx, e.admin, repo.ID, source.ID, repoapp.SourceUpdate{Name: &name})
+	if err != nil || updated.Name != "renamed" {
+		t.Fatalf("update source = %+v err %v", updated, err)
+	}
+	schedule, err := svc.UpsertSchedule(ctx, e.admin, repo.ID, 3600, true)
+	if err != nil || schedule.IntervalSec != 3600 {
+		t.Fatalf("schedule = %+v err %v", schedule, err)
+	}
+	paused, err := svc.SetScheduleEnabled(ctx, e.admin, repo.ID, false)
+	if err != nil || paused.Enabled {
+		t.Fatalf("pause = %+v err %v", paused, err)
+	}
+	if err := svc.DeleteSource(ctx, e.admin, repo.ID, source.ID); err != nil {
+		t.Fatalf("delete source: %v", err)
+	}
+	if err := svc.Delete(ctx, e.admin, repo.ID); err != nil {
+		t.Fatalf("delete repo: %v", err)
+	}
+}
+
+func TestRepositoryPackageChunkedUploadAndPublish(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := repoapp.NewService()
+	repo, err := svc.Create(ctx, e.admin, e.project.ID, repoapp.CreateInput{
+		Name: "upload-repo", PackageFormat: "rpm", Arch: "x86_64", MirrorPath: "/upload",
+	})
+	if err != nil {
+		t.Fatalf("create repo: %v", err)
+	}
+	payload := []byte("fake-rpm-payload-0123456789")
+	upload, err := svc.BeginPackageUpload(ctx, e.admin, repo.ID, repoapp.PackageUploadInput{
+		Filename: "nginx-1.24.0-1.el9.x86_64.rpm", Size: int64(len(payload)), ChunkSize: 8,
+	})
+	if err != nil {
+		t.Fatalf("begin upload: %v", err)
+	}
+	for index, start := 0, 0; start < len(payload); index, start = index+1, start+8 {
+		end := start + 8
+		if end > len(payload) {
+			end = len(payload)
+		}
+		if _, err := svc.PutPackageChunk(ctx, e.admin, repo.ID, upload.ID, index, payload[start:end]); err != nil {
+			t.Fatalf("chunk %d: %v", index, err)
+		}
+	}
+	pkg, err := svc.CompletePackageUpload(ctx, e.admin, repo.ID, upload.ID)
+	if err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	if pkg.Origin != "upload" || pkg.Name != "nginx" || pkg.Version != "1.24.0" || pkg.Release != "1.el9" {
+		t.Fatalf("package = %+v", pkg)
+	}
+	task, err := svc.Publish(ctx, e.admin, repo.ID)
+	if err != nil || task.Status != model.TaskStatusSuccess {
+		t.Fatalf("publish = %+v err %v", task, err)
+	}
+}
+
+func TestAIStreamChatWithFakeUpstream(t *testing.T) {
+	e := setup(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hello \"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"world\"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	old := conf.GlobalConfig.AI
+	conf.GlobalConfig.AI = conf.AIConfig{BaseURL: upstream.URL, Model: "test", TimeoutSec: 10}
+	t.Cleanup(func() { conf.GlobalConfig.AI = old })
+
+	svc := aiapp.NewService()
+	ctx := context.Background()
+	session, err := svc.CreateSession(ctx, e.admin, e.project.ID, "test")
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	var answer strings.Builder
+	if err := svc.StreamChat(ctx, e.admin, session.ID, "hi", func(chunk string) error {
+		answer.WriteString(chunk)
+		return nil
+	}); err != nil {
+		t.Fatalf("chat: %v", err)
+	}
+	if answer.String() != "hello world" {
+		t.Fatalf("answer = %q", answer.String())
+	}
+	_, messages, err := svc.GetSession(ctx, e.admin, session.ID)
+	if err != nil || len(messages) != 2 || messages[1].Content != "hello world" {
+		t.Fatalf("messages = %+v err %v", messages, err)
+	}
+}
+
+func TestRepositoryStorageNodeAndPreflight(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := repoapp.NewService()
+	repo, err := svc.Create(ctx, e.admin, e.project.ID, repoapp.CreateInput{
+		Name: "node-repo", PackageFormat: "rpm", Arch: "x86_64", MirrorPath: "/node-repo",
+	})
+	if err != nil {
+		t.Fatalf("create repo: %v", err)
+	}
+	root := t.TempDir()
+	node, err := svc.CreateStorageNode(ctx, e.admin, e.project.ID, repoapp.StorageNodeInput{
+		Name: "local-node", Kind: "local", RootPath: root,
+	})
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	probed, err := svc.ProbeStorageNode(ctx, e.admin, node.ID)
+	if err != nil || probed.Status != "success" {
+		t.Fatalf("probe = %+v err %v", probed, err)
+	}
+	record, err := svc.Preflight(ctx, e.admin, repo.ID, node.ID)
+	if err != nil || record.Status != "success" {
+		t.Fatalf("preflight = %+v err %v", record, err)
+	}
+	token, enrollment, err := svc.CreateEnrollment(ctx, e.admin, repo.ID, node.ID, 1)
+	if err != nil || token == "" || enrollment.TokenPrefix == "" {
+		t.Fatalf("enrollment = %q %+v err %v", token, enrollment, err)
+	}
+	if _, err := svc.CreateInstallSource(ctx, e.admin, repo.ID, "mirror", "https://example.com/repo"); err != nil {
+		t.Fatalf("install source: %v", err)
+	}
+	if _, err := svc.CreateAllowlist(ctx, e.admin, e.project.ID, "10.0.0.*", "test"); err != nil {
+		t.Fatalf("allowlist: %v", err)
+	}
+	// publish an empty repo so migration has a source directory to copy
+	if err := os.MkdirAll(svc.StoreRoot(repo.ID), 0o755); err != nil {
+		t.Fatalf("mkdir repo root: %v", err)
+	}
+	task, err := svc.MigrateRepository(ctx, e.admin, repo.ID, node.ID)
+	if err != nil || task.Status != model.TaskStatusSuccess {
+		t.Fatalf("migrate = %+v err %v", task, err)
+	}
+}

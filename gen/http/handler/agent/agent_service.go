@@ -4,11 +4,15 @@ package agent
 
 import (
 	"context"
+	"strings"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
 	agentmodel "github.com/yi-nology/manage-service/gen/http/model/agent"
 	appagent "github.com/yi-nology/manage-service/internal/app/agent"
+	appauth "github.com/yi-nology/manage-service/internal/app/auth"
+	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
 	"github.com/yi-nology/manage-service/internal/pkg/resp"
 )
 
@@ -18,20 +22,39 @@ func toAgentPB(view *appagent.View) *agentmodel.Agent {
 		return nil
 	}
 	return &agentmodel.Agent{
-		Id:           view.ID,
-		AgentUuid:    view.AgentUUID,
-		Hostname:     view.Hostname,
-		Ip:           view.IP,
-		Mac:          view.MAC,
-		OsName:       view.OSName,
-		OsFamily:     view.OSFamily,
-		OsVersionId:  view.OSVersionID,
-		Arch:         view.Arch,
-		AgentVersion: view.AgentVersion,
-		Status:       view.Status,
-		Online:       view.Online,
-		RegisteredAt: view.RegisteredAt.Unix(),
-		LastSeenAt:   view.LastSeenAt.Unix(),
+		Id:               view.ID,
+		AgentUuid:        view.AgentUUID,
+		ProjectId:        view.ProjectID,
+		ClusterId:        view.ClusterID,
+		AssetId:          view.AssetID,
+		Sn:               view.SN,
+		Hostname:         view.Hostname,
+		Ip:               view.IP,
+		Mac:              view.MAC,
+		OsName:           view.OSName,
+		OsFamily:         view.OSFamily,
+		OsVersionId:      view.OSVersionID,
+		OsKernel:         view.OSKernel,
+		Arch:             view.Arch,
+		ServerSubType:    view.ServerSubType,
+		AgentInstalled:   view.AgentInstalled,
+		Maintainer:       view.Maintainer,
+		MaintainerBak:    view.MaintainerBak,
+		CpuCount:         int32(view.CPUCount),
+		MemoryKb:         view.MemoryKB,
+		DiskKb:           view.DiskKB,
+		BusinessLevel1:   view.BusinessLevel1,
+		BusinessLevel2:   view.BusinessLevel2,
+		BusinessLevel3:   view.BusinessLevel3,
+		Department:       view.Department,
+		OperationProduct: view.OperationProduct,
+		AgentVersion:     view.AgentVersion,
+		Status:           view.Status,
+		Online:           view.Online,
+		RegisteredAt:     view.RegisteredAt.Unix(),
+		LastSeenAt:       view.LastSeenAt.Unix(),
+		CreatedAt:        view.CreatedAt.Unix(),
+		UpdatedAt:        view.UpdatedAt.Unix(),
 	}
 }
 
@@ -44,7 +67,16 @@ func RegisterAgent(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	view, err := appagent.NewService().Register(ctx, appagent.RegisterInput{
+	registerToken := strings.TrimSpace(string(c.GetHeader("X-Register-Token")))
+	if registerToken == "" {
+		registerToken = req.RegisterToken
+	}
+	// 兼容 agent 客户端：使用共享注册令牌时也会把同一个值放进 X-Register-Token。
+	// 此时不能把它当作一次性令牌去消费，否则共享令牌模式必然注册失败。
+	if appagent.IsConfiguredSharedToken(registerToken) {
+		registerToken = ""
+	}
+	result, err := appagent.NewService().RegisterWithOptions(ctx, appagent.RegisterInput{
 		AgentUUID:    req.AgentUuid,
 		Hostname:     req.Hostname,
 		IP:           req.Ip,
@@ -54,12 +86,21 @@ func RegisterAgent(ctx context.Context, c *app.RequestContext) {
 		OSVersionID:  req.OsVersionId,
 		Arch:         req.Arch,
 		AgentVersion: req.AgentVersion,
-	})
+	}, appagent.RegisterOptions{RegisterToken: registerToken})
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	resp.Success(c, map[string]any{"agent": toAgentPB(view)})
+	payload := map[string]any{
+		"agent":       toAgentPB(result.Agent),
+		"agent_token": result.AgentToken,
+	}
+	if len(result.ClientCertPEM) > 0 {
+		payload["client_cert_pem"] = string(result.ClientCertPEM)
+		payload["client_key_pem"] = string(result.ClientKeyPEM)
+		payload["ca_cert_pem"] = string(result.CACertPEM)
+	}
+	resp.Success(c, payload)
 }
 
 // Heartbeat .
@@ -92,13 +133,18 @@ func GetAgent(ctx context.Context, c *app.RequestContext) {
 		resp.BadRequest(c, err.Error())
 		return
 	}
+	user, ok := appauth.UserFrom(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
 	agentID, err := appagent.ParseID(req.AgentId)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
 
-	view, err := appagent.NewService().Get(ctx, agentID)
+	view, err := appagent.NewService().GetFor(ctx, user, agentID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -114,9 +160,14 @@ func ListAgents(ctx context.Context, c *app.RequestContext) {
 		resp.BadRequest(c, err.Error())
 		return
 	}
+	user, ok := appauth.UserFrom(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
 
-	views, total, page, pageSize, err := appagent.NewService().List(
-		ctx, int(req.Page), int(req.PageSize), req.Status, req.Keyword)
+	views, total, page, pageSize, err := appagent.NewService().ListFor(
+		ctx, user, int(req.Page), int(req.PageSize), req.Status, req.Keyword)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -141,13 +192,165 @@ func UpdateAgentStatus(ctx context.Context, c *app.RequestContext) {
 		resp.BadRequest(c, err.Error())
 		return
 	}
+	user, ok := appauth.UserFrom(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
 	agentID, err := appagent.ParseID(req.AgentId)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
 
-	view, err := appagent.NewService().UpdateStatus(ctx, agentID, req.Status)
+	view, err := appagent.NewService().UpdateStatusFor(ctx, user, agentID, req.Status)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"agent": toAgentPB(view)})
+}
+
+func toRegisterTokenPB(view *appagent.RegisterTokenView) *agentmodel.AgentRegisterToken {
+	if view == nil {
+		return nil
+	}
+	usedAt := int64(0)
+	if view.UsedAt != nil {
+		usedAt = view.UsedAt.Unix()
+	}
+	return &agentmodel.AgentRegisterToken{
+		Id:            view.ID,
+		TokenPrefix:   view.TokenPrefix,
+		Description:   view.Description,
+		ExpiresAt:     view.ExpiresAt.Unix(),
+		UsedAt:        usedAt,
+		UsedByAgentId: view.UsedByAgentID,
+		CreatedBy:     view.CreatedBy,
+		CreatedAt:     view.CreatedAt.Unix(),
+	}
+}
+
+// CreateRegisterToken .
+// @router /api/v1/agent-register-tokens [POST]
+func CreateRegisterToken(ctx context.Context, c *app.RequestContext) {
+	var req agentmodel.CreateRegisterTokenReq
+	if err := c.BindAndValidate(&req); err != nil {
+		resp.BadRequest(c, err.Error())
+		return
+	}
+	user, ok := appauth.UserFrom(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
+	ttl := time.Duration(req.TtlHours) * time.Hour
+	view, plain, err := appagent.NewService().CreateRegisterToken(ctx, user, req.Description, ttl)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{
+		"token":       toRegisterTokenPB(view),
+		"token_value": plain,
+	})
+}
+
+// ListRegisterTokens .
+// @router /api/v1/agent-register-tokens [GET]
+func ListRegisterTokens(ctx context.Context, c *app.RequestContext) {
+	var req agentmodel.ListRegisterTokensReq
+	if err := c.BindAndValidate(&req); err != nil {
+		resp.BadRequest(c, err.Error())
+		return
+	}
+	user, ok := appauth.UserFrom(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
+	views, total, page, pageSize, err := appagent.NewService().ListRegisterTokens(
+		ctx, user, int(req.Page), int(req.PageSize))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	list := make([]*agentmodel.AgentRegisterToken, 0, len(views))
+	for _, view := range views {
+		list = append(list, toRegisterTokenPB(view))
+	}
+	resp.Success(c, resp.PageData{List: list, Total: total, Page: page, PageSize: pageSize})
+}
+
+// AssignAgent .
+// @router /api/v1/agents/:agent_id/assignment [PATCH]
+func AssignAgent(ctx context.Context, c *app.RequestContext) {
+	var req agentmodel.AssignAgentReq
+	if err := c.BindAndValidate(&req); err != nil {
+		resp.BadRequest(c, err.Error())
+		return
+	}
+	user, ok := appauth.UserFrom(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
+	agentID, err := appagent.ParseID(req.AgentId)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := appagent.NewService().Assign(ctx, user, agentID, req.ProjectId, req.ClusterId)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"agent": toAgentPB(view)})
+}
+
+// CreateManualAgent .
+// @router /api/v1/projects/:project_id/agents [POST]
+func CreateManualAgent(ctx context.Context, c *app.RequestContext) {
+	var req agentmodel.CreateManualAgentReq
+	if err := c.BindAndValidate(&req); err != nil {
+		resp.BadRequest(c, err.Error())
+		return
+	}
+	user, ok := appauth.UserFrom(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
+	projectID, err := appagent.ParseProjectID(req.ProjectId)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := appagent.NewService().CreateManual(ctx, user, appagent.ManualInput{
+		ProjectID:        projectID,
+		ClusterID:        req.ClusterId,
+		Hostname:         req.Hostname,
+		IP:               req.Ip,
+		MAC:              req.Mac,
+		AssetID:          req.AssetId,
+		SN:               req.Sn,
+		OSName:           req.OsName,
+		OSFamily:         req.OsFamily,
+		OSVersionID:      req.OsVersionId,
+		OSKernel:         req.OsKernel,
+		Arch:             req.Arch,
+		ServerSubType:    req.ServerSubType,
+		Maintainer:       req.Maintainer,
+		MaintainerBak:    req.MaintainerBak,
+		CPUCount:         int(req.CpuCount),
+		MemoryKB:         req.MemoryKb,
+		DiskKB:           req.DiskKb,
+		BusinessLevel1:   req.BusinessLevel1,
+		BusinessLevel2:   req.BusinessLevel2,
+		BusinessLevel3:   req.BusinessLevel3,
+		Department:       req.Department,
+		OperationProduct: req.OperationProduct,
+	})
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

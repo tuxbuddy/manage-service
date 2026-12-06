@@ -151,6 +151,8 @@ message RepositoryPackage {
     string checksum = 9 [(api.body) = "checksum"];
     int64 size = 10 [(api.body) = "size"];
     string summary = 11 [(api.body) = "summary"];
+    string epoch = 12 [(api.body) = "epoch"];
+    string upstream_url = 13 [(api.body) = "upstream_url"];
 }
 
 message TriggerSyncReq {
@@ -173,6 +175,143 @@ message ListPackagesResp {
     int64 total = 2 [(api.body) = "total"];
     int32 page = 3 [(api.body) = "page"];
     int32 page_size = 4 [(api.body) = "page_size"];
+}
+
+// ==================== 发布版本 / 节点分发 ====================
+
+// RepositoryRevision 是一次不可变的发布版本（repomd / Release 已生成并按需签名）。
+message RepositoryRevision {
+    uint64 id = 1 [(api.body) = "id"];
+    uint64 repository_id = 2 [(api.body) = "repository_id"];
+    string revision_key = 3 [(api.body) = "revision_key"];
+    string status = 4 [(api.body) = "status"];
+    string package_format = 5 [(api.body) = "package_format"];
+    int32 package_count = 6 [(api.body) = "package_count"];
+    bool signed = 7 [(api.body) = "signed"];
+    string signing_key_id = 8 [(api.body) = "signing_key_id"];
+    string signing_key_name = 9 [(api.body) = "signing_key_name"];
+    string metadata_sha256 = 10 [(api.body) = "metadata_sha256"];
+    string manifest_sha256 = 11 [(api.body) = "manifest_sha256"];
+    int64 created_at = 12 [(api.body) = "created_at"];
+}
+
+message PublishRepositoryReq {
+    string repository_id = 1 [(api.path) = "repository_id"];
+}
+
+message PublishRepositoryResp {
+    RepositoryTask task = 1 [(api.body) = "task"];
+}
+
+message ListRevisionsReq {
+    string repository_id = 1 [(api.path) = "repository_id"];
+    int32 page = 2 [(api.query) = "page"];
+    int32 page_size = 3 [(api.query) = "page_size"];
+}
+
+message ListRevisionsResp {
+    repeated RepositoryRevision list = 1 [(api.body) = "list"];
+    int64 total = 2 [(api.body) = "total"];
+    int32 page = 3 [(api.body) = "page"];
+    int32 page_size = 4 [(api.body) = "page_size"];
+}
+
+message NodeConfigFile {
+    string path = 1 [(api.body) = "path"];
+    string content = 2 [(api.body) = "content"];
+    string mode = 3 [(api.body) = "mode"];
+}
+
+// NodeConfig 按包格式渲染：rpm → yum.repos.d，deb → sources.list.d。
+message NodeConfig {
+    uint64 repository_id = 1 [(api.body) = "repository_id"];
+    string repository_name = 2 [(api.body) = "repository_name"];
+    string package_format = 3 [(api.body) = "package_format"];
+    string arch = 4 [(api.body) = "arch"];
+    string revision = 5 [(api.body) = "revision"];
+    string revision_url = 6 [(api.body) = "revision_url"];
+    bool signed = 7 [(api.body) = "signed"];
+    string gpg_key_path = 8 [(api.body) = "gpg_key_path"];
+    string gpg_key = 9 [(api.body) = "gpg_key"];
+    repeated NodeConfigFile files = 10 [(api.body) = "files"];
+    repeated string commands = 11 [(api.body) = "commands"];
+}
+
+message GetNodeConfigReq {
+    string repository_id = 1 [(api.path) = "repository_id"];
+    string revision = 2 [(api.query) = "revision"];
+}
+
+message GetNodeConfigResp {
+    NodeConfig config = 1 [(api.body) = "config"];
+}
+
+message RepositoryDistribution {
+    uint64 id = 1 [(api.body) = "id"];
+    uint64 repository_id = 2 [(api.body) = "repository_id"];
+    uint64 revision_id = 3 [(api.body) = "revision_id"];
+    string revision_key = 4 [(api.body) = "revision_key"];
+    uint64 agent_id = 5 [(api.body) = "agent_id"];
+    string agent_hostname = 6 [(api.body) = "agent_hostname"];
+    string status = 7 [(api.body) = "status"];
+    string message = 8 [(api.body) = "message"];
+    int64 created_at = 9 [(api.body) = "created_at"];
+    int64 updated_at = 10 [(api.body) = "updated_at"];
+}
+
+message CreateDistributionReq {
+    string repository_id = 1 [(api.path) = "repository_id"];
+    repeated uint64 agent_ids = 2 [(api.body) = "agent_ids"];
+    string revision = 3 [(api.body) = "revision"];
+}
+
+message CreateDistributionResp {
+    repeated RepositoryDistribution list = 1 [(api.body) = "list"];
+}
+
+message ListDistributionsReq {
+    string repository_id = 1 [(api.path) = "repository_id"];
+    int32 page = 2 [(api.query) = "page"];
+    int32 page_size = 3 [(api.query) = "page_size"];
+}
+
+message ListDistributionsResp {
+    repeated RepositoryDistribution list = 1 [(api.body) = "list"];
+    int64 total = 2 [(api.body) = "total"];
+    int32 page = 3 [(api.body) = "page"];
+    int32 page_size = 4 [(api.body) = "page_size"];
+}
+
+// AgentRepositoryConfig 是 agent 拉取到的仓库期望状态。
+message AgentRepositoryConfig {
+    uint64 distribution_id = 1 [(api.body) = "distribution_id"];
+    uint64 repository_id = 2 [(api.body) = "repository_id"];
+    string repository_name = 3 [(api.body) = "repository_name"];
+    string package_format = 4 [(api.body) = "package_format"];
+    string revision = 5 [(api.body) = "revision"];
+    string status = 6 [(api.body) = "status"];
+    string message = 7 [(api.body) = "message"];
+    NodeConfig config = 8 [(api.body) = "config"];
+    string error = 9 [(api.body) = "error"];
+}
+
+message ListAgentRepositoryConfigsReq {
+    string agent_id = 1 [(api.path) = "agent_id"];
+}
+
+message ListAgentRepositoryConfigsResp {
+    repeated AgentRepositoryConfig list = 1 [(api.body) = "list"];
+}
+
+message AckRepositoryConfigReq {
+    string agent_id = 1 [(api.path) = "agent_id"];
+    string distribution_id = 2 [(api.path) = "distribution_id"];
+    string status = 3 [(api.body) = "status"];
+    string message = 4 [(api.body) = "message"];
+}
+
+message AckRepositoryConfigResp {
+    bool ok = 1 [(api.body) = "ok"];
 }
 
 service RepositoryService {
@@ -218,5 +357,40 @@ service RepositoryService {
     // 包索引分页查询
     rpc ListPackages(ListPackagesReq) returns (ListPackagesResp) {
         option (api.get) = "/api/v1/repositories/:repository_id/packages";
+    }
+
+    // 生成并签名发布元数据（repomd / Release），原子切换 current
+    rpc PublishRepository(PublishRepositoryReq) returns (PublishRepositoryResp) {
+        option (api.post) = "/api/v1/repositories/:repository_id/publish";
+    }
+
+    // 发布版本列表
+    rpc ListRevisions(ListRevisionsReq) returns (ListRevisionsResp) {
+        option (api.get) = "/api/v1/repositories/:repository_id/revisions";
+    }
+
+    // 按包格式渲染节点仓库配置（rpm → yum.repos.d，deb → sources.list.d）
+    rpc GetNodeConfig(GetNodeConfigReq) returns (GetNodeConfigResp) {
+        option (api.get) = "/api/v1/repositories/:repository_id/node-config";
+    }
+
+    // 把发布版本下发给指定节点
+    rpc CreateDistribution(CreateDistributionReq) returns (CreateDistributionResp) {
+        option (api.post) = "/api/v1/repositories/:repository_id/distributions";
+    }
+
+    // 节点下发记录
+    rpc ListDistributions(ListDistributionsReq) returns (ListDistributionsResp) {
+        option (api.get) = "/api/v1/repositories/:repository_id/distributions";
+    }
+
+    // agent 拉取期望的仓库配置（agent 注册令牌鉴权）
+    rpc ListAgentRepositoryConfigs(ListAgentRepositoryConfigsReq) returns (ListAgentRepositoryConfigsResp) {
+        option (api.get) = "/api/v1/agents/:agent_id/repository-configs";
+    }
+
+    // agent 回报配置应用结果（agent 注册令牌鉴权）
+    rpc AckRepositoryConfig(AckRepositoryConfigReq) returns (AckRepositoryConfigResp) {
+        option (api.post) = "/api/v1/agents/:agent_id/repository-configs/:distribution_id/ack";
     }
 }

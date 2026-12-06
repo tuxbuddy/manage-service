@@ -4,10 +4,12 @@ package repository
 
 import (
 	"context"
+	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
 	repositorymodel "github.com/yi-nology/manage-service/gen/http/model/repository"
+	agentapp "github.com/yi-nology/manage-service/internal/app/agent"
 	appauth "github.com/yi-nology/manage-service/internal/app/auth"
 	apprepo "github.com/yi-nology/manage-service/internal/app/repository"
 	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
@@ -322,6 +324,8 @@ func toPackagePB(view *apprepo.PackageView) *repositorymodel.RepositoryPackage {
 		Checksum:     view.Checksum,
 		Size:         view.Size,
 		Summary:      view.Summary,
+		Epoch:        view.Epoch,
+		UpstreamUrl:  view.UpstreamURL,
 	}
 }
 
@@ -382,4 +386,295 @@ func ListPackages(ctx context.Context, c *app.RequestContext) {
 		list = append(list, toPackagePB(view))
 	}
 	resp.Success(c, resp.PageData{List: list, Total: total, Page: page, PageSize: pageSize})
+}
+
+func toRevisionPB(view *apprepo.RevisionView) *repositorymodel.RepositoryRevision {
+	if view == nil {
+		return nil
+	}
+	return &repositorymodel.RepositoryRevision{
+		Id:             view.ID,
+		RepositoryId:   view.RepositoryID,
+		RevisionKey:    view.RevisionKey,
+		Status:         view.Status,
+		PackageFormat:  view.PackageFormat,
+		PackageCount:   view.PackageCount,
+		Signed:         view.Signed,
+		SigningKeyId:   view.SigningKeyID,
+		SigningKeyName: view.SigningKeyName,
+		MetadataSha256: view.MetadataSHA256,
+		ManifestSha256: view.ManifestSHA256,
+		CreatedAt:      view.CreatedAt.Unix(),
+	}
+}
+
+func toNodeConfigPB(view *apprepo.NodeConfig) *repositorymodel.NodeConfig {
+	if view == nil {
+		return nil
+	}
+	files := make([]*repositorymodel.NodeConfigFile, 0, len(view.Files))
+	for _, file := range view.Files {
+		files = append(files, &repositorymodel.NodeConfigFile{
+			Path:    file.Path,
+			Content: file.Content,
+			Mode:    file.Mode,
+		})
+	}
+	return &repositorymodel.NodeConfig{
+		RepositoryId:   view.RepositoryID,
+		RepositoryName: view.RepositoryName,
+		PackageFormat:  view.PackageFormat,
+		Arch:           view.Arch,
+		Revision:       view.Revision,
+		RevisionUrl:    view.RevisionURL,
+		Signed:         view.Signed,
+		GpgKeyPath:     view.GPGKeyPath,
+		GpgKey:         view.GPGKey,
+		Files:          files,
+		Commands:       view.Commands,
+	}
+}
+
+func toDistributionPB(view *apprepo.DistributionView) *repositorymodel.RepositoryDistribution {
+	if view == nil {
+		return nil
+	}
+	return &repositorymodel.RepositoryDistribution{
+		Id:            view.ID,
+		RepositoryId:  view.RepositoryID,
+		RevisionId:    view.RevisionID,
+		RevisionKey:   view.RevisionKey,
+		AgentId:       view.AgentID,
+		AgentHostname: view.AgentHostname,
+		Status:        view.Status,
+		Message:       view.Message,
+		CreatedAt:     view.CreatedAt.Unix(),
+		UpdatedAt:     view.UpdatedAt.Unix(),
+	}
+}
+
+func toAgentRepositoryConfigPB(view *apprepo.AgentRepositoryConfigView) *repositorymodel.AgentRepositoryConfig {
+	if view == nil {
+		return nil
+	}
+	return &repositorymodel.AgentRepositoryConfig{
+		DistributionId: view.DistributionID,
+		RepositoryId:   view.RepositoryID,
+		RepositoryName: view.RepositoryName,
+		PackageFormat:  view.PackageFormat,
+		Revision:       view.Revision,
+		Status:         view.Status,
+		Message:        view.Message,
+		Config:         toNodeConfigPB(view.Config),
+		Error:          view.Error,
+	}
+}
+
+// requestBaseURL 按请求推导控制面基地址（X-Forwarded-Proto 优先）。
+func requestBaseURL(c *app.RequestContext) string {
+	scheme := strings.ToLower(string(c.URI().Scheme()))
+	if scheme == "" {
+		scheme = strings.ToLower(strings.TrimSpace(string(c.Request.Header.Peek("X-Forwarded-Proto"))))
+	}
+	if scheme == "" {
+		scheme = "http"
+	}
+	return scheme + "://" + string(c.Host())
+}
+
+// PublishRepository .
+// @router /api/v1/repositories/:repository_id/publish [POST]
+func PublishRepository(ctx context.Context, c *app.RequestContext) {
+	var req repositorymodel.PublishRepositoryReq
+	if err := c.BindAndValidate(&req); err != nil {
+		resp.BadRequest(c, err.Error())
+		return
+	}
+	user, ok := operator(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
+	repositoryID, err := apprepo.ParseRepositoryID(req.RepositoryId)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := apprepo.NewService().Publish(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"task": toTaskPB(view)})
+}
+
+// ListRevisions .
+// @router /api/v1/repositories/:repository_id/revisions [GET]
+func ListRevisions(ctx context.Context, c *app.RequestContext) {
+	var req repositorymodel.ListRevisionsReq
+	if err := c.BindAndValidate(&req); err != nil {
+		resp.BadRequest(c, err.Error())
+		return
+	}
+	user, ok := operator(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
+	repositoryID, err := apprepo.ParseRepositoryID(req.RepositoryId)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	views, total, page, pageSize, err := apprepo.NewService().ListRevisions(
+		ctx, user, repositoryID, int(req.Page), int(req.PageSize))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	list := make([]*repositorymodel.RepositoryRevision, 0, len(views))
+	for _, view := range views {
+		list = append(list, toRevisionPB(view))
+	}
+	resp.Success(c, resp.PageData{List: list, Total: total, Page: page, PageSize: pageSize})
+}
+
+// GetNodeConfig .
+// @router /api/v1/repositories/:repository_id/node-config [GET]
+func GetNodeConfig(ctx context.Context, c *app.RequestContext) {
+	var req repositorymodel.GetNodeConfigReq
+	if err := c.BindAndValidate(&req); err != nil {
+		resp.BadRequest(c, err.Error())
+		return
+	}
+	user, ok := operator(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
+	repositoryID, err := apprepo.ParseRepositoryID(req.RepositoryId)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	config, err := apprepo.NewService().NodeConfig(ctx, user, repositoryID, req.Revision, requestBaseURL(c))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"config": toNodeConfigPB(config)})
+}
+
+// CreateDistribution .
+// @router /api/v1/repositories/:repository_id/distributions [POST]
+func CreateDistribution(ctx context.Context, c *app.RequestContext) {
+	var req repositorymodel.CreateDistributionReq
+	if err := c.BindAndValidate(&req); err != nil {
+		resp.BadRequest(c, err.Error())
+		return
+	}
+	user, ok := operator(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
+	repositoryID, err := apprepo.ParseRepositoryID(req.RepositoryId)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	views, err := apprepo.NewService().CreateDistribution(ctx, user, repositoryID, apprepo.CreateDistributionInput{
+		AgentIDs:    req.AgentIds,
+		RevisionKey: req.Revision,
+	})
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	list := make([]*repositorymodel.RepositoryDistribution, 0, len(views))
+	for _, view := range views {
+		list = append(list, toDistributionPB(view))
+	}
+	resp.Success(c, map[string]any{"list": list})
+}
+
+// ListDistributions .
+// @router /api/v1/repositories/:repository_id/distributions [GET]
+func ListDistributions(ctx context.Context, c *app.RequestContext) {
+	var req repositorymodel.ListDistributionsReq
+	if err := c.BindAndValidate(&req); err != nil {
+		resp.BadRequest(c, err.Error())
+		return
+	}
+	user, ok := operator(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
+	repositoryID, err := apprepo.ParseRepositoryID(req.RepositoryId)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	views, total, page, pageSize, err := apprepo.NewService().ListDistributions(
+		ctx, user, repositoryID, int(req.Page), int(req.PageSize))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	list := make([]*repositorymodel.RepositoryDistribution, 0, len(views))
+	for _, view := range views {
+		list = append(list, toDistributionPB(view))
+	}
+	resp.Success(c, resp.PageData{List: list, Total: total, Page: page, PageSize: pageSize})
+}
+
+// ListAgentRepositoryConfigs .
+// @router /api/v1/agents/:agent_id/repository-configs [GET]
+func ListAgentRepositoryConfigs(ctx context.Context, c *app.RequestContext) {
+	var req repositorymodel.ListAgentRepositoryConfigsReq
+	if err := c.BindAndValidate(&req); err != nil {
+		resp.BadRequest(c, err.Error())
+		return
+	}
+	agentID, err := agentapp.ParseID(req.AgentId)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	views, err := apprepo.NewService().AgentRepositoryConfigs(ctx, agentID, requestBaseURL(c))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	list := make([]*repositorymodel.AgentRepositoryConfig, 0, len(views))
+	for _, view := range views {
+		list = append(list, toAgentRepositoryConfigPB(view))
+	}
+	resp.Success(c, map[string]any{"list": list})
+}
+
+// AckRepositoryConfig .
+// @router /api/v1/agents/:agent_id/repository-configs/:distribution_id/ack [POST]
+func AckRepositoryConfig(ctx context.Context, c *app.RequestContext) {
+	var req repositorymodel.AckRepositoryConfigReq
+	if err := c.BindAndValidate(&req); err != nil {
+		resp.BadRequest(c, err.Error())
+		return
+	}
+	agentID, err := agentapp.ParseID(req.AgentId)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	distributionID, err := apprepo.ParseRepositoryID(req.DistributionId)
+	if err != nil {
+		resp.Fail(ctx, c, apperrors.BadRequest("distribution_id must be a positive integer"))
+		return
+	}
+	if err := apprepo.NewService().AckDistribution(ctx, agentID, distributionID, req.Status, req.Message); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
 }

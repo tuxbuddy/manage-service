@@ -65,3 +65,33 @@ func _heartbeatMw() []app.HandlerFunc {
 	// your code...
 	return nil
 }
+
+func _listregistertokensMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _createregistertokenMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _assignagentMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _projectsMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _project_idMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _createmanualagentMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}

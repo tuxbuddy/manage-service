@@ -1,0 +1,169 @@
+package parity
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+
+	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/app/server"
+
+	aiapp "github.com/yi-nology/manage-service/internal/app/ai"
+	"github.com/yi-nology/manage-service/internal/pkg/resp"
+)
+
+func RegisterAI(h *server.Hertz) {
+	g := h.Group("/api/v1/ai")
+	g.GET("/config", aiConfig)
+	g.GET("/sessions", listAISessions)
+	g.POST("/sessions", createAISession)
+	g.GET("/sessions/:session_id", getAISession)
+	g.DELETE("/sessions/:session_id", deleteAISession)
+	g.POST("/chat", aiChat)
+}
+
+func aiConfig(ctx context.Context, c *app.RequestContext) {
+	svc := aiapp.NewService()
+	resp.Success(c, map[string]any{"configured": svc.Configured(), "model": svc.Model()})
+}
+
+func listAISessions(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	rows, err := aiapp.NewService().ListSessions(ctx, user)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func createAISession(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	var req struct {
+		ProjectID uint64 `json:"project_id"`
+		Title     string `json:"title"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := aiapp.NewService().CreateSession(ctx, user, req.ProjectID, req.Title)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"session": view})
+}
+
+func getAISession(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	sessionID, err := pathID(c, "session_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	session, messages, err := aiapp.NewService().GetSession(ctx, user, sessionID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"session": session, "messages": messages})
+}
+
+func deleteAISession(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	sessionID, err := pathID(c, "session_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := aiapp.NewService().DeleteSession(ctx, user, sessionID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+func aiChat(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	var req struct {
+		SessionID uint64 `json:"session_id"`
+		ProjectID uint64 `json:"project_id"`
+		Title     string `json:"title"`
+		Message   string `json:"message"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	svc := aiapp.NewService()
+	if !svc.Configured() {
+		resp.Fail(ctx, c, fmt.Errorf("AI is not configured (set AI_BASE_URL)"))
+		return
+	}
+	sessionID := req.SessionID
+	if sessionID == 0 {
+		session, err := svc.CreateSession(ctx, user, req.ProjectID, req.Title)
+		if err != nil {
+			resp.Fail(ctx, c, err)
+			return
+		}
+		sessionID = session.ID
+	}
+	c.SetContentType("text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("Connection", "keep-alive")
+	c.Header("X-Accel-Buffering", "no")
+	reader, writer := io.Pipe()
+	c.SetBodyStream(reader, -1)
+	go func() {
+		defer writer.Close()
+		payload, _ := json.Marshal(map[string]any{"session_id": sessionID})
+		_, _ = fmt.Fprintf(writer, "event: session\ndata: %s\n\n", payload)
+		emit := func(chunk string) error {
+			data, _ := json.Marshal(map[string]string{"delta": chunk})
+			_, err := fmt.Fprintf(writer, "data: %s\n\n", data)
+			return err
+		}
+		if err := svc.StreamChat(context.Background(), user, sessionID, req.Message, emit); err != nil {
+			errData, _ := json.Marshal(map[string]string{"error": err.Error()})
+			_, _ = fmt.Fprintf(writer, "event: error\ndata: %s\n\n", errData)
+		}
+		_, _ = fmt.Fprint(writer, "data: [DONE]\n\n")
+	}()
+}
+
+// RepositoryAIAnalysis 处理仓库诊断分析。
+func RepositoryAIAnalysis(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	session, answer, err := aiapp.NewService().AnalyzeRepository(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"session": session, "answer": answer})
+}

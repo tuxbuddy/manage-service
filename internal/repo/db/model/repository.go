@@ -34,12 +34,16 @@ func (Repository) TableName() string {
 
 // UpstreamSource 仓库的上游源（rpm 仓库的 baseurl / deb 仓库的 deb 行）。
 type UpstreamSource struct {
-	ID           uint64    `gorm:"primaryKey" json:"id"`
-	RepositoryID uint64    `gorm:"not null;index" json:"repository_id"`
-	Name         string    `gorm:"size:128;not null" json:"name"`
-	URL          string    `gorm:"size:512;not null" json:"url"`
-	Enabled      bool      `gorm:"not null;default:true" json:"enabled"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID            uint64    `gorm:"primaryKey" json:"id"`
+	RepositoryID  uint64    `gorm:"not null;index" json:"repository_id"`
+	Name          string    `gorm:"size:128;not null" json:"name"`
+	URL           string    `gorm:"size:512;not null" json:"url"`
+	PackageFormat string    `gorm:"size:8" json:"package_format"`
+	Arch          string    `gorm:"size:32" json:"arch"`
+	Description   string    `gorm:"size:512" json:"description"`
+	Enabled       bool      `gorm:"not null;default:true" json:"enabled"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 func (UpstreamSource) TableName() string {
@@ -48,12 +52,15 @@ func (UpstreamSource) TableName() string {
 
 // 仓库任务类型与状态。
 const (
-	TaskTypeRepositoryCheck = "repository_check"
-	TaskTypeRepositorySync  = "repository_sync"
+	TaskTypeRepositoryCheck   = "repository_check"
+	TaskTypeRepositorySync    = "repository_sync"
+	TaskTypeRepositoryPublish = "repository_publish"
 
-	TaskStatusSuccess = "success"
-	TaskStatusPartial = "partial"
-	TaskStatusFailed  = "failed"
+	TaskStatusRunning  = "running"
+	TaskStatusSuccess  = "success"
+	TaskStatusPartial  = "partial"
+	TaskStatusFailed   = "failed"
+	TaskStatusCanceled = "canceled"
 )
 
 // RepositoryTask 仓库操作任务记录；sync / publish 后续复用同一结构。
@@ -76,20 +83,79 @@ func (RepositoryTask) TableName() string {
 }
 
 // RepositoryPackage 同步得到的包索引（目前 RPM 的 primary 元数据）。
+// metadata_path 指向镜像目录中保存的上游原始包元数据（rpm primary 段落 / deb822 段落），
+// 发布时据此重新生成 repomd / Packages，避免丢失 provides/requires 等信息。
 type RepositoryPackage struct {
-	ID           uint64 `gorm:"primaryKey" json:"id"`
-	RepositoryID uint64 `gorm:"not null;uniqueIndex:uk_repo_pkg;index" json:"repository_id"`
-	Name         string `gorm:"size:128;not null;uniqueIndex:uk_repo_pkg;index" json:"name"`
-	Version      string `gorm:"size:64;not null;uniqueIndex:uk_repo_pkg" json:"version"`
-	Release      string `gorm:"size:64;not null;uniqueIndex:uk_repo_pkg" json:"release"`
-	Arch         string `gorm:"size:32;not null;uniqueIndex:uk_repo_pkg;index" json:"arch"`
-	Location     string `gorm:"size:512" json:"location"`
-	ChecksumType string `gorm:"size:16" json:"checksum_type"`
-	Checksum     string `gorm:"size:128" json:"checksum"`
-	Size         int64  `json:"size"`
-	Summary      string `gorm:"size:512" json:"summary"`
+	ID               uint64 `gorm:"primaryKey" json:"id"`
+	RepositoryID     uint64 `gorm:"not null;uniqueIndex:uk_repo_pkg;index" json:"repository_id"`
+	Name             string `gorm:"size:128;not null;uniqueIndex:uk_repo_pkg;index" json:"name"`
+	Version          string `gorm:"size:64;not null;uniqueIndex:uk_repo_pkg" json:"version"`
+	Release          string `gorm:"size:64;not null;uniqueIndex:uk_repo_pkg" json:"release"`
+	Epoch            string `gorm:"size:16" json:"epoch"`
+	Arch             string `gorm:"size:32;not null;uniqueIndex:uk_repo_pkg;index" json:"arch"`
+	Location         string `gorm:"size:512" json:"location"`
+	UpstreamURL      string `gorm:"size:1024" json:"upstream_url"`
+	ChecksumType     string `gorm:"size:16" json:"checksum_type"`
+	Checksum         string `gorm:"size:128" json:"checksum"`
+	Size             int64  `json:"size"`
+	Summary          string `gorm:"size:512" json:"summary"`
+	MetadataPath     string `gorm:"size:512" json:"metadata_path"`
+	Origin           string `gorm:"size:16;not null;default:sync;index" json:"origin"`
+	Suite            string `gorm:"size:64;index" json:"suite"`
+	Component        string `gorm:"size:64;index" json:"component"`
+	Quarantined      bool   `gorm:"not null;default:false;index" json:"quarantined"`
+	QuarantineReason string `gorm:"size:512" json:"quarantine_reason"`
 }
 
 func (RepositoryPackage) TableName() string {
 	return "repository_packages"
+}
+
+// 发布版本状态。
+const (
+	RevisionStatusPublished = "published"
+)
+
+// RepositoryRevision 是不可变的发布版本：一次 publish 生成一套 repomd / Release。
+type RepositoryRevision struct {
+	ID             uint64    `gorm:"primaryKey" json:"id"`
+	RepositoryID   uint64    `gorm:"not null;uniqueIndex:uk_repo_revision" json:"repository_id"`
+	RevisionKey    string    `gorm:"size:64;not null;uniqueIndex:uk_repo_revision" json:"revision_key"`
+	Status         string    `gorm:"size:16;not null;default:published" json:"status"`
+	PackageFormat  string    `gorm:"size:8;not null" json:"package_format"`
+	PackageCount   int32     `gorm:"not null;default:0" json:"package_count"`
+	Signed         bool      `gorm:"not null;default:false" json:"signed"`
+	SigningKeyID   string    `gorm:"size:64" json:"signing_key_id"`
+	SigningKeyName string    `gorm:"size:64" json:"signing_key_name"`
+	MetadataSHA256 string    `gorm:"size:64" json:"metadata_sha256"`
+	ManifestSHA256 string    `gorm:"size:64" json:"manifest_sha256"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+func (RepositoryRevision) TableName() string {
+	return "repository_revisions"
+}
+
+// 节点分发状态。
+const (
+	DistributionPending = "pending"
+	DistributionApplied = "applied"
+	DistributionFailed  = "failed"
+)
+
+// RepositoryDistribution 表示“把某个发布版本下发给某个节点”的期望状态；
+// agent 通过 HTTP 拉取并 ack 后更新状态。
+type RepositoryDistribution struct {
+	ID           uint64    `gorm:"primaryKey" json:"id"`
+	RepositoryID uint64    `gorm:"not null;index;uniqueIndex:uk_distribution_target" json:"repository_id"`
+	RevisionID   uint64    `gorm:"not null;uniqueIndex:uk_distribution_target" json:"revision_id"`
+	AgentID      uint64    `gorm:"not null;index;uniqueIndex:uk_distribution_target" json:"agent_id"`
+	Status       string    `gorm:"size:16;not null;default:pending;index" json:"status"`
+	Message      string    `gorm:"size:512" json:"message"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+func (RepositoryDistribution) TableName() string {
+	return "repository_distributions"
 }

@@ -21,10 +21,13 @@ func Register(r *server.Hertz) {
 		_api := root.Group("/api", _apiMw()...)
 		{
 			_v1 := _api.Group("/v1", _v1Mw()...)
+			_v1.GET("/agent-register-tokens", append(_listregistertokensMw(), agent.ListRegisterTokens)...)
+			_v1.POST("/agent-register-tokens", append(_createregistertokenMw(), agent.CreateRegisterToken)...)
 			_v1.GET("/agents", append(_listagentsMw(), agent.ListAgents)...)
 			_agents := _v1.Group("/agents", _agentsMw()...)
 			{
 				_agent_id := _agents.Group("/:agent_id", _agent_idMw()...)
+				_agent_id.PATCH("/assignment", append(_assignagentMw(), agent.AssignAgent)...)
 				_agent_id.PATCH("/status", append(_updateagentstatusMw(), agent.UpdateAgentStatus)...)
 			}
 			{
@@ -34,6 +37,13 @@ func Register(r *server.Hertz) {
 				{
 					_agent_id0 := _agents0.Group("/:agent_id", _agent_id0Mw()...)
 					_agent_id0.POST("/heartbeat", append(_heartbeatMw(), agent.Heartbeat)...)
+				}
+			}
+			{
+				_projects := _v1.Group("/projects", _projectsMw()...)
+				{
+					_project_id := _projects.Group("/:project_id", _project_idMw()...)
+					_project_id.POST("/agents", append(_createmanualagentMw(), agent.CreateManualAgent)...)
 				}
 			}
 		}

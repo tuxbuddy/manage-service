@@ -3,16 +3,16 @@ module github.com/yi-nology/manage-service
 go 1.26.0
 
 require (
+	gitee.com/OpenCloudOS/ocmanager/tms/pkg v0.0.0-20260612085435-10fa3415a2cc
+	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/cloudwego/hertz v0.10.6
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/hertz-contrib/cors v0.1.0
 	github.com/oekit/bootstrap v0.7.15
 	github.com/oekit/core v0.19.0
 	github.com/oekit/gormx v0.15.3
-	github.com/oekit/hertz v0.14.2
 	github.com/oekit/logx v0.13.0
 	github.com/oekit/metrics v0.4.3
-	github.com/oekit/middleware v0.23.1
 	github.com/oekit/pkg v0.62.0
 	github.com/oekit/redisx v0.16.8
 	github.com/oekit/tracing v0.5.0
@@ -30,6 +30,7 @@ require (
 	github.com/bytedance/sonic/loader v0.5.0 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/cloudwego/base64x v0.1.6 // indirect
 	github.com/cloudwego/gopkg v0.2.0 // indirect
 	github.com/cloudwego/netpoll v0.7.5 // indirect
@@ -39,7 +40,7 @@ require (
 	github.com/glebarez/sqlite v1.11.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
-	github.com/go-sql-driver/mysql v1.10.1 // indirect
+	github.com/go-sql-driver/mysql v1.10.1
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.30.0 // indirect
 	github.com/hertz-contrib/obs-opentelemetry/tracing v0.4.1 // indirect
@@ -50,12 +51,15 @@ require (
 	github.com/jackc/puddle/v2 v2.2.2 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
+	github.com/klauspost/compress v1.20.1
 	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
 	github.com/oekit/concurrency v0.41.0 // indirect
 	github.com/oekit/core/transport/hertzbridge v0.1.1 // indirect
+	github.com/oekit/hertz v0.14.2
+	github.com/oekit/middleware v0.23.1
 	github.com/oekit/registry v0.8.3 // indirect
 	github.com/prometheus/client_golang v1.25.0 // indirect
 	github.com/prometheus/client_model v0.6.3 // indirect
@@ -67,6 +71,7 @@ require (
 	github.com/tidwall/match v1.1.1 // indirect
 	github.com/tidwall/pretty v1.2.0 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
+	github.com/ulikunitz/xz v0.5.12
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/instrumentation/runtime v0.72.0 // indirect
 	go.opentelemetry.io/contrib/propagators/b3 v1.47.0 // indirect

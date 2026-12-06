@@ -3,6 +3,8 @@ package auth
 
 import (
 	"context"
+	"crypto/sha512"
+	"encoding/hex"
 	"errors"
 	"strconv"
 	"strings"
@@ -101,8 +103,15 @@ func (s *Service) Login(ctx context.Context, username, password string) (*View, 
 		}
 		return nil, "", apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
-	if bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)) != nil {
+	if !checkPassword(user.PasswordHash, password) {
 		return nil, "", apperrors.Unauthorized("invalid username or password")
+	}
+	// 旧控制面迁移过来的 SHA-512 密码：登录成功后透明升级为 bcrypt。
+	if strings.HasPrefix(user.PasswordHash, legacySHA512Prefix) {
+		if hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost); err == nil {
+			_ = s.users.UpdatePassword(ctx, user.ID, string(hash))
+			user.PasswordHash = string(hash)
+		}
 	}
 	if user.Status != model.UserStatusActive {
 		return nil, "", apperrors.Forbidden("user is disabled")
@@ -112,6 +121,21 @@ func (s *Service) Login(ctx context.Context, username, password string) (*View, 
 		return nil, "", apperrors.New(apperrors.CodeInternalError, "issue token failed")
 	}
 	return toView(user), token, nil
+}
+
+const legacySHA512Prefix = "sha512:"
+
+// checkPassword 兼容 bcrypt 与旧控制面的 sha512:<salt>:<hash> 格式。
+func checkPassword(stored, password string) bool {
+	if strings.HasPrefix(stored, legacySHA512Prefix) {
+		parts := strings.SplitN(strings.TrimPrefix(stored, legacySHA512Prefix), ":", 2)
+		if len(parts) != 2 {
+			return false
+		}
+		sum := sha512.Sum512([]byte(password + parts[0]))
+		return strings.EqualFold(hex.EncodeToString(sum[:]), parts[1])
+	}
+	return bcrypt.CompareHashAndPassword([]byte(stored), []byte(password)) == nil
 }
 
 func (s *Service) issue(user *model.User) (string, error) {
@@ -267,4 +291,29 @@ func WithUser(ctx context.Context, user *model.User) context.Context {
 func UserFrom(ctx context.Context) (*model.User, bool) {
 	user, ok := ctx.Value(ctxKey{}).(*model.User)
 	return user, ok
+}
+
+// ChangePassword 修改当前用户密码；旧 SHA-512 密码同样兼容。
+func (s *Service) ChangePassword(ctx context.Context, userID uint64, oldPassword, newPassword string) error {
+	if strings.TrimSpace(newPassword) == "" || len(newPassword) < 6 {
+		return apperrors.BadRequest("new password must be at least 6 characters")
+	}
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return apperrors.NotFound("user not found")
+		}
+		return apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if !checkPassword(user.PasswordHash, oldPassword) {
+		return apperrors.BadRequest("old password is incorrect")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return apperrors.New(apperrors.CodeInternalError, "hash password failed")
+	}
+	if err := s.users.UpdatePassword(ctx, userID, string(hash)); err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "update password failed", err)
+	}
+	return nil
 }

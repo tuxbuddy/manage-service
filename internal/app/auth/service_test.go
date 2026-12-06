@@ -2,13 +2,17 @@ package auth
 
 import (
 	"context"
+	"crypto/sha512"
+	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/yi-nology/manage-service/internal/conf"
 	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
 	"github.com/yi-nology/manage-service/internal/repo/db"
+	"github.com/yi-nology/manage-service/internal/repo/db/dao"
 	"github.com/yi-nology/manage-service/internal/repo/db/model"
 )
 
@@ -195,5 +199,30 @@ func TestIssuedTokenHasExpiry(t *testing.T) {
 	}
 	if svc.ttl != time.Hour {
 		t.Fatalf("ttl = %s, want 1h", svc.ttl)
+	}
+}
+
+func TestLoginUpgradesLegacySHA512Password(t *testing.T) {
+	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
+		t.Fatalf("db: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.AutoMigrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	sum := sha512.Sum512([]byte("old-pass" + "salt123"))
+	user := &model.User{Username: "legacy", PasswordHash: "sha512:salt123:" + hex.EncodeToString(sum[:]),
+		DisplayName: "legacy", Status: model.UserStatusActive}
+	if err := dao.NewUserRepository().Create(context.Background(), user); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	svc := NewService()
+	view, token, err := svc.Login(context.Background(), "legacy", "old-pass")
+	if err != nil || token == "" || view.Username != "legacy" {
+		t.Fatalf("legacy login = %+v/%q err %v", view, token, err)
+	}
+	stored, err := dao.NewUserRepository().GetByID(context.Background(), user.ID)
+	if err != nil || stored.PasswordHash == user.PasswordHash || !strings.HasPrefix(stored.PasswordHash, "$2") {
+		t.Fatalf("password not upgraded: %+v err %v", stored, err)
 	}
 }

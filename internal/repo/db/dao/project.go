@@ -146,6 +146,17 @@ func (r *ProjectRepository) MemberRoles(ctx context.Context, userID uint64, proj
 	return roles, nil
 }
 
+// ListProjectIDsForUser 返回用户参与的项目 ID（用于数据范围过滤）。
+func (r *ProjectRepository) ListProjectIDsForUser(ctx context.Context, userID uint64) ([]uint64, error) {
+	var ids []uint64
+	if err := r.db.WithContext(ctx).Model(&model.ProjectMember{}).
+		Where("user_id = ?", userID).
+		Pluck("project_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 func (r *ProjectRepository) ListMembers(ctx context.Context, projectID uint64) ([]*model.ProjectMember, error) {
 	var members []*model.ProjectMember
 	if err := r.db.WithContext(ctx).Where("project_id = ?", projectID).Order("id ASC").Find(&members).Error; err != nil {

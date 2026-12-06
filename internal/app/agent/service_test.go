@@ -24,7 +24,9 @@ func newTestService(t *testing.T, threshold time.Duration) *Service {
 	if err := db.AutoMigrate(); err != nil {
 		t.Fatalf("auto migrate: %v", err)
 	}
-	return &Service{repo: dao.NewAgentRepository(), offlineThreshold: threshold}
+	svc := NewService()
+	svc.offlineThreshold = threshold
+	return svc
 }
 
 func sampleInput() RegisterInput {
@@ -287,5 +289,128 @@ func TestParseID(t *testing.T) {
 		if _, err := ParseID(raw); err == nil || !strings.Contains(err.Error(), "positive integer") {
 			t.Fatalf("ParseID(%q) error = %v, want bad request", raw, err)
 		}
+	}
+}
+
+func TestIsConfiguredSharedToken(t *testing.T) {
+	old := conf.GlobalConfig
+	t.Cleanup(func() { conf.GlobalConfig = old })
+	conf.GlobalConfig = &conf.Config{Agent: conf.AgentConfig{RegisterToken: "shared-abc"}}
+	if !IsConfiguredSharedToken(" shared-abc ") {
+		t.Fatal("configured shared token not recognized")
+	}
+	if IsConfiguredSharedToken("one-time-token") || IsConfiguredSharedToken("") {
+		t.Fatal("non-shared token recognized")
+	}
+	conf.GlobalConfig = &conf.Config{}
+	if IsConfiguredSharedToken("anything") {
+		t.Fatal("token recognized when shared token is unset")
+	}
+}
+
+func seedUser(t *testing.T, username string, super bool) *model.User {
+	t.Helper()
+	user := &model.User{Username: username, PasswordHash: "x", DisplayName: username,
+		IsSuperAdmin: super, Status: model.UserStatusActive}
+	if err := dao.NewUserRepository().Create(context.Background(), user); err != nil {
+		t.Fatalf("create user %s: %v", username, err)
+	}
+	return user
+}
+
+func seedProject(t *testing.T, owner *model.User, role string) *model.Project {
+	t.Helper()
+	project := &model.Project{Name: "p-" + owner.Username, OwnerID: owner.ID}
+	member := &model.ProjectMember{UserID: owner.ID, Role: role}
+	if err := dao.NewProjectRepository().CreateWithMember(context.Background(), project, member); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	return project
+}
+
+func TestAgentScopeAndAdminAuthorization(t *testing.T) {
+	svc := newTestService(t, time.Minute)
+	ctx := context.Background()
+	admin := seedUser(t, "super", true)
+	alice := seedUser(t, "alice", false)
+	bob := seedUser(t, "bob", false)
+	p1 := seedProject(t, alice, model.ProjectRoleAdmin)
+	p2 := seedProject(t, bob, model.ProjectRoleAdmin)
+
+	registered, err := svc.Register(ctx, sampleInput())
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if _, err := svc.Assign(ctx, admin, registered.ID, p1.ID, 0); err != nil {
+		t.Fatalf("assign: %v", err)
+	}
+
+	// alice 是 p1 管理员：可见；bob 属于 p2：不可见。
+	views, total, _, _, err := svc.ListFor(ctx, alice, 1, 20, "", "")
+	if err != nil || total != 1 || len(views) != 1 {
+		t.Fatalf("alice list = %d/%d err %v", total, len(views), err)
+	}
+	if _, _, _, _, err := svc.ListFor(ctx, bob, 1, 20, "", ""); err != nil {
+		t.Fatalf("bob list: %v", err)
+	}
+	if _, err := svc.GetFor(ctx, bob, registered.ID); err == nil {
+		t.Fatal("bob read other project's agent")
+	}
+	if _, err := svc.UpdateStatusFor(ctx, bob, registered.ID, model.AgentStatusBlocked); err == nil {
+		t.Fatal("bob blocked other project's agent")
+	}
+
+	// 跨项目迁移：普通项目管理员不允许，超管允许。
+	if _, err := svc.Assign(ctx, bob, registered.ID, p2.ID, 0); err == nil {
+		t.Fatal("bob moved agent across projects")
+	}
+	if _, err := svc.Assign(ctx, admin, registered.ID, p2.ID, 0); err != nil {
+		t.Fatalf("super admin move: %v", err)
+	}
+
+	// 未分配节点只有超管能看/改。
+	orphan, err := svc.Register(ctx, RegisterInput{AgentUUID: "uuid-orphan", Hostname: "orphan",
+		IP: "10.0.0.99", MAC: "aa:00:00:00:00:99"})
+	if err != nil {
+		t.Fatalf("register orphan: %v", err)
+	}
+	if _, err := svc.GetFor(ctx, alice, orphan.ID); err == nil {
+		t.Fatal("alice read unassigned agent")
+	}
+	if _, err := svc.UpdateStatusFor(ctx, alice, orphan.ID, model.AgentStatusBlocked); err == nil {
+		t.Fatal("alice blocked unassigned agent")
+	}
+}
+
+func TestManualImportThenAgentRegistrationAdoptsByMAC(t *testing.T) {
+	svc := newTestService(t, time.Minute)
+	ctx := context.Background()
+	alice := seedUser(t, "manual-alice", false)
+	project := seedProject(t, alice, model.ProjectRoleAdmin)
+
+	manual, err := svc.CreateManual(ctx, alice, ManualInput{
+		ProjectID: project.ID, Hostname: "db-01", IP: "10.9.0.1",
+		MAC: "AA:BB:CC:00:11:22", AssetID: "ZC-001", ServerSubType: "physical",
+	})
+	if err != nil {
+		t.Fatalf("manual import: %v", err)
+	}
+	if manual.AgentInstalled || manual.Online != model.AgentOffline {
+		t.Fatalf("manual view = %+v", manual)
+	}
+
+	// 安装 agent 后按 MAC 认领同一条资产，uuid 更新、project 保留。
+	claimed, err := svc.Register(ctx, RegisterInput{
+		AgentUUID: "real-uuid", Hostname: "db-01", IP: "10.9.0.1",
+		MAC: "aa:bb:cc:00:11:22", OSFamily: "rhel", Arch: "x86_64",
+	})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if claimed.ID != manual.ID || !claimed.AgentInstalled || claimed.ProjectID != project.ID {
+		t.Fatalf("claimed view = %+v", claimed)
+	}
+	if claimed.AgentUUID != "real-uuid" {
+		t.Fatalf("uuid = %q", claimed.AgentUUID)
 	}
 }

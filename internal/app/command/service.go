@@ -1,0 +1,818 @@
+package command
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
+	"github.com/yi-nology/manage-service/internal/conf"
+	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
+	"github.com/yi-nology/manage-service/internal/pkg/ids"
+	"github.com/yi-nology/manage-service/internal/pkg/paging"
+	"github.com/yi-nology/manage-service/internal/repo/db/dao"
+	"github.com/yi-nology/manage-service/internal/repo/db/model"
+)
+
+const (
+	defaultPageSize = 20
+	maxPageSize     = 100
+	maxAgentsPerRun = 200
+	maxPullBatch    = 20
+
+	defaultCommandTimeout = 120
+	defaultMaxTimeout     = 900
+	defaultMaxOutputBytes = 256 << 10
+	defaultPendingTTL     = 60 * time.Minute
+	reportGrace           = 60 * time.Second
+)
+
+// Service 命令助手域服务。
+type Service struct {
+	commands       *dao.CommandRepository
+	actions        *dao.ActionRepository
+	agents         *dao.AgentRepository
+	projects       *projectsvc.Service
+	defaultTimeout int
+	maxTimeout     int
+	maxOutput      int64
+	pendingTTL     time.Duration
+}
+
+// NewService 构造服务；配置缺省时使用内置默认值。
+func NewService() *Service {
+	svc := &Service{
+		commands:       dao.NewCommandRepository(),
+		actions:        dao.NewActionRepository(),
+		agents:         dao.NewAgentRepository(),
+		projects:       projectsvc.NewService(),
+		defaultTimeout: defaultCommandTimeout,
+		maxTimeout:     defaultMaxTimeout,
+		maxOutput:      defaultMaxOutputBytes,
+		pendingTTL:     defaultPendingTTL,
+	}
+	if conf.GlobalConfig != nil {
+		if conf.GlobalConfig.Command.DefaultTimeoutSec > 0 {
+			svc.defaultTimeout = conf.GlobalConfig.Command.DefaultTimeoutSec
+		}
+		if conf.GlobalConfig.Command.MaxTimeoutSec > 0 {
+			svc.maxTimeout = conf.GlobalConfig.Command.MaxTimeoutSec
+		}
+		if conf.GlobalConfig.Command.MaxOutputBytes > 0 {
+			svc.maxOutput = conf.GlobalConfig.Command.MaxOutputBytes
+		}
+		if conf.GlobalConfig.Command.PendingTTLMinutes > 0 {
+			svc.pendingTTL = time.Duration(conf.GlobalConfig.Command.PendingTTLMinutes) * time.Minute
+		}
+	}
+	return svc
+}
+
+// View 命令视图。
+type View struct {
+	ID          uint64
+	ProjectID   uint64
+	Type        string
+	Domain      string
+	Title       string
+	Detail      string
+	Language    string
+	Content     string
+	Params      []Param
+	TimeoutSec  int
+	Builtin     bool
+	CreatorID   uint64
+	CreatorName string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+// ActionView 执行记录视图；列表不返回 output，详情才返回。
+type ActionView struct {
+	ID              uint64
+	BatchID         string
+	ProjectID       uint64
+	CommandID       uint64
+	CommandTitle    string
+	OperatorID      uint64
+	OperatorName    string
+	AgentID         uint64
+	AgentHostname   string
+	AgentIP         string
+	Params          map[string]string
+	CommandLine     string
+	Status          string
+	ExitCode        int
+	Output          string
+	OutputTruncated bool
+	Error           string
+	TimeoutSec      int
+	LeasedAt        *time.Time
+	StartedAt       *time.Time
+	FinishedAt      *time.Time
+	CreatedAt       time.Time
+}
+
+// AgentTask 是下发给 agent 的最小执行载荷。
+type AgentTask struct {
+	ActionID    uint64
+	BatchID     string
+	Title       string
+	CommandLine string
+	TimeoutSec  int
+}
+
+// ReportInput 是 agent 回传的执行结果。
+type ReportInput struct {
+	Status     string
+	ExitCode   int
+	Output     string
+	Error      string
+	StartedAt  int64
+	FinishedAt int64
+}
+
+// CreateInput 新建命令入参。
+type CreateInput struct {
+	Type       string
+	Domain     string
+	Title      string
+	Detail     string
+	Content    string
+	Params     []Param
+	TimeoutSec int
+}
+
+// UpdateInput 修改命令入参；Type/Domain 为空表示沿用原值。
+type UpdateInput struct {
+	Type       string
+	Domain     string
+	Title      string
+	Detail     string
+	Content    string
+	Params     []Param
+	TimeoutSec int
+}
+
+// ActionFilter 执行记录过滤条件。
+type ActionFilter struct {
+	Status    string
+	CommandID uint64
+	AgentID   uint64
+	BatchID   string
+	Keyword   string
+	Page      int
+	PageSize  int
+}
+
+// List 分页查询项目可见命令（项目自定义 + 平台内置）。
+func (s *Service) List(ctx context.Context, operator *model.User, projectID uint64, page, pageSize int,
+	typeFilter, domain, keyword string,
+) ([]*View, int64, int, int, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, 0, 0, 0, err
+	}
+	page, pageSize = paging.Normalize(page, pageSize, defaultPageSize, maxPageSize)
+	commands, total, err := s.commands.List(ctx, projectID, page, pageSize,
+		strings.TrimSpace(typeFilter), strings.TrimSpace(domain), strings.TrimSpace(keyword))
+	if err != nil {
+		return nil, 0, page, pageSize, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	views := make([]*View, 0, len(commands))
+	for _, command := range commands {
+		views = append(views, toView(command))
+	}
+	return views, total, page, pageSize, nil
+}
+
+// Get 查询单个命令；内置命令任何登录用户可读。
+func (s *Service) Get(ctx context.Context, operator *model.User, commandID uint64) (*View, error) {
+	command, err := s.loadCommand(ctx, commandID)
+	if err != nil {
+		return nil, err
+	}
+	if command.ProjectID != 0 {
+		if _, err := s.projects.Get(ctx, operator, command.ProjectID); err != nil {
+			return nil, err
+		}
+	}
+	return toView(command), nil
+}
+
+// Create 新建项目自定义命令（项目成员）。
+func (s *Service) Create(ctx context.Context, operator *model.User, projectID uint64, in CreateInput) (*View, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	normalized, err := s.normalizeInput(in, s.defaultTimeout, true)
+	if err != nil {
+		return nil, err
+	}
+	existing, err := s.commands.FindByProjectTitle(ctx, projectID, normalized.title)
+	if err != nil && !isNotFound(err) {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if existing != nil {
+		return nil, apperrors.Conflict("a command with the same title already exists in this project")
+	}
+	command := &model.Command{
+		ProjectID:   projectID,
+		Type:        normalized.typ,
+		Domain:      normalized.domain,
+		Title:       normalized.title,
+		Detail:      normalized.detail,
+		Language:    "shell",
+		Content:     normalized.content,
+		ParamsJSON:  normalized.paramsJSON,
+		TimeoutSec:  normalized.timeout,
+		Builtin:     false,
+		CreatorID:   operator.ID,
+		CreatorName: operatorName(operator),
+	}
+	if err := s.commands.Create(ctx, command); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "create command failed", err)
+	}
+	return toView(command), nil
+}
+
+// Update 修改自定义命令：创建者或项目管理员。
+func (s *Service) Update(ctx context.Context, operator *model.User, commandID uint64, in UpdateInput) (*View, error) {
+	command, err := s.loadCommand(ctx, commandID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireWrite(ctx, operator, command); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.Type) == "" {
+		in.Type = command.Type
+	}
+	if strings.TrimSpace(in.Domain) == "" {
+		in.Domain = command.Domain
+	}
+	if in.Params == nil {
+		existing, parseErr := ParseParams(command.ParamsJSON)
+		if parseErr == nil {
+			in.Params = existing
+		}
+	}
+	normalized, err := s.normalizeInput(CreateInput{
+		Type: in.Type, Domain: in.Domain, Title: in.Title, Detail: in.Detail,
+		Content: in.Content, Params: in.Params, TimeoutSec: in.TimeoutSec,
+	}, command.TimeoutSec, false)
+	if err != nil {
+		return nil, err
+	}
+	if normalized.title != command.Title {
+		existing, err := s.commands.FindByProjectTitle(ctx, command.ProjectID, normalized.title)
+		if err != nil && !isNotFound(err) {
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+		}
+		if existing != nil {
+			return nil, apperrors.Conflict("a command with the same title already exists in this project")
+		}
+	}
+	if err := s.commands.Update(ctx, command.ID, map[string]any{
+		"type":        normalized.typ,
+		"domain":      normalized.domain,
+		"title":       normalized.title,
+		"detail":      normalized.detail,
+		"content":     normalized.content,
+		"params":      normalized.paramsJSON,
+		"timeout_sec": normalized.timeout,
+		"language":    "shell",
+	}); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "update command failed", err)
+	}
+	updated, err := s.commands.GetByID(ctx, command.ID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	return toView(updated), nil
+}
+
+// Delete 删除自定义命令：创建者或项目管理员。
+func (s *Service) Delete(ctx context.Context, operator *model.User, commandID uint64) error {
+	command, err := s.loadCommand(ctx, commandID)
+	if err != nil {
+		return err
+	}
+	if err := s.requireWrite(ctx, operator, command); err != nil {
+		return err
+	}
+	if err := s.commands.Delete(ctx, command.ID); err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "delete command failed", err)
+	}
+	return nil
+}
+
+// Run 渲染命令并下发到一批节点，返回每个节点的动作记录。
+func (s *Service) Run(ctx context.Context, operator *model.User, projectID, commandID uint64,
+	agentIDs []uint64, values map[string]string,
+) ([]*ActionView, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	role, err := s.projects.AccessRole(ctx, operator, projectID)
+	if err != nil {
+		return nil, err
+	}
+	command, err := s.loadCommand(ctx, commandID)
+	if err != nil {
+		return nil, err
+	}
+	if command.ProjectID != 0 && command.ProjectID != projectID {
+		return nil, apperrors.NotFound("command not found")
+	}
+	params, err := ParseParams(command.ParamsJSON)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "command params are corrupted", err)
+	}
+	commandLine, err := Render(command.Content, params, values)
+	if err != nil {
+		return nil, apperrors.BadRequest(err.Error())
+	}
+	agentIDs = dedupeIDs(agentIDs)
+	if len(agentIDs) == 0 {
+		return nil, apperrors.BadRequest("agent_ids is required")
+	}
+	if len(agentIDs) > maxAgentsPerRun {
+		return nil, apperrors.BadRequest(fmt.Sprintf("at most %d agents per run", maxAgentsPerRun))
+	}
+	agents := make([]*model.Agent, 0, len(agentIDs))
+	for _, agentID := range agentIDs {
+		agent, err := s.agents.GetByID(ctx, agentID)
+		if err != nil {
+			if isNotFound(err) {
+				return nil, apperrors.NotFound(fmt.Sprintf("agent %d not found", agentID))
+			}
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+		}
+		if agent.Status != model.AgentStatusAllowed {
+			return nil, apperrors.BadRequest(fmt.Sprintf("agent %d is blocked", agentID))
+		}
+		// 数据范围：普通用户只能操作自己项目内的节点；跨项目仅超级管理员。
+		if !operator.IsSuperAdmin && agent.ProjectID != projectID {
+			return nil, apperrors.Forbidden(fmt.Sprintf("agent %d does not belong to this project", agentID))
+		}
+		// 与旧 sysdiagnose 对齐：配置了主备负责人时，仅负责人/项目管理员可操作；
+		// 未配置负责人时，项目成员均可操作。
+		if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin &&
+			(agent.Maintainer != "" || agent.MaintainerBak != "") &&
+			!matchesMaintainer(agent.Maintainer, operator.Username) &&
+			!matchesMaintainer(agent.MaintainerBak, operator.Username) {
+			return nil, apperrors.Forbidden(fmt.Sprintf("no permission for agent %d", agentID))
+		}
+		agents = append(agents, agent)
+	}
+	paramsJSON, err := json.Marshal(values)
+	if err != nil {
+		return nil, apperrors.BadRequest("invalid params")
+	}
+	batchID, err := newBatchID()
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "generate batch id failed", err)
+	}
+	now := time.Now().UTC()
+	actions := make([]*model.CommandAction, 0, len(agents))
+	for _, agent := range agents {
+		actions = append(actions, &model.CommandAction{
+			BatchID:       batchID,
+			ProjectID:     projectID,
+			CommandID:     command.ID,
+			CommandTitle:  command.Title,
+			OperatorID:    operator.ID,
+			OperatorName:  operatorName(operator),
+			AgentID:       agent.ID,
+			AgentHostname: agent.Hostname,
+			AgentIP:       agent.IP,
+			ParamsJSON:    string(paramsJSON),
+			CommandLine:   commandLine,
+			Status:        model.CommandActionPending,
+			TimeoutSec:    command.TimeoutSec,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		})
+	}
+	if err := s.actions.CreateBatch(ctx, actions); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "create command actions failed", err)
+	}
+	views := make([]*ActionView, 0, len(actions))
+	for _, action := range actions {
+		views = append(views, toActionView(action, false))
+	}
+	return views, nil
+}
+
+// ListActions 分页查询项目的执行历史；列表不返回输出正文。
+func (s *Service) ListActions(ctx context.Context, operator *model.User, projectID uint64,
+	filter ActionFilter,
+) ([]*ActionView, int64, int, int, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, 0, 0, 0, err
+	}
+	if filter.Status != "" && !validActionStatus(filter.Status) {
+		return nil, 0, 0, 0, apperrors.BadRequest("invalid status filter")
+	}
+	page, pageSize := paging.Normalize(filter.Page, filter.PageSize, defaultPageSize, maxPageSize)
+	s.reap(ctx)
+	actions, total, err := s.actions.List(ctx, dao.ActionListFilter{
+		ProjectID: projectID,
+		Status:    filter.Status,
+		CommandID: filter.CommandID,
+		AgentID:   filter.AgentID,
+		BatchID:   strings.TrimSpace(filter.BatchID),
+		Keyword:   strings.TrimSpace(filter.Keyword),
+		Page:      page,
+		PageSize:  pageSize,
+	})
+	if err != nil {
+		return nil, 0, page, pageSize, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	views := make([]*ActionView, 0, len(actions))
+	for _, action := range actions {
+		views = append(views, toActionView(action, false))
+	}
+	return views, total, page, pageSize, nil
+}
+
+// GetAction 查询单条执行记录（含输出正文）。
+func (s *Service) GetAction(ctx context.Context, operator *model.User, actionID uint64) (*ActionView, error) {
+	s.reap(ctx)
+	action, err := s.actions.GetByID(ctx, actionID)
+	if err != nil {
+		if isNotFound(err) {
+			return nil, apperrors.NotFound("command action not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if _, err := s.projects.Get(ctx, operator, action.ProjectID); err != nil {
+		return nil, err
+	}
+	return toActionView(action, true), nil
+}
+
+// PullAgentTasks 供 agent 原子租用本节点的 pending 命令。
+func (s *Service) PullAgentTasks(ctx context.Context, agentID uint64, limit int) ([]*AgentTask, error) {
+	if limit <= 0 || limit > maxPullBatch {
+		limit = 5
+	}
+	agent, err := s.agents.GetByID(ctx, agentID)
+	if err != nil {
+		if isNotFound(err) {
+			return nil, apperrors.NotFound("agent not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if agent.Status != model.AgentStatusAllowed {
+		return nil, apperrors.Forbidden("agent is blocked")
+	}
+	s.reap(ctx)
+	leased, err := s.actions.Lease(ctx, agentID, limit, time.Now().UTC())
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "lease command actions failed", err)
+	}
+	tasks := make([]*AgentTask, 0, len(leased))
+	for _, action := range leased {
+		tasks = append(tasks, &AgentTask{
+			ActionID:    action.ID,
+			BatchID:     action.BatchID,
+			Title:       action.CommandTitle,
+			CommandLine: action.CommandLine,
+			TimeoutSec:  action.TimeoutSec,
+		})
+	}
+	return tasks, nil
+}
+
+// ReportAgentTask 写入 agent 回传的执行结果；重复回传按幂等成功处理。
+func (s *Service) ReportAgentTask(ctx context.Context, agentID, actionID uint64, in ReportInput) error {
+	agent, err := s.agents.GetByID(ctx, agentID)
+	if err != nil {
+		if isNotFound(err) {
+			return apperrors.NotFound("agent not found")
+		}
+		return apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if agent.Status != model.AgentStatusAllowed {
+		return apperrors.Forbidden("agent is blocked")
+	}
+	status := strings.ToLower(strings.TrimSpace(in.Status))
+	switch status {
+	case model.CommandActionSuccess, model.CommandActionFailed, model.CommandActionTimeout:
+	default:
+		return apperrors.BadRequest("status must be success, failed or timeout")
+	}
+	if status == model.CommandActionSuccess && in.ExitCode != 0 {
+		status = model.CommandActionFailed
+		if strings.TrimSpace(in.Error) == "" {
+			in.Error = fmt.Sprintf("command exited with code %d", in.ExitCode)
+		}
+	}
+	output, truncated := truncateText(in.Output, s.maxOutput)
+	if truncated {
+		output += "\n...[output truncated]"
+	}
+	message := truncateString(strings.TrimSpace(in.Error), 4096)
+	now := time.Now().UTC()
+	startedAt := unixOr(in.StartedAt, now)
+	finishedAt := unixOr(in.FinishedAt, now)
+	if finishedAt.Before(startedAt) {
+		finishedAt = startedAt
+	}
+	_, err = s.actions.MarkResult(ctx, agentID, actionID, map[string]any{
+		"status":           status,
+		"exit_code":        in.ExitCode,
+		"output":           output,
+		"output_truncated": truncated,
+		"error":            message,
+		"started_at":       startedAt,
+		"finished_at":      finishedAt,
+		"updated_at":       now,
+	})
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "save command result failed", err)
+	}
+	return nil
+}
+
+// requireWrite 校验命令可写：内置命令不可改；创建者或项目管理员可改。
+func (s *Service) requireWrite(ctx context.Context, operator *model.User, command *model.Command) error {
+	if command.Builtin || command.ProjectID == 0 {
+		return apperrors.Forbidden("builtin commands are read-only")
+	}
+	if operator != nil && command.CreatorID == operator.ID {
+		return nil
+	}
+	role, err := s.projects.AccessRole(ctx, operator, command.ProjectID)
+	if err != nil {
+		return err
+	}
+	if role == projectsvc.GlobalRole || role == model.ProjectRoleAdmin {
+		return nil
+	}
+	return apperrors.Forbidden("only the creator or a project admin can modify this command")
+}
+
+func (s *Service) loadCommand(ctx context.Context, commandID uint64) (*model.Command, error) {
+	command, err := s.commands.GetByID(ctx, commandID)
+	if err != nil {
+		if isNotFound(err) {
+			return nil, apperrors.NotFound("command not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	return command, nil
+}
+
+type normalizedInput struct {
+	typ        string
+	domain     string
+	title      string
+	detail     string
+	content    string
+	paramsJSON string
+	timeout    int
+}
+
+func (s *Service) normalizeInput(in CreateInput, fallbackTimeout int, useDefaultTimeout bool) (*normalizedInput, error) {
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return nil, apperrors.BadRequest("title is required")
+	}
+	if len([]rune(title)) > 128 {
+		return nil, apperrors.BadRequest("title is too long")
+	}
+	typ := strings.TrimSpace(in.Type)
+	if typ == "" {
+		typ = "custom"
+	}
+	if len(typ) > 64 {
+		return nil, apperrors.BadRequest("type is too long")
+	}
+	domain := strings.TrimSpace(in.Domain)
+	if domain == "" {
+		domain = "自定义"
+	}
+	if len(domain) > 64 {
+		return nil, apperrors.BadRequest("domain is too long")
+	}
+	detail := strings.TrimSpace(in.Detail)
+	if len([]rune(detail)) > 512 {
+		return nil, apperrors.BadRequest("detail is too long")
+	}
+	content := strings.TrimSpace(in.Content)
+	if err := ValidateContent(content, in.Params); err != nil {
+		return nil, apperrors.BadRequest(err.Error())
+	}
+	if err := ValidateParams(in.Params); err != nil {
+		return nil, apperrors.BadRequest(err.Error())
+	}
+	paramsJSON, err := MarshalParams(in.Params)
+	if err != nil {
+		return nil, apperrors.BadRequest("invalid params")
+	}
+	timeout := in.TimeoutSec
+	if timeout <= 0 {
+		if useDefaultTimeout {
+			timeout = s.defaultTimeout
+		} else {
+			timeout = fallbackTimeout
+		}
+	}
+	if timeout <= 0 {
+		timeout = s.defaultTimeout
+	}
+	if timeout > s.maxTimeout {
+		return nil, apperrors.BadRequest(fmt.Sprintf("timeout_sec must be <= %d", s.maxTimeout))
+	}
+	return &normalizedInput{
+		typ: typ, domain: domain, title: title, detail: detail, content: content,
+		paramsJSON: paramsJSON, timeout: timeout,
+	}, nil
+}
+
+// reap 清理等待过久 / 执行超时的记录；失败不影响主流程。
+func (s *Service) reap(ctx context.Context) {
+	_, _ = s.actions.ReapExpired(ctx, time.Now().UTC(), s.pendingTTL, reportGrace)
+}
+
+func toView(command *model.Command) *View {
+	params, _ := ParseParams(command.ParamsJSON)
+	return &View{
+		ID:          command.ID,
+		ProjectID:   command.ProjectID,
+		Type:        command.Type,
+		Domain:      command.Domain,
+		Title:       command.Title,
+		Detail:      command.Detail,
+		Language:    command.Language,
+		Content:     command.Content,
+		Params:      params,
+		TimeoutSec:  command.TimeoutSec,
+		Builtin:     command.Builtin,
+		CreatorID:   command.CreatorID,
+		CreatorName: command.CreatorName,
+		CreatedAt:   command.CreatedAt,
+		UpdatedAt:   command.UpdatedAt,
+	}
+}
+
+func toActionView(action *model.CommandAction, withOutput bool) *ActionView {
+	params := make(map[string]string)
+	if raw := strings.TrimSpace(action.ParamsJSON); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &params)
+	}
+	view := &ActionView{
+		ID:              action.ID,
+		BatchID:         action.BatchID,
+		ProjectID:       action.ProjectID,
+		CommandID:       action.CommandID,
+		CommandTitle:    action.CommandTitle,
+		OperatorID:      action.OperatorID,
+		OperatorName:    action.OperatorName,
+		AgentID:         action.AgentID,
+		AgentHostname:   action.AgentHostname,
+		AgentIP:         action.AgentIP,
+		Params:          params,
+		CommandLine:     action.CommandLine,
+		Status:          action.Status,
+		ExitCode:        action.ExitCode,
+		OutputTruncated: action.OutputTruncated,
+		Error:           action.Error,
+		TimeoutSec:      action.TimeoutSec,
+		LeasedAt:        action.LeasedAt,
+		StartedAt:       action.StartedAt,
+		FinishedAt:      action.FinishedAt,
+		CreatedAt:       action.CreatedAt,
+	}
+	if withOutput {
+		view.Output = action.Output
+	}
+	return view
+}
+
+func validActionStatus(status string) bool {
+	switch status {
+	case model.CommandActionPending, model.CommandActionRunning, model.CommandActionSuccess,
+		model.CommandActionFailed, model.CommandActionTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func operatorName(operator *model.User) string {
+	if operator == nil {
+		return ""
+	}
+	if name := strings.TrimSpace(operator.DisplayName); name != "" {
+		return name
+	}
+	return operator.Username
+}
+
+func newBatchID() (string, error) {
+	raw := make([]byte, 8)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw), nil
+}
+
+func dedupeIDs(values []uint64) []uint64 {
+	seen := make(map[uint64]bool, len(values))
+	result := make([]uint64, 0, len(values))
+	for _, value := range values {
+		if value == 0 || seen[value] {
+			continue
+		}
+		seen[value] = true
+		result = append(result, value)
+	}
+	return result
+}
+
+func truncateText(text string, limit int64) (string, bool) {
+	if limit <= 0 || int64(len(text)) <= limit {
+		return text, false
+	}
+	return text[:limit], true
+}
+
+func truncateString(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	return text[:limit]
+}
+
+func unixOr(value int64, fallback time.Time) time.Time {
+	if value <= 0 {
+		return fallback
+	}
+	return time.Unix(value, 0).UTC()
+}
+
+func isNotFound(err error) bool {
+	return errors.Is(err, gorm.ErrRecordNotFound)
+}
+
+// matchesMaintainer 判断用户名是否在逗号/分号/空白分隔的负责人列表中。
+func matchesMaintainer(list, username string) bool {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return false
+	}
+	for _, item := range strings.FieldsFunc(list, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == '；' || r == ' ' || r == '\t' || r == '\n'
+	}) {
+		if item == username {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseProjectID 解析路径中的项目 ID。
+func ParseProjectID(raw string) (uint64, error) {
+	id, err := ids.Parse(raw)
+	if err != nil {
+		return 0, apperrors.BadRequest("project_id must be a positive integer")
+	}
+	return id, nil
+}
+
+// ParseCommandID 解析路径中的命令 ID。
+func ParseCommandID(raw string) (uint64, error) {
+	id, err := ids.Parse(raw)
+	if err != nil {
+		return 0, apperrors.BadRequest("command_id must be a positive integer")
+	}
+	return id, nil
+}
+
+// ParseActionID 解析路径中的执行记录 ID。
+func ParseActionID(raw string) (uint64, error) {
+	id, err := ids.Parse(raw)
+	if err != nil {
+		return 0, apperrors.BadRequest("action_id must be a positive integer")
+	}
+	return id, nil
+}
+
+// ParseAgentID 解析路径中的节点 ID。
+func ParseAgentID(raw string) (uint64, error) {
+	id, err := ids.Parse(raw)
+	if err != nil {
+		return 0, apperrors.BadRequest("agent_id must be a positive integer")
+	}
+	return id, nil
+}

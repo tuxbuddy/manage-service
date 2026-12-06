@@ -65,15 +65,80 @@ func (r *AgentRepository) UpdateStatus(ctx context.Context, id uint64, status st
 	return r.db.WithContext(ctx).Model(&model.Agent{}).Where("id = ?", id).Update("status", status).Error
 }
 
+// UpdateFields 更新可变字段（归属、负责人、资产信息等）。
+func (r *AgentRepository) UpdateFields(ctx context.Context, id uint64, fields map[string]any) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Model(&model.Agent{}).Where("id = ?", id).Updates(fields).Error
+}
+
+// Delete 删除节点资产记录。
+func (r *AgentRepository) Delete(ctx context.Context, id uint64) error {
+	return r.db.WithContext(ctx).Delete(&model.Agent{}, id).Error
+}
+
+// ListByProject 返回项目下全部节点（导出用）。
+func (r *AgentRepository) ListByProject(ctx context.Context, projectID uint64) ([]*model.Agent, error) {
+	var agents []*model.Agent
+	if err := r.db.WithContext(ctx).Where("project_id = ?", projectID).Order("id ASC").Find(&agents).Error; err != nil {
+		return nil, err
+	}
+	return agents, nil
+}
+
+// CountByProject 统计项目下节点数（含未分配时 projectID=0）。
+func (r *AgentRepository) CountByProject(ctx context.Context, projectID uint64) (int64, error) {
+	var total int64
+	err := r.db.WithContext(ctx).Model(&model.Agent{}).Where("project_id = ?", projectID).Count(&total).Error
+	return total, err
+}
+
+// CountByStatus 统计项目内各准入状态数量。
+func (r *AgentRepository) CountByStatus(ctx context.Context, projectID uint64) (map[string]int64, error) {
+	type row struct {
+		Status string
+		Total  int64
+	}
+	var rows []row
+	query := r.db.WithContext(ctx).Model(&model.Agent{}).Select("status, COUNT(*) AS total").Group("status")
+	if projectID > 0 {
+		query = query.Where("project_id = ?", projectID)
+	}
+	if err := query.Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]int64, len(rows))
+	for _, item := range rows {
+		out[item.Status] = item.Total
+	}
+	return out, nil
+}
+
 // List 分页查询；status 精确过滤，keyword 模糊匹配主机名 / IP / MAC。
 func (r *AgentRepository) List(ctx context.Context, page, pageSize int, status, keyword string) ([]*model.Agent, int64, error) {
+	return r.ListScoped(ctx, page, pageSize, status, keyword, nil, true)
+}
+
+// ListScoped 按项目范围分页查询。
+// all=true 表示超级管理员视角；projectIDs 为空且 all=false 时返回空集。
+func (r *AgentRepository) ListScoped(ctx context.Context, page, pageSize int, status, keyword string,
+	projectIDs []uint64, all bool,
+) ([]*model.Agent, int64, error) {
+	if !all && len(projectIDs) == 0 {
+		return []*model.Agent{}, 0, nil
+	}
 	query := r.db.WithContext(ctx).Model(&model.Agent{})
+	if !all {
+		query = query.Where("project_id IN ?", projectIDs)
+	}
 	if status != "" {
 		query = query.Where("status = ?", status)
 	}
 	if keyword != "" {
 		like := "%" + keyword + "%"
-		query = query.Where("hostname LIKE ? OR ip LIKE ? OR mac LIKE ?", like, like, like)
+		query = query.Where("hostname LIKE ? OR ip LIKE ? OR mac LIKE ? OR asset_id LIKE ? OR sn LIKE ?",
+			like, like, like, like, like)
 	}
 
 	var total int64
@@ -89,4 +154,58 @@ func (r *AgentRepository) List(ctx context.Context, page, pageSize int, status, 
 		return nil, 0, err
 	}
 	return agents, total, nil
+}
+
+// RegisterTokenRepository 一次性注册令牌的持久化访问。
+type RegisterTokenRepository struct {
+	db *gorm.DB
+}
+
+func NewRegisterTokenRepository() *RegisterTokenRepository {
+	return &RegisterTokenRepository{db: db.GetDB()}
+}
+
+func (r *RegisterTokenRepository) Create(ctx context.Context, token *model.AgentRegisterToken) error {
+	return r.db.WithContext(ctx).Create(token).Error
+}
+
+func (r *RegisterTokenRepository) GetByHash(ctx context.Context, hash string) (*model.AgentRegisterToken, error) {
+	var token model.AgentRegisterToken
+	if err := r.db.WithContext(ctx).Where("token_hash = ?", hash).First(&token).Error; err != nil {
+		return nil, err
+	}
+	return &token, nil
+}
+
+// Consume 原子占用令牌：只有未使用过的令牌能成功一次。
+func (r *RegisterTokenRepository) Consume(ctx context.Context, id uint64, usedAt time.Time) (bool, error) {
+	result := r.db.WithContext(ctx).Model(&model.AgentRegisterToken{}).
+		Where("id = ? AND used_at IS NULL", id).
+		Update("used_at", usedAt)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
+func (r *RegisterTokenRepository) BindAgent(ctx context.Context, id, agentID uint64) error {
+	return r.db.WithContext(ctx).Model(&model.AgentRegisterToken{}).
+		Where("id = ?", id).
+		Update("used_by_agent_id", agentID).Error
+}
+
+func (r *RegisterTokenRepository) List(ctx context.Context, page, pageSize int) ([]*model.AgentRegisterToken, int64, error) {
+	query := r.db.WithContext(ctx).Model(&model.AgentRegisterToken{})
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var tokens []*model.AgentRegisterToken
+	if err := query.Order("id DESC").
+		Offset((page - 1) * pageSize).
+		Limit(pageSize).
+		Find(&tokens).Error; err != nil {
+		return nil, 0, err
+	}
+	return tokens, total, nil
 }

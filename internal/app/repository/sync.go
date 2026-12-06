@@ -2,15 +2,18 @@ package repository
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
@@ -19,9 +22,12 @@ import (
 )
 
 const (
-	maxRepoMDSize       = 4 << 20
-	maxPrimarySize      = 64 << 20
-	primaryFetchTimeout = 60 * time.Second
+	maxRepoMDSize          = 4 << 20
+	maxPrimarySize         = 64 << 20
+	maxPrimaryUncompressed = 256 << 20
+	primaryFetchTimeout    = 60 * time.Second
+	packageDownloadTimeout = 10 * time.Minute
+	maxPayloadErrorsInTask = 20
 )
 
 // PackageView 包索引视图。
@@ -31,8 +37,10 @@ type PackageView struct {
 	Name         string
 	Version      string
 	Release      string
+	Epoch        string
 	Arch         string
 	Location     string
+	UpstreamURL  string
 	ChecksumType string
 	Checksum     string
 	Size         int64
@@ -69,16 +77,31 @@ type primaryPackage struct {
 	Summary string `xml:"summary"`
 }
 
-type syncSourceDetail struct {
-	SourceID  uint64 `json:"source_id"`
-	Name      string `json:"name"`
-	URL       string `json:"url"`
-	Packages  int    `json:"packages"`
-	Error     string `json:"error,omitempty"`
-	ElapsedMs int64  `json:"elapsed_ms"`
+// parsedPackage 是解析结果 + 待落盘的上游原始元数据。
+type parsedPackage struct {
+	pkg         *model.RepositoryPackage
+	metadata    []byte
+	metadataExt string
 }
 
-// TriggerSync 同步 RPM 仓库的包索引（repomd → primary .gz），结果写入任务记录。
+type syncSourceDetail struct {
+	SourceID      uint64 `json:"source_id"`
+	Name          string `json:"name"`
+	URL           string `json:"url"`
+	Packages      int    `json:"packages"`
+	Downloaded    int    `json:"downloaded"`
+	PayloadFailed int    `json:"payload_failed"`
+	Error         string `json:"error,omitempty"`
+	ElapsedMs     int64  `json:"elapsed_ms"`
+}
+
+type syncDetail struct {
+	Sources       []syncSourceDetail `json:"sources"`
+	PayloadErrors []string           `json:"payload_errors,omitempty"`
+}
+
+// TriggerSync 同步仓库：拉取上游包索引、下载并校验包体，最后整体替换包索引。
+// 元数据文件与包体都落在镜像目录，发布时直接使用。
 func (s *Service) TriggerSync(ctx context.Context, operator *model.User, repositoryID uint64) (*TaskView, error) {
 	repo, err := s.load(ctx, repositoryID)
 	if err != nil {
@@ -104,65 +127,114 @@ func (s *Service) TriggerSync(ctx context.Context, operator *model.User, reposit
 	task := &model.RepositoryTask{
 		RepositoryID: repositoryID,
 		Type:         model.TaskTypeRepositorySync,
-		Status:       model.TaskStatusSuccess,
+		Status:       model.TaskStatusRunning,
 		Total:        int32(len(enabled)),
 		CreatedAt:    time.Now().UTC(),
 	}
 	if err := s.tasks.Create(ctx, task); err != nil {
 		return nil, wrapDBError(err)
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.registerCancel(task.ID, cancel)
+	defer s.unregisterCancel(task.ID)
+	s.appendTaskLog(ctx, repositoryID, task.ID, "info",
+		fmt.Sprintf("sync started with %d enabled sources", len(enabled)))
 
 	client := &http.Client{Timeout: primaryFetchTimeout}
-	var collected []*model.RepositoryPackage
+	downloadClient := &http.Client{Timeout: packageDownloadTimeout}
+	var collected []*parsedPackage
 	details := make([]syncSourceDetail, 0, len(enabled))
+	var payloadErrors []string
 	for _, source := range enabled {
 		start := time.Now()
-		var pkgs []*model.RepositoryPackage
+		var parsed []*parsedPackage
 		var err error
 		if repo.PackageFormat == model.PackageFormatDEB {
-			pkgs, err = fetchDEBPackages(ctx, client, source.URL, repo.Arch, repositoryID)
+			parsed, err = fetchDEBPackages(ctx, client, source.URL, repo.Arch, repositoryID)
+			for _, item := range parsed {
+				if item.pkg.Suite == "" {
+					item.pkg.Suite = debSuiteFromURL(source.URL)
+				}
+				if item.pkg.Component == "" {
+					item.pkg.Component = "main"
+				}
+			}
 		} else {
-			pkgs, err = fetchRPMPackages(ctx, client, source.URL, repositoryID)
+			parsed, err = fetchRPMPackages(ctx, client, source.URL, repositoryID)
 		}
 		detail := syncSourceDetail{
-			SourceID:  source.ID,
-			Name:      source.Name,
-			URL:       source.URL,
-			ElapsedMs: time.Since(start).Milliseconds(),
+			SourceID: source.ID,
+			Name:     source.Name,
+			URL:      source.URL,
 		}
 		if err != nil {
 			detail.Error = truncate(err.Error(), 200)
+			detail.ElapsedMs = time.Since(start).Milliseconds()
 			task.Failed++
-		} else {
-			detail.Packages = len(pkgs)
-			task.Succeeded++
-			collected = append(collected, pkgs...)
+			details = append(details, detail)
+			continue
 		}
+		detail.Packages = len(parsed)
+		kept, failures := s.materialize(ctx, downloadClient, repositoryID, parsed)
+		detail.Downloaded = len(kept)
+		detail.PayloadFailed = len(failures)
+		for _, item := range failures {
+			if len(payloadErrors) < maxPayloadErrorsInTask {
+				payloadErrors = append(payloadErrors, truncate(item, 300))
+			}
+		}
+		collected = append(collected, kept...)
+		detail.ElapsedMs = time.Since(start).Milliseconds()
+		task.Succeeded++
 		details = append(details, detail)
 	}
 
+	if ctx.Err() != nil {
+		return s.finishCanceledSync(ctx, task, repositoryID), nil
+	}
 	final := dedupePackages(collected)
-	if err := s.pkgs.Replace(ctx, repositoryID, final); err != nil {
+	if err := s.pkgs.Replace(ctx, repositoryID, flattenPackages(final)); err != nil {
+		if ctx.Err() != nil {
+			return s.finishCanceledSync(ctx, task, repositoryID), nil
+		}
 		return nil, wrapDBError(err)
+	}
+
+	payloadFailures := 0
+	for _, detail := range details {
+		payloadFailures += detail.PayloadFailed
+	}
+	downloaded := 0
+	for _, detail := range details {
+		downloaded += detail.Downloaded
 	}
 
 	switch {
 	case task.Total == 0:
 		task.Status = model.TaskStatusSuccess
 		task.Summary = "no enabled sources"
-	case task.Failed == 0:
-		task.Status = model.TaskStatusSuccess
-		task.Summary = fmt.Sprintf("%d packages from %d/%d sources", len(final), task.Succeeded, task.Total)
 	case task.Succeeded == 0:
 		task.Status = model.TaskStatusFailed
 		task.Summary = fmt.Sprintf("0/%d sources synced", task.Total)
-	default:
+	case len(final) == 0:
+		task.Status = model.TaskStatusFailed
+		task.Summary = fmt.Sprintf("no packages mirrored (%d payload failures)", payloadFailures)
+	case task.Failed > 0 || payloadFailures > 0:
 		task.Status = model.TaskStatusPartial
-		task.Summary = fmt.Sprintf("%d packages from %d/%d sources", len(final), task.Succeeded, task.Total)
+		task.Summary = fmt.Sprintf("%d packages from %d/%d sources, %d payload failures",
+			len(final), task.Succeeded, task.Total, payloadFailures)
+	default:
+		task.Status = model.TaskStatusSuccess
+		task.Summary = fmt.Sprintf("%d packages from %d/%d sources (%d payloads mirrored)",
+			len(final), task.Succeeded, task.Total, downloaded)
+	}
+	if ctx.Err() != nil {
+		return s.finishCanceledSync(ctx, task, repositoryID), nil
 	}
 	task.FinishedAt = time.Now().UTC()
-	if detail, err := jsonMarshal(details); err == nil {
-		task.Detail = detail
+	if detail, err := json.Marshal(syncDetail{Sources: details, PayloadErrors: payloadErrors}); err == nil {
+		task.Detail = string(detail)
 	}
 	if err := s.tasks.Update(ctx, task.ID, map[string]any{
 		"status":      task.Status,
@@ -174,7 +246,92 @@ func (s *Service) TriggerSync(ctx context.Context, operator *model.User, reposit
 	}); err != nil {
 		return nil, wrapDBError(err)
 	}
+	s.appendTaskLog(ctx, repositoryID, task.ID, "info", "sync finished: "+task.Summary)
 	return toTaskView(task), nil
+}
+
+// finishCanceledSync 把被取消的同步任务收敛为 canceled。
+func (s *Service) finishCanceledSync(_ context.Context, task *model.RepositoryTask,
+	repositoryID uint64,
+) *TaskView {
+	now := time.Now().UTC()
+	task.Status = model.TaskStatusCanceled
+	task.Summary = "canceled by user"
+	task.FinishedAt = now
+	_ = s.tasks.Update(context.Background(), task.ID, map[string]any{
+		"status": task.Status, "summary": task.Summary, "finished_at": now,
+	})
+	s.appendTaskLog(context.Background(), repositoryID, task.ID, "warn", "sync canceled")
+	return toTaskView(task)
+}
+
+// materialize 落盘元数据与包体；只有两者都成功的包才进入索引。
+func (s *Service) materialize(ctx context.Context, client *http.Client, repositoryID uint64,
+	parsed []*parsedPackage,
+) ([]*parsedPackage, []string) {
+	type result struct {
+		index int
+		pkg   *parsedPackage
+		err   string
+	}
+	workers := s.downloadWorkers
+	if workers <= 0 {
+		workers = defaultDownloadWorkers
+	}
+	sem := make(chan struct{}, workers)
+	results := make([]result, len(parsed))
+	var wg sync.WaitGroup
+	for i, item := range parsed {
+		wg.Add(1)
+		go func(index int, candidate *parsedPackage) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			metaName := fmt.Sprintf("%s-%s.%s", candidate.metadataExt, hashBytes(candidate.metadata), candidate.metadataExt)
+			metaPath, err := s.store.WriteMetadata(repositoryID, metaName, candidate.metadata)
+			if err != nil {
+				results[index] = result{index: index, err: fmt.Sprintf("%s: write metadata: %v", candidate.pkg.Name, err)}
+				return
+			}
+			dest, err := s.store.PackagePath(repositoryID, candidate.pkg.Location)
+			if err != nil {
+				results[index] = result{index: index, err: fmt.Sprintf("%s: invalid location %q: %v",
+					candidate.pkg.Name, candidate.pkg.Location, err)}
+				return
+			}
+			downloadCtx, cancel := context.WithTimeout(ctx, packageDownloadTimeout)
+			defer cancel()
+			if _, err := s.store.Download(downloadCtx, client, candidate.pkg.UpstreamURL,
+				candidate.pkg.ChecksumType, candidate.pkg.Checksum, candidate.pkg.Size, dest); err != nil {
+				results[index] = result{index: index, err: fmt.Sprintf("%s: %v", candidate.pkg.Name, err)}
+				return
+			}
+			if err := s.verifyRPMSignature(ctx, repositoryID, dest); err != nil {
+				results[index] = result{index: index, err: fmt.Sprintf("%s: signature check: %v", candidate.pkg.Name, err)}
+				return
+			}
+			candidate.pkg.MetadataPath = metaPath
+			results[index] = result{index: index, pkg: candidate}
+		}(i, item)
+	}
+	wg.Wait()
+
+	kept := make([]*parsedPackage, 0, len(parsed))
+	var failures []string
+	for _, item := range results {
+		if item.pkg != nil {
+			kept = append(kept, item.pkg)
+		} else if item.err != "" {
+			failures = append(failures, item.err)
+		}
+	}
+	return kept, failures
+}
+
+func hashBytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // ListPackages 分页查询仓库的包索引。
@@ -199,8 +356,10 @@ func (s *Service) ListPackages(ctx context.Context, operator *model.User, reposi
 	return views, total, page, pageSize, nil
 }
 
-// fetchRPMPackages 拉取 baseurl 下的 repomd.xml 与 primary（仅 .gz）并解析包列表。
-func fetchRPMPackages(ctx context.Context, client *http.Client, baseURL string, repositoryID uint64) ([]*model.RepositoryPackage, error) {
+// fetchRPMPackages 拉取 baseurl 下的 repomd.xml 与 primary 并解析包列表。
+// primary 支持 gzip / xz / zstd（按扩展名选择解压器）。
+func fetchRPMPackages(ctx context.Context, client *http.Client, baseURL string,
+	repositoryID uint64) ([]*parsedPackage, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	repomdRaw, err := fetchBytes(ctx, client, base+"/repodata/repomd.xml", maxRepoMDSize)
 	if err != nil {
@@ -215,27 +374,25 @@ func fetchRPMPackages(ctx context.Context, client *http.Client, baseURL string, 
 		if data.Type != "primary" {
 			continue
 		}
-		if strings.HasSuffix(data.Location.Href, ".gz") {
-			href = data.Location.Href
-			break
-		}
-		if href == "" {
-			return nil, fmt.Errorf("primary metadata is not gzip (%s); only .gz is supported for now", data.Location.Href)
-		}
+		href = data.Location.Href
+		break
 	}
 	if href == "" {
 		return nil, errors.New("repomd.xml has no primary metadata")
 	}
-	raw, err := fetchBytes(ctx, client, base+"/"+strings.TrimPrefix(href, "/"), maxPrimarySize)
+	primaryURL, err := joinURL(base, href)
 	if err != nil {
 		return nil, err
 	}
-	gz, err := gzip.NewReader(bytes.NewReader(raw))
+	raw, err := fetchBytes(ctx, client, primaryURL, maxPrimarySize)
 	if err != nil {
-		return nil, fmt.Errorf("open primary gzip: %w", err)
+		return nil, err
 	}
-	defer gz.Close()
-	return parsePrimary(gz, repositoryID)
+	decoded, err := decompressMetadata(raw, href)
+	if err != nil {
+		return nil, err
+	}
+	return parsePrimary(bytes.NewReader(decoded), repositoryID, base)
 }
 
 func fetchBytes(ctx context.Context, client *http.Client, url string, limit int64) ([]byte, error) {
@@ -261,11 +418,20 @@ func fetchBytes(ctx context.Context, client *http.Client, url string, limit int6
 	return body, nil
 }
 
-// parsePrimary 流式解析 primary.xml，提取包名、版本、架构、位置与校验和。
-func parsePrimary(r io.Reader, repositoryID uint64) ([]*model.RepositoryPackage, error) {
-	decoder := xml.NewDecoder(r)
-	var pkgs []*model.RepositoryPackage
+// parsePrimary 流式解析 primary.xml，保留每个 <package> 的原始 XML 供发布复用。
+func parsePrimary(r io.Reader, repositoryID uint64, baseURL string) ([]*parsedPackage, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxPrimaryUncompressed+1))
+	if err != nil {
+		return nil, fmt.Errorf("read primary.xml: %w", err)
+	}
+	if len(data) > maxPrimaryUncompressed {
+		return nil, fmt.Errorf("primary.xml exceeds %d bytes", maxPrimaryUncompressed)
+	}
+
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	var pkgs []*parsedPackage
 	for {
+		before := decoder.InputOffset()
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
 			break
@@ -281,30 +447,102 @@ func parsePrimary(r io.Reader, repositoryID uint64) ([]*model.RepositoryPackage,
 		if err := decoder.DecodeElement(&item, &start); err != nil {
 			return nil, fmt.Errorf("parse primary package: %w", err)
 		}
-		if item.Name == "" || item.Arch == "" || item.Version.Ver == "" {
+		end := decoder.InputOffset()
+		if item.Name == "" || item.Arch == "" || item.Version.Ver == "" || item.Location.Href == "" {
 			continue
 		}
-		pkgs = append(pkgs, &model.RepositoryPackage{
-			RepositoryID: repositoryID,
-			Name:         item.Name,
-			Version:      item.Version.Ver,
-			Release:      item.Version.Rel,
-			Arch:         item.Arch,
-			Location:     item.Location.Href,
-			ChecksumType: item.Checksum.Type,
-			Checksum:     strings.TrimSpace(item.Checksum.Value),
-			Size:         item.Size.Package,
-			Summary:      truncate(item.Summary, 512),
+		raw := trimToElementStart(data[before:end], "package")
+		if raw == nil {
+			return nil, fmt.Errorf("locate raw primary package %s", item.Name)
+		}
+		location := strings.TrimPrefix(strings.TrimSpace(item.Location.Href), "/")
+		localHref := "packages/" + location
+		rewritten, err := rewriteLocationHref(raw, localHref)
+		if err != nil {
+			return nil, fmt.Errorf("rewrite location of %s: %w", item.Name, err)
+		}
+		upstream, err := joinURL(baseURL, location)
+		if err != nil {
+			return nil, err
+		}
+		epoch := strings.TrimSpace(item.Version.Epoch)
+		if epoch == "" {
+			epoch = "0"
+		}
+		pkgs = append(pkgs, &parsedPackage{
+			pkg: &model.RepositoryPackage{
+				RepositoryID: repositoryID,
+				Name:         item.Name,
+				Version:      item.Version.Ver,
+				Release:      item.Version.Rel,
+				Epoch:        epoch,
+				Arch:         item.Arch,
+				Location:     location,
+				UpstreamURL:  upstream,
+				ChecksumType: strings.ToLower(item.Checksum.Type),
+				Checksum:     strings.TrimSpace(item.Checksum.Value),
+				Size:         item.Size.Package,
+				Summary:      truncate(item.Summary, 512),
+			},
+			metadata:    rewritten,
+			metadataExt: "xml",
 		})
 	}
 	return pkgs, nil
 }
 
-func dedupePackages(pkgs []*model.RepositoryPackage) []*model.RepositoryPackage {
+// trimToElementStart 去掉 <package> 前的空白/注释，返回精确的元素字节。
+func trimToElementStart(raw []byte, name string) []byte {
+	marker := []byte("<" + name)
+	idx := bytes.Index(raw, marker)
+	if idx < 0 {
+		return nil
+	}
+	return raw[idx:]
+}
+
+// rewriteLocationHref 把 package 元素里的 <location href="..."> 改成镜像内路径。
+func rewriteLocationHref(element []byte, href string) ([]byte, error) {
+	loc := bytes.Index(element, []byte("<location"))
+	if loc < 0 {
+		return nil, errors.New("missing <location>")
+	}
+	rel := element[loc:]
+	tagEnd := bytes.IndexByte(rel, '>')
+	if tagEnd < 0 {
+		return nil, errors.New("unterminated <location>")
+	}
+	tag := rel[:tagEnd+1]
+	hrefIdx := bytes.Index(tag, []byte(`href="`))
+	if hrefIdx < 0 {
+		return nil, errors.New("missing href attribute")
+	}
+	valueStart := hrefIdx + len(`href="`)
+	valueEnd := bytes.IndexByte(tag[valueStart:], '"')
+	if valueEnd < 0 {
+		return nil, errors.New("unterminated href attribute")
+	}
+	var out bytes.Buffer
+	out.Grow(len(element) + len(href))
+	out.Write(element[:loc])
+	out.Write(tag[:valueStart])
+	out.WriteString(escapeXMLAttr(href))
+	out.Write(tag[valueStart+valueEnd:])
+	out.Write(rel[tagEnd+1:])
+	return out.Bytes(), nil
+}
+
+func escapeXMLAttr(value string) string {
+	replacer := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+	return replacer.Replace(value)
+}
+
+// dedupePackages 按 name/version/release/arch 去重，保留先出现的源。
+func dedupePackages(pkgs []*parsedPackage) []*parsedPackage {
 	seen := make(map[string]struct{}, len(pkgs))
-	out := make([]*model.RepositoryPackage, 0, len(pkgs))
+	out := make([]*parsedPackage, 0, len(pkgs))
 	for _, pkg := range pkgs {
-		key := pkg.Name + "\x00" + pkg.Version + "\x00" + pkg.Release + "\x00" + pkg.Arch
+		key := pkg.pkg.Name + "\x00" + pkg.pkg.Version + "\x00" + pkg.pkg.Release + "\x00" + pkg.pkg.Arch
 		if _, ok := seen[key]; ok {
 			continue
 		}
@@ -314,12 +552,12 @@ func dedupePackages(pkgs []*model.RepositoryPackage) []*model.RepositoryPackage 
 	return out
 }
 
-func jsonMarshal(v any) (string, error) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return "", err
+func flattenPackages(pkgs []*parsedPackage) []*model.RepositoryPackage {
+	out := make([]*model.RepositoryPackage, 0, len(pkgs))
+	for _, pkg := range pkgs {
+		out = append(out, pkg.pkg)
 	}
-	return string(raw), nil
+	return out
 }
 
 func toPackageView(pkg *model.RepositoryPackage) *PackageView {
@@ -329,8 +567,10 @@ func toPackageView(pkg *model.RepositoryPackage) *PackageView {
 		Name:         pkg.Name,
 		Version:      pkg.Version,
 		Release:      pkg.Release,
+		Epoch:        pkg.Epoch,
 		Arch:         pkg.Arch,
 		Location:     pkg.Location,
+		UpstreamURL:  pkg.UpstreamURL,
 		ChecksumType: pkg.ChecksumType,
 		Checksum:     pkg.Checksum,
 		Size:         pkg.Size,
@@ -342,7 +582,7 @@ func toPackageView(pkg *model.RepositoryPackage) *PackageView {
 // 约定：源 URL 指向仓库的 dists/<suite> 目录（例如 https://deb.debian.org/debian/dists/trixie），
 // 由 Release 的 Components 逐个拉取 binary-<arch>/Packages.gz。
 func fetchDEBPackages(ctx context.Context, client *http.Client, baseURL, repoArch string,
-	repositoryID uint64) ([]*model.RepositoryPackage, error) {
+	repositoryID uint64) ([]*parsedPackage, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	releaseRaw, err := fetchBytes(ctx, client, base+"/Release", maxRepoMDSize)
 	if err != nil {
@@ -357,27 +597,40 @@ func fetchDEBPackages(ctx context.Context, client *http.Client, baseURL, repoArc
 	if len(componentList) == 0 {
 		componentList = []string{"main"}
 	}
+	poolBase := debPoolBase(base)
 
-	var all []*model.RepositoryPackage
+	var all []*parsedPackage
 	var lastErr error
 	fetched := 0
 	for _, component := range componentList {
-		url := fmt.Sprintf("%s/%s/binary-%s/Packages.gz", base, component, arch)
-		raw, err := fetchBytes(ctx, client, url, maxPrimarySize)
+		var raw []byte
+		selectedURL := ""
+		for _, filename := range []string{"Packages.gz", "Packages.xz", "Packages.zst"} {
+			url := fmt.Sprintf("%s/%s/binary-%s/%s", base, component, arch, filename)
+			body, err := fetchBytes(ctx, client, url, maxPrimarySize)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			raw = body
+			selectedURL = url
+			break
+		}
+		if len(raw) == 0 {
+			continue
+		}
+		decoded, err := decompressMetadata(raw, selectedURL)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		gz, err := gzip.NewReader(bytes.NewReader(raw))
+		pkgs, err := parseDebPackages(bytes.NewReader(decoded), repositoryID, poolBase)
 		if err != nil {
-			lastErr = fmt.Errorf("open %s: %w", url, err)
+			lastErr = fmt.Errorf("parse %s: %w", selectedURL, err)
 			continue
 		}
-		pkgs, err := parseDebPackages(gz, repositoryID)
-		_ = gz.Close()
-		if err != nil {
-			lastErr = fmt.Errorf("parse %s: %w", url, err)
-			continue
+		for _, pkg := range pkgs {
+			pkg.pkg.Component = component
 		}
 		fetched++
 		all = append(all, pkgs...)
@@ -391,40 +644,76 @@ func fetchDEBPackages(ctx context.Context, client *http.Client, baseURL, repoArc
 	return all, nil
 }
 
-// parseDebPackages 解析 Packages（deb822 段落）。
-func parseDebPackages(r io.Reader, repositoryID uint64) ([]*model.RepositoryPackage, error) {
-	raw, err := io.ReadAll(r)
+// parseDebPackages 解析 Packages（deb822 段落），保留原始段落并改写 Filename。
+func parseDebPackages(r io.Reader, repositoryID uint64, poolBase string) ([]*parsedPackage, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, maxPrimaryUncompressed+1))
 	if err != nil {
 		return nil, err
 	}
+	if len(raw) > maxPrimaryUncompressed {
+		return nil, fmt.Errorf("Packages exceeds %d bytes", maxPrimaryUncompressed)
+	}
 	paragraphs := splitDebParagraphs(string(raw))
-	pkgs := make([]*model.RepositoryPackage, 0, len(paragraphs))
+	pkgs := make([]*parsedPackage, 0, len(paragraphs))
 	for _, paragraph := range paragraphs {
 		fields := parseDeb822Header(paragraph)
 		name := fields["package"]
 		version := fields["version"]
 		arch := fields["architecture"]
-		if name == "" || version == "" || arch == "" {
+		filename := strings.TrimPrefix(strings.TrimSpace(fields["filename"]), "/")
+		if name == "" || version == "" || arch == "" || filename == "" {
 			continue
 		}
 		size := int64(0)
 		if value := fields["size"]; value != "" {
 			_, _ = fmt.Sscanf(value, "%d", &size)
 		}
-		pkgs = append(pkgs, &model.RepositoryPackage{
-			RepositoryID: repositoryID,
-			Name:         name,
-			Version:      version,
-			Release:      "",
-			Arch:         arch,
-			Location:     fields["filename"],
-			ChecksumType: "sha256",
-			Checksum:     fields["sha256"],
-			Size:         size,
-			Summary:      truncate(firstLine(fields["description"]), 512),
+		upstream, err := joinURL(poolBase, filename)
+		if err != nil {
+			return nil, err
+		}
+		rewritten, err := rewriteDebFilename(paragraph, "packages/"+filename)
+		if err != nil {
+			return nil, fmt.Errorf("rewrite Filename of %s: %w", name, err)
+		}
+		pkgs = append(pkgs, &parsedPackage{
+			pkg: &model.RepositoryPackage{
+				RepositoryID: repositoryID,
+				Name:         name,
+				Version:      version,
+				Release:      "",
+				Arch:         arch,
+				Location:     filename,
+				UpstreamURL:  upstream,
+				ChecksumType: "sha256",
+				Checksum:     strings.ToLower(strings.TrimSpace(fields["sha256"])),
+				Size:         size,
+				Summary:      truncate(firstLine(fields["description"]), 512),
+			},
+			metadata:    []byte(rewritten + "\n\n"),
+			metadataExt: "deb822",
 		})
 	}
 	return pkgs, nil
+}
+
+// rewriteDebFilename 替换 deb822 段落的 Filename 字段值。
+func rewriteDebFilename(paragraph, value string) (string, error) {
+	lines := strings.Split(strings.ReplaceAll(paragraph, "\r\n", "\n"), "\n")
+	found := false
+	for i, line := range lines {
+		key, _, ok := strings.Cut(line, ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "Filename") {
+			continue
+		}
+		lines[i] = "Filename: " + value
+		found = true
+		break
+	}
+	if !found {
+		return "", errors.New("missing Filename field")
+	}
+	return strings.Join(lines, "\n"), nil
 }
 
 // parseDeb822Header 解析 deb822 字段（键统一小写）；多行字段保留首行值。
@@ -465,6 +754,33 @@ func debArch(repoArch string) string {
 	}
 }
 
+// debPoolBase 从 dists/<suite> 基地址推导 pool 根地址。
+func debPoolBase(distsURL string) string {
+	parsed, err := url.Parse(distsURL)
+	if err != nil {
+		return distsURL
+	}
+	if idx := strings.Index(parsed.Path, "/dists/"); idx >= 0 {
+		parsed.Path = parsed.Path[:idx]
+	}
+	return strings.TrimRight(parsed.String(), "/")
+}
+
+// joinURL 在保留 query 的前提下，把相对路径拼接到底地址。
+func joinURL(base, rel string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(base))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return "", fmt.Errorf("invalid base URL %q", base)
+	}
+	clean, err := cleanRelativePath(strings.TrimLeft(strings.TrimSpace(rel), "/"))
+	if err != nil {
+		return "", err
+	}
+	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/" + clean
+	parsed.RawPath = ""
+	return parsed.String(), nil
+}
+
 func containsWord(list, word string) bool {
 	for _, item := range strings.Fields(list) {
 		if item == word {
@@ -479,4 +795,16 @@ func firstLine(value string) string {
 		return strings.TrimSpace(value[:idx])
 	}
 	return strings.TrimSpace(value)
+}
+
+func debSuiteFromURL(rawURL string) string {
+	parts := strings.Split(strings.TrimRight(rawURL, "/"), "/")
+	if len(parts) == 0 {
+		return "stable"
+	}
+	suite := parts[len(parts)-1]
+	if suite == "" || strings.EqualFold(suite, "dists") {
+		return "stable"
+	}
+	return suite
 }

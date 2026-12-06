@@ -4,6 +4,7 @@ package conf
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,11 +19,36 @@ type Config struct {
 	App             AppConfig
 	Agent           AgentConfig
 	Auth            AuthConfig
+	Repository      RepositoryConfig
+	Artifact        ArtifactConfig
+	Command         CommandConfig
 	ShutdownTimeout time.Duration
 	// CORSAllowOrigins 生产建议显式白名单；空 = ["*"]（仅开发）。
 	CORSAllowOrigins []string
 	// Tracing OTLP 导出；Endpoint 空 = 只装本地 provider。
 	Tracing TracingConfig
+	// ClickHouse 可选指标存储；URL 为空时使用关系库。
+	ClickHouse ClickHouseConfig
+	// AI 原生智能助手；BaseURL 为空时仅保留 legacy 代理能力。
+	AI AIConfig
+}
+
+// AIConfig 是 OpenAI 兼容的推理服务配置。
+type AIConfig struct {
+	BaseURL      string
+	APIKey       string
+	Model        string
+	SystemPrompt string
+	TimeoutSec   int
+}
+
+// ClickHouseConfig 是指标写入/查询的 ClickHouse HTTP 配置。
+type ClickHouseConfig struct {
+	URL      string
+	Database string
+	Table    string
+	User     string
+	Password string
 }
 
 type ServerConfig struct {
@@ -89,6 +115,23 @@ type AgentConfig struct {
 	OfflineThresholdSec int
 	// RegisterToken 非空时，agent 注册与心跳必须携带 X-Agent-Token；为空则放行并告警。
 	RegisterToken string
+	// HTTPListenAddr 非空时额外监听一个 agent 专用 HTTP(S) 端口（只暴露 agent 接入端点）。
+	HTTPListenAddr string
+	// TLSCertFile / TLSKeyFile 非空时 agent 监听器启用 TLS。
+	TLSCertFile string
+	TLSKeyFile  string
+	// ClientCAFile 非空时启用客户端证书校验（mTLS）。
+	ClientCAFile string
+	// RequireClientCert 为 true 时强制要求并校验客户端证书；否则仅在提供时校验。
+	RequireClientCert bool
+	// TCPListenAddr 非空时启动旧 TCP 帧协议监听器（兼容存量 ocm-agent）。
+	TCPListenAddr string
+	// TCPRequireCert 为 true 时旧 TCP 监听器强制客户端证书。
+	TCPRequireCert bool
+	// MTLSCAFile / MTLSCAKeyFile 非空时，注册响应会为 agent 签发客户端证书（CN=agent_id）。
+	MTLSCAFile       string
+	MTLSCAKeyFile    string
+	MTLSCertTTLHours int
 }
 
 // AuthConfig 控制台登录与令牌。
@@ -99,6 +142,47 @@ type AuthConfig struct {
 	TokenTTLHours int
 	// AdminInitialPassword 首次启动创建 admin 时的密码；为空时用 admin123 并告警。
 	AdminInitialPassword string
+}
+
+// RepositoryConfig 控制私有软件仓库的镜像存储、发布与 GPG 签名。
+type RepositoryConfig struct {
+	// PublishRoot 包体与发布版本的落盘根目录；缺省 ./data/publish。
+	PublishRoot string
+	// PublicBaseURL 节点访问控制面仓库的基地址（如 http://10.0.0.5:18080）；
+	// 为空时按请求的 scheme/host 推导，适合控制台手工复制配置的场景。
+	PublicBaseURL string
+	// SigningKeyFile ASCII-armored OpenPGP 私钥路径；为空 = 发布不签名。
+	SigningKeyFile string
+	// SigningKeyPassphrase 私钥口令；明文私钥留空。
+	SigningKeyPassphrase string
+	// SigningKeyName 公钥名/密钥标识，用于 RPM-GPG-KEY-<name>；缺省 manage-service。
+	SigningKeyName string
+	// MaxPackageBytes 单个包体上限；缺省 2 GiB。
+	MaxPackageBytes int64
+	// DownloadWorkers 同步时的并发下载数；缺省 4。
+	DownloadWorkers int
+}
+
+// ArtifactConfig 控制运维物料 CAS 存储。
+type ArtifactConfig struct {
+	// Root 物料落盘根目录；缺省 ./data/artifacts。
+	Root string
+	// MaxBytes 单文件上限；缺省 2 GiB。
+	MaxBytes int64
+	// ChunkBytes 分片上传的默认分片大小；缺省 8 MiB。
+	ChunkBytes int64
+}
+
+// CommandConfig 控制命令助手的超时、输出上限与等待下发时长。
+type CommandConfig struct {
+	// DefaultTimeoutSec 新建自定义命令的默认超时；缺省 120。
+	DefaultTimeoutSec int
+	// MaxTimeoutSec 单条命令允许的最大超时；缺省 900。
+	MaxTimeoutSec int
+	// MaxOutputBytes 单节点回传输出上限，超出截断；缺省 256 KiB。
+	MaxOutputBytes int64
+	// PendingTTLMinutes pending 记录等待 agent 拉取的最长时间；缺省 60。
+	PendingTTLMinutes int
 }
 
 type TracingConfig struct {
@@ -219,11 +303,41 @@ func Load() (*Config, error) {
 		Agent: AgentConfig{
 			OfflineThresholdSec: config.GetIntWithDefault("AGENT_OFFLINE_THRESHOLD_SEC", fileDefaults.agentOfflineThresholdSec),
 			RegisterToken:       config.GetStringWithDefault("AGENT_REGISTER_TOKEN", fileDefaults.agentRegisterToken),
+			HTTPListenAddr:      config.GetStringWithDefault("AGENT_HTTP_LISTEN_ADDR", fileDefaults.agentHTTPListenAddr),
+			TLSCertFile:         config.GetStringWithDefault("AGENT_TLS_CERT_FILE", fileDefaults.agentTLSCertFile),
+			TLSKeyFile:          config.GetStringWithDefault("AGENT_TLS_KEY_FILE", fileDefaults.agentTLSKeyFile),
+			ClientCAFile:        config.GetStringWithDefault("AGENT_CLIENT_CA_FILE", fileDefaults.agentClientCAFile),
+			RequireClientCert:   parseBoolDefault("AGENT_REQUIRE_CLIENT_CERT", fileDefaults.agentRequireClientCert),
+			TCPListenAddr:       config.GetStringWithDefault("AGENT_TCP_LISTEN_ADDR", ""),
+			TCPRequireCert:      parseBoolDefault("AGENT_TCP_REQUIRE_CERT", false),
+			MTLSCAFile:          config.GetStringWithDefault("AGENT_MTLS_CA_FILE", fileDefaults.agentMTLSCAFile),
+			MTLSCAKeyFile:       config.GetStringWithDefault("AGENT_MTLS_CA_KEY_FILE", fileDefaults.agentMTLSCAKeyFile),
+			MTLSCertTTLHours:    config.GetIntWithDefault("AGENT_MTLS_CERT_TTL_HOURS", fileDefaults.agentMTLSCertTTLHours),
 		},
 		Auth: AuthConfig{
 			JWTSecret:            config.GetStringWithDefault("AUTH_JWT_SECRET", fileDefaults.authJWTSecret),
 			TokenTTLHours:        config.GetIntWithDefault("AUTH_TOKEN_TTL_HOURS", fileDefaults.authTokenTTLHours),
 			AdminInitialPassword: config.GetStringWithDefault("ADMIN_INITIAL_PASSWORD", fileDefaults.authAdminInitialPassword),
+		},
+		Repository: RepositoryConfig{
+			PublishRoot:          config.GetStringWithDefault("REPOSITORY_PUBLISH_ROOT", fileDefaults.repoPublishRoot),
+			PublicBaseURL:        config.GetStringWithDefault("REPOSITORY_PUBLIC_BASE_URL", fileDefaults.repoPublicBaseURL),
+			SigningKeyFile:       config.GetStringWithDefault("REPOSITORY_SIGNING_KEY_FILE", fileDefaults.repoSigningKeyFile),
+			SigningKeyPassphrase: config.GetStringWithDefault("REPOSITORY_SIGNING_KEY_PASSPHRASE", fileDefaults.repoSigningKeyPassphrase),
+			SigningKeyName:       config.GetStringWithDefault("REPOSITORY_SIGNING_KEY_NAME", fileDefaults.repoSigningKeyName),
+			MaxPackageBytes:      parseInt64Default("REPOSITORY_MAX_PACKAGE_BYTES", fileDefaults.repoMaxPackageBytes),
+			DownloadWorkers:      config.GetIntWithDefault("REPOSITORY_DOWNLOAD_WORKERS", fileDefaults.repoDownloadWorkers),
+		},
+		Artifact: ArtifactConfig{
+			Root:       config.GetStringWithDefault("ARTIFACT_ROOT", "./data/artifacts"),
+			MaxBytes:   parseInt64Default("ARTIFACT_MAX_BYTES", 2<<30),
+			ChunkBytes: parseInt64Default("ARTIFACT_CHUNK_BYTES", 8<<20),
+		},
+		Command: CommandConfig{
+			DefaultTimeoutSec: config.GetIntWithDefault("COMMAND_DEFAULT_TIMEOUT_SEC", fileDefaults.commandDefaultTimeoutSec),
+			MaxTimeoutSec:     config.GetIntWithDefault("COMMAND_MAX_TIMEOUT_SEC", fileDefaults.commandMaxTimeoutSec),
+			MaxOutputBytes:    parseInt64Default("COMMAND_MAX_OUTPUT_BYTES", fileDefaults.commandMaxOutputBytes),
+			PendingTTLMinutes: config.GetIntWithDefault("COMMAND_PENDING_TTL_MINUTES", fileDefaults.commandPendingTTLMinutes),
 		},
 		ShutdownTimeout:  config.ParseDuration(config.Get("SHUTDOWN_TIMEOUT"), 10*time.Second),
 		CORSAllowOrigins: splitCSV(config.Get("CORS_ALLOW_ORIGINS")),
@@ -232,6 +346,20 @@ func Load() (*Config, error) {
 			Protocol:   config.GetStringWithDefault("TRACING_PROTOCOL", "grpc"),
 			Insecure:   parseBoolDefault("TRACING_INSECURE", true),
 			SampleRate: parseFloatDefault("TRACING_SAMPLE_RATE", 1.0),
+		},
+		AI: AIConfig{
+			BaseURL:      strings.TrimRight(config.Get("AI_BASE_URL"), "/"),
+			APIKey:       config.Get("AI_API_KEY"),
+			Model:        config.GetStringWithDefault("AI_MODEL", "gpt-4o-mini"),
+			SystemPrompt: config.GetStringWithDefault("AI_SYSTEM_PROMPT", "你是 OpenCloudOS 运维助手。回答要简洁、可执行，涉及命令时说明风险。"),
+			TimeoutSec:   config.GetIntWithDefault("AI_TIMEOUT_SEC", 120),
+		},
+		ClickHouse: ClickHouseConfig{
+			URL:      strings.TrimRight(config.Get("CLICKHOUSE_URL"), "/"),
+			Database: config.GetStringWithDefault("CLICKHOUSE_DATABASE", "msg_etl"),
+			Table:    config.GetStringWithDefault("CLICKHOUSE_TABLE", "manage_metrics"),
+			User:     config.GetStringWithDefault("CLICKHOUSE_USER", "default"),
+			Password: config.Get("CLICKHOUSE_PASSWORD"),
 		},
 	}
 
@@ -275,7 +403,31 @@ func Load() (*Config, error) {
 	if cfg.App.Name == "" {
 		return nil, fmt.Errorf("config: APP_NAME 必填")
 	}
+	if err := validateProduction(cfg); err != nil {
+		return nil, err
+	}
 	return cfg, nil
+}
+
+// 生产模式（SERVER_MODE=release）拒绝开发默认值，避免“默认口令/开放注册”上线。
+func validateProduction(cfg *Config) error {
+	if !strings.EqualFold(strings.TrimSpace(cfg.Server.Mode), "release") {
+		return nil
+	}
+	if cfg.Auth.JWTSecret == "" || cfg.Auth.JWTSecret == "dev-only-manage-service-secret" {
+		return fmt.Errorf("config: release 模式必须显式设置 AUTH_JWT_SECRET")
+	}
+	if cfg.Auth.AdminInitialPassword == "" || cfg.Auth.AdminInitialPassword == "admin123" {
+		return fmt.Errorf("config: release 模式必须显式设置 ADMIN_INITIAL_PASSWORD（不得使用 admin123）")
+	}
+	if strings.TrimSpace(cfg.Agent.RegisterToken) == "" {
+		return fmt.Errorf("config: release 模式必须设置 AGENT_REGISTER_TOKEN，禁止开放注册")
+	}
+	if strings.TrimSpace(cfg.Agent.HTTPListenAddr) != "" &&
+		(strings.TrimSpace(cfg.Agent.TLSCertFile) == "" || strings.TrimSpace(cfg.Agent.TLSKeyFile) == "") {
+		return fmt.Errorf("config: release 模式 agent 监听器必须配置 TLS（AGENT_TLS_CERT_FILE / AGENT_TLS_KEY_FILE）")
+	}
+	return nil
 }
 
 // fileConfig 是 configs/config.yaml 的结构（仅作 env 缺省底）。
@@ -307,12 +459,35 @@ type fileConfig struct {
 	Agent struct {
 		OfflineThresholdSec int    `yaml:"offline_threshold_sec"`
 		RegisterToken       string `yaml:"register_token"`
+		HTTPListenAddr      string `yaml:"http_listen_addr"`
+		TLSCertFile         string `yaml:"tls_cert_file"`
+		TLSKeyFile          string `yaml:"tls_key_file"`
+		ClientCAFile        string `yaml:"client_ca_file"`
+		RequireClientCert   bool   `yaml:"require_client_cert"`
+		MTLSCAFile          string `yaml:"mtls_ca_file"`
+		MTLSCAKeyFile       string `yaml:"mtls_ca_key_file"`
+		MTLSCertTTLHours    int    `yaml:"mtls_cert_ttl_hours"`
 	} `yaml:"agent"`
 	Auth struct {
 		JWTSecret            string `yaml:"jwt_secret"`
 		TokenTTLHours        int    `yaml:"token_ttl_hours"`
 		AdminInitialPassword string `yaml:"admin_initial_password"`
 	} `yaml:"auth"`
+	Repository struct {
+		PublishRoot          string `yaml:"publish_root"`
+		PublicBaseURL        string `yaml:"public_base_url"`
+		SigningKeyFile       string `yaml:"signing_key_file"`
+		SigningKeyPassphrase string `yaml:"signing_key_passphrase"`
+		SigningKeyName       string `yaml:"signing_key_name"`
+		MaxPackageBytes      int64  `yaml:"max_package_bytes"`
+		DownloadWorkers      int    `yaml:"download_workers"`
+	} `yaml:"repository"`
+	Command struct {
+		DefaultTimeoutSec int   `yaml:"default_timeout_sec"`
+		MaxTimeoutSec     int   `yaml:"max_timeout_sec"`
+		MaxOutputBytes    int64 `yaml:"max_output_bytes"`
+		PendingTTLMinutes int   `yaml:"pending_ttl_minutes"`
+	} `yaml:"command"`
 }
 
 var fileDefaults struct {
@@ -333,9 +508,28 @@ var fileDefaults struct {
 	// agentOfflineThresholdSec 缺省 180 秒。
 	agentOfflineThresholdSec int
 	agentRegisterToken       string
+	agentHTTPListenAddr      string
+	agentTLSCertFile         string
+	agentTLSKeyFile          string
+	agentClientCAFile        string
+	agentRequireClientCert   bool
+	agentMTLSCAFile          string
+	agentMTLSCAKeyFile       string
+	agentMTLSCertTTLHours    int
 	authJWTSecret            string
 	authTokenTTLHours        int
 	authAdminInitialPassword string
+	repoPublishRoot          string
+	repoPublicBaseURL        string
+	repoSigningKeyFile       string
+	repoSigningKeyPassphrase string
+	repoSigningKeyName       string
+	repoMaxPackageBytes      int64
+	repoDownloadWorkers      int
+	commandDefaultTimeoutSec int
+	commandMaxTimeoutSec     int
+	commandMaxOutputBytes    int64
+	commandPendingTTLMinutes int
 }
 
 func applyFileDefaults(f *fileConfig) {
@@ -377,6 +571,16 @@ func applyFileDefaults(f *fileConfig) {
 		fileDefaults.agentOfflineThresholdSec = 180
 	}
 	fileDefaults.agentRegisterToken = f.Agent.RegisterToken
+	fileDefaults.agentHTTPListenAddr = f.Agent.HTTPListenAddr
+	fileDefaults.agentTLSCertFile = f.Agent.TLSCertFile
+	fileDefaults.agentTLSKeyFile = f.Agent.TLSKeyFile
+	fileDefaults.agentClientCAFile = f.Agent.ClientCAFile
+	fileDefaults.agentRequireClientCert = f.Agent.RequireClientCert
+	fileDefaults.agentMTLSCAFile = f.Agent.MTLSCAFile
+	fileDefaults.agentMTLSCAKeyFile = f.Agent.MTLSCAKeyFile
+	if f.Agent.MTLSCertTTLHours > 0 {
+		fileDefaults.agentMTLSCertTTLHours = f.Agent.MTLSCertTTLHours
+	}
 	fileDefaults.authJWTSecret = f.Auth.JWTSecret
 	fileDefaults.authAdminInitialPassword = f.Auth.AdminInitialPassword
 	if f.Auth.TokenTTLHours > 0 {
@@ -390,6 +594,33 @@ func applyFileDefaults(f *fileConfig) {
 		fileDefaults.redisPort = f.Redis.Port
 		fileDefaults.redisPassword = f.Redis.Password
 	}
+	if f.Repository.PublishRoot != "" {
+		fileDefaults.repoPublishRoot = f.Repository.PublishRoot
+	}
+	fileDefaults.repoPublicBaseURL = f.Repository.PublicBaseURL
+	fileDefaults.repoSigningKeyFile = f.Repository.SigningKeyFile
+	fileDefaults.repoSigningKeyPassphrase = f.Repository.SigningKeyPassphrase
+	if f.Repository.SigningKeyName != "" {
+		fileDefaults.repoSigningKeyName = f.Repository.SigningKeyName
+	}
+	if f.Repository.MaxPackageBytes > 0 {
+		fileDefaults.repoMaxPackageBytes = f.Repository.MaxPackageBytes
+	}
+	if f.Repository.DownloadWorkers > 0 {
+		fileDefaults.repoDownloadWorkers = f.Repository.DownloadWorkers
+	}
+	if f.Command.DefaultTimeoutSec > 0 {
+		fileDefaults.commandDefaultTimeoutSec = f.Command.DefaultTimeoutSec
+	}
+	if f.Command.MaxTimeoutSec > 0 {
+		fileDefaults.commandMaxTimeoutSec = f.Command.MaxTimeoutSec
+	}
+	if f.Command.MaxOutputBytes > 0 {
+		fileDefaults.commandMaxOutputBytes = f.Command.MaxOutputBytes
+	}
+	if f.Command.PendingTTLMinutes > 0 {
+		fileDefaults.commandPendingTTLMinutes = f.Command.PendingTTLMinutes
+	}
 }
 
 func init() {
@@ -401,6 +632,15 @@ func init() {
 	fileDefaults.appName = "manage-service"
 	fileDefaults.redisHost = "127.0.0.1"
 	fileDefaults.redisPort = 6379
+	fileDefaults.repoPublishRoot = "./data/publish"
+	fileDefaults.repoSigningKeyName = "manage-service"
+	fileDefaults.repoMaxPackageBytes = 2 << 30
+	fileDefaults.repoDownloadWorkers = 4
+	fileDefaults.agentMTLSCertTTLHours = 8760
+	fileDefaults.commandDefaultTimeoutSec = 120
+	fileDefaults.commandMaxTimeoutSec = 900
+	fileDefaults.commandMaxOutputBytes = 256 << 10
+	fileDefaults.commandPendingTTLMinutes = 60
 }
 
 func splitHostPort(addr, defHost string, defPort int) (string, int) {
@@ -450,4 +690,17 @@ func parseFloatDefault(key string, def float64) float64 {
 		return def
 	}
 	return f
+}
+
+// parseInt64Default 解析 int64；未配置或非法时回退默认值。
+func parseInt64Default(key string, def int64) int64 {
+	s := strings.TrimSpace(config.Get(key))
+	if s == "" {
+		return def
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return def
+	}
+	return v
 }

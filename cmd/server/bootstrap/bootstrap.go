@@ -9,6 +9,9 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"database/sql"
 	"fmt"
 	"os"
 	"strings"
@@ -28,12 +31,22 @@ import (
 	mw "github.com/oekit/middleware"
 	"github.com/oekit/tracing"
 
+	agenthandler "github.com/yi-nology/manage-service/gen/http/handler/agent"
+	commandhandler "github.com/yi-nology/manage-service/gen/http/handler/command"
+	repohandler "github.com/yi-nology/manage-service/gen/http/handler/repository"
 	hertzrouter "github.com/yi-nology/manage-service/gen/http/router"
+	agentapp "github.com/yi-nology/manage-service/internal/app/agent"
+	auditsvc "github.com/yi-nology/manage-service/internal/app/audit"
 	authsvc "github.com/yi-nology/manage-service/internal/app/auth"
+	commandapp "github.com/yi-nology/manage-service/internal/app/command"
+	apprepo "github.com/yi-nology/manage-service/internal/app/repository"
 	"github.com/yi-nology/manage-service/internal/conf"
 	"github.com/yi-nology/manage-service/internal/repo/db"
 	"github.com/yi-nology/manage-service/internal/repo/redis"
 	authmw "github.com/yi-nology/manage-service/internal/transport/http/middleware"
+	mirrorhttp "github.com/yi-nology/manage-service/internal/transport/http/mirror"
+	parityhttp "github.com/yi-nology/manage-service/internal/transport/http/parity"
+	tcpgw "github.com/yi-nology/manage-service/internal/transport/tcp"
 )
 
 // Run 启动服务；失败时打印错误并返回非 nil（main 据此 exit 1）。
@@ -94,6 +107,14 @@ func Run() error {
 		}
 		// 认证服务依赖全局 DB，必须在 db.Init 之后构造
 		authSvc := authsvc.NewService()
+		agentSvc := agentapp.NewService()
+		commandSvc := commandapp.NewService()
+		if created, err := commandSvc.SeedBuiltins(context.Background()); err != nil {
+			logger.Error("seed builtin commands failed", logx.ErrKey, err)
+			return err
+		} else if created > 0 {
+			logger.Info("builtin commands seeded", "count", created)
+		}
 		if authSvc.UsingDevSecret() {
 			logger.Warn("AUTH_JWT_SECRET is not set; using the development JWT secret")
 		}
@@ -161,27 +182,50 @@ func Run() error {
 		}))
 
 		// 认证：登录 / 健康检查 / agent 接入端点之外的请求都要求 Bearer token。
-		// agent 接入端点由 agent 协议鉴权（后续接 mTLS / 注册令牌），暂放行。
+		// agent 接入端点由 agent 协议鉴权（注册令牌 / 后续 mTLS）。
 		h.Use(authmw.RequireAuth(authSvc, func(c *hertzapp.RequestContext) bool {
 			path := string(c.Path())
 			switch path {
-			case "/ping", "/health", "/buildVersion", "/ready", "/live", "/version", "/metrics", "/api/v1/auth/login":
+			case "/ping", "/health", "/buildVersion", "/ready", "/live", "/version", "/metrics", "/api/v1/auth/login",
+				"/api/v1/agent-ca/crl", "/api/v1/agent-ca/cert":
 				return true
 			}
-			if path == "/api/v1/agents/register" {
+			// 已发布仓库的只读文件面：节点按 URL 直接拉取（不经过控制台鉴权）
+			if strings.HasPrefix(path, "/repo/") {
 				return true
 			}
-			return strings.HasPrefix(path, "/api/v1/agents/") && strings.HasSuffix(path, "/heartbeat")
+			return authmw.IsAgentEndpoint(string(c.Method()), path)
 		}))
 
 		// agent 接入端点：注册令牌校验（未配置时放行并告警）
 		if cfg.Agent.RegisterToken == "" {
 			logger.Warn("AGENT_REGISTER_TOKEN is not set; agent registration/heartbeat endpoints are unauthenticated")
 		}
-		h.Use(authmw.RequireAgentToken(cfg.Agent.RegisterToken))
+		h.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken))
+		auditSvc := auditsvc.NewService()
+		h.Use(authmw.Audit(auditSvc))
 
 		// IDL 生成路由
 		hertzrouter.GeneratedRegister(h)
+		// 原生化补充路由（实例/集群/清单、运维任务、物料、指标、审计等）
+		parityhttp.RegisterInstance(h)
+		parityhttp.RegisterOps(h)
+		parityhttp.RegisterArtifact(h)
+		parityhttp.RegisterMetric(h)
+		parityhttp.RegisterAudit(h)
+		parityhttp.RegisterRepositoryExtras(h)
+		parityhttp.RegisterAgentCA(h)
+		parityhttp.RegisterAI(h)
+
+		// 仓库定时同步调度器（随进程生命周期退出）。
+		go apprepo.NewService().RunScheduler(app.Context(), logger)
+
+		// 公开仓库文件服务：节点按 /repo/<id>/current 或 /repo/<id>/revisions/<rev> 拉取
+		mirrorhttp.NewHandler(apprepo.NewStore(cfg.Repository.PublishRoot,
+			cfg.Repository.MaxPackageBytes)).Register(h)
+		if strings.TrimSpace(cfg.Repository.SigningKeyFile) == "" {
+			logger.Warn("REPOSITORY_SIGNING_KEY_FILE is not set; published repository metadata will be unsigned")
+		}
 
 		// K8s / 运维探针 + 版本端点
 		health.RegisterHealthRoutes(h,
@@ -197,9 +241,113 @@ func Run() error {
 			logger.Info("server ready", "addr", addr)
 		}))
 
+		// agent 专用监听器：可选 TLS / mTLS，只暴露 agent 接入端点。
+		if strings.TrimSpace(cfg.Agent.HTTPListenAddr) != "" {
+			agentServer, err := newAgentServer(cfg, agentSvc, sqlDB)
+			if err != nil {
+				logger.Error("init agent server failed", logx.ErrKey, err)
+				return err
+			}
+			oekithz.RunServer(app, "hertz-agent", agentServer, oekithz.WithOnReady(func(ctx context.Context) {
+				logger.Info("agent server ready", "addr", cfg.Agent.HTTPListenAddr,
+					"mtls", cfg.Agent.RequireClientCert)
+			}))
+		} else if cfg.Agent.TLSCertFile != "" || cfg.Agent.ClientCAFile != "" {
+			logger.Warn("agent TLS/mTLS files are configured but AGENT_HTTP_LISTEN_ADDR is empty; ignored")
+		}
+
+		// 旧 TCP 帧协议兼容监听器（存量 ocm-agent）。
+		if strings.TrimSpace(cfg.Agent.TCPListenAddr) != "" {
+			go func() {
+				if err := tcpgw.Run(app.Context(), cfg, agentSvc, logger); err != nil {
+					logger.Error("legacy TCP gateway stopped", logx.ErrKey, err)
+				}
+			}()
+		}
+
 		logger.Info("server starting", "addr", addr)
 		<-app.Context().Done()
 		logger.Info("server stopped")
 		return nil
 	})
+}
+
+// newAgentServer 构造 agent 专用监听器（可选 TLS / mTLS）。
+func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB) (*server.Hertz, error) {
+	tlsConfig, err := buildAgentTLS(cfg.Agent, agentapp.NewCRLVerifier(agentSvc))
+	if err != nil {
+		return nil, err
+	}
+	var ah *server.Hertz
+	if tlsConfig != nil {
+		ah = server.New(
+			server.WithHostPorts(cfg.Agent.HTTPListenAddr),
+			server.WithExitWaitTime(cfg.ShutdownTimeout),
+			server.WithTLS(tlsConfig),
+		)
+	} else {
+		ah = server.New(
+			server.WithHostPorts(cfg.Agent.HTTPListenAddr),
+			server.WithExitWaitTime(cfg.ShutdownTimeout),
+		)
+	}
+	ah.Use(mw.DefaultMiddleware(mw.StackConfig{
+		SkipPaths:           []string{"/health", "/ping", "/buildVersion"},
+		DisableResponseWrap: true,
+	})...)
+	ah.Use(authmw.RequireAgentCertMatch(cfg.Agent.RequireClientCert))
+	ah.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken))
+
+	ah.POST("/api/v1/agents/register", agenthandler.RegisterAgent)
+	ah.POST("/api/v1/agents/:agent_id/heartbeat", agenthandler.Heartbeat)
+	ah.GET("/api/v1/agents/:agent_id/repository-configs", repohandler.ListAgentRepositoryConfigs)
+	ah.POST("/api/v1/agents/:agent_id/repository-configs/:distribution_id/ack", repohandler.AckRepositoryConfig)
+	ah.GET("/api/v1/agents/:agent_id/command-tasks", commandhandler.PullAgentCommandTasks)
+	ah.POST("/api/v1/agents/:agent_id/command-tasks/:action_id/result", commandhandler.ReportAgentCommandTask)
+	ah.POST("/api/v1/agents/:agent_id/inventory", parityhttp.UploadInventory)
+	ah.GET("/api/v1/agents/:agent_id/ops-tasks", parityhttp.PullAgentOpsTasks)
+	ah.POST("/api/v1/agents/:agent_id/ops-tasks/:target_id/result", parityhttp.ReportAgentOpsTask)
+	ah.POST("/api/v1/agents/:agent_id/metrics", parityhttp.IngestMetrics)
+	ah.GET("/api/v1/agents/:agent_id/artifacts/:artifact_id/download", parityhttp.AgentDownloadArtifact)
+	health.RegisterHealthRoutes(ah, health.WithCheckers(health.NamedDBChecker("database", sqlDB)))
+	return ah, nil
+}
+
+// buildAgentTLS 加载证书与客户端 CA；未配置证书时返回 nil（明文 HTTP）。
+func buildAgentTLS(cfg conf.AgentConfig, crlVerifier *agentapp.CRLVerifier) (*tls.Config, error) {
+	certFile := strings.TrimSpace(cfg.TLSCertFile)
+	keyFile := strings.TrimSpace(cfg.TLSKeyFile)
+	caFile := strings.TrimSpace(cfg.ClientCAFile)
+	if certFile == "" && keyFile == "" && caFile == "" {
+		return nil, nil
+	}
+	if certFile == "" || keyFile == "" {
+		return nil, fmt.Errorf("AGENT_TLS_CERT_FILE and AGENT_TLS_KEY_FILE must both be set")
+	}
+	certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load agent TLS certificate: %w", err)
+	}
+	tlsConfig := &tls.Config{
+		Certificates: []tls.Certificate{certificate},
+		MinVersion:   tls.VersionTLS12,
+	}
+	if caFile != "" {
+		caPEM, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("read agent client CA: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("agent client CA file contains no certificate")
+		}
+		tlsConfig.ClientCAs = pool
+		// TLS 层只做“提供即校验”；是否强制由 RequireAgentCertMatch 按端点决定
+		// （首装注册允许无证书，注册后由服务端签发 CN=agent_id 的客户端证书）。
+		tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
+		if crlVerifier != nil {
+			tlsConfig.VerifyConnection = crlVerifier.VerifyConnection
+		}
+	}
+	return tlsConfig, nil
 }

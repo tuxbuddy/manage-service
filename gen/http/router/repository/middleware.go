@@ -90,3 +90,58 @@ func _triggersyncMw() []app.HandlerFunc {
 	// your code...
 	return nil
 }
+
+func _agentsMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _agent_idMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _repository_configsMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _listagentrepositoryconfigsMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _distribution_idMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _ackrepositoryconfigMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _listdistributionsMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _createdistributionMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _getnodeconfigMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _publishrepositoryMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _listrevisionsMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}

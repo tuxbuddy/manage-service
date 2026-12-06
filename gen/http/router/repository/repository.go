@@ -22,6 +22,18 @@ func Register(r *server.Hertz) {
 		{
 			_v1 := _api.Group("/v1", _v1Mw()...)
 			{
+				_agents := _v1.Group("/agents", _agentsMw()...)
+				{
+					_agent_id := _agents.Group("/:agent_id", _agent_idMw()...)
+					_agent_id.GET("/repository-configs", append(_listagentrepositoryconfigsMw(), repository.ListAgentRepositoryConfigs)...)
+					_repository_configs := _agent_id.Group("/repository-configs", _repository_configsMw()...)
+					{
+						_distribution_id := _repository_configs.Group("/:distribution_id", _distribution_idMw()...)
+						_distribution_id.POST("/ack", append(_ackrepositoryconfigMw(), repository.AckRepositoryConfig)...)
+					}
+				}
+			}
+			{
 				_projects := _v1.Group("/projects", _projectsMw()...)
 				{
 					_project_id := _projects.Group("/:project_id", _project_idMw()...)
@@ -34,7 +46,12 @@ func Register(r *server.Hertz) {
 				_repositories.GET("/:repository_id", append(_getrepositoryMw(), repository.GetRepository)...)
 				_repository_id := _repositories.Group("/:repository_id", _repository_idMw()...)
 				_repository_id.POST("/checks", append(_triggercheckMw(), repository.TriggerCheck)...)
+				_repository_id.GET("/distributions", append(_listdistributionsMw(), repository.ListDistributions)...)
+				_repository_id.POST("/distributions", append(_createdistributionMw(), repository.CreateDistribution)...)
+				_repository_id.GET("/node-config", append(_getnodeconfigMw(), repository.GetNodeConfig)...)
 				_repository_id.GET("/packages", append(_listpackagesMw(), repository.ListPackages)...)
+				_repository_id.POST("/publish", append(_publishrepositoryMw(), repository.PublishRepository)...)
+				_repository_id.GET("/revisions", append(_listrevisionsMw(), repository.ListRevisions)...)
 				_repository_id.GET("/sources", append(_listsourcesMw(), repository.ListSources)...)
 				_repository_id.POST("/sources", append(_createsourceMw(), repository.CreateSource)...)
 				_repository_id.POST("/sync", append(_triggersyncMw(), repository.TriggerSync)...)

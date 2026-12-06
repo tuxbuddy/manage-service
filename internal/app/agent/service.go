@@ -8,7 +8,12 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"crypto/x509"
+	"encoding/hex"
 	"errors"
+	"math/big"
 	"net"
 	"strconv"
 	"strings"
@@ -16,6 +21,7 @@ import (
 
 	"gorm.io/gorm"
 
+	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
 	"github.com/yi-nology/manage-service/internal/conf"
 	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
 	"github.com/yi-nology/manage-service/internal/repo/db/dao"
@@ -31,6 +37,13 @@ const (
 // Service 受管节点资产域服务。
 type Service struct {
 	repo             *dao.AgentRepository
+	tokens           *dao.RegisterTokenRepository
+	clusters         *dao.ClusterRepository
+	certRepo         *dao.AgentCertificateRepository
+	projectRepo      *dao.ProjectRepository
+	projects         *projectsvc.Service
+	certs            *CertIssuer
+	certErr          error
 	offlineThreshold time.Duration
 }
 
@@ -40,7 +53,21 @@ func NewService() *Service {
 	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.OfflineThresholdSec > 0 {
 		threshold = time.Duration(conf.GlobalConfig.Agent.OfflineThresholdSec) * time.Second
 	}
-	return &Service{repo: dao.NewAgentRepository(), offlineThreshold: threshold}
+	svc := &Service{
+		repo:             dao.NewAgentRepository(),
+		tokens:           dao.NewRegisterTokenRepository(),
+		clusters:         dao.NewClusterRepository(),
+		certRepo:         dao.NewAgentCertificateRepository(),
+		projectRepo:      dao.NewProjectRepository(),
+		projects:         projectsvc.NewService(),
+		offlineThreshold: threshold,
+	}
+	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.MTLSCAFile != "" {
+		ttl := time.Duration(conf.GlobalConfig.Agent.MTLSCertTTLHours) * time.Hour
+		svc.certs, svc.certErr = NewCertIssuer(conf.GlobalConfig.Agent.MTLSCAFile,
+			conf.GlobalConfig.Agent.MTLSCAKeyFile, ttl)
+	}
+	return svc
 }
 
 // RegisterInput 节点注册入参。
@@ -58,24 +85,68 @@ type RegisterInput struct {
 
 // View 返回给接口层的节点视图，Online 为服务端推导值。
 type View struct {
-	ID           uint64
-	AgentUUID    string
-	Hostname     string
-	IP           string
-	MAC          string
-	OSName       string
-	OSFamily     string
-	OSVersionID  string
-	Arch         string
-	AgentVersion string
-	Status       string
-	Online       string
-	RegisteredAt time.Time
-	LastSeenAt   time.Time
+	ID               uint64
+	AgentUUID        string
+	ProjectID        uint64
+	ClusterID        uint64
+	AssetID          string
+	SN               string
+	Hostname         string
+	IP               string
+	MAC              string
+	OSName           string
+	OSFamily         string
+	OSVersionID      string
+	OSKernel         string
+	Arch             string
+	ServerSubType    string
+	AgentInstalled   bool
+	Maintainer       string
+	MaintainerBak    string
+	CPUCount         int
+	MemoryKB         uint64
+	DiskKB           uint64
+	BusinessLevel1   string
+	BusinessLevel2   string
+	BusinessLevel3   string
+	Department       string
+	OperationProduct string
+	AgentVersion     string
+	Status           string
+	Online           string
+	RegisteredAt     time.Time
+	LastSeenAt       time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
-// Register 注册或幂等更新节点。
+// RegisterOptions 注册可选项：一次性注册令牌。
+type RegisterOptions struct {
+	RegisterToken string
+}
+
+// RegisterResult 注册结果：节点视图 + 本次签发的接入令牌明文；
+// 配置了签发 CA 时还带回客户端证书（CN=agent_id）供后续 mTLS 使用。
+type RegisterResult struct {
+	Agent         *View
+	AgentToken    string
+	ClientCertPEM []byte
+	ClientKeyPEM  []byte
+	CACertPEM     []byte
+}
+
+// Register 兼容入口：不带一次性注册令牌。
 func (s *Service) Register(ctx context.Context, in RegisterInput) (*View, error) {
+	result, err := s.RegisterWithOptions(ctx, in, RegisterOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return result.Agent, nil
+}
+
+// RegisterWithOptions 注册或幂等更新节点，并签发/轮换 agent 接入令牌。
+// 使用一次性注册令牌时，令牌在写库前被原子占用，并绑定到最终 agent。
+func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opts RegisterOptions) (*RegisterResult, error) {
 	in.AgentUUID = strings.TrimSpace(in.AgentUUID)
 	in.Hostname = strings.TrimSpace(in.Hostname)
 	in.IP = strings.TrimSpace(in.IP)
@@ -91,6 +162,20 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*View, error)
 		return nil, apperrors.BadRequest("ip is not a valid address")
 	}
 
+	var tokenRow *model.AgentRegisterToken
+	if strings.TrimSpace(opts.RegisterToken) != "" {
+		row, err := s.consumeRegisterToken(ctx, opts.RegisterToken)
+		if err != nil {
+			return nil, err
+		}
+		tokenRow = row
+	}
+
+	agentToken, authHash, authPrefix, err := newOpaqueToken(agentTokenPrefix)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "generate agent token", err)
+	}
+
 	existing, err := s.repo.GetByUUID(ctx, in.AgentUUID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, wrapDBError(err)
@@ -101,49 +186,120 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*View, error)
 			return nil, apperrors.Forbidden("agent is blocked")
 		}
 		fields := map[string]any{
-			"hostname":      in.Hostname,
-			"ip":            in.IP,
-			"mac":           in.MAC,
-			"os_name":       in.OSName,
-			"os_family":     in.OSFamily,
-			"os_version_id": in.OSVersionID,
-			"arch":          in.Arch,
-			"agent_version": in.AgentVersion,
-			"last_seen_at":  now,
+			"hostname":          in.Hostname,
+			"ip":                in.IP,
+			"mac":               in.MAC,
+			"os_name":           in.OSName,
+			"os_family":         in.OSFamily,
+			"os_version_id":     in.OSVersionID,
+			"arch":              in.Arch,
+			"agent_version":     in.AgentVersion,
+			"last_seen_at":      now,
+			"agent_installed":   true,
+			"auth_token_hash":   authHash,
+			"auth_token_prefix": authPrefix,
 		}
 		if err := s.repo.UpdateRegistration(ctx, existing.ID, fields); err != nil {
 			return nil, wrapDBError(err)
 		}
-		return s.Get(ctx, existing.ID)
+		view, err := s.Get(ctx, existing.ID)
+		if err != nil {
+			return nil, err
+		}
+		s.bindRegisterToken(ctx, tokenID(tokenRow), existing.ID)
+		return s.finishRegister(ctx, existing.ID, view, agentToken)
 	}
 
-	// 同一 MAC 已注册到其他 uuid：拒绝，避免一台机器出现两条资产。
+	// 同一 MAC 已存在：若它是手工导入、尚未安装 agent 的资产，则认领并补齐身份；
+	// 已有真实 agent 的 MAC 仍拒绝，避免一台机器出现两条资产。
 	byMAC, err := s.repo.GetByMAC(ctx, in.MAC)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, wrapDBError(err)
 	}
 	if byMAC != nil && byMAC.AgentUUID != in.AgentUUID {
-		return nil, apperrors.Conflict("mac is already registered to another agent")
+		if byMAC.AgentInstalled {
+			return nil, apperrors.Conflict("mac is already registered to another agent")
+		}
+		if byMAC.Status != model.AgentStatusAllowed {
+			return nil, apperrors.Forbidden("agent is blocked")
+		}
+		fields := map[string]any{
+			"agent_uuid":        in.AgentUUID,
+			"hostname":          in.Hostname,
+			"ip":                in.IP,
+			"os_name":           in.OSName,
+			"os_family":         in.OSFamily,
+			"os_version_id":     in.OSVersionID,
+			"arch":              in.Arch,
+			"agent_version":     in.AgentVersion,
+			"agent_installed":   true,
+			"last_seen_at":      now,
+			"auth_token_hash":   authHash,
+			"auth_token_prefix": authPrefix,
+		}
+		if err := s.repo.UpdateRegistration(ctx, byMAC.ID, fields); err != nil {
+			return nil, wrapDBError(err)
+		}
+		view, err := s.Get(ctx, byMAC.ID)
+		if err != nil {
+			return nil, err
+		}
+		s.bindRegisterToken(ctx, tokenID(tokenRow), byMAC.ID)
+		return s.finishRegister(ctx, byMAC.ID, view, agentToken)
 	}
 
 	agent := &model.Agent{
-		AgentUUID:    in.AgentUUID,
-		Hostname:     in.Hostname,
-		IP:           in.IP,
-		MAC:          in.MAC,
-		OSName:       in.OSName,
-		OSFamily:     in.OSFamily,
-		OSVersionID:  in.OSVersionID,
-		Arch:         in.Arch,
-		AgentVersion: in.AgentVersion,
-		Status:       model.AgentStatusAllowed,
-		RegisteredAt: now,
-		LastSeenAt:   now,
+		AgentUUID:       in.AgentUUID,
+		Hostname:        in.Hostname,
+		IP:              in.IP,
+		MAC:             in.MAC,
+		OSName:          in.OSName,
+		OSFamily:        in.OSFamily,
+		OSVersionID:     in.OSVersionID,
+		Arch:            in.Arch,
+		AgentVersion:    in.AgentVersion,
+		AgentInstalled:  true,
+		AuthTokenHash:   authHash,
+		AuthTokenPrefix: authPrefix,
+		Status:          model.AgentStatusAllowed,
+		RegisteredAt:    now,
+		LastSeenAt:      now,
 	}
 	if err := s.repo.Create(ctx, agent); err != nil {
 		return nil, wrapDBError(err)
 	}
-	return s.toView(agent), nil
+	s.bindRegisterToken(ctx, tokenID(tokenRow), agent.ID)
+	return s.finishRegister(ctx, agent.ID, s.toView(agent), agentToken)
+}
+
+// finishRegister 为已落库的 agent 签发客户端证书（若配置了 CA）。
+func (s *Service) finishRegister(ctx context.Context, agentID uint64, view *View, agentToken string) (*RegisterResult, error) {
+	if s.certErr != nil {
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "agent certificate authority is misconfigured", s.certErr)
+	}
+	result := &RegisterResult{Agent: view, AgentToken: agentToken}
+	if s.certs != nil {
+		issued, err := s.certs.Issue(agentID)
+		if err != nil {
+			return nil, apperrors.Wrap(apperrors.CodeInternalError, "issue agent certificate", err)
+		}
+		result.ClientCertPEM = issued.CertPEM
+		result.ClientKeyPEM = issued.KeyPEM
+		result.CACertPEM = issued.CAPEM
+		_ = s.certRepo.UpsertActive(ctx, &model.AgentCertificate{
+			AgentID: agentID, SerialNumber: issued.Serial,
+			NotBefore: issued.NotBefore, NotAfter: issued.NotAfter,
+			CreatedAt: time.Now().UTC(),
+		})
+	}
+	return result, nil
+}
+
+func tokenID(row *model.AgentRegisterToken) uint64 {
+	if row == nil {
+		return 0
+	}
+	return row.ID
 }
 
 // Heartbeat 刷新节点心跳。
@@ -209,7 +365,289 @@ func (s *Service) UpdateStatus(ctx context.Context, agentID uint64, status strin
 	if err := s.repo.UpdateStatus(ctx, agentID, status); err != nil {
 		return nil, wrapDBError(err)
 	}
+	if status == model.AgentStatusBlocked {
+		_ = s.certRepo.RevokeByAgent(ctx, agentID)
+	}
 	return s.Get(ctx, agentID)
+}
+
+// ListFor 按操作者数据范围分页查询：超管看全部，普通用户只看自己项目内的节点。
+func (s *Service) ListFor(ctx context.Context, operator *model.User, page, pageSize int,
+	status, keyword string,
+) ([]*View, int64, int, int, error) {
+	page, pageSize = normalizePaging(page, pageSize)
+	status = strings.TrimSpace(status)
+	if status != "" && status != model.AgentStatusAllowed && status != model.AgentStatusBlocked {
+		return nil, 0, page, pageSize, apperrors.BadRequest("status must be allowed or blocked")
+	}
+	all, projectIDs, err := s.scopeFor(ctx, operator)
+	if err != nil {
+		return nil, 0, page, pageSize, err
+	}
+	agents, total, err := s.repo.ListScoped(ctx, page, pageSize, status, strings.TrimSpace(keyword), projectIDs, all)
+	if err != nil {
+		return nil, 0, page, pageSize, wrapDBError(err)
+	}
+	views := make([]*View, 0, len(agents))
+	for _, item := range agents {
+		views = append(views, s.toView(item))
+	}
+	return views, total, page, pageSize, nil
+}
+
+// GetFor 按操作者数据范围查询单个节点。
+func (s *Service) GetFor(ctx context.Context, operator *model.User, agentID uint64) (*View, error) {
+	agent, err := s.loadAgent(ctx, agentID)
+	if err != nil {
+		return nil, err
+	}
+	all, projectIDs, err := s.scopeFor(ctx, operator)
+	if err != nil {
+		return nil, err
+	}
+	if !all && (agent.ProjectID == 0 || !containsID(projectIDs, agent.ProjectID)) {
+		return nil, apperrors.Forbidden("no permission for this agent")
+	}
+	return s.toView(agent), nil
+}
+
+// UpdateStatusFor 修改节点准入状态：需要节点所属项目的管理员；未分配节点仅超管可操作。
+func (s *Service) UpdateStatusFor(ctx context.Context, operator *model.User, agentID uint64,
+	status string,
+) (*View, error) {
+	status = strings.TrimSpace(status)
+	if status != model.AgentStatusAllowed && status != model.AgentStatusBlocked {
+		return nil, apperrors.BadRequest("status must be allowed or blocked")
+	}
+	agent, err := s.loadAgent(ctx, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireAgentAdmin(ctx, operator, agent); err != nil {
+		return nil, err
+	}
+	if err := s.repo.UpdateStatus(ctx, agentID, status); err != nil {
+		return nil, wrapDBError(err)
+	}
+	if status == model.AgentStatusBlocked {
+		_ = s.certRepo.RevokeByAgent(ctx, agentID)
+	}
+	return s.Get(ctx, agentID)
+}
+
+// Assign 把节点分配到项目/集群。跨项目迁移只允许超级管理员。
+func (s *Service) Assign(ctx context.Context, operator *model.User, agentID, projectID, clusterID uint64) (*View, error) {
+	agent, err := s.loadAgent(ctx, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if operator == nil {
+		return nil, apperrors.Unauthorized("login required")
+	}
+	if projectID == 0 {
+		return nil, apperrors.BadRequest("project_id is required")
+	}
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	if !operator.IsSuperAdmin {
+		role, err := s.projects.AccessRole(ctx, operator, projectID)
+		if err != nil {
+			return nil, err
+		}
+		if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
+			return nil, apperrors.Forbidden("project admin required")
+		}
+		if agent.ProjectID != 0 && agent.ProjectID != projectID {
+			return nil, apperrors.Forbidden("super admin required to move an agent across projects")
+		}
+	}
+	if clusterID > 0 {
+		cluster, err := s.clusters.GetByID(ctx, clusterID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, apperrors.NotFound("cluster not found")
+			}
+			return nil, wrapDBError(err)
+		}
+		if cluster.ProjectID != projectID {
+			return nil, apperrors.BadRequest("cluster does not belong to the target project")
+		}
+	}
+	if err := s.repo.UpdateFields(ctx, agentID, map[string]any{
+		"project_id": projectID,
+		"cluster_id": clusterID,
+	}); err != nil {
+		return nil, wrapDBError(err)
+	}
+	return s.Get(ctx, agentID)
+}
+
+// ManualInput 手工导入资产（尚未安装 agent）的入参。
+type ManualInput struct {
+	ProjectID        uint64
+	ClusterID        uint64
+	Hostname         string
+	IP               string
+	MAC              string
+	AssetID          string
+	SN               string
+	OSName           string
+	OSFamily         string
+	OSVersionID      string
+	OSKernel         string
+	Arch             string
+	ServerSubType    string
+	Maintainer       string
+	MaintainerBak    string
+	CPUCount         int
+	MemoryKB         uint64
+	DiskKB           uint64
+	BusinessLevel1   string
+	BusinessLevel2   string
+	BusinessLevel3   string
+	Department       string
+	OperationProduct string
+}
+
+// CreateManual 手工导入一条资产；agent_installed=false，装 agent 后按 MAC 自动认领。
+func (s *Service) CreateManual(ctx context.Context, operator *model.User, in ManualInput) (*View, error) {
+	if operator == nil {
+		return nil, apperrors.Unauthorized("login required")
+	}
+	if in.ProjectID == 0 {
+		return nil, apperrors.BadRequest("project_id is required")
+	}
+	if strings.TrimSpace(in.Hostname) == "" && strings.TrimSpace(in.IP) == "" {
+		return nil, apperrors.BadRequest("hostname or ip is required")
+	}
+	if _, err := s.projects.Get(ctx, operator, in.ProjectID); err != nil {
+		return nil, err
+	}
+	role, err := s.projects.AccessRole(ctx, operator, in.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
+		return nil, apperrors.Forbidden("project admin required")
+	}
+	if in.ClusterID > 0 {
+		cluster, err := s.clusters.GetByID(ctx, in.ClusterID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, apperrors.NotFound("cluster not found")
+			}
+			return nil, wrapDBError(err)
+		}
+		if cluster.ProjectID != in.ProjectID {
+			return nil, apperrors.BadRequest("cluster does not belong to the project")
+		}
+	}
+	mac := normalizeMAC(in.MAC)
+	if mac != "" {
+		if existing, err := s.repo.GetByMAC(ctx, mac); err == nil && existing != nil {
+			return nil, apperrors.Conflict("mac is already registered")
+		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, wrapDBError(err)
+		}
+	}
+	now := time.Now().UTC()
+	agent := &model.Agent{
+		AgentUUID:        "manual-" + randomHex(16),
+		ProjectID:        in.ProjectID,
+		ClusterID:        in.ClusterID,
+		AssetID:          strings.TrimSpace(in.AssetID),
+		SN:               strings.TrimSpace(in.SN),
+		Hostname:         strings.TrimSpace(in.Hostname),
+		IP:               strings.TrimSpace(in.IP),
+		MAC:              mac,
+		OSName:           strings.TrimSpace(in.OSName),
+		OSFamily:         strings.TrimSpace(in.OSFamily),
+		OSVersionID:      strings.TrimSpace(in.OSVersionID),
+		OSKernel:         strings.TrimSpace(in.OSKernel),
+		Arch:             strings.TrimSpace(in.Arch),
+		ServerSubType:    strings.TrimSpace(in.ServerSubType),
+		AgentInstalled:   false,
+		Maintainer:       strings.TrimSpace(in.Maintainer),
+		MaintainerBak:    strings.TrimSpace(in.MaintainerBak),
+		CPUCount:         in.CPUCount,
+		MemoryKB:         in.MemoryKB,
+		DiskKB:           in.DiskKB,
+		BusinessLevel1:   strings.TrimSpace(in.BusinessLevel1),
+		BusinessLevel2:   strings.TrimSpace(in.BusinessLevel2),
+		BusinessLevel3:   strings.TrimSpace(in.BusinessLevel3),
+		Department:       strings.TrimSpace(in.Department),
+		OperationProduct: strings.TrimSpace(in.OperationProduct),
+		Status:           model.AgentStatusAllowed,
+		RegisteredAt:     now,
+		LastSeenAt:       now,
+	}
+	if err := s.repo.Create(ctx, agent); err != nil {
+		return nil, wrapDBError(err)
+	}
+	return s.toView(agent), nil
+}
+
+func (s *Service) loadAgent(ctx context.Context, agentID uint64) (*model.Agent, error) {
+	agent, err := s.repo.GetByID(ctx, agentID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("agent not found")
+		}
+		return nil, wrapDBError(err)
+	}
+	return agent, nil
+}
+
+func (s *Service) scopeFor(ctx context.Context, operator *model.User) (bool, []uint64, error) {
+	if operator == nil {
+		return false, nil, apperrors.Unauthorized("login required")
+	}
+	if operator.IsSuperAdmin {
+		return true, nil, nil
+	}
+	ids, err := s.projectRepo.ListProjectIDsForUser(ctx, operator.ID)
+	if err != nil {
+		return false, nil, wrapDBError(err)
+	}
+	return false, ids, nil
+}
+
+func (s *Service) requireAgentAdmin(ctx context.Context, operator *model.User, agent *model.Agent) error {
+	if operator == nil {
+		return apperrors.Unauthorized("login required")
+	}
+	if operator.IsSuperAdmin {
+		return nil
+	}
+	if agent.ProjectID == 0 {
+		return apperrors.Forbidden("super admin required for unassigned agents")
+	}
+	role, err := s.projects.AccessRole(ctx, operator, agent.ProjectID)
+	if err != nil {
+		return err
+	}
+	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
+		return apperrors.Forbidden("project admin required")
+	}
+	return nil
+}
+
+func containsID(ids []uint64, id uint64) bool {
+	for _, item := range ids {
+		if item == id {
+			return true
+		}
+	}
+	return false
+}
+
+func randomHex(n int) string {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return hex.EncodeToString(buf)
 }
 
 // ParseID 解析路径中的节点 ID。
@@ -221,28 +659,62 @@ func ParseID(raw string) (uint64, error) {
 	return id, nil
 }
 
+// IsConfiguredSharedToken 判断 token 是否等于配置的共享注册令牌。
+// 共享令牌模式下 agent 客户端会把它同时放进 X-Register-Token，
+// 调用方据此避免把共享令牌误当成一次性注册令牌消费。
+func IsConfiguredSharedToken(token string) bool {
+	token = strings.TrimSpace(token)
+	if token == "" || conf.GlobalConfig == nil {
+		return false
+	}
+	shared := strings.TrimSpace(conf.GlobalConfig.Agent.RegisterToken)
+	if shared == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(shared)) == 1
+}
+
 func (s *Service) toView(agent *model.Agent) *View {
 	return &View{
-		ID:           agent.ID,
-		AgentUUID:    agent.AgentUUID,
-		Hostname:     agent.Hostname,
-		IP:           agent.IP,
-		MAC:          agent.MAC,
-		OSName:       agent.OSName,
-		OSFamily:     agent.OSFamily,
-		OSVersionID:  agent.OSVersionID,
-		Arch:         agent.Arch,
-		AgentVersion: agent.AgentVersion,
-		Status:       agent.Status,
-		Online:       s.onlineOf(agent),
-		RegisteredAt: agent.RegisteredAt,
-		LastSeenAt:   agent.LastSeenAt,
+		ID:               agent.ID,
+		AgentUUID:        agent.AgentUUID,
+		ProjectID:        agent.ProjectID,
+		ClusterID:        agent.ClusterID,
+		AssetID:          agent.AssetID,
+		SN:               agent.SN,
+		Hostname:         agent.Hostname,
+		IP:               agent.IP,
+		MAC:              agent.MAC,
+		OSName:           agent.OSName,
+		OSFamily:         agent.OSFamily,
+		OSVersionID:      agent.OSVersionID,
+		OSKernel:         agent.OSKernel,
+		Arch:             agent.Arch,
+		ServerSubType:    agent.ServerSubType,
+		AgentInstalled:   agent.AgentInstalled,
+		Maintainer:       agent.Maintainer,
+		MaintainerBak:    agent.MaintainerBak,
+		CPUCount:         agent.CPUCount,
+		MemoryKB:         agent.MemoryKB,
+		DiskKB:           agent.DiskKB,
+		BusinessLevel1:   agent.BusinessLevel1,
+		BusinessLevel2:   agent.BusinessLevel2,
+		BusinessLevel3:   agent.BusinessLevel3,
+		Department:       agent.Department,
+		OperationProduct: agent.OperationProduct,
+		AgentVersion:     agent.AgentVersion,
+		Status:           agent.Status,
+		Online:           s.onlineOf(agent),
+		RegisteredAt:     agent.RegisteredAt,
+		LastSeenAt:       agent.LastSeenAt,
+		CreatedAt:        agent.CreatedAt,
+		UpdatedAt:        agent.UpdatedAt,
 	}
 }
 
 // onlineOf 推导在线状态：非 allowed 恒离线；超过离线阈值未心跳判离线。
 func (s *Service) onlineOf(agent *model.Agent) string {
-	if agent.Status != model.AgentStatusAllowed {
+	if agent.Status != model.AgentStatusAllowed || !agent.AgentInstalled {
 		return model.AgentOffline
 	}
 	if time.Since(agent.LastSeenAt) > s.offlineThreshold {
@@ -270,4 +742,235 @@ func normalizePaging(page, pageSize int) (int, int) {
 
 func wrapDBError(err error) error {
 	return apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+}
+
+// ParseProjectID 解析项目 ID。
+func ParseProjectID(raw string) (uint64, error) {
+	id, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	if err != nil || id == 0 {
+		return 0, apperrors.BadRequest("project_id must be a positive integer")
+	}
+	return id, nil
+}
+
+// AssetUpdate 是可修改的资产字段（项目/集群走 Assign）。
+type AssetUpdate struct {
+	Hostname         *string
+	IP               *string
+	MAC              *string
+	AssetID          *string
+	SN               *string
+	OSName           *string
+	OSFamily         *string
+	OSVersionID      *string
+	OSKernel         *string
+	Arch             *string
+	ServerSubType    *string
+	Maintainer       *string
+	MaintainerBak    *string
+	CPUCount         *int
+	MemoryKB         *uint64
+	DiskKB           *uint64
+	BusinessLevel1   *string
+	BusinessLevel2   *string
+	BusinessLevel3   *string
+	Department       *string
+	OperationProduct *string
+}
+
+// UpdateAsset 修改资产信息：需要项目管理员；未分配节点仅超管。
+func (s *Service) UpdateAsset(ctx context.Context, operator *model.User, agentID uint64,
+	in AssetUpdate,
+) (*View, error) {
+	agent, err := s.loadAgent(ctx, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireAgentAdmin(ctx, operator, agent); err != nil {
+		return nil, err
+	}
+	fields := map[string]any{}
+	setString := func(key string, value *string) {
+		if value != nil {
+			fields[key] = strings.TrimSpace(*value)
+		}
+	}
+	setString("hostname", in.Hostname)
+	setString("ip", in.IP)
+	if in.MAC != nil {
+		mac := normalizeMAC(*in.MAC)
+		if mac != "" {
+			if other, err := s.repo.GetByMAC(ctx, mac); err == nil && other.ID != agentID {
+				return nil, apperrors.Conflict("mac is already registered")
+			} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, wrapDBError(err)
+			}
+		}
+		fields["mac"] = mac
+	}
+	setString("asset_id", in.AssetID)
+	setString("sn", in.SN)
+	setString("os_name", in.OSName)
+	setString("os_family", in.OSFamily)
+	setString("os_version_id", in.OSVersionID)
+	setString("os_kernel", in.OSKernel)
+	setString("arch", in.Arch)
+	setString("server_sub_type", in.ServerSubType)
+	setString("maintainer", in.Maintainer)
+	setString("maintainer_bak", in.MaintainerBak)
+	setString("business_level1", in.BusinessLevel1)
+	setString("business_level2", in.BusinessLevel2)
+	setString("business_level3", in.BusinessLevel3)
+	setString("department", in.Department)
+	setString("operation_product", in.OperationProduct)
+	if in.CPUCount != nil {
+		fields["cpu_count"] = *in.CPUCount
+	}
+	if in.MemoryKB != nil {
+		fields["memory_kb"] = *in.MemoryKB
+	}
+	if in.DiskKB != nil {
+		fields["disk_kb"] = *in.DiskKB
+	}
+	if len(fields) == 0 {
+		return s.Get(ctx, agentID)
+	}
+	if err := s.repo.UpdateFields(ctx, agentID, fields); err != nil {
+		return nil, wrapDBError(err)
+	}
+	return s.Get(ctx, agentID)
+}
+
+// DeleteFor 删除节点资产：需要项目管理员；未分配节点仅超管。
+func (s *Service) DeleteFor(ctx context.Context, operator *model.User, agentID uint64) error {
+	agent, err := s.loadAgent(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	if err := s.requireAgentAdmin(ctx, operator, agent); err != nil {
+		return err
+	}
+	if err := s.repo.Delete(ctx, agentID); err != nil {
+		return wrapDBError(err)
+	}
+	return nil
+}
+
+// BatchDeleteFor 批量删除节点；任一节点无权限时整体拒绝。
+func (s *Service) BatchDeleteFor(ctx context.Context, operator *model.User, agentIDs []uint64) (int, error) {
+	if len(agentIDs) == 0 {
+		return 0, apperrors.BadRequest("agent_ids is required")
+	}
+	for _, id := range agentIDs {
+		agent, err := s.loadAgent(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+		if err := s.requireAgentAdmin(ctx, operator, agent); err != nil {
+			return 0, err
+		}
+	}
+	for _, id := range agentIDs {
+		if err := s.repo.Delete(ctx, id); err != nil {
+			return 0, wrapDBError(err)
+		}
+	}
+	return len(agentIDs), nil
+}
+
+// ListProjectFor 查询指定项目下的节点（项目成员可见）。
+func (s *Service) ListProjectFor(ctx context.Context, operator *model.User, projectID uint64,
+	page, pageSize int, status, keyword string,
+) ([]*View, int64, int, int, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, 0, 0, 0, err
+	}
+	page, pageSize = normalizePaging(page, pageSize)
+	status = strings.TrimSpace(status)
+	if status != "" && status != model.AgentStatusAllowed && status != model.AgentStatusBlocked {
+		return nil, 0, page, pageSize, apperrors.BadRequest("status must be allowed or blocked")
+	}
+	agents, total, err := s.repo.ListScoped(ctx, page, pageSize, status, strings.TrimSpace(keyword),
+		[]uint64{projectID}, false)
+	if err != nil {
+		return nil, 0, page, pageSize, wrapDBError(err)
+	}
+	views := make([]*View, 0, len(agents))
+	for _, item := range agents {
+		views = append(views, s.toView(item))
+	}
+	return views, total, page, pageSize, nil
+}
+
+// ListProjectAll 返回项目下全部节点（导出用）。
+func (s *Service) ListProjectAll(ctx context.Context, operator *model.User, projectID uint64) ([]*View, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	agents, err := s.repo.ListByProject(ctx, projectID)
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	views := make([]*View, 0, len(agents))
+	for _, item := range agents {
+		views = append(views, s.toView(item))
+	}
+	return views, nil
+}
+
+// IssueCert 为已存在的 agent 重新签发客户端证书（旧 TCP 协议 CertRenew 用）。
+func (s *Service) IssueCert(ctx context.Context, agentID uint64) (*IssuedCert, error) {
+	if s.certs == nil {
+		return nil, apperrors.BadRequest("agent certificate authority is not configured")
+	}
+	agent, err := s.loadAgent(ctx, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if agent.Status != model.AgentStatusAllowed {
+		return nil, apperrors.Forbidden("agent is blocked")
+	}
+	issued, err := s.certs.Issue(agentID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "issue agent certificate", err)
+	}
+	_ = s.certRepo.UpsertActive(ctx, &model.AgentCertificate{
+		AgentID: agentID, SerialNumber: issued.Serial, NotBefore: issued.NotBefore,
+		NotAfter: issued.NotAfter, CreatedAt: time.Now().UTC(),
+	})
+	return issued, nil
+}
+
+// CACertPEM 返回配置的 agent CA 证书（未配置时为空）。
+func (s *Service) CACertPEM() []byte {
+	if s.certs == nil {
+		return nil
+	}
+	return s.certs.CAPEM()
+}
+
+// CRL 生成当前吊销列表的 PEM；未配置签发 CA 时返回错误。
+func (s *Service) CRL(ctx context.Context) ([]byte, error) {
+	if s.certs == nil {
+		return nil, apperrors.BadRequest("agent certificate authority is not configured")
+	}
+	rows, err := s.certRepo.ListRevoked(ctx)
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	entries := make([]x509.RevocationListEntry, 0, len(rows))
+	for _, row := range rows {
+		serial := new(big.Int)
+		if _, ok := serial.SetString(row.SerialNumber, 16); !ok {
+			continue
+		}
+		revokedAt := time.Now().UTC()
+		if row.RevokedAt != nil {
+			revokedAt = *row.RevokedAt
+		}
+		entries = append(entries, x509.RevocationListEntry{
+			SerialNumber: serial, RevocationTime: revokedAt,
+		})
+	}
+	return s.certs.SignCRL(entries, time.Now().UTC().Add(24*time.Hour))
 }

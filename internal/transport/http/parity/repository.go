@@ -1,0 +1,1032 @@
+package parity
+
+import (
+	"bytes"
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"strconv"
+
+	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/app/server"
+
+	opssvc "github.com/yi-nology/manage-service/internal/app/ops"
+	repoApp "github.com/yi-nology/manage-service/internal/app/repository"
+	"github.com/yi-nology/manage-service/internal/pkg/resp"
+)
+
+func RegisterRepositoryExtras(h *server.Hertz) {
+	g := h.Group("/api/v1")
+	g.DELETE("/repositories/:repository_id", deleteRepository)
+	g.GET("/projects/:project_id/storage-nodes", listStorageNodes)
+	g.POST("/projects/:project_id/storage-nodes", createStorageNode)
+	g.PATCH("/storage-nodes/:node_id", updateStorageNode)
+	g.DELETE("/storage-nodes/:node_id", deleteStorageNode)
+	g.POST("/storage-nodes/:node_id/probe", probeStorageNode)
+	g.GET("/repositories/:repository_id/preflight", listPreflight)
+	g.POST("/repositories/:repository_id/preflight", createPreflight)
+	g.GET("/repositories/:repository_id/enrollments", listEnrollments)
+	g.POST("/repositories/:repository_id/enrollments", createEnrollment)
+	g.GET("/repositories/:repository_id/install-sources", listInstallSources)
+	g.POST("/repositories/:repository_id/install-sources", createInstallSource)
+	g.DELETE("/repositories/:repository_id/install-sources/:source_id", deleteInstallSource)
+	g.GET("/projects/:project_id/registration-allowlist", listAllowlist)
+	g.POST("/projects/:project_id/registration-allowlist", createAllowlist)
+	g.DELETE("/projects/:project_id/registration-allowlist/:id", deleteAllowlist)
+	g.POST("/repositories/:repository_id/migrate", migrateRepository)
+	g.PATCH("/repositories/:repository_id/sources/:source_id", updateRepositorySource)
+	g.DELETE("/repositories/:repository_id/sources/:source_id", deleteRepositorySource)
+
+	g.GET("/repositories/:repository_id/tasks/:task_id", getRepositoryTask)
+	g.POST("/repositories/:repository_id/tasks/:task_id/cancel", cancelRepositoryTask)
+	g.POST("/repositories/:repository_id/tasks/:task_id/retry", retryRepositoryTask)
+
+	g.GET("/repositories/:repository_id/sync-schedule", getRepositorySchedule)
+	g.PUT("/repositories/:repository_id/sync-schedule", upsertRepositorySchedule)
+	g.POST("/repositories/:repository_id/sync-schedule/pause", pauseRepositorySchedule)
+	g.POST("/repositories/:repository_id/sync-schedule/resume", resumeRepositorySchedule)
+
+	g.GET("/repositories/:repository_id/gpg-keys", listRepositoryGPGKeys)
+	g.POST("/repositories/:repository_id/gpg-keys", createRepositoryGPGKey)
+	g.DELETE("/repositories/:repository_id/gpg-keys/:key_id", deleteRepositoryGPGKey)
+
+	g.GET("/repositories/:repository_id/quarantine", listRepositoryQuarantine)
+	g.POST("/repositories/:repository_id/packages/:package_id/quarantine", quarantinePackage)
+	g.POST("/repositories/:repository_id/packages/:package_id/release", releasePackage)
+	g.DELETE("/repositories/:repository_id/packages/:package_id", deleteRepositoryPackage)
+
+	g.GET("/repositories/:repository_id/inventory/export", exportRepositoryInventory)
+	g.POST("/repositories/:repository_id/inventory/import/preview", previewInventoryImport)
+	g.POST("/repositories/:repository_id/inventory/import/confirm", confirmInventoryImport)
+	g.POST("/repositories/:repository_id/uploads", beginPackageUpload)
+	g.GET("/repositories/:repository_id/uploads/:upload_id", getPackageUpload)
+	g.PUT("/repositories/:repository_id/uploads/:upload_id/chunks/:index", putPackageChunk)
+	g.POST("/repositories/:repository_id/uploads/:upload_id/complete", completePackageUpload)
+	g.DELETE("/repositories/:repository_id/uploads/:upload_id", abortPackageUpload)
+	g.POST("/repositories/:repository_id/package-install", installRepositoryPackages)
+	g.POST("/repositories/:repository_id/ai-analysis", RepositoryAIAnalysis)
+}
+
+func deleteRepository(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := repoApp.NewService().Delete(ctx, user, repositoryID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+type sourceUpdateReq struct {
+	Name          *string `json:"name"`
+	URL           *string `json:"url"`
+	PackageFormat *string `json:"package_format"`
+	Arch          *string `json:"arch"`
+	Description   *string `json:"description"`
+	Enabled       *bool   `json:"enabled"`
+}
+
+func updateRepositorySource(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	sourceID, err := pathID(c, "source_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req sourceUpdateReq
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := repoApp.NewService().UpdateSource(ctx, user, repositoryID, sourceID, repoApp.SourceUpdate{
+		Name: req.Name, URL: req.URL, PackageFormat: req.PackageFormat, Arch: req.Arch,
+		Description: req.Description, Enabled: req.Enabled,
+	})
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"source": view})
+}
+
+func deleteRepositorySource(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	sourceID, err := pathID(c, "source_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := repoApp.NewService().DeleteSource(ctx, user, repositoryID, sourceID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+func getRepositoryTask(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	taskID, err := pathID(c, "task_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	detail, err := repoApp.NewService().GetTaskDetail(ctx, user, repositoryID, taskID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, detail)
+}
+
+func cancelRepositoryTask(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	taskID, err := pathID(c, "task_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := repoApp.NewService().CancelTask(ctx, user, repositoryID, taskID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"task": view})
+}
+
+func retryRepositoryTask(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	taskID, err := pathID(c, "task_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := repoApp.NewService().RetryTask(ctx, user, repositoryID, taskID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"task": view})
+}
+
+func getRepositorySchedule(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := repoApp.NewService().GetSchedule(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"schedule": view})
+}
+
+func upsertRepositorySchedule(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		IntervalSec int  `json:"interval_sec"`
+		Enabled     bool `json:"enabled"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := repoApp.NewService().UpsertSchedule(ctx, user, repositoryID, req.IntervalSec, req.Enabled)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"schedule": view})
+}
+
+func pauseRepositorySchedule(ctx context.Context, c *app.RequestContext) {
+	setRepositoryScheduleEnabled(ctx, c, false)
+}
+
+func resumeRepositorySchedule(ctx context.Context, c *app.RequestContext) {
+	setRepositoryScheduleEnabled(ctx, c, true)
+}
+
+func setRepositoryScheduleEnabled(ctx context.Context, c *app.RequestContext, enabled bool) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := repoApp.NewService().SetScheduleEnabled(ctx, user, repositoryID, enabled)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"schedule": view})
+}
+
+func listRepositoryGPGKeys(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ListGPGKeys(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func createRepositoryGPGKey(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Name      string `json:"name"`
+		PublicKey string `json:"public_key"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := repoApp.NewService().RegisterGPGKey(ctx, user, repositoryID, req.Name, req.PublicKey)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"key": view})
+}
+
+func deleteRepositoryGPGKey(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	keyID, err := pathID(c, "key_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := repoApp.NewService().DeleteGPGKey(ctx, user, repositoryID, keyID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+func listRepositoryQuarantine(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ListQuarantine(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func quarantinePackage(ctx context.Context, c *app.RequestContext) {
+	setPackageQuarantine(ctx, c, true)
+}
+
+func releasePackage(ctx context.Context, c *app.RequestContext) {
+	setPackageQuarantine(ctx, c, false)
+}
+
+func setPackageQuarantine(ctx context.Context, c *app.RequestContext, quarantined bool) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	packageID, err := pathID(c, "package_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = bindJSON(c, &req)
+	if err := repoApp.NewService().SetQuarantine(ctx, user, repositoryID, packageID, quarantined, req.Reason); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+func deleteRepositoryPackage(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	packageID, err := pathID(c, "package_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	task, err := repoApp.NewService().DeletePackage(ctx, user, repositoryID, packageID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"task": task})
+}
+
+func exportRepositoryInventory(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ExportInventory(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if c.Query("format") != "csv" {
+		resp.Success(c, map[string]any{"list": rows})
+		return
+	}
+	var buf bytes.Buffer
+	writer := csv.NewWriter(&buf)
+	_ = writer.Write([]string{"name", "version", "release", "epoch", "arch", "location", "size",
+		"checksum_type", "checksum", "summary", "quarantined"})
+	for _, row := range rows {
+		_ = writer.Write([]string{row.Name, row.Version, row.Release, row.Epoch, row.Arch,
+			row.Location, strconv.FormatInt(row.Size, 10), row.ChecksumType, row.Checksum,
+			row.Summary, strconv.FormatBool(row.Quarantined)})
+	}
+	writer.Flush()
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=repository-%d-packages.csv", repositoryID))
+	c.SetContentType("text/csv; charset=utf-8")
+	c.SetBodyString(buf.String())
+}
+
+func installRepositoryPackages(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	repoView, err := repoApp.NewService().Get(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		AgentIDs []uint64 `json:"agent_ids"`
+		Packages []string `json:"packages"`
+		Action   string   `json:"action"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{"packages": req.Packages, "action": req.Action})
+	task, err := opssvc.NewService().Create(ctx, user, repoView.ProjectID, "package_install",
+		req.AgentIDs, payload)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"task": task})
+}
+
+// ---- 仓库包分片上传 ----
+
+func beginPackageUpload(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Filename  string `json:"filename"`
+		Name      string `json:"name"`
+		Version   string `json:"version"`
+		Release   string `json:"release"`
+		Arch      string `json:"arch"`
+		Size      int64  `json:"size"`
+		ChunkSize int64  `json:"chunk_size"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	upload, err := repoApp.NewService().BeginPackageUpload(ctx, user, repositoryID, repoApp.PackageUploadInput{
+		Filename: req.Filename, Name: req.Name, Version: req.Version, Release: req.Release,
+		Arch: req.Arch, Size: req.Size, ChunkSize: req.ChunkSize,
+	})
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"upload": upload})
+}
+
+func getPackageUpload(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	uploadID, err := pathID(c, "upload_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	upload, err := repoApp.NewService().GetPackageUpload(ctx, user, repositoryID, uploadID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"upload": upload})
+}
+
+func putPackageChunk(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	uploadID, err := pathID(c, "upload_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	index, err := pathInt(c, "index")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	body, err := c.Body()
+	if err != nil {
+		resp.BadRequest(c, "read chunk failed")
+		return
+	}
+	upload, err := repoApp.NewService().PutPackageChunk(ctx, user, repositoryID, uploadID, index, body)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"upload": upload})
+}
+
+func completePackageUpload(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	uploadID, err := pathID(c, "upload_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	pkg, err := repoApp.NewService().CompletePackageUpload(ctx, user, repositoryID, uploadID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"package": pkg})
+}
+
+func abortPackageUpload(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	uploadID, err := pathID(c, "upload_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := repoApp.NewService().AbortPackageUpload(ctx, user, repositoryID, uploadID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+func previewInventoryImport(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Rows []repoApp.InventoryRow `json:"rows"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	preview, err := repoApp.NewService().PreviewInventoryImport(ctx, user, repositoryID, req.Rows)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, preview)
+}
+
+func confirmInventoryImport(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Rows []repoApp.InventoryRow `json:"rows"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	updated, missing, err := repoApp.NewService().ConfirmInventoryImport(ctx, user, repositoryID, req.Rows)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"updated": updated, "missing": missing})
+}
+
+// ---- 存储节点 / 预检 / 节点注册 / 安装源 / allowlist / 迁移 ----
+
+func listStorageNodes(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ListStorageNodes(ctx, user, projectID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func createStorageNode(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req repoApp.StorageNodeInput
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	node, err := repoApp.NewService().CreateStorageNode(ctx, user, projectID, req)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"node": node})
+}
+
+func updateStorageNode(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	nodeID, err := pathID(c, "node_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Name     *string `json:"name"`
+		BaseURL  *string `json:"base_url"`
+		RootPath *string `json:"root_path"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	node, err := repoApp.NewService().UpdateStorageNode(ctx, user, nodeID, req.Name, req.BaseURL, req.RootPath)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"node": node})
+}
+
+func deleteStorageNode(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	nodeID, err := pathID(c, "node_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := repoApp.NewService().DeleteStorageNode(ctx, user, nodeID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+func probeStorageNode(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	nodeID, err := pathID(c, "node_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	node, err := repoApp.NewService().ProbeStorageNode(ctx, user, nodeID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"node": node})
+}
+
+func listPreflight(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ListPreflight(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func createPreflight(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		NodeID uint64 `json:"node_id"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	record, err := repoApp.NewService().Preflight(ctx, user, repositoryID, req.NodeID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"record": record})
+}
+
+func listEnrollments(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ListEnrollments(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func createEnrollment(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		NodeID   uint64 `json:"node_id"`
+		TTLHours int    `json:"ttl_hours"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	token, row, err := repoApp.NewService().CreateEnrollment(ctx, user, repositoryID, req.NodeID, req.TTLHours)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"enrollment": row, "token_value": token})
+}
+
+func listInstallSources(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ListInstallSources(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func createInstallSource(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+		URL  string `json:"url"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	row, err := repoApp.NewService().CreateInstallSource(ctx, user, repositoryID, req.Name, req.URL)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"source": row})
+}
+
+func deleteInstallSource(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	sourceID, err := pathID(c, "source_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := repoApp.NewService().DeleteInstallSource(ctx, user, repositoryID, sourceID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+func listAllowlist(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ListAllowlist(ctx, user, projectID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func createAllowlist(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Pattern string `json:"pattern"`
+		Note    string `json:"note"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	row, err := repoApp.NewService().CreateAllowlist(ctx, user, projectID, req.Pattern, req.Note)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"allowlist": row})
+}
+
+func deleteAllowlist(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	id, err := pathID(c, "id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := repoApp.NewService().DeleteAllowlist(ctx, user, projectID, id); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+func migrateRepository(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		NodeID uint64 `json:"node_id"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	task, err := repoApp.NewService().MigrateRepository(ctx, user, repositoryID, req.NodeID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"task": task})
+}

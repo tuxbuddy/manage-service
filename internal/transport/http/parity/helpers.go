@@ -1,0 +1,90 @@
+// Package parity 提供 165 个旧 tRPC 能力中原生化 REST 接口的补充路由。
+//
+// 这些路由不经过 hz 生成，避免每次新增领域都重跑代码生成；统一使用
+// internal/pkg/resp 的 {code,message,data} 信封，鉴权由全局 RequireAuth 完成。
+package parity
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"strings"
+
+	"github.com/cloudwego/hertz/pkg/app"
+
+	authsvc "github.com/yi-nology/manage-service/internal/app/auth"
+	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
+	"github.com/yi-nology/manage-service/internal/pkg/resp"
+	"github.com/yi-nology/manage-service/internal/repo/db/model"
+)
+
+func currentUser(ctx context.Context) (*model.User, bool) {
+	return authsvc.UserFrom(ctx)
+}
+
+func requireUser(ctx context.Context, c *app.RequestContext) (*model.User, bool) {
+	user, ok := currentUser(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return nil, false
+	}
+	return user, true
+}
+
+func pathID(c *app.RequestContext, name string) (uint64, error) {
+	raw := strings.TrimSpace(c.Param(name))
+	id, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil || id == 0 {
+		return 0, apperrors.BadRequest(name + " must be a positive integer")
+	}
+	return id, nil
+}
+
+func strconvParseUint(raw string) (uint64, error) {
+	value, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	if err != nil || value == 0 {
+		return 0, apperrors.BadRequest("id must be a positive integer")
+	}
+	return value, nil
+}
+
+func pathInt(c *app.RequestContext, name string) (int, error) {
+	raw := strings.TrimSpace(c.Param(name))
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 {
+		return 0, apperrors.BadRequest(name + " must be a non-negative integer")
+	}
+	return value, nil
+}
+
+func forbidden(message string) error {
+	return apperrors.Forbidden(message)
+}
+
+func queryInt(c *app.RequestContext, name string, fallback int) int {
+	raw := strings.TrimSpace(c.Query(name))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return value
+}
+
+func bindJSON(c *app.RequestContext, out any) error {
+	body, err := c.Body()
+	if err != nil {
+		return apperrors.BadRequest("read request body failed")
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return apperrors.BadRequest("invalid JSON body")
+	}
+	return nil
+}
+
+func queryBool(c *app.RequestContext, name string) bool {
+	return strings.EqualFold(strings.TrimSpace(c.Query(name)), "true") ||
+		strings.TrimSpace(c.Query(name)) == "1"
+}

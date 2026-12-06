@@ -1,0 +1,156 @@
+package dao
+
+import (
+	"context"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/yi-nology/manage-service/internal/repo/db"
+	"github.com/yi-nology/manage-service/internal/repo/db/model"
+)
+
+// OpsTaskRepository 运维任务与目标。
+type OpsTaskRepository struct {
+	db *gorm.DB
+}
+
+func NewOpsTaskRepository() *OpsTaskRepository {
+	return &OpsTaskRepository{db: db.GetDB()}
+}
+
+func (r *OpsTaskRepository) CreateWithTargets(ctx context.Context, task *model.OpsTask,
+	targets []*model.OpsTaskTarget,
+) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(task).Error; err != nil {
+			return err
+		}
+		for _, target := range targets {
+			target.TaskID = task.ID
+			if err := tx.Create(target).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (r *OpsTaskRepository) GetTask(ctx context.Context, taskID uint64) (*model.OpsTask, error) {
+	var task model.OpsTask
+	if err := r.db.WithContext(ctx).First(&task, taskID).Error; err != nil {
+		return nil, err
+	}
+	return &task, nil
+}
+
+func (r *OpsTaskRepository) ListTasks(ctx context.Context, projectID uint64, page, pageSize int,
+	status, action string,
+) ([]*model.OpsTask, int64, error) {
+	query := r.db.WithContext(ctx).Model(&model.OpsTask{}).Where("project_id = ?", projectID)
+	if status != "" {
+		query = query.Where("status = ?", status)
+	}
+	if action != "" {
+		query = query.Where("action = ?", action)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var tasks []*model.OpsTask
+	err := query.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&tasks).Error
+	return tasks, total, err
+}
+
+func (r *OpsTaskRepository) ListTargets(ctx context.Context, taskID uint64) ([]*model.OpsTaskTarget, error) {
+	var targets []*model.OpsTaskTarget
+	err := r.db.WithContext(ctx).Where("task_id = ?", taskID).Order("id ASC").Find(&targets).Error
+	return targets, err
+}
+
+func (r *OpsTaskRepository) GetTarget(ctx context.Context, targetID uint64) (*model.OpsTaskTarget, error) {
+	var target model.OpsTaskTarget
+	if err := r.db.WithContext(ctx).First(&target, targetID).Error; err != nil {
+		return nil, err
+	}
+	return &target, nil
+}
+
+func (r *OpsTaskRepository) UpdateTask(ctx context.Context, taskID uint64, fields map[string]any) error {
+	return r.db.WithContext(ctx).Model(&model.OpsTask{}).Where("id = ?", taskID).Updates(fields).Error
+}
+
+// LeaseTargets 原子领取某 agent 的 pending 目标。
+func (r *OpsTaskRepository) LeaseTargets(ctx context.Context, agentID uint64, limit int,
+	now time.Time,
+) ([]*model.OpsTaskTarget, error) {
+	var leased []*model.OpsTaskTarget
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var targets []*model.OpsTaskTarget
+		if err := tx.Where("agent_id = ? AND status = ?", agentID, model.OpsTargetPending).
+			Order("id ASC").Limit(limit).Find(&targets).Error; err != nil {
+			return err
+		}
+		for _, target := range targets {
+			result := tx.Model(&model.OpsTaskTarget{}).
+				Where("id = ? AND status = ?", target.ID, model.OpsTargetPending).
+				Updates(map[string]any{"status": model.OpsTargetSent, "leased_at": now, "updated_at": now})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 1 {
+				target.Status = model.OpsTargetSent
+				target.LeasedAt = &now
+				leased = append(leased, target)
+			}
+		}
+		return nil
+	})
+	return leased, err
+}
+
+func (r *OpsTaskRepository) MarkTarget(ctx context.Context, targetID uint64, fields map[string]any) error {
+	return r.db.WithContext(ctx).Model(&model.OpsTaskTarget{}).Where("id = ?", targetID).Updates(fields).Error
+}
+
+// TargetCounts 返回任务各状态数量。
+func (r *OpsTaskRepository) TargetCounts(ctx context.Context, taskID uint64) (map[string]int64, error) {
+	type row struct {
+		Status string
+		Total  int64
+	}
+	var rows []row
+	if err := r.db.WithContext(ctx).Model(&model.OpsTaskTarget{}).
+		Select("status, COUNT(*) AS total").Where("task_id = ?", taskID).
+		Group("status").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]int64, len(rows))
+	for _, item := range rows {
+		out[item.Status] = item.Total
+	}
+	return out, nil
+}
+
+// CancelTask 取消任务中未完成的 target。
+func (r *OpsTaskRepository) CancelTask(ctx context.Context, taskID uint64, now time.Time) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.OpsTaskTarget{}).
+			Where("task_id = ? AND status IN ?", taskID,
+				[]string{model.OpsTargetPending, model.OpsTargetSent, model.OpsTargetRunning}).
+			Updates(map[string]any{"status": model.OpsTargetCanceled, "finished_at": now, "updated_at": now}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.OpsTask{}).Where("id = ?", taskID).
+			Updates(map[string]any{"status": model.OpsTaskCanceled, "finished_at": now}).Error
+	})
+}
+
+// ReapLeased 把租约超时仍未回传的 target 置为 timeout。
+func (r *OpsTaskRepository) ReapLeased(ctx context.Context, cutoff time.Time, now time.Time) (int64, error) {
+	result := r.db.WithContext(ctx).Model(&model.OpsTaskTarget{}).
+		Where("status IN ? AND leased_at < ?", []string{model.OpsTargetSent, model.OpsTargetRunning}, cutoff).
+		Updates(map[string]any{"status": model.OpsTargetTimeout, "finished_at": now, "updated_at": now})
+	return result.RowsAffected, result.Error
+}

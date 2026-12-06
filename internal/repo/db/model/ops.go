@@ -1,0 +1,66 @@
+package model
+
+import "time"
+
+// 运维任务动作，对齐旧 task-manager 的 6 种 Action。
+const (
+	OpsActionUpgrade        = "upgrade"
+	OpsActionConfigPush     = "config_push"
+	OpsActionConfigFetch    = "config_fetch"
+	OpsActionRestart        = "restart"
+	OpsActionRunArtifact    = "run_artifact"
+	OpsActionPackageInstall = "package_install"
+)
+
+// 任务/目标状态。Target 采用旧版收敛语义，Task 取聚合值。
+const (
+	OpsTaskPending        = "pending"
+	OpsTaskRunning        = "running"
+	OpsTaskSuccess        = "success"
+	OpsTaskPartialSuccess = "partial_success"
+	OpsTaskFailed         = "failed"
+	OpsTaskCanceled       = "canceled"
+)
+
+const (
+	OpsTargetPending  = "pending"
+	OpsTargetSent     = "sent"
+	OpsTargetRunning  = "running"
+	OpsTargetSuccess  = "success"
+	OpsTargetFailed   = "failed"
+	OpsTargetTimeout  = "timeout"
+	OpsTargetCanceled = "canceled"
+)
+
+// OpsTask 一次运维意图；payload 是动作相关 JSON。
+type OpsTask struct {
+	ID          uint64     `gorm:"primaryKey" json:"id"`
+	ProjectID   uint64     `gorm:"not null;index" json:"project_id"`
+	Action      string     `gorm:"size:32;not null;index" json:"action"`
+	Status      string     `gorm:"size:24;not null;index" json:"status"`
+	PayloadJSON string     `gorm:"type:text" json:"-"`
+	Summary     string     `gorm:"size:255" json:"summary"`
+	CreatorID   uint64     `gorm:"not null;default:0" json:"creator_id"`
+	CreatorName string     `gorm:"size:64" json:"creator_name"`
+	CreatedAt   time.Time  `json:"created_at"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+}
+
+func (OpsTask) TableName() string { return "ops_tasks" }
+
+// OpsTaskTarget 单个节点上的执行目标。
+type OpsTaskTarget struct {
+	ID         uint64     `gorm:"primaryKey" json:"id"`
+	TaskID     uint64     `gorm:"not null;index:idx_ops_target_task" json:"task_id"`
+	AgentID    uint64     `gorm:"not null;index:idx_ops_target_agent_status" json:"agent_id"`
+	Status     string     `gorm:"size:24;not null;index:idx_ops_target_agent_status" json:"status"`
+	Message    string     `gorm:"size:512" json:"message"`
+	ResultJSON string     `gorm:"column:result;type:text" json:"-"`
+	LeasedAt   *time.Time `json:"leased_at,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+func (OpsTaskTarget) TableName() string { return "ops_task_targets" }

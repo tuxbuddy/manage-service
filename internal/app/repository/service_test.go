@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -38,11 +42,17 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatalf("auto migrate: %v", err)
 	}
 	old := conf.GlobalConfig
-	conf.GlobalConfig = &conf.Config{Auth: conf.AuthConfig{
-		JWTSecret:            "unit-test-secret",
-		TokenTTLHours:        1,
-		AdminInitialPassword: "admin-test-pass",
-	}}
+	conf.GlobalConfig = &conf.Config{
+		Auth: conf.AuthConfig{
+			JWTSecret:            "unit-test-secret",
+			TokenTTLHours:        1,
+			AdminInitialPassword: "admin-test-pass",
+		},
+		Repository: conf.RepositoryConfig{
+			PublishRoot:     t.TempDir(),
+			DownloadWorkers: 2,
+		},
+	}
 	t.Cleanup(func() { conf.GlobalConfig = old })
 
 	ctx := context.Background()
@@ -322,25 +332,32 @@ func TestTriggerSyncAndListPackages(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 
-	primary := `<?xml version="1.0" encoding="UTF-8"?>
+	bashPayload := []byte("bash-rpm-payload")
+	zstdPayload := []byte("zstd-rpm-payload")
+	bashSum := sha256.Sum256(bashPayload)
+	zstdSum := sha256.Sum256(zstdPayload)
+	bashSHA := hex.EncodeToString(bashSum[:])
+	zstdSHA := hex.EncodeToString(zstdSum[:])
+
+	primary := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <metadata xmlns="http://linux.duke.edu/metadata/common" packages="2">
   <package type="rpm">
     <name>bash</name><arch>x86_64</arch>
     <version epoch="0" ver="5.1.8" rel="6.el9"/>
-    <checksum type="sha256" pkgid="YES">abc123</checksum>
+    <checksum type="sha256" pkgid="YES">%s</checksum>
     <summary>Bourne Again Shell</summary>
-    <size package="123456"/>
+    <size package="%d"/>
     <location href="Packages/bash-5.1.8-6.el9.x86_64.rpm"/>
   </package>
   <package type="rpm">
     <name>zstd</name><arch>aarch64</arch>
     <version epoch="0" ver="1.5.5" rel="1.el9"/>
-    <checksum type="sha256">def456</checksum>
+    <checksum type="sha256">%s</checksum>
     <summary>Zstandard</summary>
-    <size package="654321"/>
+    <size package="%d"/>
     <location href="Packages/zstd-1.5.5-1.el9.aarch64.rpm"/>
   </package>
-</metadata>`
+</metadata>`, bashSHA, len(bashPayload), zstdSHA, len(zstdPayload))
 	var gz bytes.Buffer
 	writer := gzip.NewWriter(&gz)
 	if _, err := writer.Write([]byte(primary)); err != nil {
@@ -357,6 +374,12 @@ func TestTriggerSyncAndListPackages(t *testing.T) {
 	})
 	mux.HandleFunc("/repo/repodata/primary.xml.gz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(gz.Bytes())
+	})
+	mux.HandleFunc("/repo/Packages/bash-5.1.8-6.el9.x86_64.rpm", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(bashPayload)
+	})
+	mux.HandleFunc("/repo/Packages/zstd-1.5.5-1.el9.aarch64.rpm", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(zstdPayload)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -383,8 +406,27 @@ func TestTriggerSyncAndListPackages(t *testing.T) {
 		t.Fatalf("list packages = %d total %d page %d size %d err %v", len(pkgs), total, page, pageSize, err)
 	}
 	pkgs, total, _, _, err = env.repoSvc.ListPackages(ctx, env.alice, repo.ID, 1, 20, "zstd")
-	if err != nil || total != 1 || pkgs[0].Arch != "aarch64" || pkgs[0].Checksum != "def456" {
+	if err != nil || total != 1 || pkgs[0].Arch != "aarch64" || pkgs[0].Checksum != zstdSHA {
 		t.Fatalf("keyword packages = %+v total %d err %v", pkgs, total, err)
+	}
+
+	// 包体已镜像到发布目录，元数据已保留
+	var stored model.RepositoryPackage
+	if err := db.GetDB().Where("repository_id = ? AND name = ?", repo.ID, "bash").First(&stored).Error; err != nil {
+		t.Fatalf("load stored package: %v", err)
+	}
+	if stored.MetadataPath == "" {
+		t.Fatal("preserved metadata path is empty")
+	}
+	if _, err := os.Stat(stored.MetadataPath); err != nil {
+		t.Fatalf("metadata file missing: %v", err)
+	}
+	payloadPath, err := env.repoSvc.store.PackagePath(repo.ID, stored.Location)
+	if err != nil {
+		t.Fatalf("resolve payload path: %v", err)
+	}
+	if data, err := os.ReadFile(payloadPath); err != nil || !bytes.Equal(data, bashPayload) {
+		t.Fatalf("payload not mirrored: %v", err)
 	}
 
 	// 非成员不可读包索引；成员可读不可同步
@@ -426,13 +468,20 @@ func TestTriggerSyncDEB(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 
+	bashPayload := []byte("bash-deb-payload")
+	zstdPayload := []byte("zstd-deb-payload")
+	bashSum := sha256.Sum256(bashPayload)
+	zstdSum := sha256.Sum256(zstdPayload)
+	bashSHA := hex.EncodeToString(bashSum[:])
+	zstdSHA := hex.EncodeToString(zstdSum[:])
+
 	release := "Suite: trixie\nCodename: trixie\nComponents: main\nArchitectures: amd64 arm64\n"
-	packages := `Package: bash
+	packages := fmt.Sprintf(`Package: bash
 Version: 5.2.15-2
 Architecture: amd64
 Filename: pool/main/b/bash/bash_5.2.15-2_amd64.deb
-Size: 1234
-SHA256: aaa111
+Size: %d
+SHA256: %s
 Description: GNU Bourne Again SHell
  continuation line
 
@@ -440,10 +489,10 @@ Package: zstd
 Version: 1.5.5+dfsg2-2
 Architecture: amd64
 Filename: pool/main/z/zstd/zstd_1.5.5+dfsg2-2_amd64.deb
-Size: 4321
-SHA256: bbb222
+Size: %d
+SHA256: %s
 Description: fast compression
-`
+`, len(bashPayload), bashSHA, len(zstdPayload), zstdSHA)
 	var gz bytes.Buffer
 	writer := gzip.NewWriter(&gz)
 	if _, err := writer.Write([]byte(packages)); err != nil {
@@ -459,6 +508,12 @@ Description: fast compression
 	})
 	mux.HandleFunc("/dists/trixie/main/binary-amd64/Packages.gz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(gz.Bytes())
+	})
+	mux.HandleFunc("/pool/main/b/bash/bash_5.2.15-2_amd64.deb", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(bashPayload)
+	})
+	mux.HandleFunc("/pool/main/z/zstd/zstd_1.5.5+dfsg2-2_amd64.deb", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(zstdPayload)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -485,7 +540,7 @@ Description: fast compression
 	if err != nil || total != 1 || len(pkgs) != 1 {
 		t.Fatalf("deb packages = %+v total %d err %v", pkgs, total, err)
 	}
-	if pkgs[0].Checksum != "bbb222" || pkgs[0].Version != "1.5.5+dfsg2-2" || pkgs[0].Location != "pool/main/z/zstd/zstd_1.5.5+dfsg2-2_amd64.deb" {
+	if pkgs[0].Checksum != zstdSHA || pkgs[0].Version != "1.5.5+dfsg2-2" || pkgs[0].Location != "pool/main/z/zstd/zstd_1.5.5+dfsg2-2_amd64.deb" {
 		t.Fatalf("unexpected deb package: %+v", pkgs[0])
 	}
 	if !strings.Contains(pkgs[0].Summary, "fast compression") {

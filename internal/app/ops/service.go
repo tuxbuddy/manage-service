@@ -1,0 +1,441 @@
+// Package ops 实现运维任务编排：升级、配置下发/回取、重启、物料执行、包安装。
+//
+// 服务端只负责意图编排与状态收敛；agent 通过 HTTP 拉取目标并回传结果。
+package ops
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
+	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
+	"github.com/yi-nology/manage-service/internal/pkg/paging"
+	"github.com/yi-nology/manage-service/internal/repo/db/dao"
+	"github.com/yi-nology/manage-service/internal/repo/db/model"
+)
+
+const (
+	maxAgentsPerTask = 500
+	maxPullBatch     = 20
+	defaultTimeout   = 600 * time.Second
+	reapGrace        = 60 * time.Second
+)
+
+var validActions = map[string]bool{
+	model.OpsActionUpgrade:        true,
+	model.OpsActionConfigPush:     true,
+	model.OpsActionConfigFetch:    true,
+	model.OpsActionRestart:        true,
+	model.OpsActionRunArtifact:    true,
+	model.OpsActionPackageInstall: true,
+}
+
+type Service struct {
+	tasks    *dao.OpsTaskRepository
+	agents   *dao.AgentRepository
+	projects *projectsvc.Service
+}
+
+func NewService() *Service {
+	return &Service{
+		tasks:    dao.NewOpsTaskRepository(),
+		agents:   dao.NewAgentRepository(),
+		projects: projectsvc.NewService(),
+	}
+}
+
+// View 任务视图。
+type View struct {
+	ID          uint64          `json:"id"`
+	ProjectID   uint64          `json:"project_id"`
+	Action      string          `json:"action"`
+	Status      string          `json:"status"`
+	Summary     string          `json:"summary"`
+	Payload     json.RawMessage `json:"payload"`
+	CreatorID   uint64          `json:"creator_id"`
+	CreatorName string          `json:"creator_name"`
+	CreatedAt   time.Time       `json:"created_at"`
+	FinishedAt  *time.Time      `json:"finished_at,omitempty"`
+	Targets     []*TargetView   `json:"targets,omitempty"`
+}
+
+type TargetView struct {
+	ID         uint64          `json:"id"`
+	TaskID     uint64          `json:"task_id"`
+	AgentID    uint64          `json:"agent_id"`
+	Hostname   string          `json:"hostname"`
+	IP         string          `json:"ip"`
+	Status     string          `json:"status"`
+	Message    string          `json:"message"`
+	Result     json.RawMessage `json:"result,omitempty"`
+	LeasedAt   *time.Time      `json:"leased_at,omitempty"`
+	FinishedAt *time.Time      `json:"finished_at,omitempty"`
+}
+
+// Create 创建任务并扇出到目标节点。
+func (s *Service) Create(ctx context.Context, operator *model.User, projectID uint64,
+	action string, agentIDs []uint64, payload json.RawMessage,
+) (*View, error) {
+	if operator == nil {
+		return nil, apperrors.Unauthorized("login required")
+	}
+	action = strings.TrimSpace(action)
+	if !validActions[action] {
+		return nil, apperrors.BadRequest("unsupported action")
+	}
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	role, err := s.projects.AccessRole(ctx, operator, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
+		return nil, apperrors.Forbidden("project admin required")
+	}
+	agentIDs = dedupe(agentIDs)
+	if len(agentIDs) == 0 {
+		return nil, apperrors.BadRequest("agent_ids is required")
+	}
+	if len(agentIDs) > maxAgentsPerTask {
+		return nil, apperrors.BadRequest(fmt.Sprintf("at most %d agents per task", maxAgentsPerTask))
+	}
+	if len(payload) == 0 {
+		payload = json.RawMessage(`{}`)
+	}
+	if !json.Valid(payload) {
+		return nil, apperrors.BadRequest("payload must be valid JSON")
+	}
+	now := time.Now().UTC()
+	task := &model.OpsTask{
+		ProjectID:   projectID,
+		Action:      action,
+		Status:      model.OpsTaskPending,
+		PayloadJSON: string(payload),
+		CreatorID:   operator.ID,
+		CreatorName: operatorName(operator),
+		CreatedAt:   now,
+	}
+	targets := make([]*model.OpsTaskTarget, 0, len(agentIDs))
+	for _, agentID := range agentIDs {
+		agent, err := s.agents.GetByID(ctx, agentID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, apperrors.NotFound(fmt.Sprintf("agent %d not found", agentID))
+			}
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+		}
+		if agent.Status != model.AgentStatusAllowed {
+			return nil, apperrors.BadRequest(fmt.Sprintf("agent %d is blocked", agentID))
+		}
+		if !operator.IsSuperAdmin && agent.ProjectID != projectID {
+			return nil, apperrors.Forbidden(fmt.Sprintf("agent %d does not belong to this project", agentID))
+		}
+		targets = append(targets, &model.OpsTaskTarget{
+			AgentID: agentID, Status: model.OpsTargetPending, CreatedAt: now, UpdatedAt: now,
+		})
+	}
+	task.Summary = fmt.Sprintf("%s to %d agents", action, len(targets))
+	if err := s.tasks.CreateWithTargets(ctx, task, targets); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "create ops task failed", err)
+	}
+	return s.Get(ctx, operator, task.ID)
+}
+
+func (s *Service) List(ctx context.Context, operator *model.User, projectID uint64,
+	page, pageSize int, status, action string,
+) ([]*View, int64, int, int, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, 0, 0, 0, err
+	}
+	page, pageSize = paging.Normalize(page, pageSize, 20, 100)
+	tasks, total, err := s.tasks.ListTasks(ctx, projectID, page, pageSize, status, action)
+	if err != nil {
+		return nil, 0, page, pageSize, apperrors.Wrap(apperrors.CodeDBError, "list ops tasks failed", err)
+	}
+	views := make([]*View, 0, len(tasks))
+	for _, task := range tasks {
+		views = append(views, toView(task, nil))
+	}
+	return views, total, page, pageSize, nil
+}
+
+func (s *Service) Get(ctx context.Context, operator *model.User, taskID uint64) (*View, error) {
+	task, err := s.loadTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.projects.Get(ctx, operator, task.ProjectID); err != nil {
+		return nil, err
+	}
+	targets, err := s.tasks.ListTargets(ctx, taskID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "list targets failed", err)
+	}
+	view := toView(task, targets)
+	for _, target := range view.Targets {
+		agent, err := s.agents.GetByID(ctx, target.AgentID)
+		if err == nil {
+			target.Hostname = agent.Hostname
+			target.IP = agent.IP
+		}
+	}
+	return view, nil
+}
+
+func (s *Service) Cancel(ctx context.Context, operator *model.User, taskID uint64) (*View, error) {
+	task, err := s.loadTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.projects.Get(ctx, operator, task.ProjectID); err != nil {
+		return nil, err
+	}
+	role, err := s.projects.AccessRole(ctx, operator, task.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
+		return nil, apperrors.Forbidden("project admin required")
+	}
+	if task.Status == model.OpsTaskSuccess || task.Status == model.OpsTaskFailed ||
+		task.Status == model.OpsTaskCanceled {
+		return s.Get(ctx, operator, taskID)
+	}
+	if err := s.tasks.CancelTask(ctx, taskID, time.Now().UTC()); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "cancel task failed", err)
+	}
+	return s.Get(ctx, operator, taskID)
+}
+
+// Retry 把失败/超时的目标复制成一个新任务。
+func (s *Service) Retry(ctx context.Context, operator *model.User, taskID uint64) (*View, error) {
+	task, err := s.loadTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	targets, err := s.tasks.ListTargets(ctx, taskID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "list targets failed", err)
+	}
+	agentIDs := make([]uint64, 0)
+	for _, target := range targets {
+		if target.Status == model.OpsTargetFailed || target.Status == model.OpsTargetTimeout ||
+			target.Status == model.OpsTargetCanceled {
+			agentIDs = append(agentIDs, target.AgentID)
+		}
+	}
+	if len(agentIDs) == 0 {
+		return nil, apperrors.BadRequest("no failed targets to retry")
+	}
+	return s.Create(ctx, operator, task.ProjectID, task.Action, agentIDs,
+		json.RawMessage(task.PayloadJSON))
+}
+
+// AgentTask 是下发给 agent 的单个目标。
+type AgentTask struct {
+	TargetID   uint64          `json:"target_id"`
+	TaskID     uint64          `json:"task_id"`
+	Action     string          `json:"action"`
+	Payload    json.RawMessage `json:"payload"`
+	TimeoutSec int             `json:"timeout_sec"`
+}
+
+// Pull 由 agent 领取待执行目标。
+func (s *Service) Pull(ctx context.Context, agentID uint64, limit int) ([]*AgentTask, error) {
+	agent, err := s.agents.GetByID(ctx, agentID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("agent not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if agent.Status != model.AgentStatusAllowed || !agent.AgentInstalled {
+		return nil, apperrors.Forbidden("agent is blocked or not installed")
+	}
+	if limit <= 0 || limit > maxPullBatch {
+		limit = 5
+	}
+	s.reap(ctx)
+	now := time.Now().UTC()
+	leased, err := s.tasks.LeaseTargets(ctx, agentID, limit, now)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "lease targets failed", err)
+	}
+	out := make([]*AgentTask, 0, len(leased))
+	for _, target := range leased {
+		task, err := s.tasks.GetTask(ctx, target.TaskID)
+		if err != nil {
+			continue
+		}
+		timeout := defaultTimeout
+		var payload struct {
+			TimeoutSec int `json:"timeout_sec"`
+		}
+		_ = json.Unmarshal([]byte(task.PayloadJSON), &payload)
+		if payload.TimeoutSec > 0 {
+			timeout = time.Duration(payload.TimeoutSec) * time.Second
+		}
+		out = append(out, &AgentTask{
+			TargetID: target.ID, TaskID: task.ID, Action: task.Action,
+			Payload: json.RawMessage(task.PayloadJSON), TimeoutSec: int(timeout.Seconds()),
+		})
+	}
+	return out, nil
+}
+
+// Report 由 agent 回传目标执行结果。
+func (s *Service) Report(ctx context.Context, agentID, targetID uint64, status, message string,
+	result json.RawMessage,
+) error {
+	agent, err := s.agents.GetByID(ctx, agentID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return apperrors.NotFound("agent not found")
+		}
+		return apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if agent.Status != model.AgentStatusAllowed {
+		return apperrors.Forbidden("agent is blocked")
+	}
+	status = strings.TrimSpace(status)
+	switch status {
+	case model.OpsTargetSuccess, model.OpsTargetFailed, model.OpsTargetTimeout:
+	default:
+		return apperrors.BadRequest("status must be success, failed or timeout")
+	}
+	target, err := s.loadTarget(ctx, targetID)
+	if err != nil {
+		return err
+	}
+	if target.AgentID != agentID {
+		return apperrors.NotFound("target not found")
+	}
+	now := time.Now().UTC()
+	if len(result) == 0 {
+		result = json.RawMessage(`{}`)
+	}
+	fields := map[string]any{
+		"status": status, "message": truncate(message, 500), "result": string(result),
+		"finished_at": now, "updated_at": now,
+	}
+	if err := s.tasks.MarkTarget(ctx, targetID, fields); err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "save target result failed", err)
+	}
+	s.refreshTask(ctx, target.TaskID)
+	return nil
+}
+
+func (s *Service) refreshTask(ctx context.Context, taskID uint64) {
+	counts, err := s.tasks.TargetCounts(ctx, taskID)
+	if err != nil {
+		return
+	}
+	total, terminal := int64(0), int64(0)
+	for status, count := range counts {
+		total += count
+		switch status {
+		case model.OpsTargetSuccess, model.OpsTargetFailed, model.OpsTargetTimeout, model.OpsTargetCanceled:
+			terminal += count
+		}
+	}
+	if total == 0 || terminal < total {
+		status := model.OpsTaskRunning
+		if counts[model.OpsTargetPending] == total {
+			status = model.OpsTaskPending
+		}
+		_ = s.tasks.UpdateTask(ctx, taskID, map[string]any{"status": status})
+		return
+	}
+	status := model.OpsTaskPartialSuccess
+	success := counts[model.OpsTargetSuccess]
+	switch {
+	case success == total:
+		status = model.OpsTaskSuccess
+	case success == 0:
+		status = model.OpsTaskFailed
+	}
+	now := time.Now().UTC()
+	_ = s.tasks.UpdateTask(ctx, taskID, map[string]any{"status": status, "finished_at": now})
+}
+
+func (s *Service) reap(ctx context.Context) {
+	cutoff := time.Now().UTC().Add(-defaultTimeout - reapGrace)
+	_, _ = s.tasks.ReapLeased(ctx, cutoff, time.Now().UTC())
+}
+
+func (s *Service) loadTask(ctx context.Context, taskID uint64) (*model.OpsTask, error) {
+	task, err := s.tasks.GetTask(ctx, taskID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("ops task not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	return task, nil
+}
+
+func (s *Service) loadTarget(ctx context.Context, targetID uint64) (*model.OpsTaskTarget, error) {
+	target, err := s.tasks.GetTarget(ctx, targetID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("target not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	return target, nil
+}
+
+func toView(task *model.OpsTask, targets []*model.OpsTaskTarget) *View {
+	view := &View{
+		ID: task.ID, ProjectID: task.ProjectID, Action: task.Action, Status: task.Status,
+		Summary: task.Summary, Payload: json.RawMessage(task.PayloadJSON),
+		CreatorID: task.CreatorID, CreatorName: task.CreatorName,
+		CreatedAt: task.CreatedAt, FinishedAt: task.FinishedAt,
+	}
+	for _, target := range targets {
+		view.Targets = append(view.Targets, &TargetView{
+			ID: target.ID, TaskID: target.TaskID, AgentID: target.AgentID, Status: target.Status,
+			Message: target.Message, Result: json.RawMessage(target.ResultJSON),
+			LeasedAt: target.LeasedAt, FinishedAt: target.FinishedAt,
+		})
+	}
+	return view
+}
+
+func dedupe(ids []uint64) []uint64 {
+	seen := make(map[uint64]bool, len(ids))
+	out := make([]uint64, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+func operatorName(user *model.User) string {
+	if user == nil {
+		return ""
+	}
+	if user.DisplayName != "" {
+		return user.DisplayName
+	}
+	return user.Username
+}
+
+func truncate(text string, limit int) string {
+	text = strings.TrimSpace(text)
+	if len(text) <= limit {
+		return text
+	}
+	return text[:limit]
+}

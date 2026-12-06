@@ -16,11 +16,13 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
 
 	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
+	"github.com/yi-nology/manage-service/internal/conf"
 	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
 	"github.com/yi-nology/manage-service/internal/pkg/ids"
 	"github.com/yi-nology/manage-service/internal/pkg/paging"
@@ -35,60 +37,98 @@ const (
 
 // Service 软件仓库域服务。
 type Service struct {
-	repos    *dao.RepositoryRepository
-	sources  *dao.SourceRepository
-	tasks    *dao.TaskRepository
-	pkgs     *dao.PackageRepository
-	projects *projectsvc.Service
+	repos           *dao.RepositoryRepository
+	sources         *dao.SourceRepository
+	tasks           *dao.TaskRepository
+	pkgs            *dao.PackageRepository
+	revisions       *dao.RevisionRepository
+	distributions   *dao.DistributionRepository
+	agents          *dao.AgentRepository
+	projects        *projectsvc.Service
+	store           *Store
+	downloadWorkers int
+	publicBaseURL   string
+	taskLogs        *dao.TaskLogRepository
+	schedules       *dao.ScheduleRepository
+	gpgKeys         *dao.GPGKeyRepository
+
+	cancelMu    sync.Mutex
+	cancelFuncs map[uint64]context.CancelFunc
 }
 
 func NewService() *Service {
+	publishRoot := "./data/publish"
+	maxPackageBytes := defaultMaxPackageBytes
+	workers := defaultDownloadWorkers
+	publicBaseURL := ""
+	if conf.GlobalConfig != nil {
+		if conf.GlobalConfig.Repository.PublishRoot != "" {
+			publishRoot = conf.GlobalConfig.Repository.PublishRoot
+		}
+		if conf.GlobalConfig.Repository.MaxPackageBytes > 0 {
+			maxPackageBytes = conf.GlobalConfig.Repository.MaxPackageBytes
+		}
+		if conf.GlobalConfig.Repository.DownloadWorkers > 0 {
+			workers = conf.GlobalConfig.Repository.DownloadWorkers
+		}
+		publicBaseURL = strings.TrimRight(conf.GlobalConfig.Repository.PublicBaseURL, "/")
+	}
 	return &Service{
-		repos:    dao.NewRepositoryRepository(),
-		sources:  dao.NewSourceRepository(),
-		tasks:    dao.NewTaskRepository(),
-		pkgs:     dao.NewPackageRepository(),
-		projects: projectsvc.NewService(),
+		repos:           dao.NewRepositoryRepository(),
+		sources:         dao.NewSourceRepository(),
+		tasks:           dao.NewTaskRepository(),
+		pkgs:            dao.NewPackageRepository(),
+		revisions:       dao.NewRevisionRepository(),
+		distributions:   dao.NewDistributionRepository(),
+		agents:          dao.NewAgentRepository(),
+		taskLogs:        dao.NewTaskLogRepository(),
+		schedules:       dao.NewScheduleRepository(),
+		gpgKeys:         dao.NewGPGKeyRepository(),
+		cancelFuncs:     make(map[uint64]context.CancelFunc),
+		projects:        projectsvc.NewService(),
+		store:           NewStore(publishRoot, maxPackageBytes),
+		downloadWorkers: workers,
+		publicBaseURL:   publicBaseURL,
 	}
 }
 
 // TaskView 仓库任务视图。
 type TaskView struct {
-	ID           uint64
-	RepositoryID uint64
-	Type         string
-	Status       string
-	Summary      string
-	Total        int32
-	Succeeded    int32
-	Failed       int32
-	CreatedAt    time.Time
-	FinishedAt   time.Time
+	ID           uint64    `json:"id"`
+	RepositoryID uint64    `json:"repository_id"`
+	Type         string    `json:"type"`
+	Status       string    `json:"status"`
+	Summary      string    `json:"summary"`
+	Total        int32     `json:"total"`
+	Succeeded    int32     `json:"succeeded"`
+	Failed       int32     `json:"failed"`
+	CreatedAt    time.Time `json:"created_at"`
+	FinishedAt   time.Time `json:"finished_at"`
 }
 
 // View 仓库视图。
 type View struct {
-	ID            uint64
-	ProjectID     uint64
-	Name          string
-	PackageFormat string
-	Arch          string
-	MirrorPath    string
-	Description   string
-	Status        string
-	SourceCount   int32
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID            uint64    `json:"id"`
+	ProjectID     uint64    `json:"project_id"`
+	Name          string    `json:"name"`
+	PackageFormat string    `json:"package_format"`
+	Arch          string    `json:"arch"`
+	MirrorPath    string    `json:"mirror_path"`
+	Description   string    `json:"description"`
+	Status        string    `json:"status"`
+	SourceCount   int32     `json:"source_count"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // SourceView 上游源视图。
 type SourceView struct {
-	ID           uint64
-	RepositoryID uint64
-	Name         string
-	URL          string
-	Enabled      bool
-	CreatedAt    time.Time
+	ID           uint64    `json:"id"`
+	RepositoryID uint64    `json:"repository_id"`
+	Name         string    `json:"name"`
+	URL          string    `json:"url"`
+	Enabled      bool      `json:"enabled"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // CreateInput 建仓入参。
@@ -503,3 +543,6 @@ func toSourceView(source *model.UpstreamSource) *SourceView {
 func wrapDBError(err error) error {
 	return apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 }
+
+// StoreRoot 返回仓库落盘根目录（迁移/测试用）。
+func (s *Service) StoreRoot(repositoryID uint64) string { return s.store.RepoRoot(repositoryID) }

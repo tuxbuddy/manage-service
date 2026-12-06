@@ -137,3 +137,26 @@ func TestInitWithDefaultEnvOverride(t *testing.T) {
 		t.Fatalf("默认值应保留: server.port = %d, want 18080", got)
 	}
 }
+
+func TestValidateProductionRejectsDefaults(t *testing.T) {
+	cfg := &Config{Server: ServerConfig{Mode: "release"},
+		Auth: AuthConfig{JWTSecret: "dev-only-manage-service-secret", AdminInitialPassword: "admin123"}}
+	if err := validateProduction(cfg); err == nil {
+		t.Fatal("release accepted development defaults")
+	}
+	cfg.Auth.JWTSecret = "real-secret"
+	cfg.Auth.AdminInitialPassword = "real-pass"
+	cfg.Agent.RegisterToken = "shared-token"
+	if err := validateProduction(cfg); err != nil {
+		t.Fatalf("valid release config rejected: %v", err)
+	}
+	cfg.Agent.HTTPListenAddr = ":18081"
+	if err := validateProduction(cfg); err == nil {
+		t.Fatal("release accepted agent listener without TLS")
+	}
+	cfg.Agent.TLSCertFile = "/cert.pem"
+	cfg.Agent.TLSKeyFile = "/key.pem"
+	if err := validateProduction(cfg); err != nil {
+		t.Fatalf("tls config rejected: %v", err)
+	}
+}

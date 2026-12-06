@@ -1,0 +1,243 @@
+syntax = "proto3";
+
+package http.command;
+
+option go_package = "command";
+
+import "api/api.proto";
+
+// ==================== 命令库 ====================
+
+// CommandParam 是命令模板的参数定义；content 中用 {name} 占位。
+// type 取值 input / list；list 必须提供 options，下发值需命中其一。
+message CommandParam {
+    string name = 1 [(api.body) = "name"];
+    string type = 2 [(api.body) = "type"];
+    bool required = 3 [(api.body) = "required"];
+    string default = 4 [(api.body) = "default"];
+    string describe = 5 [(api.body) = "describe"];
+    repeated string options = 6 [(api.body) = "options"];
+}
+
+// Command 是平台内置或项目自定义的命令模板。
+// builtin=true 的命令 project_id=0，全局只读。
+message Command {
+    uint64 id = 1 [(api.body) = "id"];
+    uint64 project_id = 2 [(api.body) = "project_id"];
+    string type = 3 [(api.body) = "type"];
+    string domain = 4 [(api.body) = "domain"];
+    string title = 5 [(api.body) = "title"];
+    string detail = 6 [(api.body) = "detail"];
+    string language = 7 [(api.body) = "language"];
+    string content = 8 [(api.body) = "content"];
+    repeated CommandParam params = 9 [(api.body) = "params"];
+    int32 timeout_sec = 10 [(api.body) = "timeout_sec"];
+    bool builtin = 11 [(api.body) = "builtin"];
+    uint64 creator_id = 12 [(api.body) = "creator_id"];
+    string creator_name = 13 [(api.body) = "creator_name"];
+    int64 created_at = 14 [(api.body) = "created_at"];
+    int64 updated_at = 15 [(api.body) = "updated_at"];
+}
+
+message ListCommandsReq {
+    string project_id = 1 [(api.path) = "project_id"];
+    int32 page = 2 [(api.query) = "page"];
+    int32 page_size = 3 [(api.query) = "page_size"];
+    string type = 4 [(api.query) = "type"];
+    string domain = 5 [(api.query) = "domain"];
+    string keyword = 6 [(api.query) = "keyword"];
+}
+
+message ListCommandsResp {
+    repeated Command list = 1 [(api.body) = "list"];
+    int64 total = 2 [(api.body) = "total"];
+    int32 page = 3 [(api.body) = "page"];
+    int32 page_size = 4 [(api.body) = "page_size"];
+}
+
+message CreateCommandReq {
+    string project_id = 1 [(api.path) = "project_id"];
+    string type = 2 [(api.body) = "type"];
+    string domain = 3 [(api.body) = "domain"];
+    string title = 4 [(api.body) = "title"];
+    string detail = 5 [(api.body) = "detail"];
+    string content = 6 [(api.body) = "content"];
+    repeated CommandParam params = 7 [(api.body) = "params"];
+    int32 timeout_sec = 8 [(api.body) = "timeout_sec"];
+}
+
+message CreateCommandResp {
+    Command command = 1 [(api.body) = "command"];
+}
+
+message GetCommandReq {
+    string command_id = 1 [(api.path) = "command_id"];
+}
+
+message GetCommandResp {
+    Command command = 1 [(api.body) = "command"];
+}
+
+message UpdateCommandReq {
+    string command_id = 1 [(api.path) = "command_id"];
+    string type = 2 [(api.body) = "type"];
+    string domain = 3 [(api.body) = "domain"];
+    string title = 4 [(api.body) = "title"];
+    string detail = 5 [(api.body) = "detail"];
+    string content = 6 [(api.body) = "content"];
+    repeated CommandParam params = 7 [(api.body) = "params"];
+    int32 timeout_sec = 8 [(api.body) = "timeout_sec"];
+}
+
+message UpdateCommandResp {
+    Command command = 1 [(api.body) = "command"];
+}
+
+message DeleteCommandReq {
+    string command_id = 1 [(api.path) = "command_id"];
+}
+
+message DeleteCommandResp {
+    bool ok = 1 [(api.body) = "ok"];
+}
+
+// ==================== 下发与执行记录 ====================
+
+message RunCommandReq {
+    string project_id = 1 [(api.path) = "project_id"];
+    string command_id = 2 [(api.path) = "command_id"];
+    repeated uint64 agent_ids = 3 [(api.body) = "agent_ids"];
+    map<string, string> params = 4 [(api.body) = "params"];
+}
+
+message RunCommandResp {
+    repeated CommandAction list = 1 [(api.body) = "list"];
+}
+
+// CommandAction 是一次下发到单个节点的执行记录。
+message CommandAction {
+    uint64 id = 1 [(api.body) = "id"];
+    string batch_id = 2 [(api.body) = "batch_id"];
+    uint64 project_id = 3 [(api.body) = "project_id"];
+    uint64 command_id = 4 [(api.body) = "command_id"];
+    string command_title = 5 [(api.body) = "command_title"];
+    uint64 operator_id = 6 [(api.body) = "operator_id"];
+    string operator_name = 7 [(api.body) = "operator_name"];
+    uint64 agent_id = 8 [(api.body) = "agent_id"];
+    string agent_hostname = 9 [(api.body) = "agent_hostname"];
+    string agent_ip = 10 [(api.body) = "agent_ip"];
+    map<string, string> params = 11 [(api.body) = "params"];
+    string command_line = 12 [(api.body) = "command_line"];
+    string status = 13 [(api.body) = "status"];
+    int32 exit_code = 14 [(api.body) = "exit_code"];
+    string output = 15 [(api.body) = "output"];
+    bool output_truncated = 16 [(api.body) = "output_truncated"];
+    string error = 17 [(api.body) = "error"];
+    int32 timeout_sec = 18 [(api.body) = "timeout_sec"];
+    int64 created_at = 19 [(api.body) = "created_at"];
+    int64 started_at = 20 [(api.body) = "started_at"];
+    int64 finished_at = 21 [(api.body) = "finished_at"];
+}
+
+message ListCommandActionsReq {
+    string project_id = 1 [(api.path) = "project_id"];
+    string status = 2 [(api.query) = "status"];
+    string command_id = 3 [(api.query) = "command_id"];
+    string agent_id = 4 [(api.query) = "agent_id"];
+    string batch_id = 5 [(api.query) = "batch_id"];
+    string keyword = 6 [(api.query) = "keyword"];
+    int32 page = 7 [(api.query) = "page"];
+    int32 page_size = 8 [(api.query) = "page_size"];
+}
+
+message ListCommandActionsResp {
+    repeated CommandAction list = 1 [(api.body) = "list"];
+    int64 total = 2 [(api.body) = "total"];
+    int32 page = 3 [(api.body) = "page"];
+    int32 page_size = 4 [(api.body) = "page_size"];
+}
+
+message GetCommandActionReq {
+    string action_id = 1 [(api.path) = "action_id"];
+}
+
+message GetCommandActionResp {
+    CommandAction action = 1 [(api.body) = "action"];
+}
+
+// ==================== Agent 通道 ====================
+
+// AgentCommandTask 是 agent 拉取到的待执行命令。
+message AgentCommandTask {
+    uint64 action_id = 1 [(api.body) = "action_id"];
+    string batch_id = 2 [(api.body) = "batch_id"];
+    string title = 3 [(api.body) = "title"];
+    string command_line = 4 [(api.body) = "command_line"];
+    int32 timeout_sec = 5 [(api.body) = "timeout_sec"];
+}
+
+message PullAgentCommandTasksReq {
+    string agent_id = 1 [(api.path) = "agent_id"];
+    int32 limit = 2 [(api.query) = "limit"];
+}
+
+message PullAgentCommandTasksResp {
+    repeated AgentCommandTask list = 1 [(api.body) = "list"];
+}
+
+message ReportAgentCommandTaskReq {
+    string agent_id = 1 [(api.path) = "agent_id"];
+    string action_id = 2 [(api.path) = "action_id"];
+    string status = 3 [(api.body) = "status"];
+    int32 exit_code = 4 [(api.body) = "exit_code"];
+    string output = 5 [(api.body) = "output"];
+    string error = 6 [(api.body) = "error"];
+    int64 started_at = 7 [(api.body) = "started_at"];
+    int64 finished_at = 8 [(api.body) = "finished_at"];
+}
+
+message ReportAgentCommandTaskResp {
+    bool ok = 1 [(api.body) = "ok"];
+}
+
+service CommandService {
+    rpc ListCommands(ListCommandsReq) returns (ListCommandsResp) {
+        option (api.get) = "/api/v1/projects/:project_id/commands";
+    }
+
+    rpc CreateCommand(CreateCommandReq) returns (CreateCommandResp) {
+        option (api.post) = "/api/v1/projects/:project_id/commands";
+    }
+
+    rpc GetCommand(GetCommandReq) returns (GetCommandResp) {
+        option (api.get) = "/api/v1/commands/:command_id";
+    }
+
+    rpc UpdateCommand(UpdateCommandReq) returns (UpdateCommandResp) {
+        option (api.patch) = "/api/v1/commands/:command_id";
+    }
+
+    rpc DeleteCommand(DeleteCommandReq) returns (DeleteCommandResp) {
+        option (api.delete) = "/api/v1/commands/:command_id";
+    }
+
+    rpc RunCommand(RunCommandReq) returns (RunCommandResp) {
+        option (api.post) = "/api/v1/projects/:project_id/commands/:command_id/run";
+    }
+
+    rpc ListCommandActions(ListCommandActionsReq) returns (ListCommandActionsResp) {
+        option (api.get) = "/api/v1/projects/:project_id/command-actions";
+    }
+
+    rpc GetCommandAction(GetCommandActionReq) returns (GetCommandActionResp) {
+        option (api.get) = "/api/v1/command-actions/:action_id";
+    }
+
+    rpc PullAgentCommandTasks(PullAgentCommandTasksReq) returns (PullAgentCommandTasksResp) {
+        option (api.get) = "/api/v1/agents/:agent_id/command-tasks";
+    }
+
+    rpc ReportAgentCommandTask(ReportAgentCommandTaskReq) returns (ReportAgentCommandTaskResp) {
+        option (api.post) = "/api/v1/agents/:agent_id/command-tasks/:action_id/result";
+    }
+}

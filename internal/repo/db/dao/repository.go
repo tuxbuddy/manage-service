@@ -171,7 +171,9 @@ func NewPackageRepository() *PackageRepository {
 // Replace 用一次同步结果整体替换某仓库的包索引（事务内删除后分批写入）。
 func (r *PackageRepository) Replace(ctx context.Context, repositoryID uint64, pkgs []*model.RepositoryPackage) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("repository_id = ?", repositoryID).Delete(&model.RepositoryPackage{}).Error; err != nil {
+		// 只替换同步来源；管理端上传/导入的包保留。
+		if err := tx.Where("repository_id = ? AND (origin = ? OR origin = '')", repositoryID, "sync").
+			Delete(&model.RepositoryPackage{}).Error; err != nil {
 			return err
 		}
 		if len(pkgs) == 0 {
@@ -179,6 +181,14 @@ func (r *PackageRepository) Replace(ctx context.Context, repositoryID uint64, pk
 		}
 		return tx.CreateInBatches(pkgs, 200).Error
 	})
+}
+
+func (r *PackageRepository) Create(ctx context.Context, pkg *model.RepositoryPackage) error {
+	return r.db.WithContext(ctx).Create(pkg).Error
+}
+
+func (r *PackageRepository) Update(ctx context.Context, id uint64, fields map[string]any) error {
+	return r.db.WithContext(ctx).Model(&model.RepositoryPackage{}).Where("id = ?", id).Updates(fields).Error
 }
 
 func (r *PackageRepository) List(ctx context.Context, repositoryID uint64, page, pageSize int,
@@ -200,4 +210,142 @@ func (r *PackageRepository) List(ctx context.Context, repositoryID uint64, page,
 		return nil, 0, err
 	}
 	return pkgs, total, nil
+}
+
+// ListAll 返回仓库全部包索引（发布元数据用，不再分页）。
+func (r *PackageRepository) ListAll(ctx context.Context, repositoryID uint64) ([]*model.RepositoryPackage, error) {
+	var pkgs []*model.RepositoryPackage
+	if err := r.db.WithContext(ctx).
+		Where("repository_id = ?", repositoryID).
+		Order("name ASC, version ASC, release ASC, arch ASC").
+		Find(&pkgs).Error; err != nil {
+		return nil, err
+	}
+	return pkgs, nil
+}
+
+// RevisionRepository 发布版本的持久化访问。
+type RevisionRepository struct {
+	db *gorm.DB
+}
+
+func NewRevisionRepository() *RevisionRepository {
+	return &RevisionRepository{db: db.GetDB()}
+}
+
+func (r *RevisionRepository) Create(ctx context.Context, revision *model.RepositoryRevision) error {
+	return r.db.WithContext(ctx).Create(revision).Error
+}
+
+func (r *RevisionRepository) GetByID(ctx context.Context, id uint64) (*model.RepositoryRevision, error) {
+	var revision model.RepositoryRevision
+	if err := r.db.WithContext(ctx).First(&revision, id).Error; err != nil {
+		return nil, err
+	}
+	return &revision, nil
+}
+
+// Latest 返回仓库最近一次发布版本。
+func (r *RevisionRepository) Latest(ctx context.Context, repositoryID uint64) (*model.RepositoryRevision, error) {
+	var revision model.RepositoryRevision
+	if err := r.db.WithContext(ctx).
+		Where("repository_id = ?", repositoryID).
+		Order("id DESC").
+		First(&revision).Error; err != nil {
+		return nil, err
+	}
+	return &revision, nil
+}
+
+// GetByKey 按版本 key 查询发布版本。
+func (r *RevisionRepository) GetByKey(ctx context.Context, repositoryID uint64, key string) (*model.RepositoryRevision, error) {
+	var revision model.RepositoryRevision
+	if err := r.db.WithContext(ctx).
+		Where("repository_id = ? AND revision_key = ?", repositoryID, key).
+		First(&revision).Error; err != nil {
+		return nil, err
+	}
+	return &revision, nil
+}
+
+func (r *RevisionRepository) ListByRepository(ctx context.Context, repositoryID uint64,
+	page, pageSize int) ([]*model.RepositoryRevision, int64, error) {
+	query := r.db.WithContext(ctx).Model(&model.RepositoryRevision{}).Where("repository_id = ?", repositoryID)
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var revisions []*model.RepositoryRevision
+	if err := query.Order("id DESC").
+		Offset((page - 1) * pageSize).
+		Limit(pageSize).
+		Find(&revisions).Error; err != nil {
+		return nil, 0, err
+	}
+	return revisions, total, nil
+}
+
+// DistributionRepository 节点下发记录的持久化访问。
+type DistributionRepository struct {
+	db *gorm.DB
+}
+
+func NewDistributionRepository() *DistributionRepository {
+	return &DistributionRepository{db: db.GetDB()}
+}
+
+// Upsert 为 (repository, revision, agent) 建立下发记录；已存在时重置为 pending。
+func (r *DistributionRepository) Upsert(ctx context.Context, distribution *model.RepositoryDistribution) error {
+	return r.db.WithContext(ctx).
+		Where("repository_id = ? AND revision_id = ? AND agent_id = ?",
+			distribution.RepositoryID, distribution.RevisionID, distribution.AgentID).
+		Assign(map[string]any{
+			"status":  model.DistributionPending,
+			"message": "",
+		}).
+		FirstOrCreate(distribution).Error
+}
+
+func (r *DistributionRepository) GetByID(ctx context.Context, id uint64) (*model.RepositoryDistribution, error) {
+	var distribution model.RepositoryDistribution
+	if err := r.db.WithContext(ctx).First(&distribution, id).Error; err != nil {
+		return nil, err
+	}
+	return &distribution, nil
+}
+
+func (r *DistributionRepository) ListByRepository(ctx context.Context, repositoryID uint64,
+	page, pageSize int) ([]*model.RepositoryDistribution, int64, error) {
+	query := r.db.WithContext(ctx).Model(&model.RepositoryDistribution{}).Where("repository_id = ?", repositoryID)
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var items []*model.RepositoryDistribution
+	if err := query.Order("id DESC").
+		Offset((page - 1) * pageSize).
+		Limit(pageSize).
+		Find(&items).Error; err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
+// ListByAgent 返回节点的下发记录（含已应用的，便于 agent 幂等对账）。
+func (r *DistributionRepository) ListByAgent(ctx context.Context, agentID uint64) ([]*model.RepositoryDistribution, error) {
+	var items []*model.RepositoryDistribution
+	if err := r.db.WithContext(ctx).
+		Where("agent_id = ?", agentID).
+		Order("id DESC").
+		Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// Ack 更新指定节点的下发状态；只允许 applied / failed。
+func (r *DistributionRepository) Ack(ctx context.Context, id, agentID uint64, status, message string) error {
+	return r.db.WithContext(ctx).Model(&model.RepositoryDistribution{}).
+		Where("id = ? AND agent_id = ?", id, agentID).
+		Updates(map[string]any{"status": status, "message": message}).Error
 }

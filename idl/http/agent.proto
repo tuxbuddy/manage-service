@@ -27,6 +27,25 @@ message Agent {
     string online = 12 [(api.body) = "online"];
     int64 registered_at = 13 [(api.body) = "registered_at"];
     int64 last_seen_at = 14 [(api.body) = "last_seen_at"];
+    uint64 project_id = 15 [(api.body) = "project_id"];
+    uint64 cluster_id = 16 [(api.body) = "cluster_id"];
+    string asset_id = 17 [(api.body) = "asset_id"];
+    string sn = 18 [(api.body) = "sn"];
+    string os_kernel = 19 [(api.body) = "os_kernel"];
+    string server_sub_type = 20 [(api.body) = "server_sub_type"];
+    bool agent_installed = 21 [(api.body) = "agent_installed"];
+    string maintainer = 22 [(api.body) = "maintainer"];
+    string maintainer_bak = 23 [(api.body) = "maintainer_bak"];
+    int32 cpu_count = 24 [(api.body) = "cpu_count"];
+    uint64 memory_kb = 25 [(api.body) = "memory_kb"];
+    uint64 disk_kb = 26 [(api.body) = "disk_kb"];
+    string business_level1 = 27 [(api.body) = "business_level1"];
+    string business_level2 = 28 [(api.body) = "business_level2"];
+    string business_level3 = 29 [(api.body) = "business_level3"];
+    string department = 30 [(api.body) = "department"];
+    string operation_product = 31 [(api.body) = "operation_product"];
+    int64 created_at = 32 [(api.body) = "created_at"];
+    int64 updated_at = 33 [(api.body) = "updated_at"];
 }
 
 // ==================== 注册 / 心跳 ====================
@@ -41,10 +60,19 @@ message RegisterAgentReq {
     string os_version_id = 7 [(api.body) = "os_version_id"];
     string arch = 8 [(api.body) = "arch"];
     string agent_version = 9 [(api.body) = "agent_version"];
+    // register_token 为一次性注册令牌（也可通过 X-Register-Token 头传递）；
+    // 配置了共享 register token 时，二者至少一个有效。
+    string register_token = 10 [(api.body) = "register_token"];
 }
 
 message RegisterAgentResp {
     Agent agent = 1 [(api.body) = "agent"];
+    // agent_token 只在注册响应里返回一次，agent 存储后用于心跳与仓库配置拉取。
+    string agent_token = 2 [(api.body) = "agent_token"];
+    // 配置了签发 CA 时返回客户端证书（CN=agent_id）与 CA，供后续 mTLS 使用。
+    string client_cert_pem = 3 [(api.body) = "client_cert_pem"];
+    string client_key_pem = 4 [(api.body) = "client_key_pem"];
+    string ca_cert_pem = 5 [(api.body) = "ca_cert_pem"];
 }
 
 message HeartbeatReq {
@@ -89,6 +117,83 @@ message UpdateAgentStatusResp {
     Agent agent = 1 [(api.body) = "agent"];
 }
 
+message AssignAgentReq {
+    string agent_id = 1 [(api.path) = "agent_id"];
+    uint64 project_id = 2 [(api.body) = "project_id"];
+    uint64 cluster_id = 3 [(api.body) = "cluster_id"];
+}
+
+message AssignAgentResp {
+    Agent agent = 1 [(api.body) = "agent"];
+}
+
+// CreateManualAgentReq 手工导入资产（尚未安装 agent）。
+message CreateManualAgentReq {
+    string project_id = 1 [(api.path) = "project_id"];
+    uint64 cluster_id = 2 [(api.body) = "cluster_id"];
+    string hostname = 3 [(api.body) = "hostname"];
+    string ip = 4 [(api.body) = "ip"];
+    string mac = 5 [(api.body) = "mac"];
+    string asset_id = 6 [(api.body) = "asset_id"];
+    string sn = 7 [(api.body) = "sn"];
+    string os_name = 8 [(api.body) = "os_name"];
+    string os_family = 9 [(api.body) = "os_family"];
+    string os_version_id = 10 [(api.body) = "os_version_id"];
+    string os_kernel = 11 [(api.body) = "os_kernel"];
+    string arch = 12 [(api.body) = "arch"];
+    string server_sub_type = 13 [(api.body) = "server_sub_type"];
+    string maintainer = 14 [(api.body) = "maintainer"];
+    string maintainer_bak = 15 [(api.body) = "maintainer_bak"];
+    int32 cpu_count = 16 [(api.body) = "cpu_count"];
+    uint64 memory_kb = 17 [(api.body) = "memory_kb"];
+    uint64 disk_kb = 18 [(api.body) = "disk_kb"];
+    string business_level1 = 19 [(api.body) = "business_level1"];
+    string business_level2 = 20 [(api.body) = "business_level2"];
+    string business_level3 = 21 [(api.body) = "business_level3"];
+    string department = 22 [(api.body) = "department"];
+    string operation_product = 23 [(api.body) = "operation_product"];
+}
+
+message CreateManualAgentResp {
+    Agent agent = 1 [(api.body) = "agent"];
+}
+
+// ==================== 一次性注册令牌 ====================
+
+message AgentRegisterToken {
+    uint64 id = 1 [(api.body) = "id"];
+    string token_prefix = 2 [(api.body) = "token_prefix"];
+    string description = 3 [(api.body) = "description"];
+    int64 expires_at = 4 [(api.body) = "expires_at"];
+    int64 used_at = 5 [(api.body) = "used_at"];
+    uint64 used_by_agent_id = 6 [(api.body) = "used_by_agent_id"];
+    uint64 created_by = 7 [(api.body) = "created_by"];
+    int64 created_at = 8 [(api.body) = "created_at"];
+}
+
+message CreateRegisterTokenReq {
+    string description = 1 [(api.body) = "description"];
+    int32 ttl_hours = 2 [(api.body) = "ttl_hours"];
+}
+
+message CreateRegisterTokenResp {
+    AgentRegisterToken token = 1 [(api.body) = "token"];
+    // token_value 是明文令牌，仅本次响应返回。
+    string token_value = 2 [(api.body) = "token_value"];
+}
+
+message ListRegisterTokensReq {
+    int32 page = 1 [(api.query) = "page"];
+    int32 page_size = 2 [(api.query) = "page_size"];
+}
+
+message ListRegisterTokensResp {
+    repeated AgentRegisterToken list = 1 [(api.body) = "list"];
+    int64 total = 2 [(api.body) = "total"];
+    int32 page = 3 [(api.body) = "page"];
+    int32 page_size = 4 [(api.body) = "page_size"];
+}
+
 // ==================== 服务定义 ====================
 
 service AgentService {
@@ -115,5 +220,25 @@ service AgentService {
     // 修改节点准入状态（allowed / blocked）
     rpc UpdateAgentStatus(UpdateAgentStatusReq) returns (UpdateAgentStatusResp) {
         option (api.patch) = "/api/v1/agents/:agent_id/status";
+    }
+
+    // 把节点分配到项目/集群（项目管理员；跨项目仅超管）
+    rpc AssignAgent(AssignAgentReq) returns (AssignAgentResp) {
+        option (api.patch) = "/api/v1/agents/:agent_id/assignment";
+    }
+
+    // 手工导入资产（项目管理员）
+    rpc CreateManualAgent(CreateManualAgentReq) returns (CreateManualAgentResp) {
+        option (api.post) = "/api/v1/projects/:project_id/agents";
+    }
+
+    // 签发一次性注册令牌（仅超级管理员）
+    rpc CreateRegisterToken(CreateRegisterTokenReq) returns (CreateRegisterTokenResp) {
+        option (api.post) = "/api/v1/agent-register-tokens";
+    }
+
+    // 注册令牌列表（仅超级管理员）
+    rpc ListRegisterTokens(ListRegisterTokensReq) returns (ListRegisterTokensResp) {
+        option (api.get) = "/api/v1/agent-register-tokens";
     }
 }
