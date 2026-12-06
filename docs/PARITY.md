@@ -67,4 +67,6 @@
 - RPM 包签名校验：仓库登记 GPG 公钥且系统有 `rpmkeys` 时，同步会先 import 公钥再 `--checksig`；失败包不进入索引并在任务中记录。
 - 旧 TCP 网关已支持注册/心跳/证书续签/DataSmall ACK。
 
-仍然未完成：远程存储节点 worker 与真实远程迁移、旧 TCP restart/config/file_pull 帧、旧库指标/包体迁移、旧 tRPC 契约的逐方法适配层（新控制台已不依赖旧接口）。
+远程节点补齐：新增 `cmd/repository-node` worker，manage-service 逐文件 PUT 到节点 `/api/v1/repository-node/import`；`/repositories/:id/migrate` 对 local/remote 节点都能完成迁移。
+
+仍然未完成：远程节点上的 sync/publish 计算（当前只做文件迁移，计算仍在管理端）、旧 TCP restart/config/file_pull 帧、旧库指标/包体迁移、旧 tRPC 契约的逐方法适配层。

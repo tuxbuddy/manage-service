@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -365,5 +367,58 @@ func TestRepositoryStorageNodeAndPreflight(t *testing.T) {
 	task, err := svc.MigrateRepository(ctx, e.admin, repo.ID, node.ID)
 	if err != nil || task.Status != model.TaskStatusSuccess {
 		t.Fatalf("migrate = %+v err %v", task, err)
+	}
+}
+
+func TestRemoteRepositoryNodeMigration(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := repoapp.NewService()
+	repo, err := svc.Create(ctx, e.admin, e.project.ID, repoapp.CreateInput{
+		Name: "remote-repo", PackageFormat: "rpm", Arch: "x86_64", MirrorPath: "/remote",
+	})
+	if err != nil {
+		t.Fatalf("create repo: %v", err)
+	}
+	sourceFile := filepath.Join(svc.StoreRoot(repo.ID), "repodata", "repomd.xml")
+	if err := os.MkdirAll(filepath.Dir(sourceFile), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(sourceFile, []byte("<repomd/>"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	root := t.TempDir()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rel := r.URL.Query().Get("path")
+		if rel == "" {
+			http.Error(w, "path", http.StatusBadRequest)
+			return
+		}
+		target := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if err := os.WriteFile(target, body, 0o644); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	node, err := svc.CreateStorageNode(ctx, e.admin, e.project.ID, repoapp.StorageNodeInput{
+		Name: "remote-node", Kind: "remote", BaseURL: server.URL,
+	})
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	task, err := svc.MigrateRepository(ctx, e.admin, repo.ID, node.ID)
+	if err != nil || task.Status != model.TaskStatusSuccess {
+		t.Fatalf("migrate = %+v err %v", task, err)
+	}
+	migrated := filepath.Join(root, fmt.Sprintf("%d", repo.ID), "repodata", "repomd.xml")
+	if data, err := os.ReadFile(migrated); err != nil || string(data) != "<repomd/>" {
+		t.Fatalf("migrated file = %q err %v", data, err)
 	}
 }

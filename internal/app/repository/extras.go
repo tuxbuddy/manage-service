@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -982,9 +983,17 @@ func (s *Service) CreateStorageNode(ctx context.Context, operator *model.User, p
 	if name == "" {
 		return nil, apperrors.BadRequest("name is required")
 	}
+	secret := ""
+	if kind == "remote" {
+		buf := make([]byte, 24)
+		if _, err := rand.Read(buf); err != nil {
+			return nil, apperrors.Wrap(apperrors.CodeInternalError, "generate node token failed", err)
+		}
+		secret = "rnode_" + base64.RawURLEncoding.EncodeToString(buf)
+	}
 	node := &model.RepositoryStorageNode{
 		ProjectID: projectID, Name: name, Kind: kind, BaseURL: strings.TrimSpace(in.BaseURL),
-		RootPath: strings.TrimSpace(in.RootPath), Status: "unknown",
+		RootPath: strings.TrimSpace(in.RootPath), Secret: secret, Status: "unknown",
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}
 	if err := dao.NewStorageNodeRepository().Create(ctx, node); err != nil {
@@ -1259,11 +1268,22 @@ func (s *Service) MigrateRepository(ctx context.Context, operator *model.User, r
 		return nil, wrapDBError(err)
 	}
 	var migrateErr error
-	if node.Kind != "local" || strings.TrimSpace(node.RootPath) == "" {
-		migrateErr = errors.New("remote storage node migration requires repository worker (not implemented)")
-	} else {
-		target := filepath.Join(node.RootPath, strconv.FormatUint(repositoryID, 10))
-		migrateErr = copyTree(s.store.RepoRoot(repositoryID), target)
+	switch node.Kind {
+	case "local":
+		if strings.TrimSpace(node.RootPath) == "" {
+			migrateErr = errors.New("root_path is required for local storage node")
+		} else {
+			target := filepath.Join(node.RootPath, strconv.FormatUint(repositoryID, 10))
+			migrateErr = copyTree(s.store.RepoRoot(repositoryID), target)
+		}
+	case "remote":
+		if strings.TrimSpace(node.BaseURL) == "" || strings.TrimSpace(node.Secret) == "" {
+			migrateErr = errors.New("remote storage node requires base_url and a node token")
+		} else {
+			migrateErr = s.pushRepositoryToNode(ctx, node, repositoryID)
+		}
+	default:
+		migrateErr = fmt.Errorf("unsupported storage node kind %q", node.Kind)
 	}
 	status := model.TaskStatusSuccess
 	summary := "repository migrated to " + node.Name
@@ -1284,6 +1304,56 @@ func boolToInt(value bool) int32 {
 		return 1
 	}
 	return 0
+}
+
+// pushRepositoryToNode 把仓库目录逐文件 PUT 到远程仓库节点 worker。
+func (s *Service) pushRepositoryToNode(ctx context.Context, node *model.RepositoryStorageNode, repositoryID uint64) error {
+	root := s.store.RepoRoot(repositoryID)
+	client := &http.Client{Timeout: 10 * time.Minute}
+	files := 0
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() || !info.Mode().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		endpoint := strings.TrimRight(node.BaseURL, "/") + "/api/v1/repository-node/import?path=" +
+			url.QueryEscape(filepath.ToSlash(filepath.Join(strconv.FormatUint(repositoryID, 10), rel)))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, file)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("X-Repository-Node-Token", node.Secret)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.ContentLength = info.Size()
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("import %s: HTTP %d", rel, resp.StatusCode)
+		}
+		files++
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if files == 0 {
+		return errors.New("repository directory is empty; publish before migrating")
+	}
+	return nil
 }
 
 func copyTree(src, dst string) error {

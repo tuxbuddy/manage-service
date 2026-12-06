@@ -722,7 +722,7 @@ func createStorageNode(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	resp.Success(c, map[string]any{"node": node})
+	resp.Success(c, map[string]any{"node": node, "token": node.Secret})
 }
 
 func updateStorageNode(ctx context.Context, c *app.RequestContext) {

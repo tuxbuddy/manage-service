@@ -74,12 +74,14 @@ func (RepositoryUploadChunk) TableName() string { return "repository_upload_chun
 
 // RepositoryStorageNode 仓库存储/镜像节点。
 type RepositoryStorageNode struct {
-	ID          uint64     `gorm:"primaryKey" json:"id"`
-	ProjectID   uint64     `gorm:"not null;index" json:"project_id"`
-	Name        string     `gorm:"size:128;not null" json:"name"`
-	Kind        string     `gorm:"size:16;not null;default:local" json:"kind"` // local / remote
-	BaseURL     string     `gorm:"size:512" json:"base_url"`
-	RootPath    string     `gorm:"size:512" json:"root_path"`
+	ID        uint64 `gorm:"primaryKey" json:"id"`
+	ProjectID uint64 `gorm:"not null;index" json:"project_id"`
+	Name      string `gorm:"size:128;not null" json:"name"`
+	Kind      string `gorm:"size:16;not null;default:local" json:"kind"` // local / remote
+	BaseURL   string `gorm:"size:512" json:"base_url"`
+	RootPath  string `gorm:"size:512" json:"root_path"`
+	// Secret 是远程仓库节点 worker 的接入令牌；只在创建时返回一次。
+	Secret      string     `gorm:"size:64" json:"-"`
 	Status      string     `gorm:"size:24;not null;default:unknown" json:"status"`
 	Message     string     `gorm:"size:512" json:"message"`
 	LastProbeAt *time.Time `json:"last_probe_at,omitempty"`
