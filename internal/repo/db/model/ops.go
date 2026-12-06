@@ -10,6 +10,7 @@ const (
 	OpsActionRestart        = "restart"
 	OpsActionRunArtifact    = "run_artifact"
 	OpsActionPackageInstall = "package_install"
+	OpsActionFilePull       = "file_pull"
 )
 
 // 任务/目标状态。Target 采用旧版收敛语义，Task 取聚合值。

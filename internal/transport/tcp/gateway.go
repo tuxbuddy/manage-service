@@ -131,6 +131,12 @@ func serveConn(ctx context.Context, conn net.Conn, bridge *bridge) {
 			bridge.handleArtifactChunk(ctx, conn, frame)
 		case protocol.TypeCmdAck:
 			bridge.handleCmdAck(ctx, agentID, frame)
+		case protocol.TypeArtifactPutMeta:
+			bridge.handleUploadMeta(ctx, conn, frame)
+		case protocol.TypeArtifactChunkPut:
+			bridge.handleUploadChunk(ctx, conn, frame)
+		case protocol.TypeArtifactPutFinish:
+			bridge.handleUploadFinish(ctx, conn, frame)
 		case protocol.TypeDataSmall:
 			// 旧数据面上报（指标/日志）不在 TCP 兼容层解析，只回 ACK 让 agent 继续。
 			_ = writeFrame(conn, frame.SeqID, protocol.TypeDataSmallResp, nil)

@@ -34,6 +34,7 @@ var validActions = map[string]bool{
 	model.OpsActionRestart:        true,
 	model.OpsActionRunArtifact:    true,
 	model.OpsActionPackageInstall: true,
+	model.OpsActionFilePull:       true,
 }
 
 type Service struct {

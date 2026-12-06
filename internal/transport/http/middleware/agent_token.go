@@ -120,7 +120,10 @@ func IsAgentEndpoint(method, path string) bool {
 	if method == "POST" && (strings.HasSuffix(path, "/inventory") || strings.HasSuffix(path, "/metrics")) {
 		return true
 	}
-	return strings.Contains(path, "/artifacts/") && strings.HasSuffix(path, "/download")
+	if strings.HasPrefix(path, "/api/v1/agents/") && strings.Contains(path, "/artifacts") {
+		return method == "POST" || strings.HasSuffix(path, "/download")
+	}
+	return false
 }
 
 // AgentIDFromPath 从 /api/v1/agents/<id>/... 提取 agent_id。

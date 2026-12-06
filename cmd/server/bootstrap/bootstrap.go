@@ -309,6 +309,7 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 	ah.POST("/api/v1/agents/:agent_id/ops-tasks/:target_id/result", parityhttp.ReportAgentOpsTask)
 	ah.POST("/api/v1/agents/:agent_id/metrics", parityhttp.IngestMetrics)
 	ah.GET("/api/v1/agents/:agent_id/artifacts/:artifact_id/download", parityhttp.AgentDownloadArtifact)
+	ah.POST("/api/v1/agents/:agent_id/artifacts", parityhttp.UploadAgentArtifact)
 	health.RegisterHealthRoutes(ah, health.WithCheckers(health.NamedDBChecker("database", sqlDB)))
 	return ah, nil
 }

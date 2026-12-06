@@ -3,6 +3,7 @@ package parity
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -10,6 +11,7 @@ import (
 
 	artifactsvc "github.com/yi-nology/manage-service/internal/app/artifact"
 	"github.com/yi-nology/manage-service/internal/pkg/resp"
+	"github.com/yi-nology/manage-service/internal/repo/db/model"
 )
 
 func RegisterArtifact(h *server.Hertz) {
@@ -27,6 +29,7 @@ func RegisterArtifact(h *server.Hertz) {
 	g.DELETE("/artifacts/uploads/:upload_id", abortArtifactUpload)
 
 	g.GET("/agents/:agent_id/artifacts/:artifact_id/download", agentDownloadArtifact)
+	g.POST("/agents/:agent_id/artifacts", UploadAgentArtifact)
 }
 
 func uploadArtifact(ctx context.Context, c *app.RequestContext) {
@@ -246,3 +249,32 @@ func agentDownloadArtifact(ctx context.Context, c *app.RequestContext) {
 
 // AgentDownloadArtifact 是 agent 专用监听器使用的导出入口。
 func AgentDownloadArtifact(ctx context.Context, c *app.RequestContext) { agentDownloadArtifact(ctx, c) }
+
+// UploadAgentArtifact 由 agent 上传本地文件到物料 CAS（file_pull 动作）。
+func UploadAgentArtifact(ctx context.Context, c *app.RequestContext) {
+	agentID, err := pathID(c, "agent_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	header, err := c.FormFile("file")
+	if err != nil {
+		resp.BadRequest(c, "file is required")
+		return
+	}
+	file, err := header.Open()
+	if err != nil {
+		resp.BadRequest(c, "open uploaded file failed")
+		return
+	}
+	defer file.Close()
+	name := strings.TrimSpace(c.PostForm("name"))
+	artifact, err := artifactsvc.NewService().Save(ctx,
+		&model.User{Username: "agent-" + strconv.FormatUint(agentID, 10)},
+		name, header.Filename, header.Header.Get("Content-Type"), file, header.Size)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"artifact": artifact})
+}
