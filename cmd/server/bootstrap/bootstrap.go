@@ -216,6 +216,7 @@ func Run() error {
 		parityhttp.RegisterRepositoryExtras(h)
 		parityhttp.RegisterAgentCA(h)
 		parityhttp.RegisterAI(h)
+		parityhttp.RegisterFavorite(h)
 
 		// 仓库定时同步调度器（随进程生命周期退出）。
 		go apprepo.NewService().RunScheduler(app.Context(), logger)

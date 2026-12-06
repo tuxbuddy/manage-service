@@ -12,6 +12,7 @@ import (
 
 	agentsvc "github.com/yi-nology/manage-service/internal/app/agent"
 	instancesvc "github.com/yi-nology/manage-service/internal/app/instance"
+	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
 	"github.com/yi-nology/manage-service/internal/pkg/resp"
 )
 
@@ -20,6 +21,9 @@ func RegisterInstance(h *server.Hertz) {
 	g := h.Group("/api/v1")
 
 	g.GET("/projects/:project_id/clusters", listClusters)
+	g.DELETE("/projects/:project_id", deleteProject)
+	g.GET("/catalogs/os-names", listOSNames)
+	g.GET("/catalogs/kernel-releases", listKernelReleases)
 	g.POST("/projects/:project_id/clusters", createCluster)
 	g.PATCH("/clusters/:cluster_id", updateCluster)
 	g.DELETE("/clusters/:cluster_id", deleteCluster)
@@ -423,4 +427,47 @@ func UploadInventory(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"ok": true})
+}
+
+func deleteProject(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := projectsvc.NewService().Delete(ctx, user, projectID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+func listOSNames(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	names, _, err := instancesvc.NewService().Catalogs(ctx, user)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": names})
+}
+
+func listKernelReleases(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	_, kernels, err := instancesvc.NewService().Catalogs(ctx, user)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": kernels})
 }

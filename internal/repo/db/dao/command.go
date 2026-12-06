@@ -19,6 +19,13 @@ func NewCommandRepository() *CommandRepository {
 	return &CommandRepository{db: db.GetDB()}
 }
 
+func (r *CommandRepository) CountCustomByProject(ctx context.Context, projectID uint64) (int64, error) {
+	var total int64
+	err := r.db.WithContext(ctx).Model(&model.Command{}).
+		Where("project_id = ? AND builtin = ?", projectID, false).Count(&total).Error
+	return total, err
+}
+
 func (r *CommandRepository) Create(ctx context.Context, command *model.Command) error {
 	return r.db.WithContext(ctx).Create(command).Error
 }

@@ -317,3 +317,89 @@ func (s *Service) ChangePassword(ctx context.Context, userID uint64, oldPassword
 	}
 	return nil
 }
+
+// UpdateUser 修改用户资料/角色/状态（仅超管）。
+func (s *Service) UpdateUser(ctx context.Context, operator *model.User, userID uint64,
+	displayName, username *string, isSuperAdmin *bool, status *int8,
+) (*View, error) {
+	if operator == nil || !operator.IsSuperAdmin {
+		return nil, apperrors.Forbidden("super admin required")
+	}
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("user not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	fields := map[string]any{}
+	if displayName != nil {
+		fields["display_name"] = strings.TrimSpace(*displayName)
+	}
+	if username != nil && strings.TrimSpace(*username) != "" && *username != user.Username {
+		fields["username"] = strings.TrimSpace(*username)
+	}
+	if isSuperAdmin != nil {
+		if operator.ID == userID && !*isSuperAdmin {
+			return nil, apperrors.BadRequest("cannot remove your own super admin role")
+		}
+		fields["is_super_admin"] = *isSuperAdmin
+	}
+	if status != nil {
+		if operator.ID == userID && *status == model.UserStatusDisabled {
+			return nil, apperrors.BadRequest("cannot disable yourself")
+		}
+		fields["status"] = *status
+	}
+	if len(fields) == 0 {
+		return toView(user), nil
+	}
+	if err := s.users.Update(ctx, userID, fields); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "update user failed", err)
+	}
+	updated, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "load user failed", err)
+	}
+	return toView(updated), nil
+}
+
+// DeleteUser 删除用户（仅超管，不能删除自己）。
+func (s *Service) DeleteUser(ctx context.Context, operator *model.User, userID uint64) error {
+	if operator == nil || !operator.IsSuperAdmin {
+		return apperrors.Forbidden("super admin required")
+	}
+	if operator.ID == userID {
+		return apperrors.BadRequest("cannot delete yourself")
+	}
+	if _, err := s.users.GetByID(ctx, userID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return apperrors.NotFound("user not found")
+		}
+		return apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if err := s.users.Delete(ctx, userID); err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "delete user failed", err)
+	}
+	return nil
+}
+
+// ResetPassword 超管重置任意用户密码。
+func (s *Service) ResetPassword(ctx context.Context, operator *model.User, userID uint64,
+	newPassword string,
+) error {
+	if operator == nil || !operator.IsSuperAdmin {
+		return apperrors.Forbidden("super admin required")
+	}
+	if len(newPassword) < 6 {
+		return apperrors.BadRequest("new password must be at least 6 characters")
+	}
+	if _, err := s.users.GetByID(ctx, userID); err != nil {
+		return apperrors.NotFound("user not found")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return apperrors.New(apperrors.CodeInternalError, "hash password failed")
+	}
+	return s.users.UpdatePassword(ctx, userID, string(hash))
+}

@@ -209,3 +209,24 @@ func (r *RegisterTokenRepository) List(ctx context.Context, page, pageSize int) 
 	}
 	return tokens, total, nil
 }
+
+// DistinctValues 返回节点某列去重值，支持项目范围。
+func (r *AgentRepository) DistinctValues(ctx context.Context, column string, projectIDs []uint64,
+	all bool,
+) ([]string, error) {
+	switch column {
+	case "os_name", "os_kernel", "os_family", "os_version_id":
+	default:
+		return nil, nil
+	}
+	query := r.db.WithContext(ctx).Model(&model.Agent{}).Distinct(column)
+	if !all {
+		if len(projectIDs) == 0 {
+			return []string{}, nil
+		}
+		query = query.Where("project_id IN ?", projectIDs)
+	}
+	var values []string
+	err := query.Where(column+" <> ''").Order(column).Pluck(column, &values).Error
+	return values, err
+}

@@ -407,3 +407,28 @@ func (s *Service) toClusterView(ctx context.Context, cluster *model.Cluster) *Cl
 		CreatedAt: cluster.CreatedAt, UpdatedAt: cluster.UpdatedAt,
 	}
 }
+
+// Catalogs 返回当前用户可见的发行版与内核列表。
+func (s *Service) Catalogs(ctx context.Context, operator *model.User) ([]string, []string, error) {
+	if operator == nil {
+		return nil, nil, apperrors.Unauthorized("login required")
+	}
+	all := operator.IsSuperAdmin
+	var projectIDs []uint64
+	if !all {
+		ids, err := dao.NewProjectRepository().ListProjectIDsForUser(ctx, operator.ID)
+		if err != nil {
+			return nil, nil, apperrors.Wrap(apperrors.CodeDBError, "list projects failed", err)
+		}
+		projectIDs = ids
+	}
+	osNames, err := s.agents.DistinctValues(ctx, "os_name", projectIDs, all)
+	if err != nil {
+		return nil, nil, apperrors.Wrap(apperrors.CodeDBError, "list os names failed", err)
+	}
+	kernels, err := s.agents.DistinctValues(ctx, "os_kernel", projectIDs, all)
+	if err != nil {
+		return nil, nil, apperrors.Wrap(apperrors.CodeDBError, "list kernels failed", err)
+	}
+	return osNames, kernels, nil
+}

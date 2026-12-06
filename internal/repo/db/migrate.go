@@ -23,6 +23,7 @@ func AutoMigrate() error {
 		&model.UserPermission{},
 		&model.AISession{},
 		&model.AIMessage{},
+		&model.UserFavorite{},
 		&model.User{},
 		&model.Project{},
 		&model.ProjectMember{},

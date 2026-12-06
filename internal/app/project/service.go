@@ -316,3 +316,40 @@ func ParseID(raw string) (uint64, error) {
 	}
 	return id, nil
 }
+
+// Delete 删除项目；仍有节点/仓库/命令时拒绝，避免悬空资源。
+func (s *Service) Delete(ctx context.Context, operator *model.User, projectID uint64) error {
+	if _, err := s.loadProject(ctx, projectID); err != nil {
+		return err
+	}
+	role, err := s.accessRole(ctx, operator, projectID)
+	if err != nil {
+		return err
+	}
+	if role != GlobalRole && role != model.ProjectRoleAdmin {
+		return apperrors.Forbidden("project admin required")
+	}
+	agents, err := dao.NewAgentRepository().CountByProject(ctx, projectID)
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "count agents failed", err)
+	}
+	if agents > 0 {
+		return apperrors.Conflict("project still has agents")
+	}
+	if _, total, err := dao.NewRepositoryRepository().ListByProject(ctx, projectID, 1, 1, "", ""); err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "count repositories failed", err)
+	} else if total > 0 {
+		return apperrors.Conflict("project still has repositories")
+	}
+	commands, err := dao.NewCommandRepository().CountCustomByProject(ctx, projectID)
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "count commands failed", err)
+	}
+	if commands > 0 {
+		return apperrors.Conflict("project still has custom commands")
+	}
+	if err := s.projects.Delete(ctx, projectID); err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "delete project failed", err)
+	}
+	return nil
+}

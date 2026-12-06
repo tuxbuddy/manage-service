@@ -26,6 +26,9 @@ func RegisterAudit(h *server.Hertz) {
 	g.GET("/permissions/allow", allowPermissions)
 	g.GET("/users/:user_id/permissions", listUserPermissions)
 	g.PUT("/users/:user_id/permissions", upsertUserPermission)
+	g.PATCH("/users/:user_id", UpdateUser)
+	g.DELETE("/users/:user_id", DeleteUser)
+	g.POST("/users/:user_id/password", ResetUserPassword)
 	g.DELETE("/users/:user_id/permissions", deleteUserPermission)
 }
 
@@ -221,6 +224,79 @@ func ChangePassword(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if err := authsvc.NewService().ChangePassword(ctx, user.ID, req.OldPassword, req.NewPassword); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+// UpdateUser 修改用户资料/角色/状态（仅超管）。
+func UpdateUser(ctx context.Context, c *app.RequestContext) {
+	operator, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	userID, err := pathID(c, "user_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Username     *string `json:"username"`
+		DisplayName  *string `json:"display_name"`
+		IsSuperAdmin *bool   `json:"is_super_admin"`
+		Status       *int8   `json:"status"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := authsvc.NewService().UpdateUser(ctx, operator, userID, req.DisplayName, req.Username,
+		req.IsSuperAdmin, req.Status)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"user": view})
+}
+
+// DeleteUser 删除用户（仅超管）。
+func DeleteUser(ctx context.Context, c *app.RequestContext) {
+	operator, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	userID, err := pathID(c, "user_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := authsvc.NewService().DeleteUser(ctx, operator, userID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+// ResetUserPassword 超管重置密码。
+func ResetUserPassword(ctx context.Context, c *app.RequestContext) {
+	operator, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	userID, err := pathID(c, "user_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		NewPassword string `json:"new_password"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := authsvc.NewService().ResetPassword(ctx, operator, userID, req.NewPassword); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}

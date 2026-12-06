@@ -43,6 +43,14 @@ func (r *UserRepository) UpdatePassword(ctx context.Context, id uint64, password
 		Update("password_hash", passwordHash).Error
 }
 
+func (r *UserRepository) Update(ctx context.Context, id uint64, fields map[string]any) error {
+	return r.db.WithContext(ctx).Model(&model.User{}).Where("id = ?", id).Updates(fields).Error
+}
+
+func (r *UserRepository) Delete(ctx context.Context, id uint64) error {
+	return r.db.WithContext(ctx).Delete(&model.User{}, id).Error
+}
+
 func (r *UserRepository) Count(ctx context.Context) (int64, error) {
 	var total int64
 	err := r.db.WithContext(ctx).Model(&model.User{}).Count(&total).Error

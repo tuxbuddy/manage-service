@@ -157,6 +157,22 @@ func (r *ProjectRepository) ListProjectIDsForUser(ctx context.Context, userID ui
 	return ids, nil
 }
 
+func (r *ProjectRepository) DeleteMembers(ctx context.Context, projectID uint64) error {
+	return r.db.WithContext(ctx).Where("project_id = ?", projectID).Delete(&model.ProjectMember{}).Error
+}
+
+func (r *ProjectRepository) Delete(ctx context.Context, projectID uint64) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("project_id = ?", projectID).Delete(&model.ProjectMember{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("project_id = ?", projectID).Delete(&model.Cluster{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&model.Project{}, projectID).Error
+	})
+}
+
 func (r *ProjectRepository) ListMembers(ctx context.Context, projectID uint64) ([]*model.ProjectMember, error) {
 	var members []*model.ProjectMember
 	if err := r.db.WithContext(ctx).Where("project_id = ?", projectID).Order("id ASC").Find(&members).Error; err != nil {
