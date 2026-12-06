@@ -45,6 +45,8 @@ func RegisterRepositoryExtras(h *server.Hertz) {
 	g.POST("/repositories/:repository_id/publish-async", asyncPublishRepository)
 	g.POST("/repositories/:repository_id/sync-remote", syncRepositoryRemote)
 	g.POST("/repositories/:repository_id/publish-remote", publishRepositoryRemote)
+	g.POST("/repositories/:repository_id/storage-distributions", distributeToStorageNode)
+	g.GET("/repositories/:repository_id/storage-distributions", listStorageDistributions)
 	g.PATCH("/repositories/:repository_id/sources/:source_id", updateRepositorySource)
 	g.DELETE("/repositories/:repository_id/sources/:source_id", deleteRepositorySource)
 
@@ -684,12 +686,13 @@ func confirmInventoryImport(ctx context.Context, c *app.RequestContext) {
 	}
 	var req struct {
 		Rows []repoApp.InventoryRow `json:"rows"`
+		Mode string                 `json:"mode"`
 	}
 	if err := bindJSON(c, &req); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	updated, missing, err := repoApp.NewService().ConfirmInventoryImport(ctx, user, repositoryID, req.Rows)
+	updated, missing, err := repoApp.NewService().ConfirmInventoryImport(ctx, user, repositoryID, req.Rows, req.Mode)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1380,4 +1383,48 @@ func gcRevisions(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"removed": removed})
+}
+
+func distributeToStorageNode(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		NodeID   uint64 `json:"node_id"`
+		Revision string `json:"revision"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	row, err := repoApp.NewService().DistributeToNode(ctx, user, repositoryID, req.NodeID, req.Revision)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"distribution": row})
+}
+
+func listStorageDistributions(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ListStorageDistributions(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
 }

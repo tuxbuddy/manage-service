@@ -22,6 +22,7 @@ func RegisterAgentCA(h *server.Hertz) {
 		c.SetContentType("application/x-pem-file")
 		c.SetBodyString(string(pemData))
 	})
+	g.POST("/agents/:agent_id/cert-renew", RenewAgentCertificate)
 	g.GET("/crl", func(ctx context.Context, c *app.RequestContext) {
 		pemData, err := agentsvc.NewService().CRL(ctx)
 		if err != nil {
@@ -30,5 +31,24 @@ func RegisterAgentCA(h *server.Hertz) {
 		}
 		c.SetContentType("application/pkix-crl")
 		c.SetBodyString(string(pemData))
+	})
+}
+
+// RenewAgentCertificate 由 agent 用接入令牌续签客户端证书。
+func RenewAgentCertificate(ctx context.Context, c *app.RequestContext) {
+	agentID, err := pathID(c, "agent_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	issued, err := agentsvc.NewService().IssueCert(ctx, agentID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{
+		"client_cert_pem": string(issued.CertPEM),
+		"client_key_pem":  string(issued.KeyPEM),
+		"ca_cert_pem":     string(issued.CAPEM),
 	})
 }

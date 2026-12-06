@@ -148,6 +148,12 @@ func main() {
 	if err := migrateAuditLogs(ctx, src); err != nil {
 		log.Printf("migrate audit logs skipped: %v", err)
 	}
+	if err := migrateFavorites(ctx, src); err != nil {
+		log.Printf("migrate favorites skipped: %v", err)
+	}
+	if err := migrateOrganization(ctx, src); err != nil {
+		log.Printf("migrate organization skipped: %v", err)
+	}
 	if *chSource != "" && *chTarget != "" {
 		if err := migrateMetrics(ctx, *chSource, *chTarget, *chLimit); err != nil {
 			log.Printf("migrate metrics skipped: %v", err)
@@ -757,4 +763,88 @@ func parseCHTime(value string) time.Time {
 		}
 	}
 	return time.Now().UTC()
+}
+
+func migrateFavorites(ctx context.Context, src *sql.DB) error {
+	if !srcHasTable(ctx, src, "user_favorites") {
+		return nil
+	}
+	rows, err := src.QueryContext(ctx, `SELECT login_name, page_key, json_value FROM user_favorites`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	gormDB := db.GetDB()
+	count := 0
+	for rows.Next() {
+		var username, pageKey, value string
+		if err := rows.Scan(&username, &pageKey, &value); err != nil {
+			return err
+		}
+		var user model.User
+		if err := gormDB.WithContext(ctx).Where("username = ?", username).First(&user).Error; err != nil {
+			continue
+		}
+		_ = gormDB.WithContext(ctx).Create(&model.UserFavorite{
+			UserID: user.ID, PageKey: pageKey, ValueJSON: value,
+			CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+		}).Error
+		count++
+	}
+	log.Printf("migrated favorites: %d", count)
+	return nil
+}
+
+func migrateOrganization(ctx context.Context, src *sql.DB) error {
+	gormDB := db.GetDB()
+	if srcHasTable(ctx, src, "business_hierarchies") {
+		rows, err := src.QueryContext(ctx, `SELECT business_id, COALESCE(parent_id,0), level,
+			business_name, COALESCE(responser,''), COALESCE(cluster_id,0) FROM business_hierarchies`)
+		if err == nil {
+			defer rows.Close()
+			count := 0
+			for rows.Next() {
+				var id, parent, clusterID uint64
+				var level int
+				var name, responser string
+				if err := rows.Scan(&id, &parent, &level, &name, &responser, &clusterID); err != nil {
+					break
+				}
+				projectID := uint64(0)
+				var cluster model.Cluster
+				if err := gormDB.WithContext(ctx).Where("id = ?", clusterID).First(&cluster).Error; err == nil {
+					projectID = cluster.ProjectID
+				}
+				_ = gormDB.WithContext(ctx).Create(&model.BusinessHierarchy{
+					ID: id, ProjectID: projectID, ParentID: parent, Level: level, Name: name,
+					Responser: responser, ClusterID: clusterID,
+					CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+				}).Error
+				count++
+			}
+			log.Printf("migrated business hierarchies: %d", count)
+		}
+	}
+	if srcHasTable(ctx, src, "departments") {
+		rows, err := src.QueryContext(ctx, `SELECT department_id, COALESCE(parent_id,0), level, department_name FROM departments`)
+		if err == nil {
+			defer rows.Close()
+			count := 0
+			for rows.Next() {
+				var id, parent uint64
+				var level int
+				var name string
+				if err := rows.Scan(&id, &parent, &level, &name); err != nil {
+					break
+				}
+				_ = gormDB.WithContext(ctx).Create(&model.Department{
+					ID: id, ParentID: parent, Level: level, Name: name,
+					CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+				}).Error
+				count++
+			}
+			log.Printf("migrated departments: %d", count)
+		}
+	}
+	return nil
 }

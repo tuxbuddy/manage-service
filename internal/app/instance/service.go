@@ -432,3 +432,87 @@ func (s *Service) Catalogs(ctx context.Context, operator *model.User) ([]string,
 	}
 	return osNames, kernels, nil
 }
+
+func (s *Service) ListIPMappings(ctx context.Context, operator *model.User, agentID uint64) ([]*model.InstanceIPMapping, error) {
+	if _, err := agentsvc.NewService().GetFor(ctx, operator, agentID); err != nil {
+		return nil, err
+	}
+	return dao.NewInstanceIPRepository().List(ctx, agentID)
+}
+
+func (s *Service) AddIPMapping(ctx context.Context, operator *model.User, agentID uint64, ip string,
+	primary bool,
+) (*model.InstanceIPMapping, error) {
+	if _, err := agentsvc.NewService().GetFor(ctx, operator, agentID); err != nil {
+		return nil, err
+	}
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return nil, apperrors.BadRequest("ip is required")
+	}
+	row := &model.InstanceIPMapping{AgentID: agentID, IP: ip, IsPrimary: primary, CreatedAt: time.Now().UTC()}
+	if err := dao.NewInstanceIPRepository().Create(ctx, row); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "add ip mapping failed", err)
+	}
+	return row, nil
+}
+
+func (s *Service) DeleteIPMapping(ctx context.Context, operator *model.User, agentID, mappingID uint64) error {
+	if _, err := agentsvc.NewService().GetFor(ctx, operator, agentID); err != nil {
+		return err
+	}
+	if err := dao.NewInstanceIPRepository().Delete(ctx, mappingID, agentID); err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "delete ip mapping failed", err)
+	}
+	return nil
+}
+
+// QuickSearch 快速搜索可见实例。
+func (s *Service) QuickSearch(ctx context.Context, operator *model.User, keyword string) ([]*agentsvc.View, error) {
+	views, _, _, _, err := agentsvc.NewService().ListFor(ctx, operator, 1, 20, "", keyword)
+	return views, err
+}
+
+type ClusterMappingItem struct {
+	AgentUUID string `json:"agent_uuid"`
+	IP        string `json:"ip"`
+	AssetID   string `json:"asset_id"`
+}
+
+// ImportClusterMappings 按 uuid/ip 把实例批量归入集群。
+func (s *Service) ImportClusterMappings(ctx context.Context, operator *model.User, projectID, clusterID uint64,
+	items []ClusterMappingItem,
+) (int, []string, error) {
+	cluster, err := s.loadCluster(ctx, clusterID)
+	if err != nil {
+		return 0, nil, err
+	}
+	if cluster.ProjectID != projectID {
+		return 0, nil, apperrors.BadRequest("cluster does not belong to project")
+	}
+	if err := s.requireProjectAdmin(ctx, operator, projectID); err != nil {
+		return 0, nil, err
+	}
+	agentSvc := agentsvc.NewService()
+	assigned := 0
+	failures := make([]string, 0)
+	for _, item := range items {
+		var agent *model.Agent
+		if item.AgentUUID != "" {
+			agent, _ = s.agents.GetByUUID(ctx, item.AgentUUID)
+		}
+		if agent == nil && item.IP != "" {
+			agent, _ = s.agents.GetByIP(ctx, item.IP)
+		}
+		if agent == nil {
+			failures = append(failures, "not found: "+item.AgentUUID+item.IP)
+			continue
+		}
+		if _, err := agentSvc.Assign(ctx, operator, agent.ID, projectID, clusterID); err != nil {
+			failures = append(failures, item.AgentUUID+item.IP+": "+err.Error())
+			continue
+		}
+		assigned++
+	}
+	return assigned, failures, nil
+}

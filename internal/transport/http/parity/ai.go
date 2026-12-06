@@ -16,6 +16,17 @@ import (
 func RegisterAI(h *server.Hertz) {
 	g := h.Group("/api/v1/ai")
 	g.GET("/config", aiConfig)
+	g.GET("/models", func(_ context.Context, c *app.RequestContext) {
+		resp.Success(c, map[string]any{"list": []map[string]string{{"id": aiapp.NewService().Model()}}})
+	})
+	g.GET("/suggestions", func(_ context.Context, c *app.RequestContext) {
+		resp.Success(c, map[string]any{"list": []string{
+			"帮我分析当前项目里的 Agent 离线原因",
+			"这个仓库最近一次同步失败可能是什么原因？",
+			"给我一条排查磁盘满的命令",
+			"如何把一台新机器接入当前项目？",
+		}})
+	})
 	g.GET("/sessions", listAISessions)
 	g.POST("/sessions", createAISession)
 	g.GET("/sessions/:session_id", getAISession)

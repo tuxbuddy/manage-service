@@ -914,7 +914,7 @@ func (s *Service) PreviewInventoryImport(ctx context.Context, operator *model.Us
 }
 
 func (s *Service) ConfirmInventoryImport(ctx context.Context, operator *model.User, repositoryID uint64,
-	rows []InventoryRow,
+	rows []InventoryRow, mode string,
 ) (int, int, error) {
 	if _, err := s.ExportInventory(ctx, operator, repositoryID); err != nil {
 		return 0, 0, err
@@ -931,6 +931,18 @@ func (s *Service) ConfirmInventoryImport(ctx context.Context, operator *model.Us
 	for _, row := range rows {
 		pkg, ok := byKey[inventoryKey(row.Name, row.Version, row.Release, row.Arch)]
 		if !ok {
+			if strings.EqualFold(mode, "upsert") {
+				created := &model.RepositoryPackage{
+					RepositoryID: repositoryID, Name: row.Name, Version: row.Version,
+					Release: row.Release, Arch: row.Arch, Summary: row.Summary, Size: row.Size,
+					Checksum: row.Checksum, ChecksumType: "sha256", Origin: "import",
+				}
+				if err := s.pkgs.Create(ctx, created); err != nil {
+					return updated, missing, wrapDBError(err)
+				}
+				updated++
+				continue
+			}
 			missing++
 			continue
 		}
@@ -1864,4 +1876,88 @@ func (s *Service) GCRevisions(ctx context.Context, operator *model.User, reposit
 		removed++
 	}
 	return removed, nil
+}
+
+// DistributeToNode 把某个发布版本分发到存储节点。
+func (s *Service) DistributeToNode(ctx context.Context, operator *model.User, repositoryID, nodeID uint64,
+	revisionKey string,
+) (*model.RepositoryStorageDistribution, error) {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
+		return nil, err
+	}
+	node, err := dao.NewStorageNodeRepository().Get(ctx, nodeID)
+	if err != nil {
+		return nil, apperrors.NotFound("storage node not found")
+	}
+	if node.ProjectID != repo.ProjectID {
+		return nil, apperrors.BadRequest("storage node belongs to another project")
+	}
+	var revision *model.RepositoryRevision
+	if strings.TrimSpace(revisionKey) == "" {
+		revision, err = s.revisions.Latest(ctx, repositoryID)
+	} else {
+		revision, err = s.revisions.GetByKey(ctx, repositoryID, revisionKey)
+	}
+	if err != nil {
+		return nil, apperrors.NotFound("revision not found")
+	}
+	status, message := model.DistributionApplied, "distributed"
+	switch node.Kind {
+	case "local":
+		if strings.TrimSpace(node.RootPath) == "" {
+			status, message = model.DistributionFailed, "root_path is required"
+			break
+		}
+		source, err := s.store.RevisionDir(repositoryID, revision.RevisionKey)
+		if err != nil {
+			status, message = model.DistributionFailed, err.Error()
+			break
+		}
+		target := filepath.Join(node.RootPath, strconv.FormatUint(repositoryID, 10), "revisions", revision.RevisionKey)
+		if err := copyTree(source, target); err != nil {
+			status, message = model.DistributionFailed, err.Error()
+			break
+		}
+		current := filepath.Join(node.RootPath, strconv.FormatUint(repositoryID, 10), "current")
+		_ = os.RemoveAll(current)
+		if err := os.Symlink(filepath.Join("revisions", revision.RevisionKey), current); err != nil {
+			status, message = model.DistributionFailed, err.Error()
+		}
+	case "remote":
+		payload, _ := json.Marshal(map[string]any{
+			"repository_id": repositoryID, "revision": revision.RevisionKey,
+		})
+		if _, err := s.callRepositoryNode(ctx, node, "/api/v1/repository-node/distribute", payload); err != nil {
+			status, message = model.DistributionFailed, err.Error()
+		}
+	default:
+		status, message = model.DistributionFailed, "unsupported node kind"
+	}
+	now := time.Now().UTC()
+	row := &model.RepositoryStorageDistribution{RepositoryID: repositoryID, NodeID: nodeID,
+		RevisionID: revision.ID, Status: status, Message: message, CreatedAt: now, UpdatedAt: now}
+	if err := dao.NewStorageDistributionRepository().Upsert(ctx, row); err != nil {
+		return nil, wrapDBError(err)
+	}
+	if status == model.DistributionFailed {
+		return row, apperrors.BadRequest(message)
+	}
+	return row, nil
+}
+
+func (s *Service) ListStorageDistributions(ctx context.Context, operator *model.User,
+	repositoryID uint64,
+) ([]*model.RepositoryStorageDistribution, error) {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.projects.Get(ctx, operator, repo.ProjectID); err != nil {
+		return nil, err
+	}
+	return dao.NewStorageDistributionRepository().List(ctx, repositoryID)
 }

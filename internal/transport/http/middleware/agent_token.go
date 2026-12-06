@@ -114,7 +114,7 @@ func IsAgentEndpoint(method, path string) bool {
 		return true
 	}
 	if strings.Contains(path, "/repository-configs") || strings.Contains(path, "/command-tasks") ||
-		strings.Contains(path, "/ops-tasks") {
+		strings.Contains(path, "/ops-tasks") || strings.HasSuffix(path, "/cert-renew") {
 		return true
 	}
 	if method == "POST" && (strings.HasSuffix(path, "/inventory") || strings.HasSuffix(path, "/metrics")) {

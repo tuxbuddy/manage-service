@@ -37,6 +37,11 @@ func RegisterInstance(h *server.Hertz) {
 	g.PATCH("/agents/:agent_id/asset", updateAgentAsset)
 	g.DELETE("/agents/:agent_id", deleteAgent)
 	g.GET("/agents/:agent_id/inventory", getInventory)
+	g.GET("/agents/:agent_id/ips", listInstanceIPs)
+	g.POST("/agents/:agent_id/ips", addInstanceIP)
+	g.DELETE("/agents/:agent_id/ips/:mapping_id", deleteInstanceIP)
+	g.GET("/instances/quick-search", quickSearchInstances)
+	g.POST("/projects/:project_id/cluster-instance-mappings/import", importClusterInstanceMappings)
 	g.GET("/agents/:agent_id/packages", listAgentPackages)
 	g.POST("/agents/:agent_id/inventory", UploadInventory)
 }
@@ -470,4 +475,110 @@ func listKernelReleases(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"list": kernels})
+}
+
+func listInstanceIPs(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	agentID, err := pathID(c, "agent_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := instancesvc.NewService().ListIPMappings(ctx, user, agentID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func addInstanceIP(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	agentID, err := pathID(c, "agent_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		IP      string `json:"ip"`
+		Primary bool   `json:"is_primary"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	row, err := instancesvc.NewService().AddIPMapping(ctx, user, agentID, req.IP, req.Primary)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ip": row})
+}
+
+func deleteInstanceIP(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	agentID, err := pathID(c, "agent_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	mappingID, err := pathID(c, "mapping_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := instancesvc.NewService().DeleteIPMapping(ctx, user, agentID, mappingID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+func quickSearchInstances(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	rows, err := instancesvc.NewService().QuickSearch(ctx, user, c.Query("keyword"))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func importClusterInstanceMappings(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		ClusterID uint64                           `json:"cluster_id"`
+		Instances []instancesvc.ClusterMappingItem `json:"instances"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	assigned, failures, err := instancesvc.NewService().ImportClusterMappings(ctx, user, projectID,
+		req.ClusterID, req.Instances)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"assigned": assigned, "failures": failures})
 }

@@ -252,7 +252,26 @@ func (r *RevisionRepository) DeleteByID(ctx context.Context, id uint64) error {
 func (r *PackageRepository) ListAllPublishable(ctx context.Context, repositoryID uint64) ([]*model.RepositoryPackage, error) {
 	var pkgs []*model.RepositoryPackage
 	err := r.db.WithContext(ctx).
-		Where("repository_id = ? AND quarantined = ?", repositoryID, false).
+		Where("repository_id = ? AND quarantined = ? AND location <> '' AND metadata_path <> ''", repositoryID, false).
 		Order("name ASC, version ASC, release ASC, arch ASC").Find(&pkgs).Error
 	return pkgs, err
+}
+
+type StorageDistributionRepository struct{ db *gorm.DB }
+
+func NewStorageDistributionRepository() *StorageDistributionRepository {
+	return &StorageDistributionRepository{db: db.GetDB()}
+}
+
+func (r *StorageDistributionRepository) Upsert(ctx context.Context, row *model.RepositoryStorageDistribution) error {
+	return r.db.WithContext(ctx).Where("repository_id = ? AND node_id = ? AND revision_id = ?",
+		row.RepositoryID, row.NodeID, row.RevisionID).
+		Assign("status", row.Status).Assign("message", row.Message).
+		Assign("updated_at", time.Now().UTC()).FirstOrCreate(row).Error
+}
+
+func (r *StorageDistributionRepository) List(ctx context.Context, repositoryID uint64) ([]*model.RepositoryStorageDistribution, error) {
+	var rows []*model.RepositoryStorageDistribution
+	err := r.db.WithContext(ctx).Where("repository_id = ?", repositoryID).Order("id DESC").Find(&rows).Error
+	return rows, err
 }

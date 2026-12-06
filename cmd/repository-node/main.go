@@ -13,6 +13,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -59,6 +60,31 @@ func main() {
 			return
 		}
 		writeJSON(w, map[string]any{"packages": packages, "count": len(packages)})
+	})
+	mux.HandleFunc("/api/v1/repository-node/distribute", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !authorized(w, r, *token) {
+			return
+		}
+		var req struct {
+			RepositoryID uint64 `json:"repository_id"`
+			Revision     string `json:"revision"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.RepositoryID == 0 || req.Revision == "" {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		revisionDir := filepath.Join(*root, "repos", fmt.Sprintf("%d", req.RepositoryID), "revisions", req.Revision)
+		if info, err := os.Stat(revisionDir); err != nil || !info.IsDir() {
+			http.Error(w, "revision not found", http.StatusNotFound)
+			return
+		}
+		current := filepath.Join(*root, "repos", fmt.Sprintf("%d", req.RepositoryID), "current")
+		_ = os.RemoveAll(current)
+		if err := os.Symlink(filepath.Join("revisions", req.Revision), current); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("/api/v1/repository-node/publish", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || !authorized(w, r, *token) {

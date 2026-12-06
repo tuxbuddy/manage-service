@@ -162,3 +162,19 @@ type RepositoryUpstreamProfile struct {
 }
 
 func (RepositoryUpstreamProfile) TableName() string { return "repository_upstream_profiles" }
+
+// RepositoryStorageDistribution 把发布版本分发到存储节点。
+type RepositoryStorageDistribution struct {
+	ID           uint64    `gorm:"primaryKey" json:"id"`
+	RepositoryID uint64    `gorm:"not null;index;uniqueIndex:uk_repo_node_revision" json:"repository_id"`
+	NodeID       uint64    `gorm:"not null;index;uniqueIndex:uk_repo_node_revision" json:"node_id"`
+	RevisionID   uint64    `gorm:"not null;uniqueIndex:uk_repo_node_revision" json:"revision_id"`
+	Status       string    `gorm:"size:16;not null;default:applied" json:"status"`
+	Message      string    `gorm:"size:512" json:"message"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+func (RepositoryStorageDistribution) TableName() string {
+	return "repository_storage_distributions"
+}
