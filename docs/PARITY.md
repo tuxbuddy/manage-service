@@ -24,10 +24,10 @@
 | Agent 运维 | 6 种 action + ops_task | `/projects/:id/ops-tasks`、agent 拉取/回传；upgrade/config_push/config_fetch/restart/run_artifact/package_install | ✅（agent 需 enable_ops） |
 | 物料 | file-svc CAS + 分片 | `/artifacts` 上传/分片/下载/删除；agent 物料下载 | ✅ |
 | 命令助手 | sysdiagnose 11 RPC + 预编译动作 | 命令库/参数/批量下发/执行记录；7 个内置命令 | 🟡 |
-| 指标 | os-monitor→Kafka→ClickHouse | agent 内置采集 + `/agents/:id/metrics` + 项目查询/最新值 | 🟡 |
+| 指标 | os-monitor→Kafka→ClickHouse | HTTP agent 采集 + 旧 TCP DataSmall 解析 + `/agents/:id/metrics` + 项目查询/最新值 + 可选 ClickHouse | 🟡 |
 | 整机监控/项目总览 | osportrait / msg-etl | 新控制台监控页（原始采样 + SVG 曲线） | 🟡 |
 | 私有仓库基础 | repository.proto 73 RPC | 仓库/源 CRUD、检查、sync（gz/xz/zstd）、publish、revision、包索引、分发 | 🟡 |
-| 仓库调度 | sync schedules | `/sync-schedule` upsert/pause/resume + 后台调度器 | ✅ |
+| 仓库调度 | sync schedules | `/sync-schedule` upsert/pause/resume + 后台调度器；`sync-async/publish-async` 非阻塞入口 | ✅ |
 | 仓库任务 | 任务/目标/日志/取消/重试 | 任务日志、详情、取消、重试；同步取消上下文 | ✅ |
 | 仓库 GPG | 公钥库存/策略/包签名校验 | 公钥登记/列表/删除；包签名校验未实现 | 🟡 |
 | 仓库上传 | 分片上传 10 RPC | 仓库包分片上传 + 元数据生成 + 发布 | ✅ |
@@ -36,7 +36,7 @@
 | 仓库节点 | storage node/preflight/enrollment/allowlist/migrate | CRUD/probe/预检/注册令牌/安装源/allowlist/本地+远程迁移/远程 sync+publish | ✅ |
 | 仓库 AI | 失败分析/反馈 | 未实现 | ⛔ |
 | AI 聊天 | /api/v2/ai SSE | 原生 OpenAI 兼容 SSE + 会话/仓库分析 | ✅ |
-| 旧 TCP 协议 | gateway 帧 + 存量 agent | 注册/心跳/证书续签/DataSmall ACK；upgrade/run_artifact/restart/config_push/config_fetch/file_pull/package_install 已桥接；artifact 上传/下载帧 + CmdAck | ✅ |
+| 旧 TCP 协议 | gateway 帧 + 存量 agent | 注册/心跳/证书续签；upgrade/run_artifact/restart/config_push/config_fetch/file_pull/package_install；DataSmall 指标解析入库；artifact 上传/下载帧 + CmdAck | ✅ |
 | 数据迁移 | 旧 MySQL schema | `cmd/migrate-legacy`：用户/项目/集群/实例/仓库/审计 + ClickHouse 指标 | 🟡 |
 
 ## 安全默认值
