@@ -12,11 +12,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -50,6 +55,9 @@ func main() {
 	dsn := flag.String("source", os.Getenv("MYSQL_DSN"),
 		"旧 footstone MySQL DSN，例如 user:pass@tcp(127.0.0.1:3306)/footstone?parseTime=true")
 	dryRun := flag.Bool("dry-run", false, "只统计源数据，不写目标库")
+	chSource := flag.String("clickhouse-source", os.Getenv("CLICKHOUSE_SOURCE_URL"), "旧 ClickHouse HTTP URL（msg_etl.os_monitor）")
+	chTarget := flag.String("clickhouse-target", os.Getenv("CLICKHOUSE_TARGET_URL"), "新 ClickHouse HTTP URL（写入 manage_metrics）")
+	chLimit := flag.Int("clickhouse-limit", 100000, "最多迁移多少条旧指标")
 	flag.Parse()
 	if strings.TrimSpace(*dsn) == "" {
 		log.Fatal("missing -source or MYSQL_DSN")
@@ -139,6 +147,11 @@ func main() {
 	}
 	if err := migrateAuditLogs(ctx, src); err != nil {
 		log.Printf("migrate audit logs skipped: %v", err)
+	}
+	if *chSource != "" && *chTarget != "" {
+		if err := migrateMetrics(ctx, *chSource, *chTarget, *chLimit); err != nil {
+			log.Printf("migrate metrics skipped: %v", err)
+		}
 	}
 	log.Printf("migration finished: users=%d projects=%d clusters=%d instances=%d repos=%d",
 		len(userMap), len(projectMap), len(clusterMap), len(instances), len(repos))
@@ -591,4 +604,157 @@ func srcHasTable(ctx context.Context, src *sql.DB, table string) bool {
 	err := src.QueryRowContext(ctx, `SELECT table_name FROM information_schema.tables
 		WHERE table_schema = DATABASE() AND table_name = ?`, table).Scan(&name)
 	return err == nil && name == table
+}
+
+type chOldMetric struct {
+	UUID      string            `json:"uuid"`
+	IP        string            `json:"ip"`
+	Metric    string            `json:"metrics_name"`
+	Value     float64           `json:"num_data"`
+	Tags      map[string]string `json:"tags"`
+	LocalTime string            `json:"local_time"`
+}
+
+func migrateMetrics(ctx context.Context, sourceURL, targetURL string, limit int) error {
+	if limit <= 0 {
+		limit = 100000
+	}
+	var agentRows []model.Agent
+	if err := db.GetDB().WithContext(ctx).Find(&agentRows).Error; err != nil {
+		return err
+	}
+	byUUID := map[string]uint64{}
+	byIP := map[string]uint64{}
+	for _, agent := range agentRows {
+		byUUID[agent.AgentUUID] = agent.ID
+		if agent.IP != "" {
+			byIP[agent.IP] = agent.ID
+		}
+	}
+	query := fmt.Sprintf("SELECT uuid, ip, metrics_name, num_data, tags, local_time FROM msg_etl.os_monitor LIMIT %d FORMAT JSON", limit)
+	body, err := chRequest(ctx, sourceURL, query)
+	if err != nil {
+		return err
+	}
+	var payload struct {
+		Data []chOldMetric `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return err
+	}
+	if err := chEnsureTarget(ctx, targetURL); err != nil {
+		return err
+	}
+	batch := make([]map[string]any, 0, 1000)
+	migrated := 0
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		if err := chInsert(ctx, targetURL, batch); err != nil {
+			return err
+		}
+		migrated += len(batch)
+		batch = batch[:0]
+		return nil
+	}
+	for _, row := range payload.Data {
+		agentID := byUUID[row.UUID]
+		if agentID == 0 {
+			agentID = byIP[row.IP]
+		}
+		if agentID == 0 || row.Metric == "" {
+			continue
+		}
+		ts := parseCHTime(row.LocalTime)
+		batch = append(batch, map[string]any{
+			"agent_id": agentID, "metric": row.Metric, "value": row.Value,
+			"tags": encodeTags(row.Tags), "ts": ts.Format("2006-01-02 15:04:05.000"),
+		})
+		if len(batch) >= 1000 {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	log.Printf("migrated metrics: %d", migrated)
+	return nil
+}
+
+func chRequest(ctx context.Context, baseURL, query string) ([]byte, error) {
+	endpoint := strings.TrimRight(baseURL, "/") + "/?database=msg_etl&output_format_json_quote_64bit_integers=0&query=" +
+		url.QueryEscape(query)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("clickhouse source HTTP %d: %s", resp.StatusCode, string(body))
+	}
+	return body, nil
+}
+
+func chEnsureTarget(ctx context.Context, baseURL string) error {
+	query := `CREATE TABLE IF NOT EXISTS msg_etl.manage_metrics (
+		agent_id UInt64, metric String, value Float64, tags String, ts DateTime64(3)
+	) ENGINE = MergeTree ORDER BY (agent_id, metric, ts)`
+	_, err := chRequest(ctx, baseURL, query)
+	return err
+}
+
+func chInsert(ctx context.Context, baseURL string, rows []map[string]any) error {
+	var buf bytes.Buffer
+	for _, row := range rows {
+		raw, err := json.Marshal(row)
+		if err != nil {
+			return err
+		}
+		buf.Write(raw)
+		buf.WriteByte('\n')
+	}
+	endpoint := strings.TrimRight(baseURL, "/") + "/?database=msg_etl&query=" +
+		url.QueryEscape("INSERT INTO msg_etl.manage_metrics (agent_id, metric, value, tags, ts) FORMAT JSONEachRow")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("clickhouse target HTTP %d: %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
+func encodeTags(tags map[string]string) string {
+	parts := make([]string, 0, len(tags))
+	for key, value := range tags {
+		parts = append(parts, key+"="+value)
+	}
+	return strings.Join(parts, ",")
+}
+
+func parseCHTime(value string) time.Time {
+	for _, layout := range []string{"2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05", time.RFC3339} {
+		if parsed, err := time.ParseInLocation(layout, value, time.UTC); err == nil {
+			return parsed
+		}
+	}
+	return time.Now().UTC()
 }

@@ -246,4 +246,4 @@ make vet
 - **原生 AI**：`AI_BASE_URL/AI_API_KEY/AI_MODEL`；`/api/v1/ai/*` SSE 对话与仓库分析；前端 `/manage/ai`。
 - **仓库上传/导入/多 suite**：包分片上传、库存 preview/confirm、DEB 按 suite/component 发布。
 - **远程仓库节点**：`cmd/repository-node` 在存储节点运行，接收 manage-service 的逐文件导入；`POST /repositories/:id/migrate` 支持 local/remote。
-- **旧库迁移**：`go run ./cmd/migrate-legacy -source 'user:pass@tcp(...)/footstone?parseTime=true' -dry-run`。
+- **旧库迁移**：`go run ./cmd/migrate-legacy -source 'user:pass@tcp(...)/footstone?parseTime=true' -dry-run`；可选 `-clickhouse-source/-clickhouse-target` 迁移 `msg_etl.os_monitor` 指标。
