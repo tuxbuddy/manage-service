@@ -154,6 +154,9 @@ func main() {
 	if err := migrateOrganization(ctx, src); err != nil {
 		log.Printf("migrate organization skipped: %v", err)
 	}
+	if err := migrateRepositoryProfiles(ctx, src); err != nil {
+		log.Printf("migrate repository profiles skipped: %v", err)
+	}
 	if *chSource != "" && *chTarget != "" {
 		if err := migrateMetrics(ctx, *chSource, *chTarget, *chLimit); err != nil {
 			log.Printf("migrate metrics skipped: %v", err)
@@ -846,5 +849,43 @@ func migrateOrganization(ctx context.Context, src *sql.DB) error {
 			log.Printf("migrated departments: %d", count)
 		}
 	}
+	return nil
+}
+
+func migrateRepositoryProfiles(ctx context.Context, src *sql.DB) error {
+	if !srcHasTable(ctx, src, "repository_upstream_profiles") {
+		return nil
+	}
+	rows, err := src.QueryContext(ctx, `SELECT project_id, name, COALESCE(description,''),
+		COALESCE(system_product,''), COALESCE(channel,''), url_template,
+		COALESCE(default_include_packages,'[]'), COALESCE(default_exclude_packages,'[]'),
+		COALESCE(enabled,1) FROM repository_upstream_profiles`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	gormDB := db.GetDB()
+	count := 0
+	for rows.Next() {
+		var projectID uint64
+		var name, description, product, channel, urlTemplate, include, exclude string
+		var enabled int
+		if err := rows.Scan(&projectID, &name, &description, &product, &channel, &urlTemplate,
+			&include, &exclude, &enabled); err != nil {
+			return err
+		}
+		var project model.Project
+		if err := gormDB.WithContext(ctx).Where("id = ?", projectID).First(&project).Error; err != nil {
+			continue
+		}
+		_ = gormDB.WithContext(ctx).Create(&model.RepositoryUpstreamProfile{
+			ProjectID: project.ID, Name: name, Description: description, SystemProduct: product,
+			Channel: channel, URLTemplate: urlTemplate, IncludePackages: include,
+			ExcludePackages: exclude, Enabled: enabled == 1,
+			CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+		}).Error
+		count++
+	}
+	log.Printf("migrated repository profiles: %d", count)
 	return nil
 }
