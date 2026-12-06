@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -1394,4 +1395,161 @@ func copyTree(src, dst string) error {
 		}
 		return out.Close()
 	})
+}
+
+// SyncRemote 让远程 repository-node 执行同步，并把返回的包索引写回控制面。
+func (s *Service) SyncRemote(ctx context.Context, operator *model.User, repositoryID, nodeID uint64) (*TaskView, error) {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
+		return nil, err
+	}
+	node, err := dao.NewStorageNodeRepository().Get(ctx, nodeID)
+	if err != nil || node.Kind != "remote" {
+		return nil, apperrors.BadRequest("a remote storage node is required")
+	}
+	if node.ProjectID != repo.ProjectID {
+		return nil, apperrors.BadRequest("storage node belongs to another project")
+	}
+	sources, err := s.sources.ListByRepository(ctx, repositoryID)
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	urls := make([]string, 0, len(sources))
+	for _, source := range sources {
+		if source.Enabled {
+			urls = append(urls, source.URL)
+		}
+	}
+	if len(urls) == 0 {
+		return nil, apperrors.BadRequest("no enabled sources")
+	}
+	spec := WorkerSpec{RepositoryID: repositoryID, PackageFormat: repo.PackageFormat,
+		Arch: repo.Arch, Sources: urls}
+	body, _ := json.Marshal(spec)
+	raw, err := s.callRepositoryNode(ctx, node, "/api/v1/repository-node/sync", body)
+	if err != nil {
+		return s.failedRemoteTask(ctx, repo, "sync", err)
+	}
+	var result struct {
+		Packages []*model.RepositoryPackage `json:"packages"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return s.failedRemoteTask(ctx, repo, "sync", err)
+	}
+	for _, pkg := range result.Packages {
+		pkg.ID = 0
+		pkg.RepositoryID = repositoryID
+		pkg.Origin = "sync"
+	}
+	now := time.Now().UTC()
+	task := &model.RepositoryTask{RepositoryID: repositoryID, Type: model.TaskTypeRepositorySync,
+		Status: model.TaskStatusSuccess, Total: 1, Succeeded: 1, CreatedAt: now, FinishedAt: now,
+		Summary: fmt.Sprintf("%d packages synced by node %s", len(result.Packages), node.Name)}
+	if err := s.pkgs.Replace(ctx, repositoryID, result.Packages); err != nil {
+		return s.failedRemoteTask(ctx, repo, "sync", err)
+	}
+	if err := s.tasks.Create(ctx, task); err != nil {
+		return nil, wrapDBError(err)
+	}
+	s.appendTaskLog(ctx, repositoryID, task.ID, "info", task.Summary)
+	return toTaskView(task), nil
+}
+
+// PublishRemote 让远程节点生成 repodata/Release；控制面记录 revision。
+func (s *Service) PublishRemote(ctx context.Context, operator *model.User, repositoryID, nodeID uint64) (*TaskView, error) {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
+		return nil, err
+	}
+	node, err := dao.NewStorageNodeRepository().Get(ctx, nodeID)
+	if err != nil || node.Kind != "remote" {
+		return nil, apperrors.BadRequest("a remote storage node is required")
+	}
+	if node.ProjectID != repo.ProjectID {
+		return nil, apperrors.BadRequest("storage node belongs to another project")
+	}
+	pkgs, err := s.pkgs.ListAll(ctx, repositoryID)
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	if len(pkgs) == 0 {
+		return nil, apperrors.BadRequest("no packages to publish")
+	}
+	spec := WorkerSpec{RepositoryID: repositoryID, PackageFormat: repo.PackageFormat, Arch: repo.Arch}
+	payload, _ := json.Marshal(map[string]any{
+		"spec": spec, "name": repo.Name, "description": repo.Description, "packages": pkgs,
+	})
+	raw, err := s.callRepositoryNode(ctx, node, "/api/v1/repository-node/publish", payload)
+	if err != nil {
+		return s.failedRemoteTask(ctx, repo, "publish", err)
+	}
+	var result struct {
+		Revision     string `json:"revision"`
+		PackageCount int32  `json:"package_count"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return s.failedRemoteTask(ctx, repo, "publish", err)
+	}
+	now := time.Now().UTC()
+	task := &model.RepositoryTask{RepositoryID: repositoryID, Type: model.TaskTypeRepositoryPublish,
+		Status: model.TaskStatusSuccess, Total: 1, Succeeded: 1, CreatedAt: now, FinishedAt: now,
+		Summary: fmt.Sprintf("published %d packages on node %s", result.PackageCount, node.Name)}
+	if err := s.tasks.Create(ctx, task); err != nil {
+		return nil, wrapDBError(err)
+	}
+	_ = s.revisions.Create(ctx, &model.RepositoryRevision{
+		RepositoryID: repositoryID, RevisionKey: result.Revision, Status: model.RevisionStatusPublished,
+		PackageFormat: repo.PackageFormat, PackageCount: result.PackageCount, CreatedAt: now,
+	})
+	s.appendTaskLog(ctx, repositoryID, task.ID, "info", task.Summary)
+	return toTaskView(task), nil
+}
+
+func (s *Service) callRepositoryNode(ctx context.Context, node *model.RepositoryStorageNode,
+	path string, body []byte,
+) ([]byte, error) {
+	if strings.TrimSpace(node.BaseURL) == "" || strings.TrimSpace(node.Secret) == "" {
+		return nil, errors.New("remote node has no base_url/token")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		strings.TrimRight(node.BaseURL, "/")+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Repository-Node-Token", node.Secret)
+	client := &http.Client{Timeout: 30 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("node HTTP %d: %s", resp.StatusCode, string(raw))
+	}
+	return raw, nil
+}
+
+func (s *Service) failedRemoteTask(ctx context.Context, repo *model.Repository, kind string,
+	cause error,
+) (*TaskView, error) {
+	now := time.Now().UTC()
+	task := &model.RepositoryTask{RepositoryID: repo.ID, Type: "repository_" + kind,
+		Status: model.TaskStatusFailed, Total: 1, Failed: 1, Summary: cause.Error(),
+		CreatedAt: now, FinishedAt: now}
+	if err := s.tasks.Create(ctx, task); err != nil {
+		return nil, wrapDBError(err)
+	}
+	s.appendTaskLog(ctx, repo.ID, task.ID, "error", cause.Error())
+	return toTaskView(task), nil
 }

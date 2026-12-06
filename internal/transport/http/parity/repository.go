@@ -35,6 +35,8 @@ func RegisterRepositoryExtras(h *server.Hertz) {
 	g.POST("/projects/:project_id/registration-allowlist", createAllowlist)
 	g.DELETE("/projects/:project_id/registration-allowlist/:id", deleteAllowlist)
 	g.POST("/repositories/:repository_id/migrate", migrateRepository)
+	g.POST("/repositories/:repository_id/sync-remote", syncRepositoryRemote)
+	g.POST("/repositories/:repository_id/publish-remote", publishRepositoryRemote)
 	g.PATCH("/repositories/:repository_id/sources/:source_id", updateRepositorySource)
 	g.DELETE("/repositories/:repository_id/sources/:source_id", deleteRepositorySource)
 
@@ -1024,6 +1026,56 @@ func migrateRepository(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	task, err := repoApp.NewService().MigrateRepository(ctx, user, repositoryID, req.NodeID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"task": task})
+}
+
+func syncRepositoryRemote(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		NodeID uint64 `json:"node_id"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	task, err := repoApp.NewService().SyncRemote(ctx, user, repositoryID, req.NodeID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"task": task})
+}
+
+func publishRepositoryRemote(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		NodeID uint64 `json:"node_id"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	task, err := repoApp.NewService().PublishRemote(ctx, user, repositoryID, req.NodeID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

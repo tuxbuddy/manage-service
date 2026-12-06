@@ -33,11 +33,11 @@
 | 仓库上传 | 分片上传 10 RPC | 仓库包分片上传 + 元数据生成 + 发布 | ✅ |
 | 仓库隔离/删除 | quarantine / delete preview/confirm | 手工隔离/解除/包删除 | 🟡 |
 | 仓库库存 | export/import/validation report | 导出 CSV/JSON + preview/confirm 对账 | 🟡 |
-| 仓库节点 | storage node/preflight/enrollment/allowlist/migrate | CRUD/probe/预检/注册令牌/安装源/allowlist/本地目录迁移 | 🟡 |
+| 仓库节点 | storage node/preflight/enrollment/allowlist/migrate | CRUD/probe/预检/注册令牌/安装源/allowlist/本地+远程迁移/远程 sync+publish | ✅ |
 | 仓库 AI | 失败分析/反馈 | 未实现 | ⛔ |
 | AI 聊天 | /api/v2/ai SSE | 原生 OpenAI 兼容 SSE + 会话/仓库分析 | ✅ |
 | 旧 TCP 协议 | gateway 帧 + 存量 agent | 注册/心跳/证书续签/DataSmall ACK；upgrade/run_artifact/restart/config_push/config_fetch/file_pull/package_install 已桥接；artifact 上传/下载帧 + CmdAck | ✅ |
-| 数据迁移 | 旧 MySQL schema | 未提供迁移工具 | ⛔ |
+| 数据迁移 | 旧 MySQL schema | `cmd/migrate-legacy`：用户/项目/集群/实例/仓库/审计 + ClickHouse 指标 | 🟡 |
 
 ## 安全默认值
 
@@ -69,4 +69,4 @@
 
 远程节点补齐：新增 `cmd/repository-node` worker，manage-service 逐文件 PUT 到节点 `/api/v1/repository-node/import`；`/repositories/:id/migrate` 对 local/remote 节点都能完成迁移。
 
-仍然未完成：远程节点上的 sync/publish 计算（当前采用“中心计算 + 文件迁移/镜像”架构）、仓库包体历史文件迁移、旧 tRPC 契约的逐方法适配层。
+仍然未完成：仓库包体历史文件迁移（建议重新 sync）、旧 tRPC 契约的逐方法适配层（新控制台与外部调用方均走 `/api/v1`；只有确有旧 tRPC 客户端时才需要）。
