@@ -15,6 +15,7 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -160,6 +161,9 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 	}
 	if in.IP != "" && net.ParseIP(in.IP) == nil {
 		return nil, apperrors.BadRequest("ip is not a valid address")
+	}
+	if err := s.enforceAllowlist(ctx, in); err != nil {
+		return nil, err
 	}
 
 	var tokenRow *model.AgentRegisterToken
@@ -973,4 +977,26 @@ func (s *Service) CRL(ctx context.Context) ([]byte, error) {
 		})
 	}
 	return s.certs.SignCRL(entries, time.Now().UTC().Add(24*time.Hour))
+}
+
+// enforceAllowlist 在存在注册 allowlist 时按 uuid/ip/mac 匹配；无 allowlist 不限制。
+func (s *Service) enforceAllowlist(ctx context.Context, in RegisterInput) error {
+	patterns, err := dao.NewAllowlistRepository().ListAll(ctx)
+	if err != nil || len(patterns) == 0 {
+		return nil
+	}
+	for _, row := range patterns {
+		for _, value := range []string{in.AgentUUID, in.IP, in.MAC} {
+			if value == "" {
+				continue
+			}
+			if ok, err := path.Match(row.Pattern, value); err == nil && ok {
+				return nil
+			}
+			if row.Pattern == value {
+				return nil
+			}
+		}
+	}
+	return apperrors.Forbidden("agent is not in the registration allowlist")
 }

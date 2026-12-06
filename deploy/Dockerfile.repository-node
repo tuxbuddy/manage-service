@@ -1,0 +1,17 @@
+FROM golang:1.26-alpine AS builder
+WORKDIR /app
+RUN apk add --no-cache git ca-certificates tzdata
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-s -w" -o bin/repository-node ./cmd/repository-node
+
+FROM alpine:latest
+WORKDIR /app
+RUN apk --no-cache add ca-certificates tzdata
+COPY --from=builder /app/bin/repository-node .
+ENV REPOSITORY_NODE_LISTEN=:19090 \
+    REPOSITORY_NODE_ROOT=/data/repositories
+EXPOSE 19090
+ENTRYPOINT ["./repository-node"]
+CMD ["-listen", ":19090", "-root", "/data/repositories"]

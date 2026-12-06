@@ -89,6 +89,12 @@ func (r *AllowlistRepository) List(ctx context.Context, projectID uint64) ([]*mo
 	err := r.db.WithContext(ctx).Where("project_id = ?", projectID).Order("id ASC").Find(&rows).Error
 	return rows, err
 }
+func (r *AllowlistRepository) ListAll(ctx context.Context) ([]*model.RepositoryRegistrationAllowlist, error) {
+	var rows []*model.RepositoryRegistrationAllowlist
+	err := r.db.WithContext(ctx).Order("id ASC").Find(&rows).Error
+	return rows, err
+}
+
 func (r *AllowlistRepository) Delete(ctx context.Context, id, projectID uint64) error {
 	return r.db.WithContext(ctx).Where("id = ? AND project_id = ?", id, projectID).
 		Delete(&model.RepositoryRegistrationAllowlist{}).Error

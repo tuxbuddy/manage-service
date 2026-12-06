@@ -1,0 +1,40 @@
+# manage-service + 远程仓库节点最小部署。
+# 用法：
+#   REPOSITORY_NODE_TOKEN=... docker compose -f deploy/compose.yaml up -d --build
+services:
+  manage-service:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    environment:
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: "18080"
+      DB_DRIVER: sqlite
+      DB_NAME: /data/app.db
+      ARTIFACT_ROOT: /data/artifacts
+      REPOSITORY_PUBLISH_ROOT: /data/publish
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?set AUTH_JWT_SECRET}
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:?set ADMIN_INITIAL_PASSWORD}
+      AGENT_REGISTER_TOKEN: ${AGENT_REGISTER_TOKEN:?set AGENT_REGISTER_TOKEN}
+    ports:
+      - "18080:18080"
+    volumes:
+      - manage-data:/data
+    restart: unless-stopped
+
+  repository-node:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.repository-node
+    environment:
+      REPOSITORY_NODE_TOKEN: ${REPOSITORY_NODE_TOKEN:?set REPOSITORY_NODE_TOKEN}
+    command: ["-listen", ":19090", "-root", "/data/repositories", "-token", "${REPOSITORY_NODE_TOKEN}"]
+    ports:
+      - "19090:19090"
+    volumes:
+      - repo-data:/data
+    restart: unless-stopped
+
+volumes:
+  manage-data:
+  repo-data:

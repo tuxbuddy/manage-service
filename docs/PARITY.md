@@ -18,7 +18,7 @@
 | 操作/浏览日志 | AddBrowseLog / ListBrowseLog | `audit_logs` + 写操作中间件 + `/audit/{logs,browse}` | ✅ |
 | 实例/资产 | instance.proto 31 RPC | 节点注册/心跳/封禁；手工导入/批量导入导出/删除/资产编辑；项目/集群归属 | 🟡 |
 | 集群 | Create/Modify/Delete/ListClusters | `/projects/:id/clusters` CRUD | ✅ |
-| 实例清单 | 包/补丁/插件/系统参数/内核 | agent 上报 + `/agents/:id/inventory|packages` | ✅（包/系统参数） |
+| 实例清单 | 包/补丁/插件/系统参数/内核 | agent 上报 + `/agents/:id/inventory|packages`；IP 映射/快速搜索/集群映射导入 | ✅ |
 | 节点概览 | Overview / 业务统计 | `/projects/:id/overview`（实例/在线/物理/虚拟/集群/仓库） | 🟡 |
 | Agent 接入 | TCP+mTLS gateway | HTTP(S) 可选 mTLS、per-agent token、一次性注册令牌 | 🟡 |
 | Agent 运维 | 6 种 action + ops_task | `/projects/:id/ops-tasks`、agent 拉取/回传；upgrade/config_push/config_fetch/restart/run_artifact/package_install | ✅（agent 需 enable_ops） |
@@ -33,11 +33,11 @@
 | 仓库上传 | 分片上传 10 RPC | 仓库包分片上传 + 元数据生成 + 发布 | ✅ |
 | 仓库隔离/删除 | quarantine / delete preview/confirm | 手工隔离/解除/包删除 | 🟡 |
 | 仓库库存 | export/import/validation report | 导出 CSV/JSON + preview/confirm 对账 | 🟡 |
-| 仓库节点 | storage node/preflight/enrollment/allowlist/migrate | CRUD/probe/预检/注册令牌/安装源/allowlist/本地+远程迁移/远程 sync+publish | ✅ |
+| 仓库节点 | storage node/preflight/enrollment/allowlist/migrate | CRUD/probe/预检/注册令牌/安装源/allowlist/本地+远程迁移/远程 sync+publish/版本分发 | ✅ |
 | 仓库 AI | 失败分析/反馈 | 未实现 | ⛔ |
-| AI 聊天 | /api/v2/ai SSE | 原生 OpenAI 兼容 SSE + 会话/仓库分析 | ✅ |
+| AI 聊天 | /api/v2/ai SSE | 原生 SSE + 会话/搜索/摘要/取消/模型/推荐问题/仓库分析 | ✅ |
 | 旧 TCP 协议 | gateway 帧 + 存量 agent | 注册/心跳/证书续签；upgrade/run_artifact/restart/config_push/config_fetch/file_pull/package_install；DataSmall 指标解析入库；artifact 上传/下载帧 + CmdAck | ✅ |
-| 数据迁移 | 旧 MySQL schema | `cmd/migrate-legacy`：用户/项目/集群/实例/仓库/审计 + ClickHouse 指标 | 🟡 |
+| 数据迁移 | 旧 MySQL schema | `cmd/migrate-legacy`：用户/项目/集群/实例/仓库/审计/收藏/业务层级/部门 + ClickHouse 指标 | 🟡 |
 
 ## 安全默认值
 
