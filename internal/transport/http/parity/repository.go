@@ -19,6 +19,7 @@ import (
 func RegisterRepositoryExtras(h *server.Hertz) {
 	g := h.Group("/api/v1")
 	g.DELETE("/repositories/:repository_id", deleteRepository)
+	g.POST("/projects/:project_id/repositories/batch-apply", batchApplyRepositories)
 	g.GET("/projects/:project_id/upstream-profiles", listUpstreamProfiles)
 	g.POST("/projects/:project_id/upstream-profiles", createUpstreamProfile)
 	g.PATCH("/upstream-profiles/:profile_id", updateUpstreamProfile)
@@ -48,6 +49,8 @@ func RegisterRepositoryExtras(h *server.Hertz) {
 	g.DELETE("/repositories/:repository_id/sources/:source_id", deleteRepositorySource)
 
 	g.GET("/repositories/:repository_id/tasks/:task_id", getRepositoryTask)
+	g.GET("/repositories/:repository_id/tasks/:task_id/logs/download", downloadTaskLogs)
+	g.GET("/repositories/:repository_id/tasks/:task_id/diagnosis", taskDiagnosis)
 	g.POST("/repositories/:repository_id/tasks/:task_id/cancel", cancelRepositoryTask)
 	g.POST("/repositories/:repository_id/tasks/:task_id/retry", retryRepositoryTask)
 
@@ -74,6 +77,9 @@ func RegisterRepositoryExtras(h *server.Hertz) {
 	g.POST("/repositories/:repository_id/uploads/:upload_id/complete", completePackageUpload)
 	g.DELETE("/repositories/:repository_id/uploads/:upload_id", abortPackageUpload)
 	g.POST("/repositories/:repository_id/package-install", installRepositoryPackages)
+	g.POST("/repositories/:repository_id/package-install/preview", previewPackageInstall)
+	g.POST("/repositories/:repository_id/packages/:package_id/delete-preview", previewPackageDelete)
+	g.POST("/repositories/:repository_id/revisions/gc", gcRevisions)
 	g.POST("/repositories/:repository_id/ai-analysis", RepositoryAIAnalysis)
 }
 
@@ -1228,4 +1234,150 @@ func setRepositoryFilters(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"ok": true})
+}
+
+func batchApplyRepositories(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Items []repoApp.BatchApplyItem `json:"items"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	views, failures, err := repoApp.NewService().BatchApply(ctx, user, projectID, req.Items)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": views, "failures": failures})
+}
+
+func previewPackageDelete(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	packageID, err := pathID(c, "package_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	pkg, err := repoApp.NewService().PreviewPackageDelete(ctx, user, repositoryID, packageID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"package": pkg})
+}
+
+func previewPackageInstall(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		AgentIDs []uint64 `json:"agent_ids"`
+		Packages []string `json:"packages"`
+		Action   string   `json:"action"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	preview, err := repoApp.NewService().PreviewPackageInstall(ctx, user, repositoryID,
+		req.AgentIDs, req.Packages, req.Action)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, preview)
+}
+
+func downloadTaskLogs(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	taskID, err := pathID(c, "task_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	text, err := repoApp.NewService().TaskLogsText(ctx, user, repositoryID, taskID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=task-%d.log", taskID))
+	c.SetContentType("text/plain; charset=utf-8")
+	c.SetBodyString(text)
+}
+
+func taskDiagnosis(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	taskID, err := pathID(c, "task_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	detail, err := repoApp.NewService().TaskDiagnosis(ctx, user, repositoryID, taskID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, detail)
+}
+
+func gcRevisions(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Keep int `json:"keep"`
+	}
+	_ = bindJSON(c, &req)
+	removed, err := repoApp.NewService().GCRevisions(ctx, user, repositoryID, req.Keep)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"removed": removed})
 }

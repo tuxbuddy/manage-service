@@ -44,6 +44,8 @@ func AutoMigrate() error {
 		&model.RepositoryInstallSource{},
 		&model.RepositoryRegistrationAllowlist{},
 		&model.RepositoryUpstreamProfile{},
+		&model.BusinessHierarchy{},
+		&model.Department{},
 		&model.Command{},
 		&model.CommandAction{},
 	)

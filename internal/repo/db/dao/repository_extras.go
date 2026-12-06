@@ -236,3 +236,23 @@ func (r *RepositoryUploadRepository) Delete(ctx context.Context, uploadID uint64
 		return tx.Delete(&model.RepositoryUpload{}, uploadID).Error
 	})
 }
+
+// ListAllByRepository 返回仓库全部发布版本。
+func (r *RevisionRepository) ListAllByRepository(ctx context.Context, repositoryID uint64) ([]*model.RepositoryRevision, error) {
+	var rows []*model.RepositoryRevision
+	err := r.db.WithContext(ctx).Where("repository_id = ?", repositoryID).Order("id DESC").Find(&rows).Error
+	return rows, err
+}
+
+func (r *RevisionRepository) DeleteByID(ctx context.Context, id uint64) error {
+	return r.db.WithContext(ctx).Delete(&model.RepositoryRevision{}, id).Error
+}
+
+// ListAllPublishable 返回可发布的包（排除隔离）。
+func (r *PackageRepository) ListAllPublishable(ctx context.Context, repositoryID uint64) ([]*model.RepositoryPackage, error) {
+	var pkgs []*model.RepositoryPackage
+	err := r.db.WithContext(ctx).
+		Where("repository_id = ? AND quarantined = ?", repositoryID, false).
+		Order("name ASC, version ASC, release ASC, arch ASC").Find(&pkgs).Error
+	return pkgs, err
+}

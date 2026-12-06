@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +28,8 @@ import (
 	"github.com/yi-nology/manage-service/internal/repo/db/dao"
 	"github.com/yi-nology/manage-service/internal/repo/db/model"
 )
+
+var packageNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+@/-]*$`)
 
 // Delete 删除仓库及其关联元数据/文件；有运行中任务时拒绝。
 func (s *Service) Delete(ctx context.Context, operator *model.User, repositoryID uint64) error {
@@ -1683,4 +1686,182 @@ func (s *Service) SetPackageFilters(ctx context.Context, operator *model.User, r
 	return wrapDBError(s.repos.Update(ctx, repositoryID, map[string]any{
 		"include_packages": string(includeJSON), "exclude_packages": string(excludeJSON),
 	}))
+}
+
+// BatchApplyItem 批量建仓/更新条目。
+type BatchApplyItem struct {
+	Name          string `json:"name"`
+	PackageFormat string `json:"package_format"`
+	Arch          string `json:"arch"`
+	MirrorPath    string `json:"mirror_path"`
+	Description   string `json:"description"`
+}
+
+// BatchApply 批量创建或更新仓库；按 mirror_path 匹配已有仓库。
+func (s *Service) BatchApply(ctx context.Context, operator *model.User, projectID uint64,
+	items []BatchApplyItem,
+) ([]*View, []string, error) {
+	if err := s.requireProjectAdmin(ctx, operator, projectID); err != nil {
+		return nil, nil, err
+	}
+	if len(items) == 0 || len(items) > 200 {
+		return nil, nil, apperrors.BadRequest("items must contain 1..200 entries")
+	}
+	created := make([]*View, 0, len(items))
+	failures := make([]string, 0)
+	for _, item := range items {
+		existing, err := s.repos.GetByMirrorPath(ctx, projectID, item.MirrorPath)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			failures = append(failures, item.Name+": "+err.Error())
+			continue
+		}
+		if existing != nil {
+			fields := map[string]any{"name": item.Name, "description": item.Description,
+				"package_format": item.PackageFormat, "arch": item.Arch, "updated_at": time.Now().UTC()}
+			if err := s.repos.Update(ctx, existing.ID, fields); err != nil {
+				failures = append(failures, item.Name+": "+err.Error())
+				continue
+			}
+			view, err := s.Get(ctx, operator, existing.ID)
+			if err != nil {
+				failures = append(failures, item.Name+": "+err.Error())
+				continue
+			}
+			created = append(created, view)
+			continue
+		}
+		view, err := s.Create(ctx, operator, projectID, CreateInput{
+			Name: item.Name, PackageFormat: item.PackageFormat, Arch: item.Arch,
+			MirrorPath: item.MirrorPath, Description: item.Description,
+		})
+		if err != nil {
+			failures = append(failures, item.Name+": "+err.Error())
+			continue
+		}
+		created = append(created, view)
+	}
+	return created, failures, nil
+}
+
+// PreviewPackageDelete 返回删除影响，供前端确认。
+func (s *Service) PreviewPackageDelete(ctx context.Context, operator *model.User, repositoryID, packageID uint64) (*model.RepositoryPackage, error) {
+	return s.GetPackage(ctx, operator, repositoryID, packageID)
+}
+
+// InstallPreview 是包安装预检结果。
+type InstallPreview struct {
+	Command    string   `json:"command"`
+	Compatible bool     `json:"compatible"`
+	Agents     []uint64 `json:"agents"`
+	Warnings   []string `json:"warnings"`
+}
+
+func (s *Service) PreviewPackageInstall(ctx context.Context, operator *model.User, repositoryID uint64,
+	agentIDs []uint64, packages []string, action string,
+) (*InstallPreview, error) {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
+		return nil, err
+	}
+	if len(packages) == 0 {
+		return nil, apperrors.BadRequest("packages is required")
+	}
+	for _, name := range packages {
+		if !packageNamePattern.MatchString(name) {
+			return nil, apperrors.BadRequest("invalid package name: " + name)
+		}
+	}
+	preview := &InstallPreview{Agents: agentIDs, Compatible: true}
+	manager := "dnf"
+	if repo.PackageFormat == model.PackageFormatDEB {
+		manager = "apt-get"
+	}
+	verb := "install"
+	if strings.EqualFold(action, "remove") {
+		verb = "remove"
+	}
+	preview.Command = fmt.Sprintf("%s %s -y -- %s", manager, verb, strings.Join(packages, " "))
+	for _, agentID := range agentIDs {
+		agent, err := s.agents.GetByID(ctx, agentID)
+		if err != nil {
+			preview.Warnings = append(preview.Warnings, fmt.Sprintf("agent %d not found", agentID))
+			preview.Compatible = false
+			continue
+		}
+		if agent.ProjectID != repo.ProjectID {
+			preview.Warnings = append(preview.Warnings, fmt.Sprintf("agent %d belongs to another project", agentID))
+			preview.Compatible = false
+		}
+		if repo.PackageFormat == model.PackageFormatRPM &&
+			agent.OSFamily != "" && agent.OSFamily != "rhel" && agent.OSFamily != "centos" &&
+			agent.OSFamily != "opencloudos" {
+			preview.Warnings = append(preview.Warnings,
+				fmt.Sprintf("agent %d OS family %s may not support RPM/dnf", agentID, agent.OSFamily))
+		}
+		if repo.PackageFormat == model.PackageFormatDEB &&
+			agent.OSFamily != "" && agent.OSFamily != "debian" && agent.OSFamily != "ubuntu" {
+			preview.Warnings = append(preview.Warnings,
+				fmt.Sprintf("agent %d OS family %s may not support DEB/apt", agentID, agent.OSFamily))
+		}
+	}
+	return preview, nil
+}
+
+// TaskLogsText 返回任务日志纯文本。
+func (s *Service) TaskLogsText(ctx context.Context, operator *model.User, repositoryID, taskID uint64) (string, error) {
+	detail, err := s.GetTaskDetail(ctx, operator, repositoryID, taskID)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "task=%d type=%s status=%s summary=%s\n", detail.Task.ID, detail.Task.Type,
+		detail.Task.Status, detail.Task.Summary)
+	for _, log := range detail.Logs {
+		fmt.Fprintf(&b, "%s [%s] %s\n", log.CreatedAt.Format(time.RFC3339), log.Level, log.Message)
+	}
+	return b.String(), nil
+}
+
+// TaskDiagnosis 返回任务诊断 JSON（任务 + 日志）。
+func (s *Service) TaskDiagnosis(ctx context.Context, operator *model.User, repositoryID, taskID uint64) (*TaskDetail, error) {
+	return s.GetTaskDetail(ctx, operator, repositoryID, taskID)
+}
+
+// GCRevisions 只保留最近 keep 个版本；current 永远保留。
+func (s *Service) GCRevisions(ctx context.Context, operator *model.User, repositoryID uint64, keep int) (int, error) {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return 0, err
+	}
+	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
+		return 0, err
+	}
+	if keep <= 0 {
+		keep = 10
+	}
+	revisions, err := s.revisions.ListAllByRepository(ctx, repositoryID)
+	if err != nil {
+		return 0, wrapDBError(err)
+	}
+	current := ""
+	if dir, err := s.store.CurrentDir(repositoryID); err == nil {
+		current = filepath.Base(dir)
+	}
+	removed := 0
+	for index, revision := range revisions {
+		if index < keep || revision.RevisionKey == current {
+			continue
+		}
+		if dir, err := s.store.RevisionDir(repositoryID, revision.RevisionKey); err == nil {
+			_ = os.RemoveAll(dir)
+		}
+		if err := s.revisions.DeleteByID(ctx, revision.ID); err != nil {
+			return removed, wrapDBError(err)
+		}
+		removed++
+	}
+	return removed, nil
 }

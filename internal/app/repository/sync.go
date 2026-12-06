@@ -309,7 +309,10 @@ func (s *Service) materialize(ctx context.Context, client *http.Client, reposito
 				return
 			}
 			if err := s.verifyRPMSignature(ctx, repositoryID, dest); err != nil {
-				results[index] = result{index: index, err: fmt.Sprintf("%s: signature check: %v", candidate.pkg.Name, err)}
+				candidate.pkg.Quarantined = true
+				candidate.pkg.QuarantineReason = err.Error()
+				candidate.pkg.MetadataPath = metaPath
+				results[index] = result{index: index, pkg: candidate}
 				return
 			}
 			candidate.pkg.MetadataPath = metaPath

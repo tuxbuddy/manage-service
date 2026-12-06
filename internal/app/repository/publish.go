@@ -67,7 +67,7 @@ func (s *Service) Publish(ctx context.Context, operator *model.User, repositoryI
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
-	pkgs, err := s.pkgs.ListAll(ctx, repositoryID)
+	pkgs, err := s.pkgs.ListAllPublishable(ctx, repositoryID)
 	if err != nil {
 		return nil, wrapDBError(err)
 	}
