@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -31,6 +32,8 @@ type Service struct {
 	system     string
 	httpClient *http.Client
 	timeout    time.Duration
+	cancelMu   sync.Mutex
+	cancels    map[uint64]context.CancelFunc
 }
 
 func NewService() *Service {
@@ -45,7 +48,7 @@ func NewService() *Service {
 	return &Service{
 		repo: dao.NewAIRepository(), baseURL: strings.TrimRight(cfg.BaseURL, "/"),
 		apiKey: cfg.APIKey, model: cfg.Model, system: cfg.SystemPrompt,
-		httpClient: &http.Client{}, timeout: timeout,
+		httpClient: &http.Client{}, timeout: timeout, cancels: map[uint64]context.CancelFunc{},
 	}
 }
 
@@ -78,6 +81,44 @@ func (s *Service) CreateSession(ctx context.Context, user *model.User, projectID
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create session failed", err)
 	}
 	return toSessionView(session), nil
+}
+
+// SearchSessions 按标题搜索当前用户会话。
+func (s *Service) SearchSessions(ctx context.Context, user *model.User, keyword string) ([]*SessionView, error) {
+	rows, err := s.repo.SearchSessions(ctx, user.ID, strings.TrimSpace(keyword))
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "search sessions failed", err)
+	}
+	out := make([]*SessionView, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, toSessionView(row))
+	}
+	return out, nil
+}
+
+// Cancel 取消正在进行的流式回答。
+func (s *Service) Cancel(user *model.User, sessionID uint64) bool {
+	s.cancelMu.Lock()
+	cancel := s.cancels[sessionID]
+	s.cancelMu.Unlock()
+	if cancel == nil {
+		return false
+	}
+	cancel()
+	return true
+}
+
+// SessionSummary 返回会话轻量摘要。
+func (s *Service) SessionSummary(ctx context.Context, user *model.User, sessionID uint64) (map[string]any, error) {
+	session, messages, err := s.GetSession(ctx, user, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	last := ""
+	if len(messages) > 0 {
+		last = messages[len(messages)-1].Content
+	}
+	return map[string]any{"session": session, "message_count": len(messages), "last_message": last}, nil
 }
 
 func (s *Service) ListSessions(ctx context.Context, user *model.User) ([]*SessionView, error) {
@@ -151,7 +192,17 @@ func (s *Service) StreamChat(ctx context.Context, user *model.User, sessionID ui
 	}
 	payloadMessages = append(payloadMessages, map[string]string{"role": "user", "content": message})
 
-	assistant, err := s.callStream(ctx, payloadMessages, emit)
+	runCtx, cancel := context.WithCancel(ctx)
+	s.cancelMu.Lock()
+	s.cancels[sessionID] = cancel
+	s.cancelMu.Unlock()
+	defer func() {
+		s.cancelMu.Lock()
+		delete(s.cancels, sessionID)
+		s.cancelMu.Unlock()
+		cancel()
+	}()
+	assistant, err := s.callStream(runCtx, payloadMessages, emit)
 	if err != nil {
 		return err
 	}

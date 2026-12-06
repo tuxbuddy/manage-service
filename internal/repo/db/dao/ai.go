@@ -36,6 +36,14 @@ func (r *AIRepository) ListSessions(ctx context.Context, userID uint64) ([]*mode
 	return rows, err
 }
 
+func (r *AIRepository) SearchSessions(ctx context.Context, userID uint64, keyword string) ([]*model.AISession, error) {
+	var rows []*model.AISession
+	like := "%" + keyword + "%"
+	err := r.db.WithContext(ctx).Where("user_id = ? AND title LIKE ?", userID, like).
+		Order("updated_at DESC").Limit(100).Find(&rows).Error
+	return rows, err
+}
+
 func (r *AIRepository) DeleteSession(ctx context.Context, id uint64) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("session_id = ?", id).Delete(&model.AIMessage{}).Error; err != nil {

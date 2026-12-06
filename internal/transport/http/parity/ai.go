@@ -28,9 +28,12 @@ func RegisterAI(h *server.Hertz) {
 		}})
 	})
 	g.GET("/sessions", listAISessions)
+	g.GET("/sessions/search", searchAISessions)
 	g.POST("/sessions", createAISession)
 	g.GET("/sessions/:session_id", getAISession)
 	g.DELETE("/sessions/:session_id", deleteAISession)
+	g.POST("/sessions/:session_id/cancel", cancelAI)
+	g.GET("/sessions/:session_id/summary", summaryAI)
 	g.POST("/chat", aiChat)
 }
 
@@ -177,4 +180,48 @@ func RepositoryAIAnalysis(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"session": session, "answer": answer})
+}
+
+func searchAISessions(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	rows, err := aiapp.NewService().SearchSessions(ctx, user, c.Query("keyword"))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func cancelAI(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	sessionID, err := pathID(c, "session_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"cancelled": aiapp.NewService().Cancel(user, sessionID)})
+}
+
+func summaryAI(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	sessionID, err := pathID(c, "session_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	summary, err := aiapp.NewService().SessionSummary(ctx, user, sessionID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, summary)
 }

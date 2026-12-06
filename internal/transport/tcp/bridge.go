@@ -32,11 +32,6 @@ import (
 
 var packageNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+@/-]*$`)
 
-type connState struct {
-	conn net.Conn
-	mu   sync.Mutex
-}
-
 type bridge struct {
 	svc   *agentsvc.Service
 	ops   *opssvc.Service
@@ -59,42 +54,20 @@ type agentUpload struct {
 }
 
 func newBridge(svc *agentsvc.Service, log logx.Logger) *bridge {
-	return &bridge{svc: svc, ops: opssvc.NewService(), log: log, conns: make(map[uint64]*connState), uploads: make(map[string]*agentUpload)}
+	return &bridge{svc: svc, ops: opssvc.NewService(), log: log, uploads: make(map[string]*agentUpload)}
 }
 
-func (b *bridge) bind(agentID uint64, conn net.Conn) {
-	if agentID == 0 {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if existing, ok := b.conns[agentID]; ok && existing.conn == conn {
-		return
-	}
-	b.conns[agentID] = &connState{conn: conn}
-}
+func (b *bridge) bind(agentID uint64, conn net.Conn) { Active.Bind(agentID, conn) }
 
-func (b *bridge) unbind(conn net.Conn) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for agentID, state := range b.conns {
-		if state.conn == conn {
-			delete(b.conns, agentID)
-		}
-	}
-}
+func (b *bridge) unbind(conn net.Conn) { Active.Unbind(conn) }
 
 func (b *bridge) send(agentID uint64, frameType protocol.FrameType, payload []byte) error {
-	b.mu.Lock()
-	state := b.conns[agentID]
-	b.mu.Unlock()
-	if state == nil {
+	conn, ok := Active.Conn(agentID)
+	if !ok {
 		return os.ErrNotExist
 	}
-	state.mu.Lock()
-	defer state.mu.Unlock()
 	seq := b.seq.Add(1)
-	return writeFrame(state.conn, seq, frameType, payload)
+	return writeFrame(conn, seq, frameType, payload)
 }
 
 // runPusher 周期性把新 ops 任务推给已连接的旧 agent；只支持 upgrade/run_artifact。
@@ -106,13 +79,7 @@ func (b *bridge) runPusher(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			b.mu.Lock()
-			ids := make([]uint64, 0, len(b.conns))
-			for id := range b.conns {
-				ids = append(ids, id)
-			}
-			b.mu.Unlock()
-			for _, agentID := range ids {
+			for _, agentID := range Active.IDs() {
 				tasks, err := b.ops.Pull(ctx, agentID, 3)
 				if err != nil {
 					continue
