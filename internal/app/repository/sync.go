@@ -163,6 +163,7 @@ func (s *Service) TriggerSync(ctx context.Context, operator *model.User, reposit
 		} else {
 			parsed, err = fetchRPMPackages(ctx, client, source.URL, repositoryID)
 		}
+		parsed = filterParsedPackages(repo, parsed)
 		detail := syncSourceDetail{
 			SourceID: source.ID,
 			Name:     source.Name,

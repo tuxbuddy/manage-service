@@ -43,6 +43,7 @@ func AutoMigrate() error {
 		&model.RepositoryNodeEnrollment{},
 		&model.RepositoryInstallSource{},
 		&model.RepositoryRegistrationAllowlist{},
+		&model.RepositoryUpstreamProfile{},
 		&model.Command{},
 		&model.CommandAction{},
 	)

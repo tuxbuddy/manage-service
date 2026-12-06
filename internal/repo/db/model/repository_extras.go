@@ -141,3 +141,24 @@ type RepositoryRegistrationAllowlist struct {
 func (RepositoryRegistrationAllowlist) TableName() string {
 	return "repository_node_registration_allowlists"
 }
+
+// RepositoryUpstreamProfile 仓库上游模板（product/version/channel/url 模板/过滤）。
+type RepositoryUpstreamProfile struct {
+	ID              uint64    `gorm:"primaryKey" json:"id"`
+	ProjectID       uint64    `gorm:"not null;index" json:"project_id"`
+	Name            string    `gorm:"size:128;not null;uniqueIndex:uk_project_profile_name" json:"name"`
+	SystemProduct   string    `gorm:"size:128" json:"system_product"`
+	ProductVersion  string    `gorm:"size:64" json:"product_version"`
+	Channel         string    `gorm:"size:64" json:"channel"`
+	URLTemplate     string    `gorm:"size:2048;not null" json:"url_template"`
+	PackageFormat   string    `gorm:"size:8" json:"package_format"`
+	Arch            string    `gorm:"size:32" json:"arch"`
+	IncludePackages string    `gorm:"type:text" json:"include_packages,omitempty"`
+	ExcludePackages string    `gorm:"type:text" json:"exclude_packages,omitempty"`
+	Description     string    `gorm:"size:1024" json:"description"`
+	Enabled         bool      `gorm:"not null;default:true" json:"enabled"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+func (RepositoryUpstreamProfile) TableName() string { return "repository_upstream_profiles" }

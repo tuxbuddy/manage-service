@@ -1553,3 +1553,134 @@ func (s *Service) failedRemoteTask(ctx context.Context, repo *model.Repository, 
 	s.appendTaskLog(ctx, repo.ID, task.ID, "error", cause.Error())
 	return toTaskView(task), nil
 }
+
+// TriggerSyncAsync 后台执行同步；立即返回，任务列表可轮询。
+func (s *Service) TriggerSyncAsync(ctx context.Context, operator *model.User, repositoryID uint64) error {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return err
+	}
+	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
+		return err
+	}
+	go func() {
+		_, _ = s.TriggerSync(context.Background(), operator, repositoryID)
+	}()
+	return nil
+}
+
+// PublishAsync 后台执行发布；立即返回。
+func (s *Service) PublishAsync(ctx context.Context, operator *model.User, repositoryID uint64) error {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return err
+	}
+	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
+		return err
+	}
+	go func() {
+		_, _ = s.Publish(context.Background(), operator, repositoryID)
+	}()
+	return nil
+}
+
+// ---- 上游 Profile / 包过滤 ----
+
+type ProfileInput struct {
+	Name            string
+	SystemProduct   string
+	ProductVersion  string
+	Channel         string
+	URLTemplate     string
+	PackageFormat   string
+	Arch            string
+	IncludePackages []string
+	ExcludePackages []string
+	Description     string
+	Enabled         bool
+}
+
+func (s *Service) ListUpstreamProfiles(ctx context.Context, operator *model.User, projectID uint64) ([]*model.RepositoryUpstreamProfile, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	return dao.NewUpstreamProfileRepository().List(ctx, projectID)
+}
+
+func (s *Service) CreateUpstreamProfile(ctx context.Context, operator *model.User, projectID uint64,
+	in ProfileInput,
+) (*model.RepositoryUpstreamProfile, error) {
+	if err := s.requireProjectAdmin(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.URLTemplate) == "" {
+		return nil, apperrors.BadRequest("name and url_template are required")
+	}
+	include, _ := json.Marshal(in.IncludePackages)
+	exclude, _ := json.Marshal(in.ExcludePackages)
+	row := &model.RepositoryUpstreamProfile{
+		ProjectID: projectID, Name: strings.TrimSpace(in.Name), SystemProduct: in.SystemProduct,
+		ProductVersion: in.ProductVersion, Channel: in.Channel, URLTemplate: in.URLTemplate,
+		PackageFormat: in.PackageFormat, Arch: in.Arch, IncludePackages: string(include),
+		ExcludePackages: string(exclude), Description: in.Description, Enabled: in.Enabled,
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}
+	if err := dao.NewUpstreamProfileRepository().Create(ctx, row); err != nil {
+		return nil, wrapDBError(err)
+	}
+	return row, nil
+}
+
+func (s *Service) UpdateUpstreamProfile(ctx context.Context, operator *model.User, profileID uint64,
+	in ProfileInput,
+) (*model.RepositoryUpstreamProfile, error) {
+	repo := dao.NewUpstreamProfileRepository()
+	row, err := repo.Get(ctx, profileID)
+	if err != nil {
+		return nil, apperrors.NotFound("upstream profile not found")
+	}
+	if err := s.requireProjectAdmin(ctx, operator, row.ProjectID); err != nil {
+		return nil, err
+	}
+	include, _ := json.Marshal(in.IncludePackages)
+	exclude, _ := json.Marshal(in.ExcludePackages)
+	fields := map[string]any{
+		"name": in.Name, "system_product": in.SystemProduct, "product_version": in.ProductVersion,
+		"channel": in.Channel, "url_template": in.URLTemplate, "package_format": in.PackageFormat,
+		"arch": in.Arch, "include_packages": string(include), "exclude_packages": string(exclude),
+		"description": in.Description, "enabled": in.Enabled, "updated_at": time.Now().UTC(),
+	}
+	if err := repo.Update(ctx, profileID, fields); err != nil {
+		return nil, wrapDBError(err)
+	}
+	return repo.Get(ctx, profileID)
+}
+
+func (s *Service) DeleteUpstreamProfile(ctx context.Context, operator *model.User, profileID uint64) error {
+	repo := dao.NewUpstreamProfileRepository()
+	row, err := repo.Get(ctx, profileID)
+	if err != nil {
+		return apperrors.NotFound("upstream profile not found")
+	}
+	if err := s.requireProjectAdmin(ctx, operator, row.ProjectID); err != nil {
+		return err
+	}
+	return wrapDBError(repo.Delete(ctx, profileID))
+}
+
+func (s *Service) SetPackageFilters(ctx context.Context, operator *model.User, repositoryID uint64,
+	include, exclude []string,
+) error {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return err
+	}
+	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
+		return err
+	}
+	includeJSON, _ := json.Marshal(include)
+	excludeJSON, _ := json.Marshal(exclude)
+	return wrapDBError(s.repos.Update(ctx, repositoryID, map[string]any{
+		"include_packages": string(includeJSON), "exclude_packages": string(excludeJSON),
+	}))
+}

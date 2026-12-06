@@ -16,16 +16,18 @@ const (
 
 // Repository 项目下的私有软件仓库。
 type Repository struct {
-	ID            uint64    `gorm:"primaryKey" json:"id"`
-	ProjectID     uint64    `gorm:"not null;uniqueIndex:uk_project_mirror;uniqueIndex:uk_project_name" json:"project_id"`
-	Name          string    `gorm:"size:128;not null;uniqueIndex:uk_project_name" json:"name"`
-	PackageFormat string    `gorm:"size:8;not null;index" json:"package_format"`
-	Arch          string    `gorm:"size:32;not null" json:"arch"`
-	MirrorPath    string    `gorm:"size:255;not null;uniqueIndex:uk_project_mirror" json:"mirror_path"`
-	Description   string    `gorm:"size:512" json:"description"`
-	Status        string    `gorm:"size:16;not null;default:enabled" json:"status"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID              uint64    `gorm:"primaryKey" json:"id"`
+	ProjectID       uint64    `gorm:"not null;uniqueIndex:uk_project_mirror;uniqueIndex:uk_project_name" json:"project_id"`
+	Name            string    `gorm:"size:128;not null;uniqueIndex:uk_project_name" json:"name"`
+	PackageFormat   string    `gorm:"size:8;not null;index" json:"package_format"`
+	Arch            string    `gorm:"size:32;not null" json:"arch"`
+	MirrorPath      string    `gorm:"size:255;not null;uniqueIndex:uk_project_mirror" json:"mirror_path"`
+	Description     string    `gorm:"size:512" json:"description"`
+	Status          string    `gorm:"size:16;not null;default:enabled" json:"status"`
+	IncludePackages string    `gorm:"type:text" json:"include_packages,omitempty"`
+	ExcludePackages string    `gorm:"type:text" json:"exclude_packages,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 func (Repository) TableName() string {

@@ -19,6 +19,11 @@ import (
 func RegisterRepositoryExtras(h *server.Hertz) {
 	g := h.Group("/api/v1")
 	g.DELETE("/repositories/:repository_id", deleteRepository)
+	g.GET("/projects/:project_id/upstream-profiles", listUpstreamProfiles)
+	g.POST("/projects/:project_id/upstream-profiles", createUpstreamProfile)
+	g.PATCH("/upstream-profiles/:profile_id", updateUpstreamProfile)
+	g.DELETE("/upstream-profiles/:profile_id", deleteUpstreamProfile)
+	g.PUT("/repositories/:repository_id/filters", setRepositoryFilters)
 	g.GET("/projects/:project_id/storage-nodes", listStorageNodes)
 	g.POST("/projects/:project_id/storage-nodes", createStorageNode)
 	g.PATCH("/storage-nodes/:node_id", updateStorageNode)
@@ -35,6 +40,8 @@ func RegisterRepositoryExtras(h *server.Hertz) {
 	g.POST("/projects/:project_id/registration-allowlist", createAllowlist)
 	g.DELETE("/projects/:project_id/registration-allowlist/:id", deleteAllowlist)
 	g.POST("/repositories/:repository_id/migrate", migrateRepository)
+	g.POST("/repositories/:repository_id/sync-async", asyncSyncRepository)
+	g.POST("/repositories/:repository_id/publish-async", asyncPublishRepository)
 	g.POST("/repositories/:repository_id/sync-remote", syncRepositoryRemote)
 	g.POST("/repositories/:repository_id/publish-remote", publishRepositoryRemote)
 	g.PATCH("/repositories/:repository_id/sources/:source_id", updateRepositorySource)
@@ -1081,4 +1088,144 @@ func publishRepositoryRemote(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"task": task})
+}
+
+func asyncSyncRepository(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := repoApp.NewService().TriggerSyncAsync(ctx, user, repositoryID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"queued": true})
+}
+
+func asyncPublishRepository(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := repoApp.NewService().PublishAsync(ctx, user, repositoryID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"queued": true})
+}
+
+func listUpstreamProfiles(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ListUpstreamProfiles(ctx, user, projectID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func createUpstreamProfile(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req repoApp.ProfileInput
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	row, err := repoApp.NewService().CreateUpstreamProfile(ctx, user, projectID, req)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"profile": row})
+}
+
+func updateUpstreamProfile(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	profileID, err := pathID(c, "profile_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req repoApp.ProfileInput
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	row, err := repoApp.NewService().UpdateUpstreamProfile(ctx, user, profileID, req)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"profile": row})
+}
+
+func deleteUpstreamProfile(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	profileID, err := pathID(c, "profile_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := repoApp.NewService().DeleteUpstreamProfile(ctx, user, profileID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
+func setRepositoryFilters(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Include []string `json:"include_packages"`
+		Exclude []string `json:"exclude_packages"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := repoApp.NewService().SetPackageFilters(ctx, user, repositoryID, req.Include, req.Exclude); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
 }

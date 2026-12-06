@@ -138,8 +138,7 @@ func serveConn(ctx context.Context, conn net.Conn, bridge *bridge) {
 		case protocol.TypeArtifactPutFinish:
 			bridge.handleUploadFinish(ctx, conn, frame)
 		case protocol.TypeDataSmall:
-			// 旧数据面上报（指标/日志）不在 TCP 兼容层解析，只回 ACK 让 agent 继续。
-			_ = writeFrame(conn, frame.SeqID, protocol.TypeDataSmallResp, nil)
+			bridge.handleDataSmall(ctx, conn, frame, agentID)
 		default:
 			// 任务/文件/物料帧尚未桥接；明确返回错误，避免 agent 等待。
 			_ = writeFrame(conn, frame.SeqID, protocol.TypeError,

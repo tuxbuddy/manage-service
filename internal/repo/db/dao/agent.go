@@ -39,6 +39,14 @@ func (r *AgentRepository) GetByUUID(ctx context.Context, agentUUID string) (*mod
 	return &agent, nil
 }
 
+func (r *AgentRepository) GetByIP(ctx context.Context, ip string) (*model.Agent, error) {
+	var agent model.Agent
+	if err := r.db.WithContext(ctx).Where("ip = ?", ip).First(&agent).Error; err != nil {
+		return nil, err
+	}
+	return &agent, nil
+}
+
 func (r *AgentRepository) GetByMAC(ctx context.Context, mac string) (*model.Agent, error) {
 	var agent model.Agent
 	if err := r.db.WithContext(ctx).Where("mac = ?", mac).First(&agent).Error; err != nil {
