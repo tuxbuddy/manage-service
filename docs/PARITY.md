@@ -36,7 +36,7 @@
 | 仓库节点 | storage node/preflight/enrollment/allowlist/migrate | CRUD/probe/预检/注册令牌/安装源/allowlist/本地目录迁移 | 🟡 |
 | 仓库 AI | 失败分析/反馈 | 未实现 | ⛔ |
 | AI 聊天 | /api/v2/ai SSE | 原生 OpenAI 兼容 SSE + 会话/仓库分析 | ✅ |
-| 旧 TCP 协议 | gateway 帧 + 存量 agent | 注册/心跳/证书续签/DataSmall ACK；upgrade/run_artifact 任务推送 + artifact 分块下载 + CmdAck 回传；重启/配置/文件上传帧未桥接 | 🟡 |
+| 旧 TCP 协议 | gateway 帧 + 存量 agent | 注册/心跳/证书续签/DataSmall ACK；upgrade/run_artifact/restart/config_push/config_fetch 已桥接 + artifact 分块下载 + CmdAck 回传；file_pull/package_install 需 HTTP 模式 | 🟡 |
 | 数据迁移 | 旧 MySQL schema | 未提供迁移工具 | ⛔ |
 
 ## 安全默认值
@@ -69,4 +69,4 @@
 
 远程节点补齐：新增 `cmd/repository-node` worker，manage-service 逐文件 PUT 到节点 `/api/v1/repository-node/import`；`/repositories/:id/migrate` 对 local/remote 节点都能完成迁移。
 
-仍然未完成：远程节点上的 sync/publish 计算（当前只做文件迁移，计算仍在管理端）、旧 TCP restart/config/file_pull 帧、旧库指标/包体迁移、旧 tRPC 契约的逐方法适配层。
+仍然未完成：远程节点上的 sync/publish 计算（当前只做文件迁移，计算仍在管理端）、旧 TCP file_pull/package_install 帧、旧库指标/包体迁移、旧 tRPC 契约的逐方法适配层。

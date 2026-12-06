@@ -145,6 +145,45 @@ func (b *bridge) pushTask(ctx context.Context, agentID uint64, task *opssvc.Agen
 		if err := b.send(agentID, protocol.TypeTaskPush, body); err != nil {
 			fail("push task failed: " + err.Error())
 		}
+	case model.OpsActionRestart:
+		var payload struct {
+			Reason string `json:"reason"`
+		}
+		_ = json.Unmarshal(task.Payload, &payload)
+		body := encodeCmdRestart(targetID, payload.Reason)
+		if err := b.send(agentID, protocol.TypeCmdRestart, body); err != nil {
+			fail("push restart failed: " + err.Error())
+		}
+	case model.OpsActionConfigPush:
+		var payload struct {
+			Content     string `json:"content"`
+			Config      string `json:"config"`
+			ConfigBytes string `json:"config_bytes"`
+		}
+		if err := json.Unmarshal(task.Payload, &payload); err != nil {
+			fail("invalid config_push payload")
+			return
+		}
+		content := payload.ConfigBytes
+		if content == "" {
+			content = payload.Content
+		}
+		if content == "" {
+			content = payload.Config
+		}
+		if content == "" {
+			fail("legacy TCP config_push only supports inline agent config (payload.content); use HTTP mode for multi-file config")
+			return
+		}
+		body := encodeCmdConfigPush(targetID, []byte(content))
+		if err := b.send(agentID, protocol.TypeCmdConfigPush, body); err != nil {
+			fail("push config failed: " + err.Error())
+		}
+	case model.OpsActionConfigFetch:
+		body := encodeCmdConfigFetch(targetID)
+		if err := b.send(agentID, protocol.TypeCmdConfigFetch, body); err != nil {
+			fail("push config fetch failed: " + err.Error())
+		}
 	case model.OpsActionRunArtifact:
 		var payload struct {
 			ArtifactID uint64   `json:"artifact_id"`
@@ -266,7 +305,33 @@ func (b *bridge) handleCmdAck(ctx context.Context, agentID uint64, frame *protoc
 	if success {
 		status = model.OpsTargetSuccess
 	}
-	_ = b.ops.Report(ctx, agentID, targetID, status, message, result)
+	resultJSON := json.RawMessage(result)
+	if len(result) > 0 && !json.Valid(result) {
+		resultJSON, _ = json.Marshal(map[string]string{"content": string(result)})
+	}
+	_ = b.ops.Report(ctx, agentID, targetID, status, message, resultJSON)
+}
+
+func encodeCmdConfigPush(taskID string, config []byte) []byte {
+	var out []byte
+	out = appendString(out, 1, taskID)
+	out = protowire.AppendTag(out, 2, protowire.VarintType)
+	out = protowire.AppendVarint(out, 1) // CONFIG_MODE_INLINE
+	out = appendBytes(out, 3, config)
+	return out
+}
+
+func encodeCmdConfigFetch(taskID string) []byte {
+	return appendString(nil, 1, taskID)
+}
+
+func encodeCmdRestart(taskID, reason string) []byte {
+	var out []byte
+	out = appendString(out, 1, taskID)
+	if reason != "" {
+		out = appendString(out, 2, reason)
+	}
+	return out
 }
 
 // 旧 file.proto 的最小 protobuf 编码。
