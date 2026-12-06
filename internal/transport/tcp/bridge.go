@@ -1,0 +1,316 @@
+package tcp
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protowire"
+
+	"github.com/oekit/logx"
+
+	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
+	agentsvc "github.com/yi-nology/manage-service/internal/app/agent"
+	opssvc "github.com/yi-nology/manage-service/internal/app/ops"
+	"github.com/yi-nology/manage-service/internal/repo/db/dao"
+	"github.com/yi-nology/manage-service/internal/repo/db/model"
+)
+
+type connState struct {
+	conn net.Conn
+	mu   sync.Mutex
+}
+
+type bridge struct {
+	svc   *agentsvc.Service
+	ops   *opssvc.Service
+	log   logx.Logger
+	mu    sync.Mutex
+	conns map[uint64]*connState
+	seq   atomic.Uint32
+}
+
+func newBridge(svc *agentsvc.Service, log logx.Logger) *bridge {
+	return &bridge{svc: svc, ops: opssvc.NewService(), log: log, conns: make(map[uint64]*connState)}
+}
+
+func (b *bridge) bind(agentID uint64, conn net.Conn) {
+	if agentID == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if existing, ok := b.conns[agentID]; ok && existing.conn == conn {
+		return
+	}
+	b.conns[agentID] = &connState{conn: conn}
+}
+
+func (b *bridge) unbind(conn net.Conn) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for agentID, state := range b.conns {
+		if state.conn == conn {
+			delete(b.conns, agentID)
+		}
+	}
+}
+
+func (b *bridge) send(agentID uint64, frameType protocol.FrameType, payload []byte) error {
+	b.mu.Lock()
+	state := b.conns[agentID]
+	b.mu.Unlock()
+	if state == nil {
+		return os.ErrNotExist
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	seq := b.seq.Add(1)
+	return writeFrame(state.conn, seq, frameType, payload)
+}
+
+// runPusher 周期性把新 ops 任务推给已连接的旧 agent；只支持 upgrade/run_artifact。
+func (b *bridge) runPusher(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			b.mu.Lock()
+			ids := make([]uint64, 0, len(b.conns))
+			for id := range b.conns {
+				ids = append(ids, id)
+			}
+			b.mu.Unlock()
+			for _, agentID := range ids {
+				tasks, err := b.ops.Pull(ctx, agentID, 3)
+				if err != nil {
+					continue
+				}
+				for _, task := range tasks {
+					b.pushTask(ctx, agentID, task)
+				}
+			}
+		}
+	}
+}
+
+type taskEnvelope struct {
+	Kind     string `json:"kind"`
+	TaskID   string `json:"task_id"`
+	Category int32  `json:"category"`
+	Payload  any    `json:"payload"`
+}
+
+func (b *bridge) pushTask(ctx context.Context, agentID uint64, task *opssvc.AgentTask) {
+	targetID := strconv.FormatUint(task.TargetID, 10)
+	fail := func(message string) {
+		_ = b.ops.Report(ctx, agentID, task.TargetID, model.OpsTargetFailed, message, nil)
+	}
+	switch task.Action {
+	case model.OpsActionUpgrade:
+		var payload struct {
+			ArtifactID    uint64 `json:"artifact_id"`
+			MD5           string `json:"md5"`
+			Version       string `json:"version"`
+			TargetVersion string `json:"target_version"`
+		}
+		if err := json.Unmarshal(task.Payload, &payload); err != nil {
+			fail("invalid upgrade payload")
+			return
+		}
+		md5, artifactID, err := b.artifactRef(ctx, payload.ArtifactID, payload.MD5)
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		version := payload.TargetVersion
+		if version == "" {
+			version = payload.Version
+		}
+		envelope := taskEnvelope{Kind: "upgrade", TaskID: targetID, Category: 1,
+			Payload: map[string]any{"artifact_id": strconv.FormatUint(artifactID, 10),
+				"md5": md5, "target_version": version}}
+		body, _ := json.Marshal(envelope)
+		if err := b.send(agentID, protocol.TypeTaskPush, body); err != nil {
+			fail("push task failed: " + err.Error())
+		}
+	case model.OpsActionRunArtifact:
+		var payload struct {
+			ArtifactID uint64   `json:"artifact_id"`
+			MD5        string   `json:"md5"`
+			Args       []string `json:"args"`
+			TimeoutSec int      `json:"timeout_sec"`
+		}
+		if err := json.Unmarshal(task.Payload, &payload); err != nil {
+			fail("invalid run_artifact payload")
+			return
+		}
+		md5, _, err := b.artifactRef(ctx, payload.ArtifactID, payload.MD5)
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		args := base64.StdEncoding.EncodeToString([]byte(strings.Join(payload.Args, " ")))
+		envelope := taskEnvelope{Kind: "run_artifact", TaskID: targetID, Category: 1,
+			Payload: map[string]any{"artifact_md5": md5, "args_b64": args,
+				"timeout_s": payload.TimeoutSec}}
+		body, _ := json.Marshal(envelope)
+		if err := b.send(agentID, protocol.TypeTaskPush, body); err != nil {
+			fail("push task failed: " + err.Error())
+		}
+	default:
+		fail("action " + task.Action + " is not supported by legacy TCP agent; switch to control_plane HTTP mode")
+	}
+}
+
+func (b *bridge) artifactRef(ctx context.Context, artifactID uint64, md5 string) (string, uint64, error) {
+	repo := dao.NewArtifactRepository()
+	if artifactID > 0 {
+		artifact, err := repo.GetByID(ctx, artifactID)
+		if err != nil {
+			return "", 0, err
+		}
+		return artifact.MD5, artifact.ID, nil
+	}
+	artifact, err := repo.GetByMD5(ctx, strings.TrimSpace(md5))
+	if err != nil {
+		return "", 0, err
+	}
+	return artifact.MD5, artifact.ID, nil
+}
+
+func (b *bridge) handleArtifactMeta(ctx context.Context, conn net.Conn, frame *protocol.Frame) {
+	md5 := fieldString(frame.Payload, 1)
+	artifact, err := dao.NewArtifactRepository().GetByMD5(ctx, strings.TrimSpace(md5))
+	var out []byte
+	if err != nil {
+		out = encodeArtifactMeta(false, 0, "", 3, "artifact not found")
+	} else {
+		out = encodeArtifactMeta(true, artifact.Size, strconv.FormatUint(artifact.ID, 10), 0, "")
+	}
+	_ = writeFrame(conn, frame.SeqID, protocol.TypeArtifactGetMetaResp, out)
+}
+
+func (b *bridge) handleArtifactChunk(ctx context.Context, conn net.Conn, frame *protocol.Frame) {
+	artifactID := fieldString(frame.Payload, 1)
+	md5 := fieldString(frame.Payload, 2)
+	offset := int64(fieldVarint(frame.Payload, 3))
+	size := int64(fieldVarint(frame.Payload, 4))
+	if size <= 0 || size > 256<<10 {
+		size = 64 << 10
+	}
+	repo := dao.NewArtifactRepository()
+	var artifact *model.Artifact
+	var err error
+	if artifactID != "" {
+		id, parseErr := strconv.ParseUint(artifactID, 10, 64)
+		if parseErr == nil {
+			artifact, err = repo.GetByID(ctx, id)
+		}
+	} else {
+		artifact, err = repo.GetByMD5(ctx, strings.TrimSpace(md5))
+	}
+	if err != nil || artifact == nil {
+		_ = writeFrame(conn, frame.SeqID, protocol.TypeArtifactChunkResp,
+			encodeArtifactChunk(nil, offset, 0, false, md5, 3, "artifact not found"))
+		return
+	}
+	file, err := os.Open(artifact.StoragePath)
+	if err != nil {
+		_ = writeFrame(conn, frame.SeqID, protocol.TypeArtifactChunkResp,
+			encodeArtifactChunk(nil, offset, artifact.Size, false, artifact.MD5, 5, err.Error()))
+		return
+	}
+	defer file.Close()
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		_ = writeFrame(conn, frame.SeqID, protocol.TypeArtifactChunkResp,
+			encodeArtifactChunk(nil, offset, artifact.Size, false, artifact.MD5, 5, err.Error()))
+		return
+	}
+	buf := make([]byte, size)
+	n, err := io.ReadFull(file, buf)
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+		_ = writeFrame(conn, frame.SeqID, protocol.TypeArtifactChunkResp,
+			encodeArtifactChunk(nil, offset, artifact.Size, false, artifact.MD5, 5, err.Error()))
+		return
+	}
+	buf = buf[:n]
+	_ = writeFrame(conn, frame.SeqID, protocol.TypeArtifactChunkResp,
+		encodeArtifactChunk(buf, offset, artifact.Size, offset+int64(n) >= artifact.Size, artifact.MD5, 0, ""))
+}
+
+func (b *bridge) handleCmdAck(ctx context.Context, agentID uint64, frame *protocol.Frame) {
+	taskID := fieldString(frame.Payload, 1)
+	if agentID == 0 || taskID == "" {
+		return
+	}
+	targetID, err := strconv.ParseUint(taskID, 10, 64)
+	if err != nil {
+		return
+	}
+	success := fieldVarint(frame.Payload, 2) == 1
+	message := fieldString(frame.Payload, 4)
+	result, _ := firstBytes(frame.Payload, 5)
+	status := model.OpsTargetFailed
+	if success {
+		status = model.OpsTargetSuccess
+	}
+	_ = b.ops.Report(ctx, agentID, targetID, status, message, result)
+}
+
+// 旧 file.proto 的最小 protobuf 编码。
+func encodeArtifactMeta(exists bool, size int64, artifactID string, code int, errMsg string) []byte {
+	var out []byte
+	out = protowire.AppendTag(out, 1, protowire.VarintType)
+	if exists {
+		out = protowire.AppendVarint(out, 1)
+	} else {
+		out = protowire.AppendVarint(out, 0)
+	}
+	out = protowire.AppendTag(out, 2, protowire.VarintType)
+	out = protowire.AppendVarint(out, uint64(size))
+	if artifactID != "" {
+		out = appendString(out, 3, artifactID)
+	}
+	out = protowire.AppendTag(out, 4, protowire.VarintType)
+	out = protowire.AppendVarint(out, uint64(code))
+	if errMsg != "" {
+		out = appendString(out, 5, errMsg)
+	}
+	return out
+}
+
+func encodeArtifactChunk(data []byte, offset, total int64, last bool, md5 string, code int, errMsg string) []byte {
+	var out []byte
+	out = appendBytes(out, 1, data)
+	out = protowire.AppendTag(out, 2, protowire.VarintType)
+	out = protowire.AppendVarint(out, uint64(offset))
+	out = protowire.AppendTag(out, 3, protowire.VarintType)
+	out = protowire.AppendVarint(out, uint64(total))
+	out = protowire.AppendTag(out, 4, protowire.VarintType)
+	if last {
+		out = protowire.AppendVarint(out, 1)
+	} else {
+		out = protowire.AppendVarint(out, 0)
+	}
+	if md5 != "" {
+		out = appendString(out, 5, md5)
+	}
+	out = protowire.AppendTag(out, 6, protowire.VarintType)
+	out = protowire.AppendVarint(out, uint64(code))
+	if errMsg != "" {
+		out = appendString(out, 7, errMsg)
+	}
+	return out
+}

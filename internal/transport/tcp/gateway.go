@@ -47,6 +47,8 @@ func Run(ctx context.Context, cfg *conf.Config, svc *agentsvc.Service, log logx.
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
 	defer ln.Close()
+	bridge := newBridge(svc, log)
+	go bridge.runPusher(ctx)
 	log.Info("legacy TCP agent gateway listening", "addr", addr, "tls", cfg.Agent.TLSCertFile != "")
 	go func() {
 		<-ctx.Done()
@@ -61,7 +63,7 @@ func Run(ctx context.Context, cfg *conf.Config, svc *agentsvc.Service, log logx.
 			log.Warn("accept agent connection failed", "error", err)
 			continue
 		}
-		go serveConn(ctx, conn, svc, log)
+		go serveConn(ctx, conn, bridge)
 	}
 }
 
@@ -91,9 +93,11 @@ func buildTLS(cfg conf.AgentConfig, svc *agentsvc.Service) (*tls.Config, error) 
 	return tlsConfig, nil
 }
 
-func serveConn(ctx context.Context, conn net.Conn, svc *agentsvc.Service, log logx.Logger) {
+func serveConn(ctx context.Context, conn net.Conn, bridge *bridge) {
 	defer conn.Close()
+	defer bridge.unbind(conn)
 	agentID := certAgentID(conn)
+	log := bridge.log
 	for {
 		select {
 		case <-ctx.Done():
@@ -110,11 +114,23 @@ func serveConn(ctx context.Context, conn net.Conn, svc *agentsvc.Service, log lo
 		}
 		switch frame.Type {
 		case protocol.TypeRegister:
-			agentID = handleRegister(ctx, conn, svc, frame, log)
+			agentID = handleRegister(ctx, conn, bridge.svc, frame, log)
+			if agentID != 0 {
+				bridge.bind(agentID, conn)
+			}
 		case protocol.TypeHeartbeat:
-			handleHeartbeat(ctx, conn, svc, frame, agentID, log)
+			handleHeartbeat(ctx, conn, bridge.svc, frame, agentID, log)
+			if agentID != 0 {
+				bridge.bind(agentID, conn)
+			}
 		case protocol.TypeCertRenew:
-			handleCertRenew(ctx, conn, svc, frame, agentID, log)
+			handleCertRenew(ctx, conn, bridge.svc, frame, agentID, log)
+		case protocol.TypeArtifactGetMeta:
+			bridge.handleArtifactMeta(ctx, conn, frame)
+		case protocol.TypeArtifactChunkReq:
+			bridge.handleArtifactChunk(ctx, conn, frame)
+		case protocol.TypeCmdAck:
+			bridge.handleCmdAck(ctx, agentID, frame)
 		case protocol.TypeDataSmall:
 			// 旧数据面上报（指标/日志）不在 TCP 兼容层解析，只回 ACK 让 agent 继续。
 			_ = writeFrame(conn, frame.SeqID, protocol.TypeDataSmallResp, nil)

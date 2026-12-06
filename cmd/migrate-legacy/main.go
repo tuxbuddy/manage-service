@@ -137,6 +137,9 @@ func main() {
 	if err := migrateRepositories(ctx, repos, projectMap); err != nil {
 		log.Fatalf("migrate repositories: %v", err)
 	}
+	if err := migrateAuditLogs(ctx, src); err != nil {
+		log.Printf("migrate audit logs skipped: %v", err)
+	}
 	log.Printf("migration finished: users=%d projects=%d clusters=%d instances=%d repos=%d",
 		len(userMap), len(projectMap), len(clusterMap), len(instances), len(repos))
 }
@@ -533,4 +536,59 @@ func migrateRepositories(ctx context.Context, repos []sourceRepo, projectMap map
 		}
 	}
 	return nil
+}
+
+func migrateAuditLogs(ctx context.Context, src *sql.DB) error {
+	gormDB := db.GetDB()
+	if !srcHasTable(ctx, src, "visit_raw_logs") {
+		return nil
+	}
+	rows, err := src.QueryContext(ctx, `SELECT staff_name, request_path, COALESCE(permission_name,''),
+		COALESCE(module_id,''), COALESCE(http_body,''), created_at
+		FROM visit_raw_logs ORDER BY id DESC LIMIT 50000`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var username, path, name, moduleID, body string
+		var createdAt time.Time
+		if err := rows.Scan(&username, &path, &name, &moduleID, &body, &createdAt); err != nil {
+			return err
+		}
+		_ = gormDB.WithContext(ctx).Create(&model.AuditLog{
+			Username: username, Action: model.AuditActionWrite, Method: "LEGACY",
+			Path: path, ModuleID: moduleID, Detail: name + " " + body, CreatedAt: createdAt,
+		}).Error
+		count++
+	}
+	if srcHasTable(ctx, src, "user_visit_from_logs") {
+		visits, err := src.QueryContext(ctx, `SELECT staff_name, url, COALESCE(from_path,''),
+			COALESCE(module_id,''), created_at FROM user_visit_from_logs ORDER BY id DESC LIMIT 50000`)
+		if err == nil {
+			defer visits.Close()
+			for visits.Next() {
+				var username, url, from, moduleID string
+				var createdAt time.Time
+				if err := visits.Scan(&username, &url, &from, &moduleID, &createdAt); err != nil {
+					break
+				}
+				_ = gormDB.WithContext(ctx).Create(&model.AuditLog{
+					Username: username, Action: model.AuditActionBrowse, Method: "BROWSE",
+					Path: url, ModuleID: moduleID, Detail: from, CreatedAt: createdAt,
+				}).Error
+				count++
+			}
+		}
+	}
+	log.Printf("migrated audit logs: %d", count)
+	return nil
+}
+
+func srcHasTable(ctx context.Context, src *sql.DB, table string) bool {
+	var name string
+	err := src.QueryRowContext(ctx, `SELECT table_name FROM information_schema.tables
+		WHERE table_schema = DATABASE() AND table_name = ?`, table).Scan(&name)
+	return err == nil && name == table
 }

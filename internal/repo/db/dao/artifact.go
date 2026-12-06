@@ -93,3 +93,11 @@ func (r *ArtifactRepository) DeleteUpload(ctx context.Context, uploadID uint64) 
 		return tx.Delete(&model.ArtifactUpload{}, uploadID).Error
 	})
 }
+
+func (r *ArtifactRepository) GetByMD5(ctx context.Context, md5 string) (*model.Artifact, error) {
+	var artifact model.Artifact
+	if err := r.db.WithContext(ctx).Where("md5 = ?", md5).First(&artifact).Error; err != nil {
+		return nil, err
+	}
+	return &artifact, nil
+}

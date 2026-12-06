@@ -36,7 +36,7 @@
 | 仓库节点 | storage node/preflight/enrollment/allowlist/migrate | CRUD/probe/预检/注册令牌/安装源/allowlist/本地目录迁移 | 🟡 |
 | 仓库 AI | 失败分析/反馈 | 未实现 | ⛔ |
 | AI 聊天 | /api/v2/ai SSE | 原生 OpenAI 兼容 SSE + 会话/仓库分析 | ✅ |
-| 旧 TCP 协议 | gateway 帧 + 存量 agent | 注册/心跳/证书续签/DataSmall ACK；任务/文件帧未桥接 | 🟡 |
+| 旧 TCP 协议 | gateway 帧 + 存量 agent | 注册/心跳/证书续签/DataSmall ACK；upgrade/run_artifact 任务推送 + artifact 分块下载 + CmdAck 回传；重启/配置/文件上传帧未桥接 | 🟡 |
 | 数据迁移 | 旧 MySQL schema | 未提供迁移工具 | ⛔ |
 
 ## 安全默认值
@@ -67,4 +67,4 @@
 - RPM 包签名校验：仓库登记 GPG 公钥且系统有 `rpmkeys` 时，同步会先 import 公钥再 `--checksig`；失败包不进入索引并在任务中记录。
 - 旧 TCP 网关已支持注册/心跳/证书续签/DataSmall ACK。
 
-仍然未完成：远程存储节点 worker 与真实远程迁移、旧 TCP 任务/文件/物料帧桥接（当前返回 TypeError 提示切 HTTP）、旧库全量迁移（任务历史/审计/指标/包体）、旧 tRPC 契约的逐方法适配层（新控制台已不依赖旧接口）。
+仍然未完成：远程存储节点 worker 与真实远程迁移、旧 TCP restart/config/file_pull 帧、旧库指标/包体迁移、旧 tRPC 契约的逐方法适配层（新控制台已不依赖旧接口）。
