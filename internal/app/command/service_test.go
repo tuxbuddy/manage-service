@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	authsvc "github.com/yi-nology/manage-service/internal/app/auth"
-	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
-	"github.com/yi-nology/manage-service/internal/conf"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 type testEnv struct {

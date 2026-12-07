@@ -12,13 +12,13 @@ import (
 
 	"gorm.io/gorm"
 
-	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
-	"github.com/yi-nology/manage-service/internal/conf"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/ids"
-	"github.com/yi-nology/manage-service/internal/pkg/paging"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 const (
@@ -77,21 +77,21 @@ func NewService() *Service {
 
 // View 命令视图。
 type View struct {
-	ID          uint64
-	ProjectID   uint64
-	Type        string
-	Domain      string
-	Title       string
-	Detail      string
-	Language    string
-	Content     string
-	Params      []Param
-	TimeoutSec  int
-	Builtin     bool
-	CreatorID   uint64
-	CreatorName string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID          uint64    `json:"id"`
+	ProjectID   uint64    `json:"project_id"`
+	Type        string    `json:"type"`
+	Domain      string    `json:"domain"`
+	Title       string    `json:"title"`
+	Detail      string    `json:"detail"`
+	Language    string    `json:"language"`
+	Content     string    `json:"content"`
+	Params      []Param   `json:"params"`
+	TimeoutSec  int       `json:"timeout_sec"`
+	Builtin     bool      `json:"builtin"`
+	CreatorID   uint64    `json:"creator_id"`
+	CreatorName string    `json:"creator_name"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // ActionView 执行记录视图；列表不返回 output，详情才返回。
@@ -190,6 +190,31 @@ func (s *Service) List(ctx context.Context, operator *model.User, projectID uint
 		views = append(views, toView(command))
 	}
 	return views, total, page, pageSize, nil
+}
+
+// Builtins 返回平台内置命令（旧 ListGlobalCmds）。
+func (s *Service) Builtins(ctx context.Context, operator *model.User) ([]*View, error) {
+	commands, err := s.commands.ListBuiltin(ctx)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	views := make([]*View, 0, len(commands))
+	for _, command := range commands {
+		views = append(views, toView(command))
+	}
+	return views, nil
+}
+
+// Types 返回命令类型清单（旧 ListCmdTypes）。
+func (s *Service) Types(ctx context.Context, operator *model.User, projectID uint64) ([]string, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	types, err := s.commands.ListTypes(ctx, projectID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	return types, nil
 }
 
 // Get 查询单个命令；内置命令任何登录用户可读。
@@ -815,4 +840,29 @@ func ParseAgentID(raw string) (uint64, error) {
 		return 0, apperrors.BadRequest("agent_id must be a positive integer")
 	}
 	return id, nil
+}
+
+// Preview 渲染命令但不创建执行记录，供控制台在发送前确认最终命令行。
+func (s *Service) Preview(ctx context.Context, operator *model.User, projectID, commandID uint64,
+	values map[string]string,
+) (string, int, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return "", 0, err
+	}
+	command, err := s.loadCommand(ctx, commandID)
+	if err != nil {
+		return "", 0, err
+	}
+	if command.ProjectID != 0 && command.ProjectID != projectID {
+		return "", 0, apperrors.NotFound("command not found")
+	}
+	params, err := ParseParams(command.ParamsJSON)
+	if err != nil {
+		return "", 0, apperrors.Wrap(apperrors.CodeInternalError, "command params are corrupted", err)
+	}
+	commandLine, err := Render(command.Content, params, values)
+	if err != nil {
+		return "", 0, apperrors.BadRequest(err.Error())
+	}
+	return commandLine, command.TimeoutSec, nil
 }

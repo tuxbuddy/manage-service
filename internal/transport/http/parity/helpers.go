@@ -12,10 +12,10 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
-	authsvc "github.com/yi-nology/manage-service/internal/app/auth"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 func currentUser(ctx context.Context) (*model.User, bool) {

@@ -22,6 +22,16 @@ message Repository {
     int32 source_count = 9 [(api.body) = "source_count"];
     int64 created_at = 10 [(api.body) = "created_at"];
     int64 updated_at = 11 [(api.body) = "updated_at"];
+    string system_product = 12 [(api.body) = "system_product"];
+    string product_version = 13 [(api.body) = "product_version"];
+    string type = 14 [(api.body) = "type"];
+    string gpg_policy = 15 [(api.body) = "gpg_policy"];
+    string sync_mode = 16 [(api.body) = "sync_mode"];
+    int64 bandwidth_limit_bytes = 17 [(api.body) = "bandwidth_limit_bytes"];
+    int32 max_parallel_downloads = 18 [(api.body) = "max_parallel_downloads"];
+    string metadata_signing_key_ref = 19 [(api.body) = "metadata_signing_key_ref"];
+    bool allow_upload = 20 [(api.body) = "allow_upload"];
+    string primary_storage_node_id = 21 [(api.body) = "primary_storage_node_id"];
 }
 
 message CreateRepositoryReq {
@@ -31,6 +41,16 @@ message CreateRepositoryReq {
     string arch = 4 [(api.body) = "arch"];
     string mirror_path = 5 [(api.body) = "mirror_path"];
     string description = 6 [(api.body) = "description"];
+    string system_product = 7 [(api.body) = "system_product"];
+    string product_version = 8 [(api.body) = "product_version"];
+    string type = 9 [(api.body) = "type"];
+    string gpg_policy = 10 [(api.body) = "gpg_policy"];
+    string sync_mode = 11 [(api.body) = "sync_mode"];
+    int64 bandwidth_limit_bytes = 12 [(api.body) = "bandwidth_limit_bytes"];
+    int32 max_parallel_downloads = 13 [(api.body) = "max_parallel_downloads"];
+    string metadata_signing_key_ref = 14 [(api.body) = "metadata_signing_key_ref"];
+    optional bool allow_upload = 15 [(api.body) = "allow_upload"];
+    string primary_storage_node_id = 16 [(api.body) = "primary_storage_node_id"];
 }
 
 message CreateRepositoryResp {
@@ -65,6 +85,16 @@ message UpdateRepositoryReq {
     string name = 2 [(api.body) = "name"];
     string description = 3 [(api.body) = "description"];
     string status = 4 [(api.body) = "status"];
+    string system_product = 5 [(api.body) = "system_product"];
+    string product_version = 6 [(api.body) = "product_version"];
+    string type = 7 [(api.body) = "type"];
+    string gpg_policy = 8 [(api.body) = "gpg_policy"];
+    string sync_mode = 9 [(api.body) = "sync_mode"];
+    int64 bandwidth_limit_bytes = 10 [(api.body) = "bandwidth_limit_bytes"];
+    int32 max_parallel_downloads = 11 [(api.body) = "max_parallel_downloads"];
+    string metadata_signing_key_ref = 12 [(api.body) = "metadata_signing_key_ref"];
+    optional bool allow_upload = 13 [(api.body) = "allow_upload"];
+    string primary_storage_node_id = 14 [(api.body) = "primary_storage_node_id"];
 }
 
 message UpdateRepositoryResp {

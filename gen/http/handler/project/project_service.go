@@ -7,12 +7,12 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
-	projectmodel "github.com/yi-nology/manage-service/gen/http/model/project"
-	appauth "github.com/yi-nology/manage-service/internal/app/auth"
-	appproject "github.com/yi-nology/manage-service/internal/app/project"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	projectmodel "github.com/tuxbuddy/manage-service/gen/http/model/project"
+	appauth "github.com/tuxbuddy/manage-service/internal/app/auth"
+	appproject "github.com/tuxbuddy/manage-service/internal/app/project"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 func toProjectPB(view *appproject.View) *projectmodel.Project {

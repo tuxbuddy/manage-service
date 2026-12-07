@@ -5,6 +5,7 @@ import "time"
 // 审计动作类型。
 const (
 	AuditActionBrowse = "browse"
+	AuditActionRead   = "read"
 	AuditActionWrite  = "write"
 )
 

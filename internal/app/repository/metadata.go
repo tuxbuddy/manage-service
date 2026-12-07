@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 const maxPackageMetadataBytes = 64 << 20

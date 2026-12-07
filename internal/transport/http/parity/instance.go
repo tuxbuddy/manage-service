@@ -4,16 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	agentsvc "github.com/yi-nology/manage-service/internal/app/agent"
-	instancesvc "github.com/yi-nology/manage-service/internal/app/instance"
-	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
+	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
+	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
+	commandsvc "github.com/tuxbuddy/manage-service/internal/app/command"
+	instancesvc "github.com/tuxbuddy/manage-service/internal/app/instance"
+	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
 // RegisterInstance 注册实例/集群/资产清单路由。
@@ -41,9 +47,215 @@ func RegisterInstance(h *server.Hertz) {
 	g.POST("/agents/:agent_id/ips", addInstanceIP)
 	g.DELETE("/agents/:agent_id/ips/:mapping_id", deleteInstanceIP)
 	g.GET("/instances/quick-search", quickSearchInstances)
+	g.GET("/projects/:project_id/cluster-kernel-stats", clusterKernelStats)
+	g.GET("/projects/:project_id/business-instance-counts", businessInstanceCounts)
+	g.POST("/projects/:project_id/commands/:command_id/preview", previewCommand)
 	g.POST("/projects/:project_id/cluster-instance-mappings/import", importClusterInstanceMappings)
+	g.GET("/projects/:project_id/cluster-instance-mappings", listClusterInstanceMappings)
+	g.POST("/projects/:project_id/cluster-instance-mappings", addClusterInstanceMapping)
 	g.GET("/agents/:agent_id/packages", listAgentPackages)
 	g.POST("/agents/:agent_id/inventory", UploadInventory)
+	g.GET("/agents/:agent_id/plugins", listAgentPlugins)
+	g.GET("/projects/:project_id/plugins", listProjectPlugins)
+	g.POST("/agents/:agent_id/plugins/actions", pluginAction)
+}
+
+func previewCommand(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	commandID, err := pathID(c, "command_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Params map[string]string `json:"params"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	commandLine, timeout, err := commandsvc.NewService().Preview(ctx, user, projectID, commandID, req.Params)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"command_line": commandLine, "timeout_sec": timeout})
+}
+
+func clusterKernelStats(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	clusterID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("cluster_id")), 10, 64)
+	rows, err := instancesvc.NewService().ClusterKernelStats(ctx, user, projectID, clusterID,
+		c.Query("kernel"))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func businessInstanceCounts(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var level3 []string
+	if raw := strings.TrimSpace(c.Query("level3")); raw != "" {
+		level3 = strings.Split(raw, ",")
+	}
+	rows, err := instancesvc.NewService().BusinessInstanceCounts(ctx, user, projectID,
+		c.Query("level1"), c.Query("level2"), level3)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func listAgentPlugins(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	agentID, err := pathID(c, "agent_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := instancesvc.NewService().ListAgentPlugins(ctx, user, agentID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func listProjectPlugins(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := instancesvc.NewService().ListProjectPlugins(ctx, user, projectID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+var pluginActions = map[string]bool{
+	"list": true, "status": true, "run": true, "stop": true, "enable": true, "disable": true,
+	"install": true, "uninstall": true,
+}
+
+// pluginAction 是新增的 agent 插件管理契约：控制面创建一个 plugin_action 运维任务，
+// 由 agent 执行并把最新插件快照写回任务结果。
+func pluginAction(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	agentID, err := pathID(c, "agent_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Plugin     string `json:"plugin"`
+		Action     string `json:"action"`
+		ArtifactID uint64 `json:"artifact_id"`
+		Filename   string `json:"filename"`
+		Config     string `json:"config"`
+		Enable     *bool  `json:"enable"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if !pluginActions[req.Action] {
+		resp.Fail(ctx, c, apperrors.BadRequest("unsupported plugin action"))
+		return
+	}
+	if req.Action != "list" && req.Action != "status" && req.Plugin == "" {
+		resp.Fail(ctx, c, apperrors.BadRequest("plugin is required"))
+		return
+	}
+	agent, err := agentsvc.NewService().GetFor(ctx, user, agentID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if agent.ProjectID == 0 {
+		resp.Fail(ctx, c, apperrors.BadRequest("agent is not assigned to a project"))
+		return
+	}
+	payloadMap := map[string]any{"plugin": req.Plugin, "action": req.Action}
+	if req.Action == "install" {
+		if req.ArtifactID == 0 {
+			resp.Fail(ctx, c, apperrors.BadRequest("artifact_id is required"))
+			return
+		}
+		artifact, err := artifactsvc.NewService().Get(ctx, req.ArtifactID)
+		if err != nil {
+			resp.Fail(ctx, c, err)
+			return
+		}
+		if strings.TrimSpace(req.Config) == "" {
+			resp.Fail(ctx, c, apperrors.BadRequest("config (YAML) is required"))
+			return
+		}
+		filename := strings.TrimSpace(req.Filename)
+		if filename == "" {
+			filename = artifact.Filename
+		}
+		enable := true
+		if req.Enable != nil {
+			enable = *req.Enable
+		}
+		payloadMap["artifact_id"] = artifact.ID
+		payloadMap["filename"] = filename
+		payloadMap["sha256"] = artifact.SHA256
+		payloadMap["config"] = req.Config
+		payloadMap["enable"] = enable
+	}
+	payload, err := json.Marshal(payloadMap)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	task, err := opssvc.NewService().Create(ctx, user, agent.ProjectID, "plugin_action",
+		[]uint64{agentID}, payload)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"task": task})
 }
 
 func listClusters(ctx context.Context, c *app.RequestContext) {
@@ -163,8 +375,9 @@ func listProjectInstances(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
+	clusterID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("cluster_id")), 10, 64)
 	views, total, page, pageSize, err := agentsvc.NewService().ListProjectFor(ctx, user, projectID,
-		queryInt(c, "page", 1), queryInt(c, "page_size", 20), c.Query("status"), c.Query("keyword"))
+		queryInt(c, "page", 1), queryInt(c, "page_size", 20), c.Query("status"), c.Query("keyword"), clusterID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -554,6 +767,51 @@ func quickSearchInstances(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"list": rows})
+}
+
+func listClusterInstanceMappings(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	clusterID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("cluster_id")), 10, 64)
+	rows, err := instancesvc.NewService().ListClusterMappings(ctx, user, projectID, clusterID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func addClusterInstanceMapping(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		ClusterID uint64                         `json:"cluster_id"`
+		Instance  instancesvc.ClusterMappingItem `json:"instance"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := instancesvc.NewService().AddClusterMapping(ctx, user, projectID, req.ClusterID,
+		req.Instance); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
 }
 
 func importClusterInstanceMappings(ctx context.Context, c *app.RequestContext) {

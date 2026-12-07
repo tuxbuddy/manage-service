@@ -3,18 +3,20 @@ package metric
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
-	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
-	"github.com/yi-nology/manage-service/internal/conf"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 const maxBatch = 5000
@@ -23,6 +25,7 @@ type Service struct {
 	metrics  *dao.MetricRepository
 	agents   *dao.AgentRepository
 	projects *projectsvc.Service
+	meta     *dao.MetricMetaRepository
 	ch       *clickhouseStore
 }
 
@@ -31,6 +34,7 @@ func NewService() *Service {
 		metrics:  dao.NewMetricRepository(),
 		agents:   dao.NewAgentRepository(),
 		projects: projectsvc.NewService(),
+		meta:     dao.NewMetricMetaRepository(),
 	}
 	if conf.GlobalConfig != nil && conf.GlobalConfig.ClickHouse.URL != "" {
 		if store, err := newClickHouseStore(conf.GlobalConfig.ClickHouse); err == nil {
@@ -212,4 +216,150 @@ func encodeTags(tags map[string]string) string {
 		parts = append(parts, key+"="+value)
 	}
 	return strings.Join(parts, ",")
+}
+
+// SeriesPoint 是按时间桶聚合后的指标点。
+type SeriesPoint struct {
+	Bucket int64   `json:"bucket"`
+	Avg    float64 `json:"avg"`
+	Min    float64 `json:"min"`
+	Max    float64 `json:"max"`
+	Sum    float64 `json:"sum"`
+	Count  int     `json:"count"`
+}
+
+// Aggregate 在服务端按时间桶降采样；agg 支持 avg/min/max/sum/count。
+// 先走 Query 读取原始点（最多 10000），再在内存分桶，ClickHouse/关系库行为一致。
+func (s *Service) Aggregate(ctx context.Context, operator *model.User, q Query,
+	stepSec int, agg string,
+) ([]SeriesPoint, error) {
+	if stepSec < 5 {
+		stepSec = 60
+	}
+	q.Limit = 10000
+	rows, err := s.Query(ctx, operator, q)
+	if err != nil {
+		return nil, err
+	}
+	agg = strings.ToLower(strings.TrimSpace(agg))
+	if agg == "" {
+		agg = "avg"
+	}
+	buckets := map[int64][]float64{}
+	for _, row := range rows {
+		bucket := row.TS.Unix() / int64(stepSec) * int64(stepSec)
+		buckets[bucket] = append(buckets[bucket], row.Value)
+	}
+	keys := make([]int64, 0, len(buckets))
+	for key := range buckets {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	out := make([]SeriesPoint, 0, len(keys))
+	for _, bucket := range keys {
+		values := buckets[bucket]
+		point := SeriesPoint{Bucket: bucket, Count: len(values), Min: values[0], Max: values[0]}
+		sum := 0.0
+		for _, value := range values {
+			sum += value
+			if value < point.Min {
+				point.Min = value
+			}
+			if value > point.Max {
+				point.Max = value
+			}
+		}
+		point.Sum = sum
+		point.Avg = sum / float64(len(values))
+		switch agg {
+		case "min":
+			point.Avg = point.Min
+		case "max":
+			point.Avg = point.Max
+		case "sum":
+			point.Avg = point.Sum
+		case "count":
+			point.Avg = float64(point.Count)
+		}
+		out = append(out, point)
+	}
+	return out, nil
+}
+
+// TagValues 返回某指标在时间窗口内出现过的 tag 值集合。
+func (s *Service) TagValues(ctx context.Context, operator *model.User, q Query,
+	tag string,
+) ([]string, error) {
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return nil, apperrors.BadRequest("tag is required")
+	}
+	q.Limit = 5000
+	rows, err := s.Query(ctx, operator, q)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, row := range rows {
+		for _, pair := range strings.Split(row.Tags, ",") {
+			key, value, ok := strings.Cut(pair, "=")
+			if ok && strings.TrimSpace(key) == tag && strings.TrimSpace(value) != "" {
+				seen[strings.TrimSpace(value)] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for value := range seen {
+		out = append(out, value)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// MetricDescriptions 返回指标元数据；metric 为空时返回全部。
+func (s *Service) MetricDescriptions(ctx context.Context, metric string) ([]*model.MetricDescription, error) {
+	rows, err := s.meta.List(ctx, metric)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "list metric meta failed", err)
+	}
+	return rows, nil
+}
+
+// SaveMetricDescription 仅超级管理员可维护指标元数据。
+func (s *Service) SaveMetricDescription(ctx context.Context, operator *model.User,
+	row *model.MetricDescription,
+) (*model.MetricDescription, error) {
+	if operator == nil || !operator.IsSuperAdmin {
+		return nil, apperrors.Forbidden("super admin required")
+	}
+	if strings.TrimSpace(row.MetricsName) == "" {
+		return nil, apperrors.BadRequest("metrics_name is required")
+	}
+	if row.PluginName == "" {
+		row.PluginName = "os_monitor"
+	}
+	row.UpdatedAt = time.Now().UTC()
+	row.CreatedAt = time.Now().UTC()
+	if err := s.meta.Save(ctx, row); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "save metric meta failed", err)
+	}
+	return row, nil
+}
+
+// MetricTagInfos 返回指标 tag 配置。
+func (s *Service) MetricTagInfos(ctx context.Context, metric string) ([]*model.MetricTagInfo, error) {
+	rows, err := s.meta.ListTags(ctx, metric)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "list metric tag meta failed", err)
+	}
+	return rows, nil
+}
+
+// tagsFromJSON 兼容未来 JSON 编码；当前 encodeTags 使用 k=v,k=v。
+func tagsFromJSON(raw string) map[string]string {
+	out := map[string]string{}
+	if strings.HasPrefix(strings.TrimSpace(raw), "{") {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	return out
 }

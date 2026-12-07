@@ -11,13 +11,50 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
-	metricsvc "github.com/yi-nology/manage-service/internal/app/metric"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
+	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
+	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 )
 
-// handleDataSmall 解析旧 agent 的 MetricsMessage 并写入新指标存储。
-// 解析失败也回 ACK，避免旧 agent 因数据格式差异反复重发。
+// handleDataSmall 解析旧 agent 的 DATA_SMALL 帧。
+//
+// 真实旧 agent 的帧 payload 是 SmallDataRequest{identity,payload,seq_id}，
+// 其中 payload 是 zlib 压缩的 PluginData；历史探针/兼容客户端则可能直接
+// 发送 MetricsMessage。这里优先按 SmallDataRequest 解，失败后回退到
+// 直接 MetricsMessage，两者都写入新指标/插件数据存储。
 func (b *bridge) handleDataSmall(ctx context.Context, conn net.Conn, frame *protocol.Frame, agentID uint64) {
+	req, ok := decodeSmallDataRequest(frame.Payload)
+	seqID := uint64(frame.SeqID)
+	if ok && req.seqID != 0 {
+		seqID = req.seqID
+	}
+	if ok && len(req.payload) > 0 {
+		// 区分 SmallDataRequest 与历史 MetricsMessage：后者 field1/field2 是
+		// uuid/ip 字符串，会被上面的松解析误认为 identity/payload。只有
+		// payload 能真正解码为 PluginData 时才走插件数据链路。
+		if _, decodeErr := plugindata.Decode(req.payload); decodeErr == nil {
+			if agentID == 0 {
+				agentID = req.agentID
+			}
+			if agentID == 0 {
+				agentID = resolveAgentFromPluginPayload(ctx, req.payload)
+			}
+			if agentID == 0 {
+				writeSmallAck(conn, frame.SeqID, seqID, false, "agent not registered")
+				return
+			}
+			if _, err := plugindata.NewService().Ingest(ctx, agentID, req.payload); err != nil {
+				b.log.Warn("legacy plugin data ingest failed",
+					"agent_id", agentID, "error", err.Error())
+				writeSmallAck(conn, frame.SeqID, seqID, false, err.Error())
+				return
+			}
+			writeSmallAck(conn, frame.SeqID, seqID, true, "")
+			return
+		}
+	}
+
+	// 兼容直接发送 MetricsMessage 的客户端/探针。
 	uuid, ip, samples := decodeMetricsMessage(frame.Payload)
 	if agentID == 0 {
 		if uuid != "" {
@@ -34,9 +71,93 @@ func (b *bridge) handleDataSmall(ctx context.Context, conn net.Conn, frame *prot
 	if agentID != 0 && len(samples) > 0 {
 		if err := metricsvc.NewService().Ingest(ctx, agentID, samples); err != nil {
 			b.log.Warn("legacy metrics ingest failed", "agent_id", agentID, "error", err)
+			writeSmallAck(conn, frame.SeqID, seqID, false, err.Error())
+			return
 		}
 	}
-	_ = writeFrame(conn, frame.SeqID, protocol.TypeDataSmallResp, nil)
+	writeSmallAck(conn, frame.SeqID, seqID, true, "")
+}
+
+type smallDataRequest struct {
+	agentID uint64
+	payload []byte
+	seqID   uint64
+}
+
+func decodeSmallDataRequest(payload []byte) (smallDataRequest, bool) {
+	var out smallDataRequest
+	matched := false
+	for len(payload) > 0 {
+		number, wireType, n := protowire.ConsumeTag(payload)
+		if n < 0 {
+			return smallDataRequest{}, false
+		}
+		payload = payload[n:]
+		switch {
+		case number == 1 && wireType == protowire.BytesType:
+			raw, m := protowire.ConsumeBytes(payload)
+			if m < 0 {
+				return smallDataRequest{}, false
+			}
+			out.agentID = identityAgentID(raw)
+			matched = true
+			payload = payload[m:]
+		case number == 2 && wireType == protowire.BytesType:
+			raw, m := protowire.ConsumeBytes(payload)
+			if m < 0 {
+				return smallDataRequest{}, false
+			}
+			out.payload = append([]byte(nil), raw...)
+			matched = true
+			payload = payload[m:]
+		case number == 4 && wireType == protowire.VarintType:
+			value, m := protowire.ConsumeVarint(payload)
+			if m < 0 {
+				return smallDataRequest{}, false
+			}
+			out.seqID = value
+			matched = true
+			payload = payload[m:]
+		default:
+			m := protowire.ConsumeFieldValue(number, wireType, payload)
+			if m < 0 {
+				return smallDataRequest{}, false
+			}
+			payload = payload[m:]
+		}
+	}
+	return out, matched && len(out.payload) > 0
+}
+
+func resolveAgentFromPluginPayload(ctx context.Context, raw []byte) uint64 {
+	payload, err := plugindata.Decode(raw)
+	if err != nil {
+		return 0
+	}
+	uuid := strings.TrimSpace(payload.Attr["uuid"])
+	if uuid == "" {
+		return 0
+	}
+	if agent, err := dao.NewAgentRepository().GetByUUID(ctx, uuid); err == nil {
+		return agent.ID
+	}
+	return 0
+}
+
+func writeSmallAck(conn net.Conn, frameSeq uint32, seqID uint64, success bool, errMsg string) {
+	out := protowire.AppendTag(nil, 1, protowire.VarintType)
+	out = protowire.AppendVarint(out, seqID)
+	out = protowire.AppendTag(out, 2, protowire.VarintType)
+	if success {
+		out = protowire.AppendVarint(out, 1)
+	} else {
+		out = protowire.AppendVarint(out, 0)
+	}
+	if errMsg != "" {
+		out = protowire.AppendTag(out, 3, protowire.BytesType)
+		out = protowire.AppendString(out, errMsg)
+	}
+	_ = writeFrame(conn, frameSeq, protocol.TypeDataSmallResp, out)
 }
 
 func decodeMetricsMessage(payload []byte) (uuid, ip string, samples []metricsvc.Sample) {

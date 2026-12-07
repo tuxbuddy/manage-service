@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // WorkerSpec 是下发给远程 repository-node worker 的仓库定义。

@@ -10,18 +10,17 @@
 *.dylib
 
 # Go build
-bin/
+/bin/
 obj/
 
-# Go modules
-go.sum
+# Go modules（go.sum 必须提交，保证 CI 可复现）
 
 # Temporary files
 *.tmp
 *.temp
 
 # Logs
-logs/
+/logs/
 *.log
 
 # IDE
@@ -33,3 +32,13 @@ logs/
 # Build artifacts
 dist/
 build/
+# 本地运行/测试产物
+/data/
+
+# E2E 生成的 RPM fixture
+deploy/e2e/rpm-fixture/
+
+# local build artifacts
+/legacy-tcp-probe
+/legacy-trpc-sweep
+/migrate-legacy

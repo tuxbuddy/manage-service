@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yi-nology/manage-service/internal/conf"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // newTestService 用内存 SQLite 构造一个独立的资产域服务。

@@ -6,10 +6,10 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	agentsvc "github.com/yi-nology/manage-service/internal/app/agent"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
-	tcpgw "github.com/yi-nology/manage-service/internal/transport/tcp"
+	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	tcpgw "github.com/tuxbuddy/manage-service/internal/transport/tcp"
 )
 
 func RegisterConnection(h *server.Hertz) {

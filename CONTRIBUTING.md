@@ -24,7 +24,7 @@
 ### 报告 Bug
 
 在提交 Bug 报告之前，请先：
-1. 检查 [Issues](https://github.com/yi-nology/cloudwego-template/issues) 中是否已有相同问题
+1. 检查 [Issues](https://github.com/tuxbuddy/cloudwego-template/issues) 中是否已有相同问题
 2. 确认你使用的是最新版本
 3. 阅读文档，确认不是使用方式问题
 
@@ -35,7 +35,7 @@
 - **环境信息**（Go 版本、操作系统等）
 - **日志或截图**（如有）
 
-[提交 Bug →](https://github.com/yi-nology/cloudwego-template/issues/new?template=bug_report.md)
+[提交 Bug →](https://github.com/tuxbuddy/cloudwego-template/issues/new?template=bug_report.md)
 
 ### 建议新功能
 
@@ -45,7 +45,7 @@
 - **期望的实现方式**（可选）
 - **参考示例**（如有）
 
-[提交功能建议 →](https://github.com/yi-nology/cloudwego-template/issues/new?template=feature_request.md)
+[提交功能建议 →](https://github.com/tuxbuddy/cloudwego-template/issues/new?template=feature_request.md)
 
 ---
 
@@ -59,7 +59,7 @@ git clone https://github.com/your-username/cloudwego-template.git
 cd cloudwego-template
 
 # 添加上游仓库
-git remote add upstream https://github.com/yi-nology/cloudwego-template.git
+git remote add upstream https://github.com/tuxbuddy/cloudwego-template.git
 ```
 
 ### 2. 创建分支
@@ -229,8 +229,8 @@ Closes #123"
 ### 获取帮助
 
 - 📖 查看 [文档](docs/)
-- 💬 [GitHub Discussions](https://github.com/yi-nology/cloudwego-template/discussions)
-- 🐛 [提交 Issue](https://github.com/yi-nology/cloudwego-template/issues)
+- 💬 [GitHub Discussions](https://github.com/tuxbuddy/cloudwego-template/discussions)
+- 🐛 [提交 Issue](https://github.com/tuxbuddy/cloudwego-template/issues)
 
 ### 安全问题
 
@@ -273,4 +273,4 @@ Closes #123"
 
 **再次感谢你的贡献！** ❤️
 
-有问题随时在 [Discussions](https://github.com/yi-nology/cloudwego-template/discussions) 中提出。
+有问题随时在 [Discussions](https://github.com/tuxbuddy/cloudwego-template/discussions) 中提出。

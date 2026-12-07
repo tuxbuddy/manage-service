@@ -6,17 +6,21 @@ package instance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
-	agentsvc "github.com/yi-nology/manage-service/internal/app/agent"
-	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
+	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // Service 实例/集群域服务。
@@ -159,18 +163,20 @@ func (s *Service) DeleteCluster(ctx context.Context, operator *model.User, clust
 
 // Overview 项目概览统计。
 type Overview struct {
-	ProjectID       uint64           `json:"project_id"`
-	MachineCount    int64            `json:"machine_count"`
-	PhysicalCount   int64            `json:"physical_machine_count"`
-	VirtualCount    int64            `json:"virtual_machine_count"`
-	OnlineCount     int64            `json:"online_count"`
-	OfflineCount    int64            `json:"offline_count"`
-	AgentInstalled  int64            `json:"agent_installed_count"`
-	AgentMissing    int64            `json:"agent_missing_count"`
-	BlockedCount    int64            `json:"blocked_count"`
-	ClusterCount    int64            `json:"cluster_count"`
-	RepositoryCount int64            `json:"repository_count"`
-	StatusCount     map[string]int64 `json:"status_count"`
+	ProjectID         uint64           `json:"project_id"`
+	MachineCount      int64            `json:"machine_count"`
+	PhysicalCount     int64            `json:"physical_machine_count"`
+	VirtualCount      int64            `json:"virtual_machine_count"`
+	PhysicalInstalled int64            `json:"physical_agent_installed_count"`
+	VirtualInstalled  int64            `json:"virtual_agent_installed_count"`
+	OnlineCount       int64            `json:"online_count"`
+	OfflineCount      int64            `json:"offline_count"`
+	AgentInstalled    int64            `json:"agent_installed_count"`
+	AgentMissing      int64            `json:"agent_missing_count"`
+	BlockedCount      int64            `json:"blocked_count"`
+	ClusterCount      int64            `json:"cluster_count"`
+	RepositoryCount   int64            `json:"repository_count"`
+	StatusCount       map[string]int64 `json:"status_count"`
 }
 
 func (s *Service) Overview(ctx context.Context, operator *model.User, projectID uint64) (*Overview, error) {
@@ -193,6 +199,12 @@ func (s *Service) Overview(ctx context.Context, operator *model.User, projectID 
 		}
 		if agent.AgentInstalled {
 			out.AgentInstalled++
+			switch agent.ServerSubType {
+			case "physical":
+				out.PhysicalInstalled++
+			case "virtual":
+				out.VirtualInstalled++
+			}
 		} else {
 			out.AgentMissing++
 		}
@@ -248,9 +260,18 @@ type InventoryPatch struct {
 }
 
 type InventoryPlugin struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Status  string `json:"status"`
+	Name         string     `json:"name"`
+	Version      string     `json:"version"`
+	Status       string     `json:"status"`
+	Description  string     `json:"description"`
+	Enabled      bool       `json:"enabled"`
+	Cron         string     `json:"cron"`
+	RunOnBoot    bool       `json:"run_on_boot"`
+	Running      bool       `json:"running"`
+	PID          int        `json:"pid"`
+	LastRunAt    *time.Time `json:"last_run_at,omitempty"`
+	LastExitCode *int       `json:"last_exit_code,omitempty"`
+	LastMessage  string     `json:"last_message"`
 }
 
 type InventorySystemArg struct {
@@ -296,7 +317,11 @@ func (s *Service) ReplaceInventory(ctx context.Context, agentID uint64, in Inven
 			continue
 		}
 		plugins = append(plugins, model.InstancePlugin{
-			AgentID: agentID, Name: item.Name, Version: item.Version, Status: item.Status, CollectedAt: now,
+			AgentID: agentID, Name: strings.TrimSpace(item.Name), Version: item.Version,
+			Status: item.Status, Description: item.Description, Enabled: item.Enabled,
+			Cron: item.Cron, RunOnBoot: item.RunOnBoot, Running: item.Running, PID: item.PID,
+			LastRunAt: item.LastRunAt, LastExitCode: item.LastExitCode, LastMessage: item.LastMessage,
+			CollectedAt: now,
 		})
 	}
 	args := make([]model.InstanceSystemArg, 0, len(in.SystemArgs))
@@ -359,8 +384,113 @@ func (s *Service) GetInventory(ctx context.Context, operator *model.User, agentI
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list system args failed", err)
 	}
+	// 旧 sysinfo_collector 的 modules/system_args 数据保存在通用插件表；
+	// 这里合并进实例清单，保持旧实例详情的“补丁/系统参数”页签可用。
+	pluginPatches, pluginArgs := s.pluginInventory(ctx, agentID)
+	patches = mergePatches(patches, pluginPatches)
+	args = mergeSystemArgs(args, pluginArgs)
 	return &InventoryView{AgentID: agentID, Packages: packages, Patches: patches, Plugins: plugins,
 		SystemArgs: args}, nil
+}
+
+func (s *Service) pluginInventory(ctx context.Context, agentID uint64) (
+	[]*model.InstancePatch, []*model.InstanceSystemArg,
+) {
+	svc := plugindata.NewService()
+	modules, err := svc.LatestGroup(ctx, agentID, plugindata.SysInfoPlugin, "modules")
+	if err != nil {
+		return nil, nil
+	}
+	patches := make([]*model.InstancePatch, 0, len(modules))
+	for _, row := range modules {
+		tags := decodePluginTags(row.TagsJSON)
+		name := strings.TrimSpace(row.StrValue)
+		if name == "" {
+			name = row.MetricName
+		}
+		if name == "" {
+			continue
+		}
+		patches = append(patches, &model.InstancePatch{
+			AgentID: agentID, Name: name, Status: tags["status"],
+			Size: parseInt64(tags["size"]), LoadCount: int(parseInt64(tags["load_count"])),
+			Dependencies: tags["dependencies"], Offset: tags["offset"], CollectedAt: row.TS,
+		})
+	}
+	argsRows, err := svc.LatestGroup(ctx, agentID, plugindata.SysInfoPlugin, "system_args")
+	if err != nil {
+		return patches, nil
+	}
+	args := make([]*model.InstanceSystemArg, 0, len(argsRows))
+	for _, row := range argsRows {
+		name := strings.TrimSpace(row.StrValue)
+		if name == "" {
+			name = row.MetricName
+		}
+		value := decodePluginTags(row.TagsJSON)["val"]
+		if value == "" && row.NumValue != nil {
+			value = strconv.FormatFloat(*row.NumValue, 'f', -1, 64)
+		}
+		if name == "" {
+			continue
+		}
+		args = append(args, &model.InstanceSystemArg{
+			AgentID: agentID, Name: name, Value: value, CollectedAt: row.TS,
+		})
+	}
+	return patches, args
+}
+
+func decodePluginTags(raw string) map[string]string {
+	out := map[string]string{}
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	return out
+}
+
+func parseInt64(raw string) int64 {
+	value, _ := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	return value
+}
+
+func mergePatches(base, extra []*model.InstancePatch) []*model.InstancePatch {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]bool, len(extra))
+	for _, row := range base {
+		seen[row.Name] = true
+	}
+	for _, row := range extra {
+		if row.Name == "" || seen[row.Name] {
+			continue
+		}
+		seen[row.Name] = true
+		base = append(base, row)
+	}
+	sort.Slice(base, func(i, j int) bool { return base[i].Name < base[j].Name })
+	return base
+}
+
+func mergeSystemArgs(base, extra []*model.InstanceSystemArg) []*model.InstanceSystemArg {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]bool, len(base)+len(extra))
+	for _, row := range base {
+		seen[row.Name] = true
+	}
+	for _, row := range extra {
+		if row.Name == "" || seen[row.Name] {
+			continue
+		}
+		seen[row.Name] = true
+		base = append(base, row)
+	}
+	sort.Slice(base, func(i, j int) bool { return base[i].Name < base[j].Name })
+	return base
 }
 
 func (s *Service) ListPackages(ctx context.Context, operator *model.User, agentID uint64,
@@ -370,6 +500,80 @@ func (s *Service) ListPackages(ctx context.Context, operator *model.User, agentI
 		return nil, err
 	}
 	return s.inventory.ListPackages(ctx, agentID, keyword)
+}
+
+// ListAgentPlugins 返回单个节点的插件清单。
+func (s *Service) ListAgentPlugins(ctx context.Context, operator *model.User,
+	agentID uint64,
+) ([]*model.InstancePlugin, error) {
+	if _, err := agentsvc.NewService().GetFor(ctx, operator, agentID); err != nil {
+		return nil, err
+	}
+	rows, err := s.inventory.ListPlugins(ctx, agentID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "list plugins failed", err)
+	}
+	return rows, nil
+}
+
+// ProjectPluginView 是项目级插件视图，附带节点身份便于聚合展示。
+type ProjectPluginView struct {
+	AgentID      uint64     `json:"agent_id"`
+	Hostname     string     `json:"hostname"`
+	IP           string     `json:"ip"`
+	ProjectID    uint64     `json:"project_id"`
+	Name         string     `json:"name"`
+	Version      string     `json:"version"`
+	Status       string     `json:"status"`
+	Description  string     `json:"description"`
+	Enabled      bool       `json:"enabled"`
+	Cron         string     `json:"cron"`
+	RunOnBoot    bool       `json:"run_on_boot"`
+	Running      bool       `json:"running"`
+	PID          int        `json:"pid"`
+	LastRunAt    *time.Time `json:"last_run_at,omitempty"`
+	LastExitCode *int       `json:"last_exit_code,omitempty"`
+	LastMessage  string     `json:"last_message"`
+	CollectedAt  time.Time  `json:"collected_at"`
+}
+
+// ListProjectPlugins 返回项目内所有节点的插件，按节点/插件名排序。
+func (s *Service) ListProjectPlugins(ctx context.Context, operator *model.User,
+	projectID uint64,
+) ([]*ProjectPluginView, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	agents, err := s.agents.ListByProject(ctx, projectID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "list project agents failed", err)
+	}
+	agentIDs := make([]uint64, 0, len(agents))
+	byID := make(map[uint64]*model.Agent, len(agents))
+	for _, agent := range agents {
+		agentIDs = append(agentIDs, agent.ID)
+		byID[agent.ID] = agent
+	}
+	rows, err := s.inventory.ListPluginsByAgents(ctx, agentIDs)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "list project plugins failed", err)
+	}
+	out := make([]*ProjectPluginView, 0, len(rows))
+	for _, row := range rows {
+		agent := byID[row.AgentID]
+		view := &ProjectPluginView{
+			AgentID: row.AgentID, ProjectID: projectID, Name: row.Name, Version: row.Version,
+			Status: row.Status, Description: row.Description, Enabled: row.Enabled, Cron: row.Cron,
+			RunOnBoot: row.RunOnBoot, Running: row.Running, PID: row.PID, LastRunAt: row.LastRunAt,
+			LastExitCode: row.LastExitCode, LastMessage: row.LastMessage, CollectedAt: row.CollectedAt,
+		}
+		if agent != nil {
+			view.Hostname = agent.Hostname
+			view.IP = agent.IP
+		}
+		out = append(out, view)
+	}
+	return out, nil
 }
 
 func (s *Service) loadCluster(ctx context.Context, clusterID uint64) (*model.Cluster, error) {
@@ -479,6 +683,85 @@ type ClusterMappingItem struct {
 	AssetID   string `json:"asset_id"`
 }
 
+// ClusterMappingView 是集群内实例映射视图（旧 ListClusterInstanceMappings）。
+type ClusterMappingView struct {
+	AgentID     uint64 `json:"agent_id"`
+	AgentUUID   string `json:"agent_uuid"`
+	Hostname    string `json:"hostname"`
+	IP          string `json:"ip"`
+	AssetID     string `json:"asset_id"`
+	ClusterID   uint64 `json:"cluster_id"`
+	ClusterName string `json:"cluster_name"`
+}
+
+// ListClusterMappings 返回项目（可按集群过滤）的实例映射。
+func (s *Service) ListClusterMappings(ctx context.Context, operator *model.User, projectID, clusterID uint64) (
+	[]*ClusterMappingView, error,
+) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	var clusters []*model.Cluster
+	clusterNames := map[uint64]string{}
+	if clusterID > 0 {
+		cluster, err := s.loadCluster(ctx, clusterID)
+		if err != nil || cluster.ProjectID != projectID {
+			return nil, apperrors.NotFound("cluster not found")
+		}
+		clusters = []*model.Cluster{cluster}
+	} else {
+		rows, err := s.clusters.ListByProject(ctx, projectID)
+		if err != nil {
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "list clusters failed", err)
+		}
+		clusters = rows
+	}
+	for _, cluster := range clusters {
+		clusterNames[cluster.ID] = cluster.Name
+	}
+	agents, err := s.agents.ListByProject(ctx, projectID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "list agents failed", err)
+	}
+	out := make([]*ClusterMappingView, 0, len(agents))
+	for _, agent := range agents {
+		if clusterID > 0 && agent.ClusterID != clusterID {
+			continue
+		}
+		out = append(out, &ClusterMappingView{
+			AgentID: agent.ID, AgentUUID: agent.AgentUUID, Hostname: agent.Hostname,
+			IP: agent.IP, AssetID: agent.AssetID, ClusterID: agent.ClusterID,
+			ClusterName: clusterNames[agent.ClusterID],
+		})
+	}
+	return out, nil
+}
+
+// AddClusterMapping 把单个实例归入集群。
+func (s *Service) AddClusterMapping(ctx context.Context, operator *model.User, projectID, clusterID uint64,
+	item ClusterMappingItem,
+) error {
+	cluster, err := s.loadCluster(ctx, clusterID)
+	if err != nil || cluster.ProjectID != projectID {
+		return apperrors.NotFound("cluster not found")
+	}
+	if err := s.requireProjectAdmin(ctx, operator, projectID); err != nil {
+		return err
+	}
+	var agent *model.Agent
+	if item.AgentUUID != "" {
+		agent, _ = s.agents.GetByUUID(ctx, item.AgentUUID)
+	}
+	if agent == nil && item.IP != "" {
+		agent, _ = s.agents.GetByIP(ctx, item.IP)
+	}
+	if agent == nil {
+		return apperrors.NotFound("agent not found")
+	}
+	_, err = agentsvc.NewService().Assign(ctx, operator, agent.ID, projectID, clusterID)
+	return err
+}
+
 // ImportClusterMappings 按 uuid/ip 把实例批量归入集群。
 func (s *Service) ImportClusterMappings(ctx context.Context, operator *model.User, projectID, clusterID uint64,
 	items []ClusterMappingItem,
@@ -515,4 +798,110 @@ func (s *Service) ImportClusterMappings(ctx context.Context, operator *model.Use
 		assigned++
 	}
 	return assigned, failures, nil
+}
+
+// KernelStat 是集群内内核版本分布。
+type KernelStat struct {
+	Kernel string `json:"kernel"`
+	Count  int64  `json:"count"`
+}
+
+// ClusterKernelStats 按 os_kernel 聚合项目/集群内节点；kernel 非空时只保留匹配项。
+func (s *Service) ClusterKernelStats(ctx context.Context, operator *model.User,
+	projectID, clusterID uint64, kernel string,
+) ([]*KernelStat, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	agents, err := s.agents.ListByProject(ctx, projectID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "list project agents failed", err)
+	}
+	kernel = strings.TrimSpace(kernel)
+	counts := map[string]int64{}
+	for _, agent := range agents {
+		if clusterID > 0 && agent.ClusterID != clusterID {
+			continue
+		}
+		if kernel != "" && !strings.Contains(agent.OSKernel, kernel) {
+			continue
+		}
+		name := strings.TrimSpace(agent.OSKernel)
+		if name == "" {
+			name = "unknown"
+		}
+		counts[name]++
+	}
+	out := make([]*KernelStat, 0, len(counts))
+	for name, count := range counts {
+		out = append(out, &KernelStat{Kernel: name, Count: count})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count == out[j].Count {
+			return out[i].Kernel < out[j].Kernel
+		}
+		return out[i].Count > out[j].Count
+	})
+	return out, nil
+}
+
+// BusinessCount 是按业务层级聚合的实例数。
+type BusinessCount struct {
+	Level1 string `json:"business_level1"`
+	Level2 string `json:"business_level2"`
+	Level3 string `json:"business_level3"`
+	Count  int64  `json:"count"`
+}
+
+// BusinessInstanceCounts 按业务线/部门等层级统计实例数。
+func (s *Service) BusinessInstanceCounts(ctx context.Context, operator *model.User,
+	projectID uint64, level1, level2 string, level3 []string,
+) ([]*BusinessCount, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	agents, err := s.agents.ListByProject(ctx, projectID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "list project agents failed", err)
+	}
+	level3Set := map[string]bool{}
+	for _, value := range level3 {
+		if value = strings.TrimSpace(value); value != "" {
+			level3Set[value] = true
+		}
+	}
+	counts := map[string]*BusinessCount{}
+	for _, agent := range agents {
+		if level1 != "" && agent.BusinessLevel1 != level1 {
+			continue
+		}
+		if level2 != "" && agent.BusinessLevel2 != level2 {
+			continue
+		}
+		if len(level3Set) > 0 && !level3Set[agent.BusinessLevel3] {
+			continue
+		}
+		key := agent.BusinessLevel1 + "\x00" + agent.BusinessLevel2 + "\x00" + agent.BusinessLevel3
+		item := counts[key]
+		if item == nil {
+			item = &BusinessCount{Level1: agent.BusinessLevel1, Level2: agent.BusinessLevel2,
+				Level3: agent.BusinessLevel3}
+			counts[key] = item
+		}
+		item.Count++
+	}
+	out := make([]*BusinessCount, 0, len(counts))
+	for _, item := range counts {
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Level1 != out[j].Level1 {
+			return out[i].Level1 < out[j].Level1
+		}
+		if out[i].Level2 != out[j].Level2 {
+			return out[i].Level2 < out[j].Level2
+		}
+		return out[i].Level3 < out[j].Level3
+	})
+	return out, nil
 }

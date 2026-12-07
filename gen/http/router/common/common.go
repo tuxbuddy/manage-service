@@ -4,7 +4,7 @@ package common
 
 import (
 	"github.com/cloudwego/hertz/pkg/app/server"
-	common "github.com/yi-nology/manage-service/gen/http/handler/common"
+	common "github.com/tuxbuddy/manage-service/gen/http/handler/common"
 )
 
 /*

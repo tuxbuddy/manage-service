@@ -13,11 +13,11 @@ import (
 
 	"gorm.io/gorm"
 
-	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/paging"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 const (
@@ -35,19 +35,22 @@ var validActions = map[string]bool{
 	model.OpsActionRunArtifact:    true,
 	model.OpsActionPackageInstall: true,
 	model.OpsActionFilePull:       true,
+	model.OpsActionPlugin:         true,
 }
 
 type Service struct {
-	tasks    *dao.OpsTaskRepository
-	agents   *dao.AgentRepository
-	projects *projectsvc.Service
+	tasks     *dao.OpsTaskRepository
+	agents    *dao.AgentRepository
+	inventory *dao.InventoryRepository
+	projects  *projectsvc.Service
 }
 
 func NewService() *Service {
 	return &Service{
-		tasks:    dao.NewOpsTaskRepository(),
-		agents:   dao.NewAgentRepository(),
-		projects: projectsvc.NewService(),
+		tasks:     dao.NewOpsTaskRepository(),
+		agents:    dao.NewAgentRepository(),
+		inventory: dao.NewInventoryRepository(),
+		projects:  projectsvc.NewService(),
 	}
 }
 
@@ -150,13 +153,13 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 }
 
 func (s *Service) List(ctx context.Context, operator *model.User, projectID uint64,
-	page, pageSize int, status, action string,
+	page, pageSize int, status, action string, agentID uint64,
 ) ([]*View, int64, int, int, error) {
 	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
 		return nil, 0, 0, 0, err
 	}
 	page, pageSize = paging.Normalize(page, pageSize, 20, 100)
-	tasks, total, err := s.tasks.ListTasks(ctx, projectID, page, pageSize, status, action)
+	tasks, total, err := s.tasks.ListTasks(ctx, projectID, page, pageSize, status, action, agentID)
 	if err != nil {
 		return nil, 0, page, pageSize, apperrors.Wrap(apperrors.CodeDBError, "list ops tasks failed", err)
 	}
@@ -329,8 +332,38 @@ func (s *Service) Report(ctx context.Context, agentID, targetID uint64, status, 
 	if err := s.tasks.MarkTarget(ctx, targetID, fields); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "save target result failed", err)
 	}
+	// plugin_action 的 result 带回了 agent 的最新插件快照；顺手刷新清单，
+	// 否则控制台要等下一次 inventory 周期（默认 6 小时）才能看到启停结果。
+	if status == model.OpsTargetSuccess {
+		if task, err := s.tasks.GetTask(ctx, target.TaskID); err == nil &&
+			task.Action == model.OpsActionPlugin {
+			s.persistPluginSnapshot(ctx, agentID, result)
+		}
+	}
 	s.refreshTask(ctx, target.TaskID)
 	return nil
+}
+
+// persistPluginSnapshot 把 plugin_action 回传的快照写入 instance_plugins。
+// 快照是权威数据（包含禁用插件），因此整体替换；失败不影响任务结果。
+func (s *Service) persistPluginSnapshot(ctx context.Context, agentID uint64, raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var payload struct {
+		Plugins []model.InstancePlugin `json:"plugins"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil || payload.Plugins == nil {
+		return
+	}
+	now := time.Now().UTC()
+	for index := range payload.Plugins {
+		plugin := &payload.Plugins[index]
+		plugin.ID = 0
+		plugin.AgentID = agentID
+		plugin.CollectedAt = now
+	}
+	_ = s.inventory.ReplacePlugins(ctx, agentID, payload.Plugins)
 }
 
 func (s *Service) refreshTask(ctx context.Context, taskID uint64) {

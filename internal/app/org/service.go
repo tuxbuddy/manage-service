@@ -5,10 +5,10 @@ import (
 	"strings"
 	"time"
 
-	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 type Service struct {
@@ -35,11 +35,11 @@ func (s *Service) requireAdmin(ctx context.Context, operator *model.User, projec
 }
 
 type BusinessInput struct {
-	ParentID  uint64
-	Level     int
-	Name      string
-	Responser string
-	ClusterID uint64
+	ParentID  uint64 `json:"parent_id"`
+	Level     int    `json:"level"`
+	Name      string `json:"name"`
+	Responser string `json:"responser"`
+	ClusterID uint64 `json:"cluster_id"`
 }
 
 func (s *Service) ListBusiness(ctx context.Context, operator *model.User, projectID uint64) ([]*model.BusinessHierarchy, error) {

@@ -8,15 +8,16 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 func RegisterFavorite(h *server.Hertz) {
 	g := h.Group("/api/v1")
 	g.GET("/favorites", listFavorites)
 	g.PUT("/favorites", upsertFavorite)
+	g.DELETE("/favorites/all", deleteAllFavorites)
 	g.DELETE("/favorites", deleteFavorite)
 }
 
@@ -85,4 +86,17 @@ func deleteFavorite(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"ok": true})
+}
+
+func deleteAllFavorites(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	deleted, err := dao.NewFavoriteRepository().DeleteAllFor(ctx, user.ID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true, "deleted": deleted})
 }

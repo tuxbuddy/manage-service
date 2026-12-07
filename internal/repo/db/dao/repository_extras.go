@@ -6,8 +6,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // Delete 删除仓库记录（关联数据由 repository 域按需清理）。

@@ -9,9 +9,10 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	metricsvc "github.com/yi-nology/manage-service/internal/app/metric"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
+	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 func RegisterMetric(h *server.Hertz) {
@@ -19,7 +20,119 @@ func RegisterMetric(h *server.Hertz) {
 	g.POST("/agents/:agent_id/metrics", ingestMetrics)
 	g.GET("/projects/:project_id/metrics", queryMetrics)
 	g.GET("/projects/:project_id/metrics/names", metricNames)
+	g.GET("/projects/:project_id/metrics/series", aggregateMetrics)
+	g.GET("/projects/:project_id/metrics/tags", metricTagValues)
 	g.GET("/agents/:agent_id/metrics/latest", latestMetrics)
+	g.GET("/metrics/meta", listMetricMeta)
+	g.PUT("/metrics/meta/:metric", saveMetricMeta)
+	g.GET("/metrics/tag-meta", listMetricTagMeta)
+}
+
+func aggregateMetrics(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	from, err := parseTime(c.Query("from"))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	to, err := parseTime(c.Query("to"))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	agentID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("agent_id")), 10, 64)
+	rows, err := metricsvc.NewService().Aggregate(ctx, user, metricsvc.Query{
+		ProjectID: projectID, AgentID: agentID, Metric: c.Query("metric"), From: from, To: to,
+	}, queryInt(c, "step", 60), c.Query("agg"))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func metricTagValues(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	from, _ := parseTime(c.Query("from"))
+	to, _ := parseTime(c.Query("to"))
+	agentID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("agent_id")), 10, 64)
+	values, err := metricsvc.NewService().TagValues(ctx, user, metricsvc.Query{
+		ProjectID: projectID, AgentID: agentID, Metric: c.Query("metric"), From: from, To: to,
+	}, c.Query("tag"))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": values})
+}
+
+func listMetricMeta(ctx context.Context, c *app.RequestContext) {
+	if _, ok := requireUser(ctx, c); !ok {
+		return
+	}
+	rows, err := metricsvc.NewService().MetricDescriptions(ctx, c.Query("metric"))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func saveMetricMeta(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	var req struct {
+		PluginName    string `json:"plugin_name"`
+		GroupName     string `json:"group_name"`
+		GroupChName   string `json:"group_ch_name"`
+		MetricsChName string `json:"metrics_ch_name"`
+		Unit          string `json:"unit"`
+		Description   string `json:"description"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	row, err := metricsvc.NewService().SaveMetricDescription(ctx, user, &model.MetricDescription{
+		PluginName: req.PluginName, MetricsName: c.Param("metric"),
+		GroupName: req.GroupName, GroupChName: req.GroupChName,
+		MetricsChName: req.MetricsChName, Unit: req.Unit, Description: req.Description,
+	})
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"meta": row})
+}
+
+func listMetricTagMeta(ctx context.Context, c *app.RequestContext) {
+	if _, ok := requireUser(ctx, c); !ok {
+		return
+	}
+	rows, err := metricsvc.NewService().MetricTagInfos(ctx, c.Query("metric"))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
 }
 
 func ingestMetrics(ctx context.Context, c *app.RequestContext) {

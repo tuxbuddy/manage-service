@@ -6,8 +6,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // AgentCertificateRepository 记录/吊销 agent 客户端证书。

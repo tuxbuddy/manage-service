@@ -27,7 +27,7 @@ We take the security of CloudWeGo Template seriously. If you have discovered a s
 📧 **Email**: security@example.com
 
 Or create a private security advisory on GitHub:
-https://github.com/yi-nology/cloudwego-template/security/advisories/new
+https://github.com/tuxbuddy/cloudwego-template/security/advisories/new
 
 ### What to include:
 
@@ -89,15 +89,15 @@ No known security vulnerabilities in the current version.
 
 Security updates will be announced via:
 
-- [GitHub Security Advisories](https://github.com/yi-nology/cloudwego-template/security/advisories)
-- [GitHub Releases](https://github.com/yi-nology/cloudwego-template/releases)
+- [GitHub Security Advisories](https://github.com/tuxbuddy/cloudwego-template/security/advisories)
+- [GitHub Releases](https://github.com/tuxbuddy/cloudwego-template/releases)
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## Contact
 
 For general security questions:
 
-- 💬 [GitHub Discussions](https://github.com/yi-nology/cloudwego-template/discussions)
+- 💬 [GitHub Discussions](https://github.com/tuxbuddy/cloudwego-template/discussions)
 - 📧 Email: security@example.com
 
 ---

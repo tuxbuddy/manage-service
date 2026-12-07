@@ -4,7 +4,7 @@ package auth
 
 import (
 	"github.com/cloudwego/hertz/pkg/app/server"
-	auth "github.com/yi-nology/manage-service/gen/http/handler/auth"
+	auth "github.com/tuxbuddy/manage-service/gen/http/handler/auth"
 )
 
 /*

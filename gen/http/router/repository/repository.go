@@ -4,7 +4,7 @@ package repository
 
 import (
 	"github.com/cloudwego/hertz/pkg/app/server"
-	repository "github.com/yi-nology/manage-service/gen/http/handler/repository"
+	repository "github.com/tuxbuddy/manage-service/gen/http/handler/repository"
 )
 
 /*

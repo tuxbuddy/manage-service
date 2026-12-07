@@ -7,9 +7,9 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
-	authsvc "github.com/yi-nology/manage-service/internal/app/auth"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
 // RequireAuth 校验 Authorization: Bearer <jwt>，把已认证用户放入 ctx 供 handler 使用。

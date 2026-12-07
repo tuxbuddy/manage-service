@@ -7,7 +7,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
-	common "github.com/yi-nology/manage-service/gen/http/model/common"
+	common "github.com/tuxbuddy/manage-service/gen/http/model/common"
 )
 
 // Index .

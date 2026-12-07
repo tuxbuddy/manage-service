@@ -4,7 +4,7 @@ package main
 import (
 	"os"
 
-	"github.com/yi-nology/manage-service/cmd/server/bootstrap"
+	"github.com/tuxbuddy/manage-service/cmd/server/bootstrap"
 )
 
 func main() {

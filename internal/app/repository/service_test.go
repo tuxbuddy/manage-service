@@ -14,13 +14,13 @@ import (
 	"strings"
 	"testing"
 
-	authsvc "github.com/yi-nology/manage-service/internal/app/auth"
-	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
-	"github.com/yi-nology/manage-service/internal/conf"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 type testEnv struct {
@@ -563,5 +563,57 @@ Description: fast compression
 	}
 	if task.Status != model.TaskStatusFailed || task.Failed != 1 {
 		t.Fatalf("unexpected riscv task: %+v", task)
+	}
+}
+
+// wrapDBError(nil) 必须返回 nil；否则成功路径会被误报为 database error。
+func TestWrapDBErrorNil(t *testing.T) {
+	if err := wrapDBError(nil); err != nil {
+		t.Fatalf("wrapDBError(nil) = %v", err)
+	}
+}
+
+func TestRepositoryLegacySpecFields(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	in := rpmInput()
+	in.MirrorPath = "/legacy/repo"
+	in.SystemProduct = "opencloudos"
+	in.ProductVersion = "9"
+	in.RepoType = "private"
+	in.GPGPolicy = "enforce"
+	in.SyncMode = "append"
+	in.BandwidthLimitBytes = 1048576
+	in.MaxParallelDownloads = 4
+	in.MetadataSigningKeyRef = "key-a"
+	in.PrimaryStorageNodeID = "node-legacy-a"
+	allowUpload := false
+	in.AllowUpload = &allowUpload
+	created, err := env.repoSvc.Create(ctx, env.alice, env.projectID, in)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if created.SystemProduct != "opencloudos" || created.ProductVersion != "9" ||
+		created.RepoType != "private" || created.GPGPolicy != "enforce" ||
+		created.SyncMode != "append" || created.BandwidthLimitBytes != 1048576 ||
+		created.MaxParallelDownloads != 4 || created.MetadataSigningKeyRef != "key-a" ||
+		created.AllowUpload || created.PrimaryStorageNodeID != "node-legacy-a" {
+		t.Fatalf("legacy fields not persisted: %+v", created)
+	}
+	updated, err := env.repoSvc.UpdateFull(ctx, env.alice, created.ID, UpdateInput{
+		Name: created.Name, Description: "new", Status: model.RepositoryStatusEnabled,
+		SystemProduct: "opencloudos", ProductVersion: "10", RepoType: "update",
+		GPGPolicy: "audit", SyncMode: "mirror", BandwidthLimitBytes: 2048,
+		MaxParallelDownloads: 2, MetadataSigningKeyRef: "key-b",
+		AllowUpload: &[]bool{true}[0], PrimaryStorageNodeID: "node-legacy-b",
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if updated.ProductVersion != "10" || updated.RepoType != "update" || updated.GPGPolicy != "audit" ||
+		updated.SyncMode != "mirror" || updated.BandwidthLimitBytes != 2048 ||
+		updated.MaxParallelDownloads != 2 || updated.MetadataSigningKeyRef != "key-b" ||
+		!updated.AllowUpload || updated.PrimaryStorageNodeID != "node-legacy-b" {
+		t.Fatalf("legacy fields not updated: %+v", updated)
 	}
 }

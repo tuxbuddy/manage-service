@@ -10,7 +10,10 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -19,10 +22,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
-	repoapp "github.com/yi-nology/manage-service/internal/app/repository"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 func main() {
@@ -32,10 +37,28 @@ func main() {
 	signingKey := flag.String("signing-key", os.Getenv("REPOSITORY_SIGNING_KEY_FILE"), "optional OpenPGP signing key")
 	signingPass := flag.String("signing-passphrase", os.Getenv("REPOSITORY_SIGNING_KEY_PASSPHRASE"), "signing key passphrase")
 	signingName := flag.String("signing-name", "repository-node", "signing key name")
+	tlsCert := flag.String("tls-cert", os.Getenv("REPOSITORY_NODE_TLS_CERT_FILE"), "TLS certificate file")
+	tlsKey := flag.String("tls-key", os.Getenv("REPOSITORY_NODE_TLS_KEY_FILE"), "TLS private key file")
+	clientCA := flag.String("client-ca", os.Getenv("REPOSITORY_NODE_CLIENT_CA_FILE"), "optional client CA for mTLS")
+	requireClientCert := flag.Bool("require-client-cert", os.Getenv("REPOSITORY_NODE_REQUIRE_CLIENT_CERT") == "1",
+		"require and verify client certificates")
+	serviceURL := flag.String("service-url", os.Getenv("REPOSITORY_NODE_SERVICE_URL"),
+		"manage-service base URL for task polling (optional)")
+	nodeID := flag.Uint64("node-id", envUint64("REPOSITORY_NODE_ID"),
+		"storage node id registered in manage-service (optional)")
+	enrollToken := flag.String("enroll-token", os.Getenv("REPOSITORY_NODE_ENROLL_TOKEN"),
+		"one-time enrollment token (auto register with manage-service)")
+	stateFile := flag.String("state-file", os.Getenv("REPOSITORY_NODE_STATE_FILE"),
+		"persisted node id/token path (default <root>/repository-node-state.json)")
+	serviceCA := flag.String("service-ca", os.Getenv("REPOSITORY_NODE_SERVICE_CA"),
+		"manage-service CA file for HTTPS")
+	serviceCert := flag.String("service-client-cert", os.Getenv("REPOSITORY_NODE_SERVICE_CLIENT_CERT"),
+		"manage-service client certificate (mTLS)")
+	serviceKey := flag.String("service-client-key", os.Getenv("REPOSITORY_NODE_SERVICE_CLIENT_KEY"),
+		"manage-service client key (mTLS)")
+	serviceInsecure := flag.Bool("service-insecure-skip-verify",
+		os.Getenv("REPOSITORY_NODE_SERVICE_INSECURE") == "1", "skip manage-service TLS verification")
 	flag.Parse()
-	if strings.TrimSpace(*token) == "" {
-		log.Fatal("missing -token or REPOSITORY_NODE_TOKEN")
-	}
 	if err := os.MkdirAll(*root, 0o755); err != nil {
 		log.Fatalf("create root: %v", err)
 	}
@@ -154,10 +177,83 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	log.Printf("repository-node listening on %s, root=%s", *listen, *root)
-	if err := http.ListenAndServe(*listen, mux); err != nil {
+	server := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	if strings.TrimSpace(*serviceURL) != "" {
+		client, err := newServiceClient(*serviceURL, *serviceCA, *serviceCert, *serviceKey, *serviceInsecure)
+		if err != nil {
+			log.Fatalf("repository-node service client: %v", err)
+		}
+		statePath := strings.TrimSpace(*stateFile)
+		if statePath == "" {
+			statePath = filepath.Join(*root, "repository-node-state.json")
+		}
+		if *nodeID == 0 || strings.TrimSpace(*token) == "" {
+			if saved, loadErr := loadNodeState(statePath); loadErr == nil && saved.NodeID > 0 {
+				*nodeID, *token = saved.NodeID, saved.NodeToken
+				log.Printf("repository-node state restored, node_id=%d", *nodeID)
+			} else if strings.TrimSpace(*enrollToken) != "" {
+				enrolled, enrollErr := enrollNode(context.Background(), client, *serviceURL,
+					*enrollToken, "1.0.0")
+				if enrollErr != nil {
+					log.Fatalf("repository-node enroll: %v", enrollErr)
+				}
+				*nodeID, *token = enrolled.NodeID, enrolled.NodeToken
+				if err := saveNodeState(statePath, enrolled); err != nil {
+					log.Printf("persist repository-node state failed: %v", err)
+				}
+				log.Printf("repository-node enrolled, node_id=%d", *nodeID)
+			}
+		}
+		if *nodeID > 0 && strings.TrimSpace(*token) != "" {
+			worker := &taskWorker{
+				serviceURL: *serviceURL, nodeID: *nodeID, token: *token, root: *root,
+				signingKey: *signingKey, signingPass: *signingPass, signingName: *signingName,
+				client: client, version: "1.0.0",
+			}
+			go worker.run(context.Background())
+			log.Printf("repository-node task polling enabled, service=%s node_id=%d", *serviceURL, *nodeID)
+		}
+	}
+	if strings.TrimSpace(*token) == "" {
+		log.Fatal("missing -token or REPOSITORY_NODE_TOKEN (or use -enroll-token with -service-url)")
+	}
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	if strings.TrimSpace(*clientCA) != "" {
+		pem, err := os.ReadFile(*clientCA)
+		if err != nil {
+			log.Fatalf("read client CA: %v", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			log.Fatal("client CA file contains no certificate")
+		}
+		tlsConfig.ClientCAs = pool
+		if *requireClientCert {
+			tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
+		} else {
+			tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
+		}
+	}
+	if strings.TrimSpace(*tlsCert) != "" || strings.TrimSpace(*tlsKey) != "" {
+		if strings.TrimSpace(*tlsCert) == "" || strings.TrimSpace(*tlsKey) == "" {
+			log.Fatal("-tls-cert and -tls-key must both be set")
+		}
+		server.TLSConfig = tlsConfig
+		log.Printf("repository-node listening on %s (https), root=%s", *listen, *root)
+		if err := server.ListenAndServeTLS(*tlsCert, *tlsKey); err != nil && err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+		return
+	}
+	log.Printf("repository-node listening on %s (http), root=%s", *listen, *root)
+	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+}
+
+func envUint64(name string) uint64 {
+	value, _ := strconv.ParseUint(strings.TrimSpace(os.Getenv(name)), 10, 64)
+	return value
 }
 
 func authorized(w http.ResponseWriter, r *http.Request, token string) bool {

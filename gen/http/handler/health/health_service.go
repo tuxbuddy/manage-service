@@ -9,7 +9,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"github.com/oekit/core/version"
-	health "github.com/yi-nology/manage-service/gen/http/model/health"
+	health "github.com/tuxbuddy/manage-service/gen/http/model/health"
 )
 
 // Readiness .

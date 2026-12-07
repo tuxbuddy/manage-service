@@ -1,6 +1,6 @@
 package db
 
-import "github.com/yi-nology/manage-service/internal/repo/db/model"
+import "github.com/tuxbuddy/manage-service/internal/repo/db/model"
 
 // AutoMigrate 建表 / 增量迁移。新增领域时在此追加模型。
 func AutoMigrate() error {
@@ -13,16 +13,22 @@ func AutoMigrate() error {
 		&model.InstancePatch{},
 		&model.InstancePlugin{},
 		&model.InstanceSystemArg{},
+		&model.InstancePluginData{},
 		&model.OpsTask{},
 		&model.OpsTaskTarget{},
 		&model.Artifact{},
 		&model.ArtifactUpload{},
 		&model.ArtifactChunk{},
 		&model.MetricSample{},
+		&model.MetricDescription{},
+		&model.MetricTagInfo{},
+		&model.RepositoryAIAnalysis{},
+		&model.RepositoryNodeArtifact{},
 		&model.AuditLog{},
 		&model.UserPermission{},
 		&model.AISession{},
 		&model.AIMessage{},
+		&model.AIAttachment{},
 		&model.UserFavorite{},
 		&model.User{},
 		&model.Project{},
@@ -34,6 +40,8 @@ func AutoMigrate() error {
 		&model.RepositoryRevision{},
 		&model.RepositoryDistribution{},
 		&model.RepositoryTaskLog{},
+		&model.RepositoryQuarantineRecord{},
+		&model.RepositoryNodeTask{},
 		&model.RepositorySyncSchedule{},
 		&model.RepositoryGPGKey{},
 		&model.RepositoryUpload{},

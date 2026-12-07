@@ -14,11 +14,11 @@ import (
 
 	"gorm.io/gorm"
 
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/ids"
-	"github.com/yi-nology/manage-service/internal/pkg/paging"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 const (
@@ -43,24 +43,25 @@ func NewService() *Service {
 
 // View 返回给接口层的项目视图。
 type View struct {
-	ID          uint64
-	Name        string
-	EnName      string
-	Description string
-	OwnerID     uint64
-	MyRole      string
-	MemberCount int32
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID           uint64    `json:"id"`
+	Name         string    `json:"name"`
+	EnName       string    `json:"en_name"`
+	Organization string    `json:"organization"`
+	Description  string    `json:"description"`
+	OwnerID      uint64    `json:"owner_id"`
+	MyRole       string    `json:"my_role"`
+	MemberCount  int32     `json:"member_count"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // MemberView 返回给接口层的成员视图。
 type MemberView struct {
-	UserID      uint64
-	Username    string
-	DisplayName string
-	Role        string
-	JoinedAt    time.Time
+	UserID      uint64    `json:"user_id"`
+	Username    string    `json:"username"`
+	DisplayName string    `json:"display_name"`
+	Role        string    `json:"role"`
+	JoinedAt    time.Time `json:"joined_at"`
 }
 
 // Create 创建项目；创建者成为项目管理员。
@@ -86,15 +87,16 @@ func (s *Service) Create(ctx context.Context, operator *model.User, name, enName
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create project failed", err)
 	}
 	return &View{
-		ID:          project.ID,
-		Name:        project.Name,
-		EnName:      project.EnName,
-		Description: project.Description,
-		OwnerID:     project.OwnerID,
-		MyRole:      model.ProjectRoleAdmin,
-		MemberCount: 1,
-		CreatedAt:   project.CreatedAt,
-		UpdatedAt:   project.UpdatedAt,
+		ID:           project.ID,
+		Name:         project.Name,
+		EnName:       project.EnName,
+		Organization: project.Organization,
+		Description:  project.Description,
+		OwnerID:      project.OwnerID,
+		MyRole:       model.ProjectRoleAdmin,
+		MemberCount:  1,
+		CreatedAt:    project.CreatedAt,
+		UpdatedAt:    project.UpdatedAt,
 	}, nil
 }
 
@@ -140,15 +142,16 @@ func (s *Service) List(ctx context.Context, operator *model.User, page, pageSize
 			role = GlobalRole
 		}
 		views = append(views, &View{
-			ID:          item.ID,
-			Name:        item.Name,
-			EnName:      item.EnName,
-			Description: item.Description,
-			OwnerID:     item.OwnerID,
-			MyRole:      role,
-			MemberCount: counts[item.ID],
-			CreatedAt:   item.CreatedAt,
-			UpdatedAt:   item.UpdatedAt,
+			ID:           item.ID,
+			Name:         item.Name,
+			EnName:       item.EnName,
+			Organization: item.Organization,
+			Description:  item.Description,
+			OwnerID:      item.OwnerID,
+			MyRole:       role,
+			MemberCount:  counts[item.ID],
+			CreatedAt:    item.CreatedAt,
+			UpdatedAt:    item.UpdatedAt,
 		})
 	}
 	return views, total, page, pageSize, nil
@@ -169,15 +172,16 @@ func (s *Service) Get(ctx context.Context, operator *model.User, projectID uint6
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
 	return &View{
-		ID:          project.ID,
-		Name:        project.Name,
-		EnName:      project.EnName,
-		Description: project.Description,
-		OwnerID:     project.OwnerID,
-		MyRole:      role,
-		MemberCount: counts[projectID],
-		CreatedAt:   project.CreatedAt,
-		UpdatedAt:   project.UpdatedAt,
+		ID:           project.ID,
+		Name:         project.Name,
+		EnName:       project.EnName,
+		Organization: project.Organization,
+		Description:  project.Description,
+		OwnerID:      project.OwnerID,
+		MyRole:       role,
+		MemberCount:  counts[projectID],
+		CreatedAt:    project.CreatedAt,
+		UpdatedAt:    project.UpdatedAt,
 	}, nil
 }
 
@@ -204,6 +208,32 @@ func (s *Service) Update(ctx context.Context, operator *model.User, projectID ui
 	}
 	if err := s.projects.Update(ctx, projectID, fields); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "update project failed", err)
+	}
+	return s.Get(ctx, operator, projectID)
+}
+
+// UpdateProfile 更新项目英文简称与所属组织（旧 ModifyProjectBasic 字段）。
+func (s *Service) UpdateProfile(ctx context.Context, operator *model.User, projectID uint64,
+	enName, organization string) (*View, error) {
+	if _, err := s.loadProject(ctx, projectID); err != nil {
+		return nil, err
+	}
+	role, err := s.accessRole(ctx, operator, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if role != GlobalRole && role != model.ProjectRoleAdmin {
+		return nil, apperrors.Forbidden("project admin required")
+	}
+	enName = strings.TrimSpace(enName)
+	organization = strings.TrimSpace(organization)
+	if len([]rune(enName)) > 128 || len([]rune(organization)) > 128 {
+		return nil, apperrors.BadRequest("en_name or organization is too long")
+	}
+	if err := s.projects.Update(ctx, projectID, map[string]any{
+		"en_name": enName, "organization": organization,
+	}); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "update project profile failed", err)
 	}
 	return s.Get(ctx, operator, projectID)
 }

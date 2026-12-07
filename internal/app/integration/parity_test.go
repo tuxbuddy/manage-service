@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,18 +13,18 @@ import (
 	"testing"
 	"time"
 
-	agentsvc "github.com/yi-nology/manage-service/internal/app/agent"
-	artifactsvc "github.com/yi-nology/manage-service/internal/app/artifact"
-	auditsvc "github.com/yi-nology/manage-service/internal/app/audit"
-	instancesvc "github.com/yi-nology/manage-service/internal/app/instance"
-	metricsvc "github.com/yi-nology/manage-service/internal/app/metric"
-	aiapp "github.com/yi-nology/manage-service/internal/app/ai"
-	opssvc "github.com/yi-nology/manage-service/internal/app/ops"
-	repoapp "github.com/yi-nology/manage-service/internal/app/repository"
-	"github.com/yi-nology/manage-service/internal/conf"
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
+	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
+	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
+	instancesvc "github.com/tuxbuddy/manage-service/internal/app/instance"
+	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
+	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
+	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
+	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 type env struct {
@@ -98,12 +97,22 @@ func TestInstanceClusterInventoryAndOverview(t *testing.T) {
 		OSKernel: "6.6", CPUCount: 8, MemoryKB: 1024, DiskKB: 2048,
 		Packages:   []instancesvc.InventoryPackage{{Name: "nginx", Version: "1.24", Arch: "x86_64", Source: "rpm"}},
 		SystemArgs: []instancesvc.InventorySystemArg{{Name: "quiet", Value: ""}},
+		Plugins: []instancesvc.InventoryPlugin{{
+			Name: "sysinfo-collector", Version: "1.0", Status: "running", Enabled: true,
+			Cron: "0 */5 * * * *", Running: true, Description: "collect system info",
+		}},
 	}); err != nil {
 		t.Fatalf("inventory: %v", err)
 	}
 	inventory, err := svc.GetInventory(ctx, e.admin, e.agent.ID)
-	if err != nil || len(inventory.Packages) != 1 || len(inventory.SystemArgs) != 1 {
+	if err != nil || len(inventory.Packages) != 1 || len(inventory.SystemArgs) != 1 ||
+		len(inventory.Plugins) != 1 || !inventory.Plugins[0].Enabled || !inventory.Plugins[0].Running {
 		t.Fatalf("inventory view = %+v err %v", inventory, err)
+	}
+	projectPlugins, err := svc.ListProjectPlugins(ctx, e.admin, e.project.ID)
+	if err != nil || len(projectPlugins) != 1 || projectPlugins[0].Hostname != e.agent.Hostname ||
+		projectPlugins[0].Cron != "0 */5 * * * *" {
+		t.Fatalf("project plugins = %+v err %v", projectPlugins, err)
 	}
 	overview, err := svc.Overview(ctx, e.admin, e.project.ID)
 	if err != nil || overview.MachineCount != 2 || overview.ClusterCount != 1 {
@@ -137,6 +146,24 @@ func TestOpsTaskLifecycle(t *testing.T) {
 	}
 	if _, err := svc.Retry(ctx, e.admin, task.ID); err == nil {
 		t.Fatal("retry succeeded with no failed targets")
+	}
+	pluginTask, err := svc.Create(ctx, e.admin, e.project.ID, model.OpsActionPlugin,
+		[]uint64{e.agent.ID}, json.RawMessage(`{"plugin":"sysinfo-collector","action":"list"}`))
+	if err != nil || pluginTask.Action != model.OpsActionPlugin {
+		t.Fatalf("plugin task = %+v err %v", pluginTask, err)
+	}
+	agentTasks, err := svc.Pull(ctx, e.agent.ID, 5)
+	if err != nil || len(agentTasks) != 1 || agentTasks[0].Action != model.OpsActionPlugin {
+		t.Fatalf("plugin pull = %+v err %v", agentTasks, err)
+	}
+	if err := svc.Report(ctx, e.agent.ID, agentTasks[0].TargetID, "success", "ok",
+		json.RawMessage(`{"plugins":[{"name":"sysinfo-collector","version":"1.0","status":"running","enabled":true,"cron":"0 */5 * * * *","running":true}]}`)); err != nil {
+		t.Fatalf("report plugin snapshot: %v", err)
+	}
+	inventory, err := instancesvc.NewService().GetInventory(ctx, e.admin, e.agent.ID)
+	if err != nil || len(inventory.Plugins) != 1 || !inventory.Plugins[0].Enabled ||
+		inventory.Plugins[0].Cron != "0 */5 * * * *" {
+		t.Fatalf("plugin snapshot not persisted: %+v err %v", inventory, err)
 	}
 }
 
@@ -310,7 +337,7 @@ func TestAIStreamChatWithFakeUpstream(t *testing.T) {
 		t.Fatalf("create session: %v", err)
 	}
 	var answer strings.Builder
-	if err := svc.StreamChat(ctx, e.admin, session.ID, "hi", func(chunk string) error {
+	if err := svc.StreamChat(ctx, e.admin, session.ID, "hi", nil, func(chunk string) error {
 		answer.WriteString(chunk)
 		return nil
 	}); err != nil {
@@ -322,6 +349,70 @@ func TestAIStreamChatWithFakeUpstream(t *testing.T) {
 	_, messages, err := svc.GetSession(ctx, e.admin, session.ID)
 	if err != nil || len(messages) != 2 || messages[1].Content != "hello world" {
 		t.Fatalf("messages = %+v err %v", messages, err)
+	}
+}
+
+func TestAIAttachments(t *testing.T) {
+	e := setup(t)
+	var upstreamBody string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		upstreamBody = string(raw)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	old := conf.GlobalConfig.AI
+	attachmentDir := t.TempDir()
+	conf.GlobalConfig.AI = conf.AIConfig{
+		BaseURL: upstream.URL, Model: "test", TimeoutSec: 10,
+		AttachmentDir: attachmentDir, MaxAttachmentBytes: 1024, MaxAttachmentsPerMessage: 2,
+		AttachmentTextBytes: 512,
+	}
+	t.Cleanup(func() { conf.GlobalConfig.AI = old })
+
+	svc := aiapp.NewService()
+	ctx := context.Background()
+	session, err := svc.CreateSession(ctx, e.admin, e.project.ID, "attach")
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	attachment, err := svc.UploadAttachment(ctx, e.admin, session.ID, "/var/log/app.log",
+		"text/plain", int64(len("nginx upstream timeout\n")), strings.NewReader("nginx upstream timeout\n"))
+	if err != nil {
+		t.Fatalf("upload attachment: %v", err)
+	}
+	if attachment.Filename != "app.log" || attachment.SHA256 == "" || attachment.Size == 0 {
+		t.Fatalf("attachment = %+v", attachment)
+	}
+	row, err := svc.GetAttachment(ctx, e.admin, attachment.ID)
+	if err != nil {
+		t.Fatalf("get attachment: %v", err)
+	}
+	if _, err := os.Stat(row.StoragePath); err != nil {
+		t.Fatalf("attachment file missing: %v", err)
+	}
+	if _, err := svc.UploadAttachment(ctx, e.admin, session.ID, "big.log", "text/plain", 2048,
+		strings.NewReader(strings.Repeat("x", 2048))); err == nil {
+		t.Fatal("oversized attachment accepted")
+	}
+	if err := svc.StreamChat(ctx, e.admin, session.ID, "analyze", []uint64{attachment.ID},
+		func(string) error { return nil }); err != nil {
+		t.Fatalf("chat with attachment: %v", err)
+	}
+	if !strings.Contains(upstreamBody, "nginx upstream timeout") || !strings.Contains(upstreamBody, "app.log") {
+		t.Fatalf("attachment content not injected: %s", upstreamBody)
+	}
+	_, messages, err := svc.GetSession(ctx, e.admin, session.ID)
+	if err != nil || len(messages) != 2 || len(messages[0].Attachments) != 1 {
+		t.Fatalf("messages = %+v err %v", messages, err)
+	}
+	if err := svc.DeleteAttachment(ctx, e.admin, attachment.ID); err != nil {
+		t.Fatalf("delete attachment: %v", err)
+	}
+	if _, err := os.Stat(row.StoragePath); !os.IsNotExist(err) {
+		t.Fatalf("attachment file still exists: %v", err)
 	}
 }
 
@@ -387,38 +478,35 @@ func TestRemoteRepositoryNodeMigration(t *testing.T) {
 	if err := os.WriteFile(sourceFile, []byte("<repomd/>"), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	root := t.TempDir()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rel := r.URL.Query().Get("path")
-		if rel == "" {
-			http.Error(w, "path", http.StatusBadRequest)
-			return
-		}
-		target := filepath.Join(root, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			http.Error(w, err.Error(), 500)
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		if err := os.WriteFile(target, body, 0o644); err != nil {
-			http.Error(w, err.Error(), 500)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
 	node, err := svc.CreateStorageNode(ctx, e.admin, e.project.ID, repoapp.StorageNodeInput{
-		Name: "remote-node", Kind: "remote", BaseURL: server.URL,
+		Name: "remote-node", Kind: "remote", BaseURL: "http://127.0.0.1:19090",
 	})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 	task, err := svc.MigrateRepository(ctx, e.admin, repo.ID, node.ID)
-	if err != nil || task.Status != model.TaskStatusSuccess {
+	if err != nil || task.Status != model.TaskStatusPending {
 		t.Fatalf("migrate = %+v err %v", task, err)
 	}
-	migrated := filepath.Join(root, fmt.Sprintf("%d", repo.ID), "repodata", "repomd.xml")
-	if data, err := os.ReadFile(migrated); err != nil || string(data) != "<repomd/>" {
-		t.Fatalf("migrated file = %q err %v", data, err)
+	claimed, err := svc.ClaimNodeTasks(ctx, node.ID, 1)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim migrate = %+v err %v", claimed, err)
+	}
+	var payload repoapp.NodeTaskPayload
+	if err := json.Unmarshal(claimed[0].Payload, &payload); err != nil {
+		t.Fatalf("payload: %v", err)
+	}
+	if len(payload.Files) != 1 || payload.Files[0].Path != "repodata/repomd.xml" {
+		t.Fatalf("manifest = %+v", payload.Files)
+	}
+	if _, err := svc.CommitNodeTask(ctx, node.ID, claimed[0].ID, "success", "ok", `{"count":1}`); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	path, err := svc.RepositoryFilePathForNode(ctx, node.ID, repo.ID, "repodata/repomd.xml")
+	if err != nil {
+		t.Fatalf("file path: %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "<repomd/>" {
+		t.Fatalf("file = %q err %v", data, err)
 	}
 }

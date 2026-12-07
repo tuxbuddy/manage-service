@@ -22,11 +22,11 @@ import (
 
 	"gorm.io/gorm"
 
-	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
-	"github.com/yi-nology/manage-service/internal/conf"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 const (
@@ -86,39 +86,39 @@ type RegisterInput struct {
 
 // View 返回给接口层的节点视图，Online 为服务端推导值。
 type View struct {
-	ID               uint64
-	AgentUUID        string
-	ProjectID        uint64
-	ClusterID        uint64
-	AssetID          string
-	SN               string
-	Hostname         string
-	IP               string
-	MAC              string
-	OSName           string
-	OSFamily         string
-	OSVersionID      string
-	OSKernel         string
-	Arch             string
-	ServerSubType    string
-	AgentInstalled   bool
-	Maintainer       string
-	MaintainerBak    string
-	CPUCount         int
-	MemoryKB         uint64
-	DiskKB           uint64
-	BusinessLevel1   string
-	BusinessLevel2   string
-	BusinessLevel3   string
-	Department       string
-	OperationProduct string
-	AgentVersion     string
-	Status           string
-	Online           string
-	RegisteredAt     time.Time
-	LastSeenAt       time.Time
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	ID               uint64    `json:"id"`
+	AgentUUID        string    `json:"agent_uuid"`
+	ProjectID        uint64    `json:"project_id"`
+	ClusterID        uint64    `json:"cluster_id"`
+	AssetID          string    `json:"asset_id"`
+	SN               string    `json:"sn"`
+	Hostname         string    `json:"hostname"`
+	IP               string    `json:"ip"`
+	MAC              string    `json:"mac"`
+	OSName           string    `json:"os_name"`
+	OSFamily         string    `json:"os_family"`
+	OSVersionID      string    `json:"os_version_id"`
+	OSKernel         string    `json:"os_kernel"`
+	Arch             string    `json:"arch"`
+	ServerSubType    string    `json:"server_sub_type"`
+	AgentInstalled   bool      `json:"agent_installed"`
+	Maintainer       string    `json:"maintainer"`
+	MaintainerBak    string    `json:"maintainer_bak"`
+	CPUCount         int       `json:"cpu_count"`
+	MemoryKB         uint64    `json:"memory_kb"`
+	DiskKB           uint64    `json:"disk_kb"`
+	BusinessLevel1   string    `json:"business_level1"`
+	BusinessLevel2   string    `json:"business_level2"`
+	BusinessLevel3   string    `json:"business_level3"`
+	Department       string    `json:"department"`
+	OperationProduct string    `json:"operation_product"`
+	AgentVersion     string    `json:"agent_version"`
+	Status           string    `json:"status"`
+	Online           string    `json:"online"`
+	RegisteredAt     time.Time `json:"registered_at"`
+	LastSeenAt       time.Time `json:"last_seen_at"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // RegisterOptions 注册可选项：一次性注册令牌。
@@ -388,7 +388,7 @@ func (s *Service) ListFor(ctx context.Context, operator *model.User, page, pageS
 	if err != nil {
 		return nil, 0, page, pageSize, err
 	}
-	agents, total, err := s.repo.ListScoped(ctx, page, pageSize, status, strings.TrimSpace(keyword), projectIDs, all)
+	agents, total, err := s.repo.ListScoped(ctx, page, pageSize, status, strings.TrimSpace(keyword), projectIDs, all, 0)
 	if err != nil {
 		return nil, 0, page, pageSize, wrapDBError(err)
 	}
@@ -884,7 +884,7 @@ func (s *Service) BatchDeleteFor(ctx context.Context, operator *model.User, agen
 
 // ListProjectFor 查询指定项目下的节点（项目成员可见）。
 func (s *Service) ListProjectFor(ctx context.Context, operator *model.User, projectID uint64,
-	page, pageSize int, status, keyword string,
+	page, pageSize int, status, keyword string, clusterID uint64,
 ) ([]*View, int64, int, int, error) {
 	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
 		return nil, 0, 0, 0, err
@@ -895,7 +895,7 @@ func (s *Service) ListProjectFor(ctx context.Context, operator *model.User, proj
 		return nil, 0, page, pageSize, apperrors.BadRequest("status must be allowed or blocked")
 	}
 	agents, total, err := s.repo.ListScoped(ctx, page, pageSize, status, strings.TrimSpace(keyword),
-		[]uint64{projectID}, false)
+		[]uint64{projectID}, false, clusterID)
 	if err != nil {
 		return nil, 0, page, pageSize, wrapDBError(err)
 	}

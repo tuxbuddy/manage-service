@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Unit and integration tests
+        run: go test ./... -count=1
+
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Race detector
+        run: go test -race ./internal/app/agent ./internal/app/auth ./internal/app/command ./internal/app/ai ./internal/app/ops ./internal/transport/tcp -count=1
+
+  real-deps:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: MySQL + ClickHouse + rpmkeys
+        run: bash scripts/e2e/run-real.sh
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker compose -f deploy/e2e/compose.yaml logs --tail=200
+      - name: Stop containers
+        if: always()
+        run: docker compose -f deploy/e2e/compose.yaml down -v

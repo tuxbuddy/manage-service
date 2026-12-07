@@ -6,8 +6,9 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	orgsvc "github.com/yi-nology/manage-service/internal/app/org"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
+	orgsvc "github.com/tuxbuddy/manage-service/internal/app/org"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
 func RegisterOrg(h *server.Hertz) {
@@ -20,6 +21,52 @@ func RegisterOrg(h *server.Hertz) {
 	g.POST("/departments", createDepartment)
 	g.PATCH("/departments/:id", updateDepartment)
 	g.DELETE("/departments/:id", deleteDepartment)
+	g.PATCH("/projects/:project_id/profile", updateProjectProfile)
+	g.GET("/projects/:project_id/profile", getProjectProfile)
+}
+
+func getProjectProfile(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := projectsvc.NewService().Get(ctx, user, projectID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"project": view})
+}
+
+func updateProjectProfile(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		EnName       string `json:"en_name"`
+		Organization string `json:"organization"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := projectsvc.NewService().UpdateProfile(ctx, user, projectID, req.EnName, req.Organization)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"project": view})
 }
 
 func listBusiness(ctx context.Context, c *app.RequestContext) {

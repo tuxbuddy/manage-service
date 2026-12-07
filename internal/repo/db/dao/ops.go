@@ -6,8 +6,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // OpsTaskRepository 运维任务与目标。
@@ -45,7 +45,7 @@ func (r *OpsTaskRepository) GetTask(ctx context.Context, taskID uint64) (*model.
 }
 
 func (r *OpsTaskRepository) ListTasks(ctx context.Context, projectID uint64, page, pageSize int,
-	status, action string,
+	status, action string, agentID uint64,
 ) ([]*model.OpsTask, int64, error) {
 	query := r.db.WithContext(ctx).Model(&model.OpsTask{}).Where("project_id = ?", projectID)
 	if status != "" {
@@ -53,6 +53,10 @@ func (r *OpsTaskRepository) ListTasks(ctx context.Context, projectID uint64, pag
 	}
 	if action != "" {
 		query = query.Where("action = ?", action)
+	}
+	if agentID > 0 {
+		query = query.Where("id IN (?)", r.db.Model(&model.OpsTaskTarget{}).
+			Select("task_id").Where("agent_id = ?", agentID))
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {

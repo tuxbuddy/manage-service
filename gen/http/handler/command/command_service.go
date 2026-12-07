@@ -10,12 +10,12 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
-	commandmodel "github.com/yi-nology/manage-service/gen/http/model/command"
-	appauth "github.com/yi-nology/manage-service/internal/app/auth"
-	appcommand "github.com/yi-nology/manage-service/internal/app/command"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	commandmodel "github.com/tuxbuddy/manage-service/gen/http/model/command"
+	appauth "github.com/tuxbuddy/manage-service/internal/app/auth"
+	appcommand "github.com/tuxbuddy/manage-service/internal/app/command"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 func toCommandPB(view *appcommand.View) *commandmodel.Command {

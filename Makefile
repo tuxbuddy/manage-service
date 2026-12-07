@@ -1,7 +1,7 @@
-.PHONY: build run test clean docker-build docker-run lint gen-http-new gen-http-update gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get
+.PHONY: build run test test-race test-cover clean docker-build docker-run lint gen-http-new gen-http-update gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get e2e e2e-legacy-tcp e2e-legacy-trpc e2e-real loadtest
 
 APP_NAME=manage-service
-MODULE_NAME=github.com/yi-nology/manage-service
+MODULE_NAME=github.com/tuxbuddy/manage-service
 MAIN_PATH=./cmd/server
 IDL_PATH=idl
 GEN_SCRIPT=./scripts/gen.sh
@@ -20,6 +20,13 @@ dev:
 test:
 	go test ./... -count=1
 
+test-race:
+	go test -race ./... -count=1
+
+test-cover:
+	go test ./... -coverprofile=coverage.out -count=1
+	go tool cover -func=coverage.out | tail -1
+
 clean:
 	rm -rf bin/
 	rm -rf logs/
@@ -36,6 +43,25 @@ tidy:
 
 fmt:
 	gofmt -w $$(find . -name '*.go' -not -path './.git/*')
+
+# ===== 端到端与压测 =====
+
+# 浏览器 E2E 在前端仓库执行（会拉起本服务与 Vite）：
+#   cd ../manage-frontend && npm run test:e2e
+e2e:
+	cd ../manage-frontend && npm run test:e2e
+
+e2e-legacy-tcp:
+	bash scripts/e2e/legacy-tcp.sh
+
+e2e-legacy-trpc:
+	bash scripts/e2e/legacy-trpc.sh
+
+e2e-real:
+	bash scripts/e2e/run-real.sh
+
+loadtest:
+	bash scripts/e2e/loadtest.sh $(ARGS)
 
 # ===== Docker =====
 

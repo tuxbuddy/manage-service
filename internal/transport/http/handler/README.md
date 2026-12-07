@@ -25,8 +25,8 @@ import (
     "context"
     
     "github.com/cloudwego/hertz/pkg/app"
-    "github.com/yi-nology/manage-service/internal/app/user"
-    "github.com/yi-nology/manage-service/internal/pkg/resp"
+    "github.com/tuxbuddy/manage-service/internal/app/user"
+    "github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
 type UserHandler struct {

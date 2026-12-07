@@ -24,3 +24,19 @@ type AIMessage struct {
 }
 
 func (AIMessage) TableName() string { return "ai_messages" }
+
+// AIAttachment 是会话附件：上传后先挂在会话上，发送消息时绑定到具体消息。
+type AIAttachment struct {
+	ID          uint64    `gorm:"primaryKey" json:"id"`
+	SessionID   uint64    `gorm:"not null;index" json:"session_id"`
+	UserID      uint64    `gorm:"not null;index" json:"user_id"`
+	MessageID   uint64    `gorm:"not null;default:0;index" json:"message_id"`
+	Filename    string    `gorm:"size:255;not null" json:"filename"`
+	MIME        string    `gorm:"size:128" json:"mime"`
+	Size        int64     `gorm:"not null;default:0" json:"size"`
+	SHA256      string    `gorm:"size:64" json:"sha256"`
+	StoragePath string    `gorm:"size:512;not null" json:"-"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+func (AIAttachment) TableName() string { return "ai_attachments" }

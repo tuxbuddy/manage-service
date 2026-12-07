@@ -7,11 +7,11 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
-	authmodel "github.com/yi-nology/manage-service/gen/http/model/auth"
-	appauth "github.com/yi-nology/manage-service/internal/app/auth"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	authmodel "github.com/tuxbuddy/manage-service/gen/http/model/auth"
+	appauth "github.com/tuxbuddy/manage-service/internal/app/auth"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 func toUserPB(view *appauth.View) *authmodel.UserInfo {

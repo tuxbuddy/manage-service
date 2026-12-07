@@ -6,8 +6,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // AgentRepository 受管节点资产的持久化访问。
@@ -125,13 +125,13 @@ func (r *AgentRepository) CountByStatus(ctx context.Context, projectID uint64) (
 
 // List 分页查询；status 精确过滤，keyword 模糊匹配主机名 / IP / MAC。
 func (r *AgentRepository) List(ctx context.Context, page, pageSize int, status, keyword string) ([]*model.Agent, int64, error) {
-	return r.ListScoped(ctx, page, pageSize, status, keyword, nil, true)
+	return r.ListScoped(ctx, page, pageSize, status, keyword, nil, true, 0)
 }
 
 // ListScoped 按项目范围分页查询。
 // all=true 表示超级管理员视角；projectIDs 为空且 all=false 时返回空集。
 func (r *AgentRepository) ListScoped(ctx context.Context, page, pageSize int, status, keyword string,
-	projectIDs []uint64, all bool,
+	projectIDs []uint64, all bool, clusterID uint64,
 ) ([]*model.Agent, int64, error) {
 	if !all && len(projectIDs) == 0 {
 		return []*model.Agent{}, 0, nil
@@ -139,6 +139,9 @@ func (r *AgentRepository) ListScoped(ctx context.Context, page, pageSize int, st
 	query := r.db.WithContext(ctx).Model(&model.Agent{})
 	if !all {
 		query = query.Where("project_id IN ?", projectIDs)
+	}
+	if clusterID > 0 {
+		query = query.Where("cluster_id = ?", clusterID)
 	}
 	if status != "" {
 		query = query.Where("status = ?", status)

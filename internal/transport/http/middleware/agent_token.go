@@ -9,9 +9,9 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
-	agentapp "github.com/yi-nology/manage-service/internal/app/agent"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
+	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
 // AgentTokenHeader 是 agent 接入端点使用的令牌头。
@@ -117,7 +117,8 @@ func IsAgentEndpoint(method, path string) bool {
 		strings.Contains(path, "/ops-tasks") || strings.HasSuffix(path, "/cert-renew") {
 		return true
 	}
-	if method == "POST" && (strings.HasSuffix(path, "/inventory") || strings.HasSuffix(path, "/metrics")) {
+	if method == "POST" && (strings.HasSuffix(path, "/inventory") || strings.HasSuffix(path, "/metrics") ||
+		strings.HasSuffix(path, "/plugin-data")) {
 		return true
 	}
 	if strings.HasPrefix(path, "/api/v1/agents/") && strings.Contains(path, "/artifacts") {

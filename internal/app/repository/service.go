@@ -21,13 +21,13 @@ import (
 
 	"gorm.io/gorm"
 
-	projectsvc "github.com/yi-nology/manage-service/internal/app/project"
-	"github.com/yi-nology/manage-service/internal/conf"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/ids"
-	"github.com/yi-nology/manage-service/internal/pkg/paging"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 const (
@@ -51,6 +51,7 @@ type Service struct {
 	taskLogs        *dao.TaskLogRepository
 	schedules       *dao.ScheduleRepository
 	gpgKeys         *dao.GPGKeyRepository
+	nodeTasks       *dao.NodeTaskRepository
 
 	cancelMu    sync.Mutex
 	cancelFuncs map[uint64]context.CancelFunc
@@ -84,6 +85,7 @@ func NewService() *Service {
 		taskLogs:        dao.NewTaskLogRepository(),
 		schedules:       dao.NewScheduleRepository(),
 		gpgKeys:         dao.NewGPGKeyRepository(),
+		nodeTasks:       dao.NewNodeTaskRepository(),
 		cancelFuncs:     make(map[uint64]context.CancelFunc),
 		projects:        projectsvc.NewService(),
 		store:           NewStore(publishRoot, maxPackageBytes),
@@ -108,17 +110,27 @@ type TaskView struct {
 
 // View 仓库视图。
 type View struct {
-	ID            uint64    `json:"id"`
-	ProjectID     uint64    `json:"project_id"`
-	Name          string    `json:"name"`
-	PackageFormat string    `json:"package_format"`
-	Arch          string    `json:"arch"`
-	MirrorPath    string    `json:"mirror_path"`
-	Description   string    `json:"description"`
-	Status        string    `json:"status"`
-	SourceCount   int32     `json:"source_count"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID                    uint64    `json:"id"`
+	ProjectID             uint64    `json:"project_id"`
+	Name                  string    `json:"name"`
+	PackageFormat         string    `json:"package_format"`
+	Arch                  string    `json:"arch"`
+	MirrorPath            string    `json:"mirror_path"`
+	Description           string    `json:"description"`
+	Status                string    `json:"status"`
+	SourceCount           int32     `json:"source_count"`
+	SystemProduct         string    `json:"system_product"`
+	ProductVersion        string    `json:"product_version"`
+	RepoType              string    `json:"type"`
+	GPGPolicy             string    `json:"gpg_policy"`
+	SyncMode              string    `json:"sync_mode"`
+	BandwidthLimitBytes   int64     `json:"bandwidth_limit_bytes"`
+	MaxParallelDownloads  int       `json:"max_parallel_downloads"`
+	MetadataSigningKeyRef string    `json:"metadata_signing_key_ref"`
+	AllowUpload           bool      `json:"allow_upload"`
+	PrimaryStorageNodeID  string    `json:"primary_storage_node_id"`
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 
 // SourceView 上游源视图。
@@ -133,11 +145,21 @@ type SourceView struct {
 
 // CreateInput 建仓入参。
 type CreateInput struct {
-	Name          string
-	PackageFormat string
-	Arch          string
-	MirrorPath    string
-	Description   string
+	Name                  string
+	PackageFormat         string
+	Arch                  string
+	MirrorPath            string
+	Description           string
+	SystemProduct         string
+	ProductVersion        string
+	RepoType              string
+	GPGPolicy             string
+	SyncMode              string
+	BandwidthLimitBytes   int64
+	MaxParallelDownloads  int
+	MetadataSigningKeyRef string
+	AllowUpload           *bool
+	PrimaryStorageNodeID  string
 }
 
 // Create 建仓（项目管理员或超级管理员）。
@@ -175,13 +197,26 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 	}
 
 	repo := &model.Repository{
-		ProjectID:     projectID,
-		Name:          name,
-		PackageFormat: format,
-		Arch:          arch,
-		MirrorPath:    mirrorPath,
-		Description:   strings.TrimSpace(in.Description),
-		Status:        model.RepositoryStatusEnabled,
+		ProjectID:             projectID,
+		Name:                  name,
+		PackageFormat:         format,
+		Arch:                  arch,
+		MirrorPath:            mirrorPath,
+		Description:           strings.TrimSpace(in.Description),
+		Status:                model.RepositoryStatusEnabled,
+		SystemProduct:         strings.TrimSpace(in.SystemProduct),
+		ProductVersion:        strings.TrimSpace(in.ProductVersion),
+		RepoType:              strings.TrimSpace(in.RepoType),
+		GPGPolicy:             strings.TrimSpace(in.GPGPolicy),
+		SyncMode:              strings.TrimSpace(in.SyncMode),
+		BandwidthLimitBytes:   in.BandwidthLimitBytes,
+		MaxParallelDownloads:  in.MaxParallelDownloads,
+		MetadataSigningKeyRef: strings.TrimSpace(in.MetadataSigningKeyRef),
+		PrimaryStorageNodeID:  strings.TrimSpace(in.PrimaryStorageNodeID),
+		AllowUpload:           true,
+	}
+	if in.AllowUpload != nil {
+		repo.AllowUpload = *in.AllowUpload
 	}
 	if err := s.repos.Create(ctx, repo); err != nil {
 		return nil, wrapDBError(err)
@@ -238,6 +273,32 @@ func (s *Service) Get(ctx context.Context, operator *model.User, repositoryID ui
 // Update 修改仓库（项目管理员或超级管理员）。
 func (s *Service) Update(ctx context.Context, operator *model.User, repositoryID uint64,
 	name, description, status string) (*View, error) {
+	return s.UpdateFull(ctx, operator, repositoryID, UpdateInput{
+		Name: name, Description: description, Status: status,
+	})
+}
+
+// UpdateInput 是仓库全量更新入参；旧契约字段与名称/描述/状态一起保存。
+type UpdateInput struct {
+	Name                  string
+	Description           string
+	Status                string
+	SystemProduct         string
+	ProductVersion        string
+	RepoType              string
+	GPGPolicy             string
+	SyncMode              string
+	BandwidthLimitBytes   int64
+	MaxParallelDownloads  int
+	MetadataSigningKeyRef string
+	AllowUpload           *bool
+	PrimaryStorageNodeID  string
+}
+
+// UpdateFull 更新仓库基础信息和旧契约元数据。
+func (s *Service) UpdateFull(ctx context.Context, operator *model.User, repositoryID uint64,
+	in UpdateInput,
+) (*View, error) {
 	repo, err := s.load(ctx, repositoryID)
 	if err != nil {
 		return nil, err
@@ -245,18 +306,48 @@ func (s *Service) Update(ctx context.Context, operator *model.User, repositoryID
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
-	fields := map[string]any{"description": strings.TrimSpace(description)}
-	if name = strings.TrimSpace(name); name != "" {
+	fields := map[string]any{"description": strings.TrimSpace(in.Description)}
+	if name := strings.TrimSpace(in.Name); name != "" {
 		if len([]rune(name)) > 128 {
 			return nil, apperrors.BadRequest("repository name is too long")
 		}
 		fields["name"] = name
 	}
-	if status = strings.TrimSpace(status); status != "" {
+	if status := strings.TrimSpace(in.Status); status != "" {
 		if status != model.RepositoryStatusEnabled && status != model.RepositoryStatusDisabled {
 			return nil, apperrors.BadRequest("status must be enabled or disabled")
 		}
 		fields["status"] = status
+	}
+	if in.SystemProduct != "" {
+		fields["system_product"] = strings.TrimSpace(in.SystemProduct)
+	}
+	if in.ProductVersion != "" {
+		fields["product_version"] = strings.TrimSpace(in.ProductVersion)
+	}
+	if in.RepoType != "" {
+		fields["repo_type"] = strings.TrimSpace(in.RepoType)
+	}
+	if in.GPGPolicy != "" {
+		fields["gpg_policy"] = strings.TrimSpace(in.GPGPolicy)
+	}
+	if in.SyncMode != "" {
+		fields["sync_mode"] = strings.TrimSpace(in.SyncMode)
+	}
+	if in.BandwidthLimitBytes > 0 {
+		fields["bandwidth_limit_bytes"] = in.BandwidthLimitBytes
+	}
+	if in.MaxParallelDownloads > 0 {
+		fields["max_parallel_downloads"] = in.MaxParallelDownloads
+	}
+	if in.MetadataSigningKeyRef != "" {
+		fields["metadata_signing_key_ref"] = strings.TrimSpace(in.MetadataSigningKeyRef)
+	}
+	if in.AllowUpload != nil {
+		fields["allow_upload"] = *in.AllowUpload
+	}
+	if in.PrimaryStorageNodeID != "" {
+		fields["primary_storage_node_id"] = strings.TrimSpace(in.PrimaryStorageNodeID)
 	}
 	if err := s.repos.Update(ctx, repositoryID, fields); err != nil {
 		return nil, wrapDBError(err)
@@ -515,17 +606,27 @@ func ParseProjectID(raw string) (uint64, error) {
 
 func toView(repo *model.Repository, sourceCount int32) *View {
 	return &View{
-		ID:            repo.ID,
-		ProjectID:     repo.ProjectID,
-		Name:          repo.Name,
-		PackageFormat: repo.PackageFormat,
-		Arch:          repo.Arch,
-		MirrorPath:    repo.MirrorPath,
-		Description:   repo.Description,
-		Status:        repo.Status,
-		SourceCount:   sourceCount,
-		CreatedAt:     repo.CreatedAt,
-		UpdatedAt:     repo.UpdatedAt,
+		ID:                    repo.ID,
+		ProjectID:             repo.ProjectID,
+		Name:                  repo.Name,
+		PackageFormat:         repo.PackageFormat,
+		Arch:                  repo.Arch,
+		MirrorPath:            repo.MirrorPath,
+		Description:           repo.Description,
+		Status:                repo.Status,
+		SourceCount:           sourceCount,
+		SystemProduct:         repo.SystemProduct,
+		ProductVersion:        repo.ProductVersion,
+		RepoType:              repo.RepoType,
+		GPGPolicy:             repo.GPGPolicy,
+		SyncMode:              repo.SyncMode,
+		BandwidthLimitBytes:   repo.BandwidthLimitBytes,
+		MaxParallelDownloads:  repo.MaxParallelDownloads,
+		MetadataSigningKeyRef: repo.MetadataSigningKeyRef,
+		AllowUpload:           repo.AllowUpload,
+		PrimaryStorageNodeID:  repo.PrimaryStorageNodeID,
+		CreatedAt:             repo.CreatedAt,
+		UpdatedAt:             repo.UpdatedAt,
 	}
 }
 
@@ -541,6 +642,9 @@ func toSourceView(source *model.UpstreamSource) *SourceView {
 }
 
 func wrapDBError(err error) error {
+	if err == nil {
+		return nil
+	}
 	return apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 }
 

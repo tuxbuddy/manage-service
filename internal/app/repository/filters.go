@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"path"
 
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 func filterParsedPackages(repo *model.Repository, pkgs []*parsedPackage) []*parsedPackage {

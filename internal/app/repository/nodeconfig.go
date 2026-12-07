@@ -11,9 +11,9 @@ import (
 
 	"gorm.io/gorm"
 
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/paging"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // NodeConfigFile 是节点侧需要落盘的一个文件。
@@ -225,6 +225,9 @@ func (s *Service) AgentRepositoryConfigs(ctx context.Context, agentID uint64,
 	base := s.effectiveBaseURL(requestBase)
 	views := make([]*AgentRepositoryConfigView, 0, len(distributions))
 	for _, distribution := range distributions {
+		if distribution.Status == model.DistributionLegacy {
+			continue
+		}
 		repo, err := s.repos.GetByID(ctx, distribution.RepositoryID)
 		if err != nil {
 			continue

@@ -2,11 +2,12 @@ package dao
 
 import (
 	"context"
+	"time"
 
 	"gorm.io/gorm"
 
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 type StorageNodeRepository struct{ db *gorm.DB }
@@ -36,6 +37,15 @@ func (r *StorageNodeRepository) Delete(ctx context.Context, id uint64) error {
 	return r.db.WithContext(ctx).Delete(&model.RepositoryStorageNode{}, id).Error
 }
 
+// MarkStaleOffline 把心跳超时的远程节点标记为 offline；从未心跳的节点不受影响。
+func (r *StorageNodeRepository) MarkStaleOffline(ctx context.Context, cutoff time.Time) (int64, error) {
+	result := r.db.WithContext(ctx).Model(&model.RepositoryStorageNode{}).
+		Where("kind = ? AND status = ? AND last_heartbeat_at IS NOT NULL AND last_heartbeat_at < ?",
+			"remote", "online", cutoff).
+		Updates(map[string]any{"status": "offline", "message": "worker heartbeat timeout"})
+	return result.RowsAffected, result.Error
+}
+
 type PreflightRepository struct{ db *gorm.DB }
 
 func NewPreflightRepository() *PreflightRepository { return &PreflightRepository{db: db.GetDB()} }
@@ -58,6 +68,22 @@ func (r *EnrollmentRepository) List(ctx context.Context, repositoryID uint64) ([
 	var rows []*model.RepositoryNodeEnrollment
 	err := r.db.WithContext(ctx).Where("repository_id = ?", repositoryID).Order("id DESC").Limit(100).Find(&rows).Error
 	return rows, err
+}
+
+func (r *EnrollmentRepository) GetByHash(ctx context.Context, tokenHash string) (*model.RepositoryNodeEnrollment, error) {
+	var row model.RepositoryNodeEnrollment
+	if err := r.db.WithContext(ctx).Where("token_hash = ?", tokenHash).First(&row).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+// Consume 原子标记 enrollment 已使用；已被使用/过期时返回 false。
+func (r *EnrollmentRepository) Consume(ctx context.Context, id uint64, now time.Time) (bool, error) {
+	result := r.db.WithContext(ctx).Model(&model.RepositoryNodeEnrollment{}).
+		Where("id = ? AND used_at IS NULL AND expires_at > ?", id, now).
+		Update("used_at", now)
+	return result.RowsAffected == 1, result.Error
 }
 
 type InstallSourceRepository struct{ db *gorm.DB }

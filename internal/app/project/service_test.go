@@ -5,12 +5,12 @@ import (
 	"errors"
 	"testing"
 
-	authsvc "github.com/yi-nology/manage-service/internal/app/auth"
-	"github.com/yi-nology/manage-service/internal/conf"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // testEnv 提供认证 + 项目两个服务与三个预置用户（admin 超管、alice、bob、carol）。

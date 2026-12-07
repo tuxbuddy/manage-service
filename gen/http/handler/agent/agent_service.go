@@ -9,11 +9,11 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
-	agentmodel "github.com/yi-nology/manage-service/gen/http/model/agent"
-	appagent "github.com/yi-nology/manage-service/internal/app/agent"
-	appauth "github.com/yi-nology/manage-service/internal/app/auth"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
+	agentmodel "github.com/tuxbuddy/manage-service/gen/http/model/agent"
+	appagent "github.com/tuxbuddy/manage-service/internal/app/agent"
+	appauth "github.com/tuxbuddy/manage-service/internal/app/auth"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
 // toAgentPB 把应用层视图转换为接口模型；时间统一用 Unix 秒。

@@ -17,7 +17,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	apprepo "github.com/yi-nology/manage-service/internal/app/repository"
+	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
 )
 
 // Handler 提供发布目录的只读文件服务。

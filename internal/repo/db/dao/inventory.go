@@ -5,8 +5,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // InventoryRepository 节点软件包/补丁/插件/系统参数清单。
@@ -76,6 +76,35 @@ func (r *InventoryRepository) ListPatches(ctx context.Context, agentID uint64) (
 func (r *InventoryRepository) ListPlugins(ctx context.Context, agentID uint64) ([]*model.InstancePlugin, error) {
 	var rows []*model.InstancePlugin
 	err := r.db.WithContext(ctx).Where("agent_id = ?", agentID).Order("name ASC").Find(&rows).Error
+	return rows, err
+}
+
+// ReplacePlugins 用一次插件快照替换单个节点的插件清单。
+// 供 plugin_action 任务回传最新快照时使用，避免等待下一次全量 inventory 上报。
+func (r *InventoryRepository) ReplacePlugins(ctx context.Context, agentID uint64,
+	plugins []model.InstancePlugin,
+) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("agent_id = ?", agentID).Delete(&model.InstancePlugin{}).Error; err != nil {
+			return err
+		}
+		if len(plugins) == 0 {
+			return nil
+		}
+		return tx.CreateInBatches(plugins, 500).Error
+	})
+}
+
+// ListPluginsByAgents 批量取多个节点的插件清单，避免项目级聚合时的 N+1 查询。
+func (r *InventoryRepository) ListPluginsByAgents(ctx context.Context,
+	agentIDs []uint64,
+) ([]*model.InstancePlugin, error) {
+	if len(agentIDs) == 0 {
+		return nil, nil
+	}
+	var rows []*model.InstancePlugin
+	err := r.db.WithContext(ctx).Where("agent_id IN ?", agentIDs).
+		Order("agent_id ASC, name ASC").Find(&rows).Error
 	return rows, err
 }
 

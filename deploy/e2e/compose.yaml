@@ -1,0 +1,41 @@
+# 真实依赖的端到端测试环境：MySQL + ClickHouse + RPM 工具链。
+# 用法：docker compose -f deploy/e2e/compose.yaml up -d --wait mysql clickhouse
+# 然后执行 scripts/e2e/run-real.sh（会设置对应的 *_TEST_* 环境变量）。
+name: manage-e2e
+
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: manage
+      MYSQL_DATABASE: manage_e2e
+    ports:
+      - "13306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-pmanage"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+    ports:
+      - "18123:8123"
+      - "19000:9000"
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  rpm-tools:
+    image: rockylinux:9
+    command: ["sleep", "infinity"]
+    volumes:
+      - ./rpm-fixture:/fixture

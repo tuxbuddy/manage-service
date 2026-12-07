@@ -42,5 +42,5 @@ pkg/
 3. 在需要的地方导入使用
 
 ```go
-import "github.com/yi-nology/manage-service/internal/pkg/yourpkg"
+import "github.com/tuxbuddy/manage-service/internal/pkg/yourpkg"
 ```

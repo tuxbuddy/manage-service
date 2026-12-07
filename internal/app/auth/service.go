@@ -14,11 +14,11 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
-	"github.com/yi-nology/manage-service/internal/conf"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/paging"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 const (
@@ -76,12 +76,12 @@ func (s *Service) UsingDevSecret() bool {
 
 // View 返回给接口层的用户视图。
 type View struct {
-	ID           uint64
-	Username     string
-	DisplayName  string
-	IsSuperAdmin bool
-	Status       int8
-	CreatedAt    time.Time
+	ID           uint64    `json:"id"`
+	Username     string    `json:"username"`
+	DisplayName  string    `json:"display_name"`
+	IsSuperAdmin bool      `json:"is_super_admin"`
+	Status       int8      `json:"status"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 type claims struct {
@@ -217,6 +217,24 @@ type CreateUserInput struct {
 	Password     string
 	DisplayName  string
 	IsSuperAdmin bool
+}
+
+// GetUser 返回单个用户；超管可看任意用户，普通用户只能看自己。
+func (s *Service) GetUser(ctx context.Context, operator *model.User, userID uint64) (*View, error) {
+	if operator == nil {
+		return nil, apperrors.Unauthorized("login required")
+	}
+	if !operator.IsSuperAdmin && operator.ID != userID {
+		return nil, apperrors.Forbidden("super admin required")
+	}
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("user not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	return toView(user), nil
 }
 
 // CreateUser 超级管理员创建用户。

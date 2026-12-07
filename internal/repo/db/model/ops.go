@@ -11,6 +11,9 @@ const (
 	OpsActionRunArtifact    = "run_artifact"
 	OpsActionPackageInstall = "package_install"
 	OpsActionFilePull       = "file_pull"
+	// OpsActionPlugin 是新增的 agent 侧插件管理契约（旧控制面未暴露）：
+	// payload = {plugin, action}，action ∈ list/status/run/stop/enable/disable。
+	OpsActionPlugin = "plugin_action"
 )
 
 // 任务/目标状态。Target 采用旧版收敛语义，Task 取聚合值。

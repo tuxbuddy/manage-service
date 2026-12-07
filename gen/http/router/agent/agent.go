@@ -4,7 +4,7 @@ package agent
 
 import (
 	"github.com/cloudwego/hertz/pkg/app/server"
-	agent "github.com/yi-nology/manage-service/gen/http/handler/agent"
+	agent "github.com/tuxbuddy/manage-service/gen/http/handler/agent"
 )
 
 /*

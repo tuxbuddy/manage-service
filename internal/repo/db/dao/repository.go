@@ -5,8 +5,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // RepositoryRepository 软件仓库的持久化访问。
@@ -268,6 +268,24 @@ func (r *RevisionRepository) GetByKey(ctx context.Context, repositoryID uint64, 
 	return &revision, nil
 }
 
+// SigningKeyUsage 是某仓库 revision 使用过的签名密钥统计。
+type SigningKeyUsage struct {
+	KeyID     string `json:"key_id"`
+	KeyName   string `json:"key_name"`
+	Revisions int64  `json:"revisions"`
+	LastUsed  string `json:"last_used"`
+}
+
+func (r *RevisionRepository) SigningKeys(ctx context.Context, repositoryID uint64) ([]*SigningKeyUsage, error) {
+	var rows []*SigningKeyUsage
+	err := r.db.WithContext(ctx).Model(&model.RepositoryRevision{}).
+		Select("signing_key_id AS key_id, signing_key_name AS key_name, COUNT(*) AS revisions, MAX(created_at) AS last_used").
+		Where("repository_id = ? AND signing_key_id <> ''", repositoryID).
+		Group("signing_key_id, signing_key_name").
+		Order("last_used DESC").Scan(&rows).Error
+	return rows, err
+}
+
 func (r *RevisionRepository) ListByRepository(ctx context.Context, repositoryID uint64,
 	page, pageSize int) ([]*model.RepositoryRevision, int64, error) {
 	query := r.db.WithContext(ctx).Model(&model.RepositoryRevision{}).Where("repository_id = ?", repositoryID)
@@ -312,6 +330,14 @@ func (r *DistributionRepository) GetByID(ctx context.Context, id uint64) (*model
 		return nil, err
 	}
 	return &distribution, nil
+}
+
+// ExistsByRevision 判断某个 revision 是否仍被节点分发引用；被引用时 GC 必须跳过。
+func (r *DistributionRepository) ExistsByRevision(ctx context.Context, revisionID uint64) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&model.RepositoryDistribution{}).
+		Where("revision_id = ?", revisionID).Count(&count).Error
+	return count > 0, err
 }
 
 func (r *DistributionRepository) ListByRepository(ctx context.Context, repositoryID uint64,

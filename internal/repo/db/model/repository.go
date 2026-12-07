@@ -16,18 +16,29 @@ const (
 
 // Repository 项目下的私有软件仓库。
 type Repository struct {
-	ID              uint64    `gorm:"primaryKey" json:"id"`
-	ProjectID       uint64    `gorm:"not null;uniqueIndex:uk_project_mirror;uniqueIndex:uk_project_name" json:"project_id"`
-	Name            string    `gorm:"size:128;not null;uniqueIndex:uk_project_name" json:"name"`
-	PackageFormat   string    `gorm:"size:8;not null;index" json:"package_format"`
-	Arch            string    `gorm:"size:32;not null" json:"arch"`
-	MirrorPath      string    `gorm:"size:255;not null;uniqueIndex:uk_project_mirror" json:"mirror_path"`
-	Description     string    `gorm:"size:512" json:"description"`
-	Status          string    `gorm:"size:16;not null;default:enabled" json:"status"`
-	IncludePackages string    `gorm:"type:text" json:"include_packages,omitempty"`
-	ExcludePackages string    `gorm:"type:text" json:"exclude_packages,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID              uint64 `gorm:"primaryKey" json:"id"`
+	ProjectID       uint64 `gorm:"not null;uniqueIndex:uk_project_mirror;uniqueIndex:uk_project_name" json:"project_id"`
+	Name            string `gorm:"size:128;not null;uniqueIndex:uk_project_name" json:"name"`
+	PackageFormat   string `gorm:"size:8;not null;index" json:"package_format"`
+	Arch            string `gorm:"size:32;not null" json:"arch"`
+	MirrorPath      string `gorm:"size:255;not null;uniqueIndex:uk_project_mirror" json:"mirror_path"`
+	Description     string `gorm:"size:512" json:"description"`
+	Status          string `gorm:"size:16;not null;default:enabled" json:"status"`
+	IncludePackages string `gorm:"type:text" json:"include_packages,omitempty"`
+	ExcludePackages string `gorm:"type:text" json:"exclude_packages,omitempty"`
+	// 旧控制面仓库元数据；新系统保留这些列以兼容旧契约和展示。
+	SystemProduct         string    `gorm:"size:128" json:"system_product"`
+	ProductVersion        string    `gorm:"size:64" json:"product_version"`
+	RepoType              string    `gorm:"size:32" json:"type"`
+	GPGPolicy             string    `gorm:"size:32" json:"gpg_policy"`
+	SyncMode              string    `gorm:"size:32" json:"sync_mode"`
+	BandwidthLimitBytes   int64     `gorm:"not null;default:0" json:"bandwidth_limit_bytes"`
+	MaxParallelDownloads  int       `gorm:"not null;default:0" json:"max_parallel_downloads"`
+	MetadataSigningKeyRef string    `gorm:"size:128" json:"metadata_signing_key_ref"`
+	AllowUpload           bool      `gorm:"not null" json:"allow_upload"`
+	PrimaryStorageNodeID  string    `gorm:"size:64" json:"primary_storage_node_id"`
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 
 func (Repository) TableName() string {
@@ -54,10 +65,13 @@ func (UpstreamSource) TableName() string {
 
 // 仓库任务类型与状态。
 const (
-	TaskTypeRepositoryCheck   = "repository_check"
-	TaskTypeRepositorySync    = "repository_sync"
-	TaskTypeRepositoryPublish = "repository_publish"
+	TaskTypeRepositoryCheck      = "repository_check"
+	TaskTypeRepositorySync       = "repository_sync"
+	TaskTypeRepositoryPublish    = "repository_publish"
+	TaskTypeRepositoryDistribute = "repository_distribute"
+	TaskTypeRepositoryMigrate    = "repository_migrate"
 
+	TaskStatusPending  = "pending"
 	TaskStatusRunning  = "running"
 	TaskStatusSuccess  = "success"
 	TaskStatusPartial  = "partial"
@@ -67,17 +81,20 @@ const (
 
 // RepositoryTask 仓库操作任务记录；sync / publish 后续复用同一结构。
 type RepositoryTask struct {
-	ID           uint64    `gorm:"primaryKey" json:"id"`
-	RepositoryID uint64    `gorm:"not null;index" json:"repository_id"`
-	Type         string    `gorm:"size:32;not null;index" json:"type"`
-	Status       string    `gorm:"size:16;not null;index" json:"status"`
-	Summary      string    `gorm:"size:255" json:"summary"`
-	Detail       string    `gorm:"type:text" json:"detail"`
-	Total        int32     `gorm:"not null;default:0" json:"total"`
-	Succeeded    int32     `gorm:"not null;default:0" json:"succeeded"`
-	Failed       int32     `gorm:"not null;default:0" json:"failed"`
-	CreatedAt    time.Time `json:"created_at"`
-	FinishedAt   time.Time `json:"finished_at"`
+	ID           uint64 `gorm:"primaryKey" json:"id"`
+	RepositoryID uint64 `gorm:"not null;index" json:"repository_id"`
+	// ProjectID/StorageNodeID 支持旧项目级节点任务（repository_id=0）。
+	ProjectID     uint64    `gorm:"not null;default:0;index" json:"project_id"`
+	StorageNodeID uint64    `gorm:"not null;default:0;index" json:"storage_node_id"`
+	Type          string    `gorm:"size:32;not null;index" json:"type"`
+	Status        string    `gorm:"size:16;not null;index" json:"status"`
+	Summary       string    `gorm:"size:255" json:"summary"`
+	Detail        string    `gorm:"type:text" json:"detail"`
+	Total         int32     `gorm:"not null;default:0" json:"total"`
+	Succeeded     int32     `gorm:"not null;default:0" json:"succeeded"`
+	Failed        int32     `gorm:"not null;default:0" json:"failed"`
+	CreatedAt     time.Time `json:"created_at"`
+	FinishedAt    time.Time `json:"finished_at"`
 }
 
 func (RepositoryTask) TableName() string {
@@ -116,6 +133,8 @@ func (RepositoryPackage) TableName() string {
 // 发布版本状态。
 const (
 	RevisionStatusPublished = "published"
+	// RevisionStatusLegacy 是从旧控制面迁移来的历史版本：只保留元数据，文件需重新同步。
+	RevisionStatusLegacy = "legacy"
 )
 
 // RepositoryRevision 是不可变的发布版本：一次 publish 生成一套 repomd / Release。
@@ -143,6 +162,8 @@ const (
 	DistributionPending = "pending"
 	DistributionApplied = "applied"
 	DistributionFailed  = "failed"
+	// DistributionLegacy 是旧控制面历史分发记录，不参与 agent 拉取。
+	DistributionLegacy = "legacy"
 )
 
 // RepositoryDistribution 表示“把某个发布版本下发给某个节点”的期望状态；

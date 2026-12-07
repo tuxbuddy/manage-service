@@ -5,8 +5,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 type FavoriteRepository struct{ db *gorm.DB }
@@ -27,4 +27,9 @@ func (r *FavoriteRepository) List(ctx context.Context, userID uint64) ([]*model.
 func (r *FavoriteRepository) Delete(ctx context.Context, userID uint64, pageKey string) error {
 	return r.db.WithContext(ctx).Where("user_id = ? AND page_key = ?", userID, pageKey).
 		Delete(&model.UserFavorite{}).Error
+}
+
+func (r *FavoriteRepository) DeleteAllFor(ctx context.Context, userID uint64) (int64, error) {
+	result := r.db.WithContext(ctx).Where("user_id = ?", userID).Delete(&model.UserFavorite{})
+	return result.RowsAffected, result.Error
 }

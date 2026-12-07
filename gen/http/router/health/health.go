@@ -4,7 +4,7 @@ package health
 
 import (
 	"github.com/cloudwego/hertz/pkg/app/server"
-	health "github.com/yi-nology/manage-service/gen/http/handler/health"
+	health "github.com/tuxbuddy/manage-service/gen/http/handler/health"
 )
 
 /*

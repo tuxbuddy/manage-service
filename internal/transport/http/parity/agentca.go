@@ -6,8 +6,8 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	agentsvc "github.com/yi-nology/manage-service/internal/app/agent"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
+	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
 // RegisterAgentCA 暴露 agent CA 证书与 CRL（无 JWT，供节点/网关校验）。

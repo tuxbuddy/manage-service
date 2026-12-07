@@ -3,7 +3,7 @@ package command
 import (
 	"context"
 
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // builtinCommand 是启动时补齐的平台内置命令定义。
@@ -61,6 +61,40 @@ var builtinCommands = []builtinCommand{
 		Type: "network", Domain: "网络", Title: "监听端口",
 		Detail:  "查看 TCP/UDP 监听端口与对应进程",
 		Content: "ss -tunap", TimeoutSec: 60,
+	},
+	{
+		Type: "network", Domain: "网络", Title: "网卡丢包排查",
+		Detail:     "查看网卡错误/丢包计数；计数持续增长说明存在丢包",
+		Content:    "ethtool -S {eth} 2>/dev/null | grep -Ei 'crc|drop|err|fau|fifo|out|fail|miss|lost|oo' | grep -vw 0 || true",
+		TimeoutSec: 60,
+		Params: []Param{
+			{Name: "eth", Type: ParamTypeInput, Default: "eth0", Required: true, Describe: "网卡名"},
+		},
+	},
+	{
+		Type: "audit", Domain: "审计", Title: "监控文件修改",
+		Detail:     "用 auditd 监控文件/目录的写入与属性变更",
+		Content:    "auditctl -w {path} -p wa -k {key} && auditctl -l | grep {key}",
+		TimeoutSec: 60,
+		Params: []Param{
+			{Name: "path", Type: ParamTypeInput, Required: true, Describe: "文件或目录绝对路径"},
+			{Name: "key", Type: ParamTypeInput, Default: "ocm_file_change", Describe: "审计 key"},
+		},
+	},
+	{
+		Type: "audit", Domain: "审计", Title: "监控系统时间修改",
+		Detail:     "监控 /etc/localtime 与时钟相关配置的变更",
+		Content:    "auditctl -w /etc/localtime -p wa -k ocm_time_change && auditctl -l | grep ocm_time_change",
+		TimeoutSec: 60,
+	},
+	{
+		Type: "audit", Domain: "审计", Title: "查看审计事件",
+		Detail:     "按 key 查询最近的 auditd 事件",
+		Content:    "aureport --start recent --summary -k {key} 2>/dev/null || ausearch -k {key} -i | tail -n 200",
+		TimeoutSec: 60,
+		Params: []Param{
+			{Name: "key", Type: ParamTypeInput, Default: "ocm_file_change", Describe: "审计 key"},
+		},
 	},
 }
 

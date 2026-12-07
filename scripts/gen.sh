@@ -5,7 +5,7 @@ set -euo pipefail
 # 基础配置
 ############################################
 
-MODULE="github.com/yi-nology/manage-service"
+MODULE="github.com/tuxbuddy/manage-service"
 IDL_DIR="idl"
 HZ_OUT_DIR="."                        # hz --out_dir，相对于项目根（.hz 在此目录）
 HANDLER_DIR="gen/http/handler"        # 相对于 HZ_OUT_DIR

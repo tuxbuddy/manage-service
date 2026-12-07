@@ -4,7 +4,7 @@ package command
 
 import (
 	"github.com/cloudwego/hertz/pkg/app/server"
-	command "github.com/yi-nology/manage-service/gen/http/handler/command"
+	command "github.com/tuxbuddy/manage-service/gen/http/handler/command"
 )
 
 /*

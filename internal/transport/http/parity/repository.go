@@ -7,13 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	opssvc "github.com/yi-nology/manage-service/internal/app/ops"
-	repoApp "github.com/yi-nology/manage-service/internal/app/repository"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
+	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
+	repoApp "github.com/tuxbuddy/manage-service/internal/app/repository"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
 func RegisterRepositoryExtras(h *server.Hertz) {
@@ -21,6 +22,7 @@ func RegisterRepositoryExtras(h *server.Hertz) {
 	g.DELETE("/repositories/:repository_id", deleteRepository)
 	g.POST("/projects/:project_id/repositories/batch-apply", batchApplyRepositories)
 	g.GET("/projects/:project_id/upstream-profiles", listUpstreamProfiles)
+	g.GET("/upstream-profiles/:profile_id", getUpstreamProfile)
 	g.POST("/projects/:project_id/upstream-profiles", createUpstreamProfile)
 	g.PATCH("/upstream-profiles/:profile_id", updateUpstreamProfile)
 	g.DELETE("/upstream-profiles/:profile_id", deleteUpstreamProfile)
@@ -30,6 +32,7 @@ func RegisterRepositoryExtras(h *server.Hertz) {
 	g.PATCH("/storage-nodes/:node_id", updateStorageNode)
 	g.DELETE("/storage-nodes/:node_id", deleteStorageNode)
 	g.POST("/storage-nodes/:node_id/probe", probeStorageNode)
+	g.GET("/storage-nodes/:node_id", getStorageNode)
 	g.GET("/repositories/:repository_id/preflight", listPreflight)
 	g.POST("/repositories/:repository_id/preflight", createPreflight)
 	g.GET("/repositories/:repository_id/enrollments", listEnrollments)
@@ -52,6 +55,7 @@ func RegisterRepositoryExtras(h *server.Hertz) {
 
 	g.GET("/repositories/:repository_id/tasks/:task_id", getRepositoryTask)
 	g.GET("/repositories/:repository_id/tasks/:task_id/logs/download", downloadTaskLogs)
+	g.GET("/repositories/:repository_id/tasks/:task_id/logs", listRepositoryTaskLogs)
 	g.GET("/repositories/:repository_id/tasks/:task_id/diagnosis", taskDiagnosis)
 	g.POST("/repositories/:repository_id/tasks/:task_id/cancel", cancelRepositoryTask)
 	g.POST("/repositories/:repository_id/tasks/:task_id/retry", retryRepositoryTask)
@@ -62,27 +66,45 @@ func RegisterRepositoryExtras(h *server.Hertz) {
 	g.POST("/repositories/:repository_id/sync-schedule/resume", resumeRepositorySchedule)
 
 	g.GET("/repositories/:repository_id/gpg-keys", listRepositoryGPGKeys)
+	g.GET("/repositories/:repository_id/signing-keys", listRepositorySigningKeys)
+	g.GET("/repositories/:repository_id/node-tasks", listRepositoryNodeTasks)
 	g.POST("/repositories/:repository_id/gpg-keys", createRepositoryGPGKey)
 	g.DELETE("/repositories/:repository_id/gpg-keys/:key_id", deleteRepositoryGPGKey)
 
 	g.GET("/repositories/:repository_id/quarantine", listRepositoryQuarantine)
+	g.GET("/repositories/:repository_id/quarantine/history", listRepositoryQuarantineHistory)
 	g.POST("/repositories/:repository_id/packages/:package_id/quarantine", quarantinePackage)
 	g.POST("/repositories/:repository_id/packages/:package_id/release", releasePackage)
 	g.DELETE("/repositories/:repository_id/packages/:package_id", deleteRepositoryPackage)
 
 	g.GET("/repositories/:repository_id/inventory/export", exportRepositoryInventory)
+	g.GET("/repositories/:repository_id/validation-report", exportRepositoryValidationReport)
 	g.POST("/repositories/:repository_id/inventory/import/preview", previewInventoryImport)
 	g.POST("/repositories/:repository_id/inventory/import/confirm", confirmInventoryImport)
 	g.POST("/repositories/:repository_id/uploads", beginPackageUpload)
 	g.GET("/repositories/:repository_id/uploads/:upload_id", getPackageUpload)
+	g.GET("/repositories/:repository_id/uploads/:upload_id/chunks", listPackageUploadChunks)
 	g.PUT("/repositories/:repository_id/uploads/:upload_id/chunks/:index", putPackageChunk)
 	g.POST("/repositories/:repository_id/uploads/:upload_id/complete", completePackageUpload)
+	g.POST("/repositories/:repository_id/uploads/:upload_id/pause", pausePackageUpload)
+	g.POST("/repositories/:repository_id/uploads/:upload_id/resume", resumePackageUpload)
 	g.DELETE("/repositories/:repository_id/uploads/:upload_id", abortPackageUpload)
+	g.GET("/repositories/:repository_id/distributions/export", exportDistributions)
+	g.GET("/repositories/:repository_id/distribution-nodes", listDistributionNodes)
+	g.GET("/repositories/:repository_id/distributions/:distribution_id", getDistribution)
+	g.GET("/repositories/:repository_id/node-artifacts", listNodeArtifacts)
+	g.POST("/repositories/:repository_id/node-artifacts", uploadNodeArtifact)
+	g.GET("/repositories/:repository_id/node-artifacts/:artifact_id/download", downloadNodeArtifact)
+	g.DELETE("/repositories/:repository_id/node-artifacts/:artifact_id", deleteNodeArtifact)
 	g.POST("/repositories/:repository_id/package-install", installRepositoryPackages)
 	g.POST("/repositories/:repository_id/package-install/preview", previewPackageInstall)
 	g.POST("/repositories/:repository_id/packages/:package_id/delete-preview", previewPackageDelete)
 	g.POST("/repositories/:repository_id/revisions/gc", gcRevisions)
 	g.POST("/repositories/:repository_id/ai-analysis", RepositoryAIAnalysis)
+	g.GET("/repositories/:repository_id/ai-context", RepositoryAIContext)
+	g.GET("/repositories/:repository_id/ai-analyses", listRepositoryAnalyses)
+	g.GET("/repositories/:repository_id/ai-analyses/:analysis_id", getRepositoryAnalysis)
+	g.POST("/ai-analyses/:analysis_id/feedback", feedbackRepositoryAnalysis)
 }
 
 func deleteRepository(ctx context.Context, c *app.RequestContext) {
@@ -314,6 +336,42 @@ func listRepositoryGPGKeys(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	rows, err := repoApp.NewService().ListGPGKeys(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func listRepositorySigningKeys(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().SigningKeys(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func listRepositoryNodeTasks(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ListNodeTasks(ctx, user, repositoryID, queryInt(c, "limit", 100))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -805,6 +863,24 @@ func probeStorageNode(ctx context.Context, c *app.RequestContext) {
 	resp.Success(c, map[string]any{"node": node})
 }
 
+func getStorageNode(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	nodeID, err := pathID(c, "node_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	node, err := repoApp.NewService().GetStorageNode(ctx, user, nodeID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"node": node})
+}
+
 func listPreflight(ctx context.Context, c *app.RequestContext) {
 	user, ok := requireUser(ctx, c)
 	if !ok {
@@ -1174,6 +1250,24 @@ func createUpstreamProfile(ctx context.Context, c *app.RequestContext) {
 	resp.Success(c, map[string]any{"profile": row})
 }
 
+func getUpstreamProfile(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	profileID, err := pathID(c, "profile_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	row, err := repoApp.NewService().GetUpstreamProfile(ctx, user, profileID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"profile": row})
+}
+
 func updateUpstreamProfile(ctx context.Context, c *app.RequestContext) {
 	user, ok := requireUser(ctx, c)
 	if !ok {
@@ -1315,6 +1409,102 @@ func previewPackageInstall(ctx context.Context, c *app.RequestContext) {
 	resp.Success(c, preview)
 }
 
+func listRepositoryTaskLogs(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	taskID, err := pathID(c, "task_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().TaskLogs(ctx, user, repositoryID, taskID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func listPackageUploadChunks(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	uploadID, err := pathID(c, "upload_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	upload, chunks, err := repoApp.NewService().PackageUploadChunks(ctx, user, repositoryID, uploadID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"upload": upload, "list": chunks})
+}
+
+func listRepositoryQuarantineHistory(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().QuarantineHistory(ctx, user, repositoryID, queryInt(c, "limit", 200))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func exportRepositoryValidationReport(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ValidationReport(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if c.Query("format") != "csv" {
+		resp.Success(c, map[string]any{"list": rows, "issues": len(rows)})
+		return
+	}
+	var buf bytes.Buffer
+	writer := csv.NewWriter(&buf)
+	_ = writer.Write([]string{"package_id", "name", "version", "release", "arch", "quarantined", "issues"})
+	for _, row := range rows {
+		_ = writer.Write([]string{strconv.FormatUint(row.PackageID, 10), row.Name, row.Version,
+			row.Release, row.Arch, strconv.FormatBool(row.Quarantined), row.Issues})
+	}
+	writer.Flush()
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=repository-%d-validation.csv", repositoryID))
+	c.SetContentType("text/csv; charset=utf-8")
+	c.SetBodyString(buf.String())
+}
+
 func downloadTaskLogs(ctx context.Context, c *app.RequestContext) {
 	user, ok := requireUser(ctx, c)
 	if !ok {
@@ -1358,6 +1548,12 @@ func taskDiagnosis(ctx context.Context, c *app.RequestContext) {
 	detail, err := repoApp.NewService().TaskDiagnosis(ctx, user, repositoryID, taskID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
+		return
+	}
+	if c.Query("download") == "1" {
+		raw, _ := json.MarshalIndent(detail, "", "  ")
+		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="repository-task-%d-diagnosis.json"`, taskID))
+		c.Data(200, "application/json", raw)
 		return
 	}
 	resp.Success(c, detail)
@@ -1427,4 +1623,206 @@ func listStorageDistributions(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"list": rows})
+}
+
+func setPackageUploadPaused(paused bool) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		user, ok := requireUser(ctx, c)
+		if !ok {
+			return
+		}
+		repositoryID, err := pathID(c, "repository_id")
+		if err != nil {
+			resp.Fail(ctx, c, err)
+			return
+		}
+		uploadID, err := pathID(c, "upload_id")
+		if err != nil {
+			resp.Fail(ctx, c, err)
+			return
+		}
+		upload, err := repoApp.NewService().SetPackageUploadPaused(ctx, user, repositoryID, uploadID, paused)
+		if err != nil {
+			resp.Fail(ctx, c, err)
+			return
+		}
+		resp.Success(c, map[string]any{"upload": upload})
+	}
+}
+
+func pausePackageUpload(ctx context.Context, c *app.RequestContext) {
+	setPackageUploadPaused(true)(ctx, c)
+}
+
+func resumePackageUpload(ctx context.Context, c *app.RequestContext) {
+	setPackageUploadPaused(false)(ctx, c)
+}
+
+func getDistribution(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	distributionID, err := pathID(c, "distribution_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	row, err := repoApp.NewService().GetDistribution(ctx, user, repositoryID, distributionID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"distribution": row})
+}
+
+func listDistributionNodes(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().DistributionNodes(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func exportDistributions(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ExportDistributions(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var buffer bytes.Buffer
+	writer := csv.NewWriter(&buffer)
+	_ = writer.Write([]string{"id", "repository_id", "revision_id", "agent_id", "status", "message",
+		"created_at", "updated_at"})
+	for _, row := range rows {
+		_ = writer.Write([]string{
+			strconv.FormatUint(row.ID, 10), strconv.FormatUint(row.RepositoryID, 10),
+			strconv.FormatUint(row.RevisionID, 10), strconv.FormatUint(row.AgentID, 10),
+			row.Status, row.Message, row.CreatedAt.Format("2006-01-02 15:04:05"),
+			row.UpdatedAt.Format("2006-01-02 15:04:05"),
+		})
+	}
+	writer.Flush()
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="repository-%d-distributions.csv"`, repositoryID))
+	c.Data(200, "text/csv; charset=utf-8", buffer.Bytes())
+}
+
+func listNodeArtifacts(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := repoApp.NewService().ListNodeArtifacts(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func uploadNodeArtifact(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	header, err := c.FormFile("file")
+	if err != nil {
+		resp.BadRequest(c, "file is required")
+		return
+	}
+	file, err := header.Open()
+	if err != nil {
+		resp.BadRequest(c, "open uploaded file failed")
+		return
+	}
+	defer file.Close()
+	nodeID, _ := strconv.ParseUint(strings.TrimSpace(c.PostForm("node_id")), 10, 64)
+	row, err := repoApp.NewService().RegisterNodeArtifact(ctx, user, repositoryID, nodeID,
+		c.PostForm("name"), c.PostForm("version"), c.PostForm("arch"), header.Filename,
+		header.Size, file)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"artifact": row})
+}
+
+func downloadNodeArtifact(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	artifactID, err := pathID(c, "artifact_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	row, err := repoApp.NewService().GetNodeArtifact(ctx, user, repositoryID, artifactID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", row.Filename))
+	c.File(row.StoragePath)
+}
+
+func deleteNodeArtifact(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	artifactID, err := pathID(c, "artifact_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := repoApp.NewService().DeleteNodeArtifact(ctx, user, repositoryID, artifactID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
 }

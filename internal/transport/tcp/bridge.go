@@ -23,11 +23,11 @@ import (
 	"github.com/oekit/logx"
 
 	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
-	agentsvc "github.com/yi-nology/manage-service/internal/app/agent"
-	artifactsvc "github.com/yi-nology/manage-service/internal/app/artifact"
-	opssvc "github.com/yi-nology/manage-service/internal/app/ops"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
+	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
+	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 var packageNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+@/-]*$`)
@@ -42,6 +42,10 @@ type bridge struct {
 
 	uploadMu sync.Mutex
 	uploads  map[string]*agentUpload
+
+	largeMu  sync.Mutex
+	large    map[uint64]*largeSession
+	largeSeq atomic.Uint64
 }
 
 type agentUpload struct {
@@ -54,7 +58,10 @@ type agentUpload struct {
 }
 
 func newBridge(svc *agentsvc.Service, log logx.Logger) *bridge {
-	return &bridge{svc: svc, ops: opssvc.NewService(), log: log, uploads: make(map[string]*agentUpload)}
+	b := &bridge{svc: svc, ops: opssvc.NewService(), log: log,
+		uploads: make(map[string]*agentUpload), large: make(map[uint64]*largeSession)}
+	b.largeSeq.Store(1)
+	return b
 }
 
 func (b *bridge) bind(agentID uint64, conn net.Conn) { Active.Bind(agentID, conn) }
@@ -79,6 +86,7 @@ func (b *bridge) runPusher(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			b.cleanupLargeSessions()
 			for _, agentID := range Active.IDs() {
 				tasks, err := b.ops.Pull(ctx, agentID, 3)
 				if err != nil {

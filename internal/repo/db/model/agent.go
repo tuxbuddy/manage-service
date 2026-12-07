@@ -52,6 +52,7 @@ type Agent struct {
 	BusinessLevel2   string `gorm:"size:128" json:"business_level2"`
 	BusinessLevel3   string `gorm:"size:128" json:"business_level3"`
 	Department       string `gorm:"size:128" json:"department"`
+	Description      string `gorm:"size:512" json:"description"`
 	OperationProduct string `gorm:"size:128" json:"operation_product"`
 	AgentVersion     string `gorm:"size:64" json:"agent_version"`
 	// AuthTokenHash 是注册后签发给 agent 的接入令牌（sha256）；Prefix 便于审计识别。

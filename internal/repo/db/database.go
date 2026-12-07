@@ -7,7 +7,7 @@ import (
 	"github.com/oekit/gormx"
 	"github.com/oekit/gormx/sqlitedrv"
 	"github.com/oekit/logx"
-	"github.com/yi-nology/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/conf"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )

@@ -10,7 +10,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/common/ut"
 
-	apprepo "github.com/yi-nology/manage-service/internal/app/repository"
+	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
 )
 
 func TestMirrorServesCurrentAndPinnedRevisions(t *testing.T) {

@@ -50,6 +50,22 @@ repository:
   signing_key_name: "manage-service"
   max_package_bytes: 2147483648
   download_workers: 4
+  revision_keep: 10
+  # 访问远程 repository-node 的 HTTPS/mTLS（自签证书场景）
+  node_ca_file: ""
+  node_client_cert_file: ""
+  node_client_key_file: ""
+  node_insecure_skip_verify: false
+
+# 旧 agent 插件数据（sysinfo_collector / os_monitor）
+plugin_data:
+  # 0 表示不自动清理
+  retention_hours: 168
+  max_payload_bytes: 20971520
+
+# 审计：默认只记写操作；开启后额外记录控制台 GET 读操作
+audit:
+  read_enabled: false
 
 artifact:
   root: "./data/artifacts"

@@ -8,12 +8,12 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	auditsvc "github.com/yi-nology/manage-service/internal/app/audit"
-	authsvc "github.com/yi-nology/manage-service/internal/app/auth"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 func RegisterAudit(h *server.Hertz) {
@@ -26,6 +26,7 @@ func RegisterAudit(h *server.Hertz) {
 	g.GET("/permissions/allow", allowPermissions)
 	g.GET("/users/:user_id/permissions", listUserPermissions)
 	g.PUT("/users/:user_id/permissions", upsertUserPermission)
+	g.GET("/users/:user_id", GetUser)
 	g.PATCH("/users/:user_id", UpdateUser)
 	g.DELETE("/users/:user_id", DeleteUser)
 	g.POST("/users/:user_id/password", ResetUserPassword)
@@ -231,6 +232,25 @@ func ChangePassword(ctx context.Context, c *app.RequestContext) {
 }
 
 // UpdateUser 修改用户资料/角色/状态（仅超管）。
+// GetUser 返回单个用户。
+func GetUser(ctx context.Context, c *app.RequestContext) {
+	operator, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	userID, err := pathID(c, "user_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := authsvc.NewService().GetUser(ctx, operator, userID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"user": view})
+}
+
 func UpdateUser(ctx context.Context, c *app.RequestContext) {
 	operator, ok := requireUser(ctx, c)
 	if !ok {

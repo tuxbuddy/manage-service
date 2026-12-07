@@ -7,7 +7,7 @@
 package common
 
 import (
-	_ "github.com/yi-nology/manage-service/gen/http/model/api"
+	_ "github.com/tuxbuddy/manage-service/gen/http/model/api"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yi-nology/manage-service/internal/conf"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 var chIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -47,6 +47,9 @@ func newClickHouseStore(cfg conf.ClickHouseConfig) (*clickhouseStore, error) {
 }
 
 func (c *clickhouseStore) ensureTable(ctx context.Context) error {
+	if err := c.ensureDatabase(ctx); err != nil {
+		return err
+	}
 	sql := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.%s (
 		agent_id UInt64,
 		metric String,
@@ -137,9 +140,11 @@ func (c *clickhouseStore) Names(ctx context.Context, agentIDs []uint64) ([]strin
 }
 
 func (c *clickhouseStore) Latest(ctx context.Context, agentID uint64) ([]*model.MetricSample, error) {
-	sql := fmt.Sprintf(`SELECT agent_id, metric, argMax(value, ts) AS value, any(tags) AS tags, max(ts) AS ts
-		FROM %s.%s WHERE agent_id = %d GROUP BY agent_id, metric ORDER BY metric FORMAT JSON`,
-		c.database, c.table, agentID)
+	// 外层再别名一次 ts：ClickHouse 会把与源列同名的聚合别名替换进 argMax，导致嵌套聚合报错。
+	sql := fmt.Sprintf(`SELECT agent_id, metric, value, tags, last_ts AS ts FROM (
+		SELECT agent_id, metric, argMax(value, ts) AS value, any(tags) AS tags, max(ts) AS last_ts
+		FROM %s.%s WHERE agent_id = %d GROUP BY agent_id, metric
+	) ORDER BY metric FORMAT JSON`, c.database, c.table, agentID)
 	raw, err := c.exec(ctx, sql)
 	if err != nil {
 		return nil, err
@@ -185,9 +190,20 @@ func (c *clickhouseStore) exec(ctx context.Context, sql string) ([]byte, error) 
 	return c.execBody(ctx, sql, nil)
 }
 
+// ensureDatabase 在库不存在时创建；CREATE DATABASE 不能带 database 查询参数发起。
+func (c *clickhouseStore) ensureDatabase(ctx context.Context) error {
+	_, err := c.execEndpoint(ctx, c.baseURL+"/",
+		fmt.Sprintf(`CREATE DATABASE IF NOT EXISTS %s`, c.database), nil)
+	return err
+}
+
 func (c *clickhouseStore) execBody(ctx context.Context, sql string, body []byte) ([]byte, error) {
 	endpoint := c.baseURL + "/?database=" + url.QueryEscape(c.database) +
 		"&output_format_json_quote_64bit_integers=0"
+	return c.execEndpoint(ctx, endpoint, sql, body)
+}
+
+func (c *clickhouseStore) execEndpoint(ctx context.Context, endpoint, sql string, body []byte) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

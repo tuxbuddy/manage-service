@@ -1,0 +1,32 @@
+[Unit]
+Description=manage-service control plane
+Documentation=https://github.com/tuxbuddy/manage-service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=manage-service
+Group=manage-service
+EnvironmentFile=-/etc/manage-service/manage-service.env
+ExecStart=/usr/local/bin/manage-service
+WorkingDirectory=/var/lib/manage-service
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+LimitNOFILE=65536
+
+# 基础加固；SQLite/发布目录/物料目录需要可写路径。
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/manage-service /var/log/manage-service
+
+[Install]
+WantedBy=multi-user.target

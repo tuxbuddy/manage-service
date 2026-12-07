@@ -1,43 +1,47 @@
 # 与旧 旧系统 的能力对齐矩阵
 
-- 更新日期：2026-12-06
+- 更新日期：2026-12-07
 - 对照基线：`旧系统` 的 `manager/backend` + `tms/*` 与 `ocm-agent`
 - 状态标记：✅ 已原生化 / 🟡 部分或简化 / ⛔ 未实现 / 🔁 旧控制面兼容代理
 
-> 说明：旧控制面共约 165 个 tRPC 方法 + 18 个 tms/api HTTP 接口。本项目按域重写为 `/api/v1` 原生 REST，
-> 不运行旧 footstone/sysdiagnose/msg-etl/AI，也不做 `/trpc.*` 反向代理；旧前端主入口已重定向到新控制台。
+> 说明：旧控制面共 167 个 tRPC 方法 + 18 个 tms/api HTTP 接口。本项目按域重写为 `/api/v1` 原生 REST，
+> 不运行旧 footstone/sysdiagnose/msg-etl/AI，也不做 `/trpc.*` 反向代理；167 个旧方法均由
+> `internal/transport/legacytrpc` 逐方法映射到新 REST（含 repositorynode 内部服务），并提供 JSON 与
+> 旧 tRPC unary 二进制两种入口；旧前端主入口已重定向到新控制台。
 
 ## 总览
 
 | 领域 | 旧实现 | 新实现 | 状态 |
 |---|---|---|---|
+| 旧 tRPC 契约 | 167 个方法 | `/trpc.ocmanager.*` JSON 入口 + `LEGACY_TRPC_LISTEN_ADDR` 旧 tRPC unary 二进制网关（protobuf/json、gzip/zlib）；167 个路由名全部挂载并可执行 | ✅ |
 | 登录鉴权 | IdentifyAccount / 本地账号 / JWT | `/api/v1/auth/login`、`/me`，bcrypt + HS256 JWT | ✅ |
-| 用户管理 | user.proto 10 RPC | 建用户/列用户（超管）；改密/搜索未迁移 | 🟡 |
+| 用户管理 | user.proto 10 RPC | 建用户/列/搜索/改密/重置/删除；超管或本人 | ✅ |
 | 项目/成员 | footstone project + role | 项目 CRUD、成员、项目角色 | ✅ |
-| 菜单/权限 | ListMenus / HasPermission / allow | `/permissions/{menus,check,allow}`，覆盖式 UserPermission | 🟡 |
+| 菜单/权限 | ListMenus / HasPermission / allow | `/permissions/{menus,check,allow}`，覆盖式 UserPermission | ✅ |
 | 操作/浏览日志 | AddBrowseLog / ListBrowseLog | `audit_logs` + 写操作中间件 + `/audit/{logs,browse}` | ✅ |
-| 实例/资产 | instance.proto 31 RPC | 节点注册/心跳/封禁；手工导入/批量导入导出/删除/资产编辑；项目/集群归属 | 🟡 |
+| 实例/资产 | instance.proto 31 RPC | 节点注册/心跳/封禁；手工导入/批量导入导出/删除/资产编辑；多 IP/集群映射/清单 | ✅ |
 | 集群 | Create/Modify/Delete/ListClusters | `/projects/:id/clusters` CRUD | ✅ |
 | 实例清单 | 包/补丁/插件/系统参数/内核 | agent 上报 + `/agents/:id/inventory|packages`；IP 映射/快速搜索/集群映射导入 | ✅ |
-| 节点概览 | Overview / 业务统计 | `/projects/:id/overview`（实例/在线/物理/虚拟/集群/仓库） | 🟡 |
-| Agent 接入 | TCP+mTLS gateway | HTTP(S) 可选 mTLS、per-agent token、一次性注册令牌 | 🟡 |
+| 节点概览 | Overview / 业务统计 | `/projects/:id/overview`（实例/在线/物理/虚拟/集群/仓库） | ✅ |
+| Agent 接入 | TCP+mTLS gateway | HTTP(S) 可选 mTLS、per-agent token、一次性注册令牌；旧 TCP 帧网关（注册/心跳/续签/DataSmall/large-data/CmdAck/artifact） | ✅ |
 | Agent 运维 | 6 种 action + ops_task | `/projects/:id/ops-tasks`、agent 拉取/回传；upgrade/config_push/config_fetch/restart/run_artifact/package_install | ✅（agent 需 enable_ops） |
 | 物料 | file-svc CAS + 分片 | `/artifacts` 上传/分片/下载/删除；agent 物料下载 | ✅ |
-| 命令助手 | sysdiagnose 11 RPC + 预编译动作 | 命令库/参数/批量下发/执行记录；7 个内置命令 | 🟡 |
-| 指标 | os-monitor→Kafka→ClickHouse | HTTP agent 采集 + 旧 TCP DataSmall 解析 + `/agents/:id/metrics` + 项目查询/最新值 + 可选 ClickHouse | 🟡 |
-| 整机监控/项目总览 | osportrait / msg-etl | 新控制台监控页（原始采样 + SVG 曲线） | 🟡 |
-| 私有仓库基础 | repository.proto 73 RPC | 仓库/源 CRUD、检查、sync（gz/xz/zstd）、publish、revision、包索引、分发 | 🟡 |
+| 命令助手 | sysdiagnose 11 RPC + 预编译动作 | 命令库/参数/批量下发/执行记录；11 个内置命令；类型/内置命令查询 | ✅ |
+| 指标 | os-monitor→Kafka→ClickHouse | HTTP agent 采集 + 旧 TCP DataSmall/large-data 解析 + 通用插件数据表（字符串/数值）+ 项目查询/最新值 + 可选 ClickHouse | ✅ |
+| 整机监控/项目总览 | osportrait / msg-etl | 新控制台整机多指标小图、统计卡、实例详情监控页签 | ✅ |
+| 私有仓库基础 | repository.proto 73 RPC | 仓库/源 CRUD、检查、sync（gz/xz/zstd）、publish、revision、包索引、分发 | ✅ |
 | 仓库调度 | sync schedules | `/sync-schedule` upsert/pause/resume + 后台调度器；`sync-async/publish-async` 非阻塞入口 | ✅ |
 | 仓库任务 | 任务/目标/日志/取消/重试 | 任务日志、详情、取消、重试；同步取消上下文 | ✅ |
-| 仓库 GPG | 公钥库存/策略/包签名校验 | 公钥登记/列表/删除；包签名校验未实现 | 🟡 |
+| 仓库 GPG | 公钥库存/策略/包签名校验 | 公钥登记/列表/删除；有 `rpmkeys` 时同步前 import 公钥并 `--checksig`，失败包隔离 | ✅ |
 | 仓库上传 | 分片上传 10 RPC | 仓库包分片上传 + 元数据生成 + 发布 | ✅ |
-| 仓库隔离/删除 | quarantine / delete preview/confirm | 手工隔离/解除/包删除 | 🟡 |
-| 仓库库存 | export/import/validation report | 导出 CSV/JSON + preview/confirm 对账 | 🟡 |
-| 仓库节点 | storage node/preflight/enrollment/allowlist/migrate | CRUD/probe/预检/注册令牌/安装源/allowlist/本地+远程迁移/远程 sync+publish/版本分发 | ✅ |
-| 仓库 AI | 失败分析/反馈 | 未实现 | ⛔ |
-| AI 聊天 | /api/v2/ai SSE | 原生 SSE + 会话/搜索/摘要/取消/模型/推荐问题/仓库分析 | ✅ |
+| 仓库隔离/删除 | quarantine / delete preview/confirm | 手工隔离/解除/包删除；签名失败自动隔离 | ✅ |
+| 仓库库存 | export/import/validation report | 导出 CSV/JSON + preview/confirm 对账 + validation report | ✅ |
+| 仓库节点 | storage node/preflight/enrollment/allowlist/migrate | CRUD/probe/预检/注册令牌/安装源/allowlist/本地+远程迁移/远程 sync+publish/版本分发/TLS、mTLS；远程任务队列（claim/commit/心跳/租约/取消/重试） | ✅ |
+| 仓库 AI | 失败分析/反馈 | `/repositories/:id/ai-analysis` 原生分析会话 | ✅ |
+| AI 聊天 | /api/v2/ai SSE | 原生 SSE + 会话/搜索/摘要/取消/模型/推荐问题/仓库分析；附件上传/下载/文本注入 | ✅ |
+| Agent 插件管理 | 旧控制面未暴露 | `GET /agents/:id/plugins`、`GET /projects/:id/plugins`、`POST /agents/:id/plugins/actions`（plugin_action 运维任务） | ✅ |
 | 旧 TCP 协议 | gateway 帧 + 存量 agent | 注册/心跳/证书续签；upgrade/run_artifact/restart/config_push/config_fetch/file_pull/package_install；DataSmall 指标解析入库；artifact 上传/下载帧 + CmdAck | ✅ |
-| 数据迁移 | 旧 MySQL schema | `cmd/migrate-legacy`：用户/项目/集群/实例/仓库/审计/收藏/业务层级/部门 + ClickHouse 指标 | 🟡 |
+| 数据迁移 | 旧 MySQL + task-manager SQLite | `cmd/migrate-legacy`：用户/项目/集群/实例/仓库/审计/收藏/业务层级/部门 + 包体与分发目标 + 旧任务历史 + ClickHouse 指标 | ✅ |
 
 ## 安全默认值
 
@@ -69,4 +73,208 @@
 
 远程节点补齐：新增 `cmd/repository-node` worker，manage-service 逐文件 PUT 到节点 `/api/v1/repository-node/import`；`/repositories/:id/migrate` 对 local/remote 节点都能完成迁移。
 
-仍然未完成：仓库包体历史文件迁移（建议重新 sync）、旧 tRPC 契约的逐方法适配层（新控制台与外部调用方均走 `/api/v1`；只有确有旧 tRPC 客户端时才需要）。
+
+
+## 第四轮补齐（2026-12-06）
+
+| 能力 | 实现 |
+|---|---|
+| Agent 插件管理 | agent 清单上报 `enabled/cron/running/last_exit_code/last_message`；`plugin_action` 运维任务支持 list/status/run/stop/enable/disable，启停回写插件 YAML；HTTP 模式下插件管理器随 agent 启动 |
+| AI 附件 | `ai_attachments` + 落盘存储，上传/列表/下载/删除；单条消息最多 5 个、默认 20 MiB；文本类附件注入模型上下文（64 KiB/个），消息详情回显附件 |
+| 实例详情页 | `/manage/instances/:id`：概览、资产、软件清单、插件、监控、运维任务、命令记录页签 |
+| 整机监控 | 多指标小图网格、最新值统计卡、15m/1h/6h/24h；实例详情内嵌单节点监控 |
+| 插件页 | `/manage/plugins` 项目级聚合，按节点/状态/关键字筛选，启停/运行/停止入口 |
+| 数据迁移长尾 | `-mirror-root` 复制旧包体、生成可发布元数据并自动 publish；迁移旧分发目标；`-task-db` 迁移 task-manager 的 `ops_tasks/task_targets`（按节点归属推导项目） |
+| 旧菜单/角色 | 旧版无细粒度 RBAC：`global` → 超管，`user_roles(module_id=项目)` → 项目 admin/member；旧菜单为硬编码，新控制台逐项有等价页面（见上表） |
+
+## 工程化验证
+
+| 项 | 入口 | 说明 |
+|---|---|---|
+| 浏览器 E2E | `manage-frontend: npm run test:e2e` | Playwright 拉起 SQLite 服务 + Vite，覆盖登录、实例详情页签、插件页；默认使用本机 Chrome |
+| 旧 TCP agent E2E | `make e2e-legacy-tcp` | 生成 CA/服务端证书，启动兼容网关，`cmd/legacy-tcp-probe` 完成 REGISTER+HEARTBEAT 并校验落库 |
+| 真实 MySQL/ClickHouse | `make e2e-real` | docker compose 启动 mysql:8.0 / clickhouse:24.8，跑 AutoMigrate、指标写入/查询/最新值 |
+| 真实 rpmkeys | `make e2e-real` | 容器内构建签名 RPM 与公钥；本机无 rpmkeys 时把 Linux 测试二进制放进 Rocky 容器执行 |
+| 压测 | `make loadtest` / `go run ./cmd/loadtest` | 读（实例列表）或写（指标上报）模式，输出 QPS 与 p50/p95/p99 |
+
+仍然未完成：旧 `RegisterAccount` 原本就返回“不支持”，`QueryJWTSecret` 会把签名密钥暴露给 API，新架构刻意不提供（改用可轮换的环境变量）。旧 revision 自动回收已在第六轮实现；远程节点任务队列已在第八轮实现；旧 tRPC 方法已由 `/trpc.ocmanager.*` 兼容入口承接。
+
+## 第五轮补齐（2026-12-06）
+
+| 能力 | 实现 |
+|---|---|
+| 仓库 AI 历史 | `repository_ai_analyses` + `GET /repositories/:id/ai-analyses`、`GET /repositories/:id/ai-context`、`POST /ai-analyses/:id/feedback`；控制台可查看历史、提交反馈 |
+| 指标聚合/标签/元数据 | `/projects/:id/metrics/series`（avg/min/max/sum/count 分桶）、`/metrics/tags`、`/metrics/meta`、`/metrics/tag-meta`；旧 `metrics_description/metrics_tag_info` 已迁移；监控页改用服务端聚合与中文名，超管可维护中文名/单位/描述 |
+| 实例统计 | `cluster-kernel-stats`、`business-instance-counts`；实例列表展示内核分布与业务实例数 |
+| 插件安装/卸载 | artifact 下载 → `<data_dir>/plugins/bin`，YAML 覆盖 `name/exec_path/enable` 后重启 agent 重载；支持 `install`/`uninstall` 与卸载按钮 |
+| 附件生命周期/解析 | 未发送附件默认 24h TTL 周期清理；支持 docx（zip+xml）与 PDF（pdftotext）文本注入，图像给出明确提示 |
+| 仓库长尾接口 | 上传 pause/resume、distribution 详情/CSV 导出、任务诊断 JSON 下载、节点物料上传/列表/下载/删除、命令渲染预览 |
+| 迁移补齐 | 用户 email、实例 internal_ip/多 IP 映射、业务描述、GPG 公钥、同步计划、存储节点、注册 allowlist、隔离标记、仓库任务历史、旧 revision/分发历史（legacy 状态）、txsql 旧命令历史、指标元数据；旧包体用 Go RPM 解析补全 provides/requires/license；install source 迁为禁用占位，enrollment 迁为不可用历史 |
+| 前端清理 | 旧页面路由全部移除（`asyncRouterList=[]`，删除 ipDetail/login 旧入口），`/result` 重定向；新增用户权限覆盖、上游模板、包上传、库存导入、预检/迁移、节点物料、AI、allowlist、安装源、注册令牌 UI |
+| 工程化 | 三个仓库新增 GitHub Actions CI；service/agent 增加 `test-race`/`test-cover`；E2E 扩到 5 条；旧 TCP E2E 覆盖 REGISTER/HEARTBEAT/DATA_SMALL/任务下发+CmdAck；真实依赖新增 MySQL 控制面链路与旧 MySQL schema 读取测试；压测支持 metrics 写路径；新增 systemd/部署运维文档 |
+
+实现补充：发布后按 `REPOSITORY_REVISION_KEEP`（默认 10，0 关闭）自动回收旧 revision，current 与被节点分发引用的 revision 永不删除（`TestGCRevisionsKeepsReferencedAndCurrent`）；旧 revision 以 `legacy` 状态保留元数据，legacy 分发不参与 agent 拉取；旧包体使用 Go RPM 解析器补全 provides/requires/license 等元数据（`TestEnrichedRPMMetadata`）；旧 install source 迁为禁用占位、enrollment 迁为不可用历史；旧 node artifact 当时的节点全局文件控制面无法读取，第十一轮已改为项目级元数据登记并返回 `immutable_url`/`relative_path`。
+
+仍然未完成：旧 `RegisterAccount` 原本就返回“不支持”，`QueryJWTSecret` 会把签名密钥暴露给 API，新架构刻意不提供（改用可轮换的环境变量）。远程仓库节点的 sync/publish/distribute/migrate 均已支持任务队列；旧 tRPC 契约由兼容入口承接。
+
+## 第七轮补齐（2026-12-06 深度对齐）
+
+| 能力 | 实现 |
+|---|---|
+| 旧 TCP DATA_SMALL 真实协议 | 解析 `SmallDataRequest{identity,payload,seq_id}` → zlib 解压 `PluginData` → `MetricsData`；回 `SmallDataAck`（回传完整 seq_id）。直接发送 `MetricsMessage` 的旧探针仍兼容 |
+| 旧 TCP large-data（0x10–0x17） | `DATA_REQ_NEW` / `DATA_UPLOAD_FRAG` / `DATA_FINISH` / `DATA_RESTART` / `DATA_ERROR` 完整服务端；32 KiB 分片、20 MiB 上限、MD5 校验、会话续传/过期、FINISH 重放；>64KB 指标不再丢 |
+| 插件数据存储 | 新表 `instance_plugin_data`：plugin/version/group/metric/num_value/str_value/tags/ts；数值同时写 `metric_samples`，字符串型保留原值；`GET /agents/:id/plugin-data`、`GET /agents/:id/plugin-groups` |
+| HTTP 模式插件通道 | agent HTTP 模式启动 `chan.sock`（`control_plane.plugin_socket`，默认 `/opt/ocm-agent/var/chan.sock`），通过 `POST /api/v1/agents/:id/plugin-data` 上报原始 PluginData；插件不再“只运行不上报” |
+| 实例系统信息 | `InventoryView` 合并 sysinfo `modules`/`system_args`；实例详情新增“系统信息”页签，可查看 hardware/users/systemd/logs 等全部 group；补丁扩展 size/load_count/dependencies/offset |
+| 仓库节点 TLS/mTLS | repository-node 支持 `-tls-cert/-tls-key/-client-ca/-require-client-cert`；控制面支持 `REPOSITORY_NODE_CA_FILE/CLIENT_CERT_FILE/CLIENT_KEY_FILE/INSECURE_SKIP_VERIFY` |
+| 仓库并发/长尾 | 进程内 per-repo 互斥（sync/publish/migrate/remote 互斥）；`GET tasks/:id/logs`；`GET uploads/:id/chunks`；`GET quarantine/history`（隔离/解除历史）；`GET validation-report`（JSON/CSV） |
+| 控制台补齐 | 指标收藏（`/favorites`）、实例多 IP 映射、Agent 踢下线、远程节点同步/发布、revision 回收、任务日志下载、校验报告链接、AI Markdown/摘要/推荐问题 |
+| 审计与命令 | `AUDIT_READ_ENABLED` 可选记录控制台 GET 读操作；内置命令补到 11 个（ethtool 丢包、auditd 文件/时间/事件查询） |
+
+验证：`TestLegacyTCPPluginDataSmallAndLarge` 覆盖真实 SmallDataRequest + 多分片 large-data + 插件数据落库 + inventory 合并；`TestEncodeDecodeLargeDataFrames`、`TestDecodePluginDataCompressedAndStringMetrics`、agent `TestPluginReporterUploadsRawPayload` 覆盖编解码与 HTTP 上报；全部 service/agent 测试与前端 build 通过。
+
+## 第八轮补齐（2026-12-06 远程节点任务队列）
+
+| 能力 | 实现 |
+|---|---|
+| 远程任务队列 | 新表 `repository_node_tasks`（node/repo/task/payload/status/progress/lease/result）；`POST /api/v1/repository-node/{heartbeat,tasks/claim,tasks/:id/heartbeat,tasks/:id/commit}`，节点 token 校验 |
+| worker 轮询 | `cmd/repository-node -service-url -node-id` 每 5s claim、30s 心跳；执行 sync/publish/distribute/migrate 后 commit；无任务时继续提供被动 HTTP 接口；支持 `-enroll-token` 一次性自动注册并持久化 state |
+| 异步 sync/publish/distribute/migrate | 远程节点操作改为入队并返回 pending 任务；commit 时控制面落包索引/revision/分发记录；migrate 携带文件清单由 worker 拉取并校验 sha256；租约 10 分钟，过期自动 requeue |
+| 取消/重试/进度 | 控制台取消会同步取消节点任务；失败任务可重新入队；节点任务列表/进度可在仓库运维页查看；心跳超时 5 分钟标记 offline |
+| 签名密钥库存 | `GET /repositories/:id/signing-keys` 汇总 revision 实际使用过的 Key ID/名称/次数/最近使用，并标记当前配置密钥 |
+| 只读详情 | `GET /storage-nodes/:id`、`GET /repositories/:id/ai-analyses/:id` 补齐旧 Describe 接口 |
+| 旧查询别名 | `GET /commands/builtin`、`GET /projects/:id/command-types`、`GET/POST /projects/:id/cluster-instance-mappings`、`GET /repositories/:id/distribution-nodes` |
+| 控制台 | 新增远程节点任务表、签名密钥表、集群映射导入对话框 |
+
+验证：`TestRemoteNodeTaskQueue` 覆盖入队→claim→commit（sync/publish/distribute）→包索引/revision/分发落库→取消→失败重试；HTTP smoke 覆盖节点 token 心跳、claim、commit。
+
+## 第九轮补齐（旧控制台页面形态）
+
+| 旧页面/入口 | 新控制台 |
+|---|---|
+| `/instance/cluster` | 新增 `/manage/clusters`：集群 CRUD、搜索、实例数、内核分布、映射导入、跳转实例 |
+| `/setting/project` | 新增 `/manage/projects/:id`：项目信息/统计/成员/集群/仓库页签，支持 en_name/organization 修改 |
+| `/result/403` | 新增 `/manage/403` |
+| `/ipDetail`、`/ipDetailLog`、`/ipDetailCommandLog` | 新增 `/manage/instances/by-ip/:ip`，按 IP 查询并跳转实例详情 |
+| `/repository/*` 子页 | 统一收敛到 `/manage/repository-ops`，保留 `project_id/repository_id` 查询参数 |
+| `/permission/reset-password` | 重定向到 `/manage/users` |
+| `/overview/dashboard`、`/monitor` | 分别重定向到 `/manage/dashboard`、`/manage/monitoring` |
+
+服务端补充：`PATCH/GET /projects/:id/profile`（en_name/organization）、项目实例列表支持 `cluster_id` 过滤、`View.MemberView` JSON tag。Playwright 扩到 7 条（集群页、项目详情页）。
+
+## 第十轮补齐（旧 tRPC 契约入口）
+
+- 新增 `internal/transport/legacytrpc`：`/trpc.ocmanager.repository.RepositoryService/<Method>`、
+  `/trpc.ocmanager.footstone.*`、`/trpc.ocmanager.sysdiagnose.Project/*`、`/trpc.ocmanager.msg_etl.Metrics/*`
+  统一入口。
+- 不运行旧 footstone/sysdiagnose/msg-etl，也不反向代理：每个方法按映射表调用新 REST。
+- 兼容认证：`X-Token`、`Authorization: Bearer`；登录 `IdentifyAccount` 返回旧 `{jwt_token,jwt_key,user}` 形态。
+- 列表响应自动补旧域字段名与 `page_response`（repositories/tasks/packages/clusters/instances/cmds/actions...）。
+- 仓库域覆盖 CRUD/源/模板/存储节点/预检/注册令牌/物料/安装源/allowlist/同步/发布/任务/分片上传/包索引/隔离/GPG/分发/库存/校验/AI。
+- 项目/实例/集群域覆盖项目、成员、集群映射、实例列表/详情/包/补丁/系统参数/IP、导入导出。
+- 命令域覆盖全局/自定义命令、类型、详情、预览、批量执行、执行记录；指标域覆盖 meta/series/tags/favorites。
+- 复杂旧字段（如旧 `InstanceInfo.projects/clusters`、`metadata_signing_keys`）以新模型字段为主并补常用旧别名，逐页 UI 回归仍建议按实际客户端做。
+- 第十轮收尾：补齐旧服务前缀 `common.NullService`、`dependence.Authenticator`、`footstone.Infrastructure` 与
+  repositorynode 两个服务；按旧 `*.trpc.go` 的 167 个路由名逐一比对，路由覆盖率 167/167。
+- repositorynode 旧内部 RPC 映射到 `/api/v1/repository-node/*`：`BootstrapNode` → enroll，
+  `HeartbeatNode`/`ClaimTask`/`HeartbeatTask` → 心跳与任务领取，`PrepareTaskCommit` → commit（返回合成
+  `commit_token`），`ConfirmTaskCommit` 幂等空响应，`ReportTaskFailure` → 失败提交，`ExecuteDistributionTask`
+  返回已由提交阶段触发的成功状态，`RenewNodeCertificate` 保留空证书响应。旧 mTLS 由节点 token 取代，
+  调用方需传 `X-Repository-Node-Token` 或 body `node_token`（bootstrap 用 `bootstrap_token`）。
+- `adapter_test.go` 覆盖节点心跳/领取/提交/引导与未知方法错误信封。
+
+## 第十一轮补齐（旧请求形态与状态化流程）
+
+- **旧请求归一化**：`normalizeLegacyBody` 统一展开 `spec`/`hierarchy`/`instance`/`user`/`request` 包装，
+  `page_request` 转 `page/page_size`，并映射旧字段别名（`upstream_profile_id→profile_id`、
+  `instance_id→agent_id`、`full_name→display_name`、`business_name→name`、
+  `responsible_person→responser`、`default_include/exclude_packages`、`supported_versions/architectures`、
+  `architecture→arch` 含旧枚举值、`asset_ids/target_agent_ids→agent_ids` 等）。
+- **从属 ID 反查**：旧 tRPC 大量方法只带 `upload_id`/`task_id`/`distribution_id`/`analysis_id`/`artifact_id`，
+  兼容层先按这些 ID 反查 `repository_id`；实例方法支持按 `ip`/`sn`/`uuid`/`asset_id`/`hostname` 解析 agent；
+  包删除支持按 NEVRA 解析 `package_id`。
+- **两阶段预览**：旧 package delete/install 的 preview/confirm 改为无状态 HMAC 令牌（使用 JWT 密钥签名，
+  10 分钟过期），confirm 解码后执行；不再依赖进程内状态，多副本/重启均可用。
+- **仓库配置清单**：旧 inventory 是“仓库定义”的导入导出，新系统 inventory 是包清单；兼容层按旧 JSON
+  schema 做尽力映射：导出生成 `ocmanager.repository.inventory/v1`，导入创建仓库并回填 upstream source/
+  包过滤。`system_product/product_version/type/gpg_policy/sync_mode/bandwidth_limit/max_parallel/
+  metadata_signing_key_ref` 已落到新 `repositories` 表并随 CRUD 返回。
+- **项目级旧接口**：节点物料清单/注册、安装源列表、注册白名单按项目聚合；旧白名单字段编码在
+  new allowlist 的 `note` JSON 中，保证 upsert/list 往返；安装源以 `legacy-arch:<arch>` 命名映射。
+  节点物料新增 `project_id/release/build_commit/source_kind/status/immutable_url` 列，项目级物料可独立登记。
+- **旧响应别名**：补 `business_id`、`hierarchy`、`names`、`auth_paths/permission_paths`、`ok`、
+  `users.login_name/full_name`、`cmd_template/cmd`、`task_log`、`install`、`storage_node`、
+  `preview`、`page_response` 等旧字段。
+- **分片上传**：旧 JSON `{upload_id,offset,data(base64)}` 转为 raw chunk PUT；旧 `offset` 按 upload
+  `chunk_size` 换算 index。
+- **实例列表过滤**：旧 `sn/ip/asset_id/os_name/os_kernel/status` 过滤在新列表上做服务端/内存过滤，
+  `status=1/2/3`（init/online/offline）映射到 agent_installed/online。
+- **本轮修复的新系统缺陷**：`wrapDBError(nil)` 曾把成功路径误报为 `database error`（导致 AbortUpload
+  500）；`agent.View`/`auth.View` 缺 JSON tag 导致接口返回 PascalCase；新增 `GET /api/v1/users/:id`。
+- **仓库元数据列**：`repositories` 新增 `system_product/product_version/repo_type/gpg_policy/sync_mode/
+  bandwidth_limit_bytes/max_parallel_downloads/metadata_signing_key_ref/allow_upload/primary_storage_node_id`，
+  IDL、REST 创建/更新与旧适配器全部贯通；`allow_upload=false` 时 `BeginPackageUpload` 拒绝直传。
+- **项目级节点物料**：`repository_node_artifacts` 新增项目级列；旧注册不再要求 `source_repository_id`，
+  列表按项目聚合，下载对 legacy 记录返回元数据/`immutable_url` 而不是 409。
+- **旧节点注册**：`CreateRepositoryNodeEnrollment` 生成真实 `repository_node_enrollments` 行（RepositoryID=0，
+  项目级）和一次性 `bootstrap_token`；`BootstrapNode` 走正常 ExchangeEnrollment 消费令牌并返回节点 token，
+  重复使用会失败。旧 install task/target 行仍不生成。
+- **测试**：`adapter_test.go` 增加请求归一化、旧用户字段、preview 签名/篡改/过期测试；本地用真实
+  service 跑了 20 条仓库/项目流程 + 45 条扩展流程（项目/集群/实例/命令/权限/用户/指标/物料/库存）。
+
+### 仍存在的结构性差异
+
+- 旧 tRPC 二进制入口只支持 unary 帧（旧控制面服务本身均为 unary）；流式帧返回框架错误。
+  二进制入口未配置证书时明文监听，配置 `LEGACY_TRPC_TLS_*` 后启用 TLS/mTLS。
+- `CreateRepositoryNodeEnrollment` 生成项目级 enrollment 与 bootstrap token，但不生成旧 install task/target
+  行；节点后续任务走新 repository-node 队列。
+- 旧节点物料文件仍在节点本地，控制面只保存元数据；legacy 记录下载返回元数据/`immutable_url`，不代理
+  节点文件。
+- `allow_upload` 已落库并在 `BeginPackageUpload` 强制；`primary_storage_node_id` 已落库并随 REST/旧契约
+  返回，但新调度仍以项目存储节点 + repository-node 任务队列为准。
+
+## 第十二轮补齐（旧 tRPC 二进制帧与项目级任务）
+
+- **旧 tRPC unary 二进制网关**：`LEGACY_TRPC_LISTEN_ADDR` 启用（如 `:19090`），实现 16 字节帧头、
+  `RequestProtocol`/`ResponseProtocol`、protobuf 与 JSON 序列化、gzip/zlib 请求解压；不引入 trpc-go
+  运行时，解码后调用同进程 JSON 适配器。
+- **响应回编码**：按旧 proto 输出描述符动态构造响应，自动做 JSON 兼容归一化：
+  - 数字 ID → 旧 string 字段；
+  - Unix 秒 → `google.protobuf.Timestamp`；
+  - 新 arch/type/status 字符串 → 旧枚举值；
+  - 未知字段丢弃、缺失字段补零。
+- **描述符**：内嵌 `internal/transport/legacytrpc/trpcwire/descriptors.pb`（145 KiB）；
+  `scripts/gen-legacy-trpc-descriptors.sh` 可从旧协议目录重新生成。
+- **鉴权与传输**：读取 tRPC metadata 的 `X-Token`/`Authorization`/`token`；旧客户端不带 token 时可配置
+  `LEGACY_TRPC_DEFAULT_TOKEN` 注入。TLS 由 `LEGACY_TRPC_TLS_CERT_FILE`/`_KEY_FILE` 启用，配
+  `LEGACY_TRPC_CLIENT_CA_FILE` 校验客户端证书，`LEGACY_TRPC_REQUIRE_CLIENT_CERT=true` 强制 mTLS。
+- **探测工具**：`cmd/legacy-trpc-probe` 可发真实 protobuf 帧；`make e2e-legacy-trpc` 启动真实服务，
+  校验 Ping、CreateRepository、ListRepositories、CreateRepositoryNodeEnrollment。
+- **TLS/mTLS**：二进制网关支持 `LEGACY_TRPC_TLS_CERT_FILE`/`_KEY_FILE`，可选
+  `LEGACY_TRPC_CLIENT_CA_FILE` + `LEGACY_TRPC_REQUIRE_CLIENT_CERT=true` 强制客户端证书。
+- **项目级 install task/target**：`repository_tasks` 新增 `project_id/storage_node_id`；旧
+  `CreateRepositoryNodeEnrollment` 现在同时创建：
+  - 项目级 `repository_node_enrollments` 行（一次性 `nre_` bootstrap token）；
+  - `repository_tasks` 的 `repository_node_install` 成功任务；
+  - `repository_node_tasks` 的节点安装成功记录（防队列重复领取）；
+  - 响应补齐旧 `task`/`target` 字段。
+- **项目级任务查询**：`DescribeRepositoryTask`/`ListRepositoryTasks` 支持 `repository_id=0` 的项目级任务，
+  用 `project_id` 做可见性校验。
+- **实例旧形状**：`ListInstances` 输出补齐旧 `InstanceInfo` 字段（instance_id/status/agent/is_oc/
+  internal_ips/outer_ips/management_ip/projects/clusters/business/maintainer/server_type 等）；
+  `DescribeInstance`/`ModifyInstance` 输出嵌套 `InstanceDetail`（base/network/hardware/system/asset/agent）。
+- **仓库列表旧形状**：`ListRepositoryPackages`（nevra/file_name/architecture/size_bytes/sha256/source）、
+  `ListRepositoryQuarantine`（original_name/detected_nevra/reason_*）、`ListRepositoryGPGKeys`（key_id）、
+  `ListRepositoryPreflightRecords`（storage_node_id）、`ListRepositoryDistributions` 输出旧字段名；
+  `repo_list` 兼容入口统一处理并校验仓库可见性。
+- **项目/搜索旧形状**：`ListProjects` 输出旧 `ProjectInfo`（id/name/creator/en_name/organization +
+  page_response）；`ListProjectsAndClusters` 输出旧 `Projects`（creator + `cluster_info` 含
+  creator/describe/instance_count）；`ListQuickSearchInstance` 输出旧实体（instance_id/project_id/
+  project_name/agent_version/agent/os_name/uuid/ip）；`ListOSNames`/`ListKernelReleases` 输出旧 `names`/
+  `KernelReleases` 字段。
+- **收藏/浏览/总览/集群旧形状**：收藏夹支持 `json_value_str` 读写、`DescribeFavorite` 单条返回与
+  `DeleteAllFavorite`（新 `DELETE /favorites/all`）；`ListBrowseLog` 输出旧 `BrowseLog` 字段（staff_name/
+  permission_name/request_path 等）；`Overview` 输出旧统计字段（init_count、physical/virtual agent
+  installed count，服务端新增分机型安装计数）；`ListClusters` 输出 `creator/describe/instance_count`。
+- 测试：`trpcwire` 单测覆盖帧编解码、动态响应类型归一化、业务错误码、未知方法；真实服务二进制 E2E 通过。
+  对 167 个方法做空参数二进制扫描：41 个成功、126 个预期业务参数错误、0 个协议/编码错误。

@@ -16,9 +16,9 @@ package handler
 import (
     "context"
     
-    "github.com/yi-nology/manage-service/gen/rpc/base"
-    "github.com/yi-nology/manage-service/gen/rpc/user"
-    userSvc "github.com/yi-nology/manage-service/internal/app/user"
+    "github.com/tuxbuddy/manage-service/gen/rpc/base"
+    "github.com/tuxbuddy/manage-service/gen/rpc/user"
+    userSvc "github.com/tuxbuddy/manage-service/internal/app/user"
 )
 
 type UserServiceImpl struct {
@@ -83,8 +83,8 @@ func (s *UserServiceImpl) GetUser(ctx context.Context, req *user.GetUserReq) (*u
 package main
 
 import (
-    "github.com/yi-nology/manage-service/gen/rpc/user/userservice"
-    "github.com/yi-nology/manage-service/internal/transport/rpc/handler"
+    "github.com/tuxbuddy/manage-service/gen/rpc/user/userservice"
+    "github.com/tuxbuddy/manage-service/internal/transport/rpc/handler"
 )
 
 func main() {

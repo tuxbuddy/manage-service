@@ -6,8 +6,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // CommandRepository 命令模板的持久化访问。
@@ -94,6 +94,15 @@ func (r *CommandRepository) ListBuiltin(ctx context.Context) ([]*model.Command, 
 		return nil, err
 	}
 	return commands, nil
+}
+
+// ListTypes 返回命令类型清单（全局内置 + 指定项目）。
+func (r *CommandRepository) ListTypes(ctx context.Context, projectID uint64) ([]string, error) {
+	var types []string
+	err := r.db.WithContext(ctx).Model(&model.Command{}).
+		Where("project_id = ? OR project_id = 0", projectID).
+		Distinct().Order("type ASC").Pluck("type", &types).Error
+	return types, err
 }
 
 // ActionRepository 命令执行记录的持久化访问。

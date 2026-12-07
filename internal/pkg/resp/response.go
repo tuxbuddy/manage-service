@@ -10,7 +10,7 @@ import (
 	mw "github.com/oekit/middleware"
 	ektErrors "github.com/oekit/pkg/errors"
 
-	"github.com/yi-nology/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/errors"
 )
 
 type Response struct {

@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/yi-nology/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/errors"
 )
 
 // 回归 #4：业务错误码必须映射到正确的 HTTP 状态码

@@ -4,7 +4,7 @@ package project
 
 import (
 	"github.com/cloudwego/hertz/pkg/app/server"
-	project "github.com/yi-nology/manage-service/gen/http/handler/project"
+	project "github.com/tuxbuddy/manage-service/gen/http/handler/project"
 )
 
 /*

@@ -12,16 +12,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/ProtonMail/go-crypto/openpgp/clearsign"
 
-	agentapp "github.com/yi-nology/manage-service/internal/app/agent"
-	"github.com/yi-nology/manage-service/internal/conf"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // seedRPMPackages 直接在镜像目录写入两个 RPM 包及其原始 primary 元数据。
@@ -389,4 +390,49 @@ func TestPublishDEBAndDistribution(t *testing.T) {
 		AgentIDs: []uint64{rpmAgent.ID},
 	})
 	assertBizCode(t, err, apperrors.CodeBadRequest)
+}
+
+func TestGCRevisionsKeepsReferencedAndCurrent(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	repo, err := env.repoSvc.Create(ctx, env.alice, env.projectID, rpmInput())
+	if err != nil {
+		t.Fatalf("create repo: %v", err)
+	}
+	seedRPMPackages(t, env, repo.ID)
+	for i := 0; i < 3; i++ {
+		if task, err := env.repoSvc.Publish(ctx, env.alice, repo.ID); err != nil ||
+			task.Status != model.TaskStatusSuccess {
+			t.Fatalf("publish %d: %+v err %v", i, task, err)
+		}
+	}
+	revisions, total, _, _, err := env.repoSvc.ListRevisions(ctx, env.alice, repo.ID, 0, 0)
+	if err != nil || total != 3 {
+		t.Fatalf("revisions = %+v total=%d err=%v", revisions, total, err)
+	}
+	oldest := revisions[len(revisions)-1]
+	if err := db.GetDB().Create(&model.RepositoryDistribution{
+		RepositoryID: repo.ID, RevisionID: oldest.ID, AgentID: 999,
+		Status: model.DistributionApplied, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}).Error; err != nil {
+		t.Fatalf("create distribution: %v", err)
+	}
+	conf.GlobalConfig.Repository.RevisionKeep = 1
+	removed, err := env.repoSvc.gcRevisionsKeep(ctx, repo.ID, 1)
+	if err != nil || removed != 1 {
+		t.Fatalf("gc removed=%d err=%v", removed, err)
+	}
+	remaining, total, _, _, err := env.repoSvc.ListRevisions(ctx, env.alice, repo.ID, 0, 0)
+	if err != nil || total != 2 {
+		t.Fatalf("remaining revisions = %+v total=%d err=%v", remaining, total, err)
+	}
+	foundReferenced := false
+	for _, revision := range remaining {
+		if revision.ID == oldest.ID {
+			foundReferenced = true
+		}
+	}
+	if !foundReferenced {
+		t.Fatalf("referenced revision was deleted: %+v", remaining)
+	}
 }

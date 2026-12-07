@@ -8,7 +8,7 @@ import (
 
 	"github.com/oekit/logx"
 	"github.com/oekit/redisx"
-	"github.com/yi-nology/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/conf"
 )
 
 var client *redisx.Client

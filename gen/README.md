@@ -29,5 +29,5 @@ make hz-new
 make hz-update
 
 # 生成 RPC 代码（如需要）
-kitex -module github.com/yi-nology/manage-service idl/xxx.thrift
+kitex -module github.com/tuxbuddy/manage-service idl/xxx.thrift
 ```

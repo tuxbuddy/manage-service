@@ -22,8 +22,8 @@ import (
 
 	"github.com/oekit/logx"
 
-	agentsvc "github.com/yi-nology/manage-service/internal/app/agent"
-	"github.com/yi-nology/manage-service/internal/conf"
+	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
+	"github.com/tuxbuddy/manage-service/internal/conf"
 )
 
 // Run 启动 TCP 兼容监听器，直到 ctx 取消。
@@ -139,6 +139,12 @@ func serveConn(ctx context.Context, conn net.Conn, bridge *bridge) {
 			bridge.handleUploadFinish(ctx, conn, frame)
 		case protocol.TypeDataSmall:
 			bridge.handleDataSmall(ctx, conn, frame, agentID)
+		case protocol.TypeDataReqNew:
+			bridge.handleLargeReqNew(ctx, conn, frame, agentID)
+		case protocol.TypeDataUploadFrag:
+			bridge.handleLargeFrag(ctx, conn, frame, agentID)
+		case protocol.TypeDataError:
+			bridge.handleLargeError(frame)
 		default:
 			// 任务/文件/物料帧尚未桥接；明确返回错误，避免 agent 等待。
 			_ = writeFrame(conn, frame.SeqID, protocol.TypeError,

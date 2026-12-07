@@ -1,10 +1,11 @@
-module github.com/yi-nology/manage-service
+module github.com/tuxbuddy/manage-service
 
 go 1.26.0
 
 require (
 	gitee.com/OpenCloudOS/ocmanager/tms/pkg v0.0.0-20260612085435-10fa3415a2cc
 	github.com/ProtonMail/go-crypto v1.5.2
+	github.com/cavaliergopher/rpm v1.3.0
 	github.com/cloudwego/hertz v0.10.6
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/hertz-contrib/cors v0.1.0
@@ -20,7 +21,10 @@ require (
 	google.golang.org/protobuf v1.36.12
 	gorm.io/driver/postgres v1.6.3
 	gorm.io/gorm v1.31.2
+	trpc.group/trpc/trpc-protocol/pb/go/trpc v1.0.1
 )
+
+require golang.org/x/crypto/openpgp v0.1.0-deprecated // indirect
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
@@ -37,7 +41,7 @@ require (
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/glebarez/go-sqlite v1.22.0 // indirect
-	github.com/glebarez/sqlite v1.11.0 // indirect
+	github.com/glebarez/sqlite v1.11.0
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-sql-driver/mysql v1.10.1

@@ -9,9 +9,9 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	artifactsvc "github.com/yi-nology/manage-service/internal/app/artifact"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 func RegisterArtifact(h *server.Hertz) {

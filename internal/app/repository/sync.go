@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/paging"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 const (
@@ -107,6 +107,11 @@ func (s *Service) TriggerSync(ctx context.Context, operator *model.User, reposit
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := tryRepoLock(repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}

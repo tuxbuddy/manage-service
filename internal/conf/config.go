@@ -22,6 +22,8 @@ type Config struct {
 	Repository      RepositoryConfig
 	Artifact        ArtifactConfig
 	Command         CommandConfig
+	PluginData      PluginDataConfig
+	Audit           AuditConfig
 	ShutdownTimeout time.Duration
 	// CORSAllowOrigins 生产建议显式白名单；空 = ["*"]（仅开发）。
 	CORSAllowOrigins []string
@@ -40,6 +42,16 @@ type AIConfig struct {
 	Model        string
 	SystemPrompt string
 	TimeoutSec   int
+	// AttachmentDir 会话附件落盘目录；缺省 ./data/ai-attachments。
+	AttachmentDir string
+	// MaxAttachmentBytes 单个附件上限；缺省 20 MiB。
+	MaxAttachmentBytes int64
+	// MaxAttachmentsPerMessage 单条消息最多附件数；缺省 5。
+	MaxAttachmentsPerMessage int
+	// AttachmentTextBytes 单个附件注入模型的最大字符数；缺省 64 KiB。
+	AttachmentTextBytes int64
+	// AttachmentTTLHours 未发送附件的保留小时数；缺省 24。
+	AttachmentTTLHours int
 }
 
 // ClickHouseConfig 是指标写入/查询的 ClickHouse HTTP 配置。
@@ -161,6 +173,15 @@ type RepositoryConfig struct {
 	MaxPackageBytes int64
 	// DownloadWorkers 同步时的并发下载数；缺省 4。
 	DownloadWorkers int
+	// RevisionKeep 自动保留最近多少个发布版本；0 表示关闭自动回收（缺省 10）。
+	RevisionKeep int
+	// NodeCAFile 远程仓库节点 HTTPS 的 CA 文件；为空时使用系统根证书。
+	NodeCAFile string
+	// NodeClientCertFile / NodeClientKeyFile 访问远程仓库节点的 mTLS 客户端证书。
+	NodeClientCertFile string
+	NodeClientKeyFile  string
+	// NodeInsecureSkipVerify 跳过远程节点证书校验（仅测试/自签临时环境）。
+	NodeInsecureSkipVerify bool
 }
 
 // ArtifactConfig 控制运维物料 CAS 存储。
@@ -173,6 +194,14 @@ type ArtifactConfig struct {
 	ChunkBytes int64
 }
 
+// PluginDataConfig 控制旧 agent 插件数据（sysinfo_collector / os_monitor）的保留与上限。
+type PluginDataConfig struct {
+	// RetentionHours 插件数据保留小时数；0 表示不自动清理，缺省 168（7 天）。
+	RetentionHours int
+	// MaxPayloadBytes 单次插件上报上限；缺省 20 MiB。
+	MaxPayloadBytes int64
+}
+
 // CommandConfig 控制命令助手的超时、输出上限与等待下发时长。
 type CommandConfig struct {
 	// DefaultTimeoutSec 新建自定义命令的默认超时；缺省 120。
@@ -183,6 +212,12 @@ type CommandConfig struct {
 	MaxOutputBytes int64
 	// PendingTTLMinutes pending 记录等待 agent 拉取的最长时间；缺省 60。
 	PendingTTLMinutes int
+}
+
+// AuditConfig 控制操作审计。旧控制面还会记录每次读请求（visit_raw_logs）；
+// 新控制面默认只记写操作，读审计需显式开启。
+type AuditConfig struct {
+	ReadEnabled bool
 }
 
 type TracingConfig struct {
@@ -320,13 +355,18 @@ func Load() (*Config, error) {
 			AdminInitialPassword: config.GetStringWithDefault("ADMIN_INITIAL_PASSWORD", fileDefaults.authAdminInitialPassword),
 		},
 		Repository: RepositoryConfig{
-			PublishRoot:          config.GetStringWithDefault("REPOSITORY_PUBLISH_ROOT", fileDefaults.repoPublishRoot),
-			PublicBaseURL:        config.GetStringWithDefault("REPOSITORY_PUBLIC_BASE_URL", fileDefaults.repoPublicBaseURL),
-			SigningKeyFile:       config.GetStringWithDefault("REPOSITORY_SIGNING_KEY_FILE", fileDefaults.repoSigningKeyFile),
-			SigningKeyPassphrase: config.GetStringWithDefault("REPOSITORY_SIGNING_KEY_PASSPHRASE", fileDefaults.repoSigningKeyPassphrase),
-			SigningKeyName:       config.GetStringWithDefault("REPOSITORY_SIGNING_KEY_NAME", fileDefaults.repoSigningKeyName),
-			MaxPackageBytes:      parseInt64Default("REPOSITORY_MAX_PACKAGE_BYTES", fileDefaults.repoMaxPackageBytes),
-			DownloadWorkers:      config.GetIntWithDefault("REPOSITORY_DOWNLOAD_WORKERS", fileDefaults.repoDownloadWorkers),
+			PublishRoot:            config.GetStringWithDefault("REPOSITORY_PUBLISH_ROOT", fileDefaults.repoPublishRoot),
+			PublicBaseURL:          config.GetStringWithDefault("REPOSITORY_PUBLIC_BASE_URL", fileDefaults.repoPublicBaseURL),
+			SigningKeyFile:         config.GetStringWithDefault("REPOSITORY_SIGNING_KEY_FILE", fileDefaults.repoSigningKeyFile),
+			SigningKeyPassphrase:   config.GetStringWithDefault("REPOSITORY_SIGNING_KEY_PASSPHRASE", fileDefaults.repoSigningKeyPassphrase),
+			SigningKeyName:         config.GetStringWithDefault("REPOSITORY_SIGNING_KEY_NAME", fileDefaults.repoSigningKeyName),
+			MaxPackageBytes:        parseInt64Default("REPOSITORY_MAX_PACKAGE_BYTES", fileDefaults.repoMaxPackageBytes),
+			DownloadWorkers:        config.GetIntWithDefault("REPOSITORY_DOWNLOAD_WORKERS", fileDefaults.repoDownloadWorkers),
+			RevisionKeep:           config.GetIntWithDefault("REPOSITORY_REVISION_KEEP", fileDefaults.repoRevisionKeep),
+			NodeCAFile:             config.GetStringWithDefault("REPOSITORY_NODE_CA_FILE", fileDefaults.repoNodeCAFile),
+			NodeClientCertFile:     config.GetStringWithDefault("REPOSITORY_NODE_CLIENT_CERT_FILE", fileDefaults.repoNodeClientCertFile),
+			NodeClientKeyFile:      config.GetStringWithDefault("REPOSITORY_NODE_CLIENT_KEY_FILE", fileDefaults.repoNodeClientKeyFile),
+			NodeInsecureSkipVerify: parseBoolDefault("REPOSITORY_NODE_INSECURE_SKIP_VERIFY", fileDefaults.repoNodeInsecureSkip),
 		},
 		Artifact: ArtifactConfig{
 			Root:       config.GetStringWithDefault("ARTIFACT_ROOT", "./data/artifacts"),
@@ -339,6 +379,13 @@ func Load() (*Config, error) {
 			MaxOutputBytes:    parseInt64Default("COMMAND_MAX_OUTPUT_BYTES", fileDefaults.commandMaxOutputBytes),
 			PendingTTLMinutes: config.GetIntWithDefault("COMMAND_PENDING_TTL_MINUTES", fileDefaults.commandPendingTTLMinutes),
 		},
+		PluginData: PluginDataConfig{
+			RetentionHours:  config.GetIntWithDefault("PLUGIN_DATA_RETENTION_HOURS", fileDefaults.pluginDataRetentionHours),
+			MaxPayloadBytes: parseInt64Default("PLUGIN_DATA_MAX_BYTES", fileDefaults.pluginDataMaxBytes),
+		},
+		Audit: AuditConfig{
+			ReadEnabled: parseBoolDefault("AUDIT_READ_ENABLED", fileDefaults.auditReadEnabled),
+		},
 		ShutdownTimeout:  config.ParseDuration(config.Get("SHUTDOWN_TIMEOUT"), 10*time.Second),
 		CORSAllowOrigins: splitCSV(config.Get("CORS_ALLOW_ORIGINS")),
 		Tracing: TracingConfig{
@@ -348,11 +395,16 @@ func Load() (*Config, error) {
 			SampleRate: parseFloatDefault("TRACING_SAMPLE_RATE", 1.0),
 		},
 		AI: AIConfig{
-			BaseURL:      strings.TrimRight(config.Get("AI_BASE_URL"), "/"),
-			APIKey:       config.Get("AI_API_KEY"),
-			Model:        config.GetStringWithDefault("AI_MODEL", "gpt-4o-mini"),
-			SystemPrompt: config.GetStringWithDefault("AI_SYSTEM_PROMPT", "你是 OpenCloudOS 运维助手。回答要简洁、可执行，涉及命令时说明风险。"),
-			TimeoutSec:   config.GetIntWithDefault("AI_TIMEOUT_SEC", 120),
+			BaseURL:                  strings.TrimRight(config.Get("AI_BASE_URL"), "/"),
+			APIKey:                   config.Get("AI_API_KEY"),
+			Model:                    config.GetStringWithDefault("AI_MODEL", "gpt-4o-mini"),
+			SystemPrompt:             config.GetStringWithDefault("AI_SYSTEM_PROMPT", "你是 OpenCloudOS 运维助手。回答要简洁、可执行，涉及命令时说明风险。"),
+			TimeoutSec:               config.GetIntWithDefault("AI_TIMEOUT_SEC", 120),
+			AttachmentDir:            config.GetStringWithDefault("AI_ATTACHMENT_DIR", "./data/ai-attachments"),
+			MaxAttachmentBytes:       parseInt64Default("AI_MAX_ATTACHMENT_BYTES", 20<<20),
+			MaxAttachmentsPerMessage: config.GetIntWithDefault("AI_MAX_ATTACHMENTS", 5),
+			AttachmentTextBytes:      parseInt64Default("AI_ATTACHMENT_TEXT_BYTES", 64<<10),
+			AttachmentTTLHours:       config.GetIntWithDefault("AI_ATTACHMENT_TTL_HOURS", 24),
 		},
 		ClickHouse: ClickHouseConfig{
 			URL:      strings.TrimRight(config.Get("CLICKHOUSE_URL"), "/"),
@@ -474,14 +526,26 @@ type fileConfig struct {
 		AdminInitialPassword string `yaml:"admin_initial_password"`
 	} `yaml:"auth"`
 	Repository struct {
-		PublishRoot          string `yaml:"publish_root"`
-		PublicBaseURL        string `yaml:"public_base_url"`
-		SigningKeyFile       string `yaml:"signing_key_file"`
-		SigningKeyPassphrase string `yaml:"signing_key_passphrase"`
-		SigningKeyName       string `yaml:"signing_key_name"`
-		MaxPackageBytes      int64  `yaml:"max_package_bytes"`
-		DownloadWorkers      int    `yaml:"download_workers"`
+		PublishRoot            string `yaml:"publish_root"`
+		PublicBaseURL          string `yaml:"public_base_url"`
+		SigningKeyFile         string `yaml:"signing_key_file"`
+		SigningKeyPassphrase   string `yaml:"signing_key_passphrase"`
+		SigningKeyName         string `yaml:"signing_key_name"`
+		MaxPackageBytes        int64  `yaml:"max_package_bytes"`
+		DownloadWorkers        int    `yaml:"download_workers"`
+		RevisionKeep           int    `yaml:"revision_keep"`
+		NodeCAFile             string `yaml:"node_ca_file"`
+		NodeClientCertFile     string `yaml:"node_client_cert_file"`
+		NodeClientKeyFile      string `yaml:"node_client_key_file"`
+		NodeInsecureSkipVerify bool   `yaml:"node_insecure_skip_verify"`
 	} `yaml:"repository"`
+	PluginData struct {
+		RetentionHours  int   `yaml:"retention_hours"`
+		MaxPayloadBytes int64 `yaml:"max_payload_bytes"`
+	} `yaml:"plugin_data"`
+	Audit struct {
+		ReadEnabled bool `yaml:"read_enabled"`
+	} `yaml:"audit"`
 	Command struct {
 		DefaultTimeoutSec int   `yaml:"default_timeout_sec"`
 		MaxTimeoutSec     int   `yaml:"max_timeout_sec"`
@@ -526,6 +590,14 @@ var fileDefaults struct {
 	repoSigningKeyName       string
 	repoMaxPackageBytes      int64
 	repoDownloadWorkers      int
+	repoRevisionKeep         int
+	repoNodeCAFile           string
+	repoNodeClientCertFile   string
+	repoNodeClientKeyFile    string
+	repoNodeInsecureSkip     bool
+	pluginDataRetentionHours int
+	pluginDataMaxBytes       int64
+	auditReadEnabled         bool
 	commandDefaultTimeoutSec int
 	commandMaxTimeoutSec     int
 	commandMaxOutputBytes    int64
@@ -609,6 +681,20 @@ func applyFileDefaults(f *fileConfig) {
 	if f.Repository.DownloadWorkers > 0 {
 		fileDefaults.repoDownloadWorkers = f.Repository.DownloadWorkers
 	}
+	if f.Repository.RevisionKeep >= 0 {
+		fileDefaults.repoRevisionKeep = f.Repository.RevisionKeep
+	}
+	fileDefaults.repoNodeCAFile = f.Repository.NodeCAFile
+	fileDefaults.repoNodeClientCertFile = f.Repository.NodeClientCertFile
+	fileDefaults.repoNodeClientKeyFile = f.Repository.NodeClientKeyFile
+	fileDefaults.repoNodeInsecureSkip = f.Repository.NodeInsecureSkipVerify
+	if f.PluginData.RetentionHours > 0 {
+		fileDefaults.pluginDataRetentionHours = f.PluginData.RetentionHours
+	}
+	if f.PluginData.MaxPayloadBytes > 0 {
+		fileDefaults.pluginDataMaxBytes = f.PluginData.MaxPayloadBytes
+	}
+	fileDefaults.auditReadEnabled = f.Audit.ReadEnabled
 	if f.Command.DefaultTimeoutSec > 0 {
 		fileDefaults.commandDefaultTimeoutSec = f.Command.DefaultTimeoutSec
 	}
@@ -636,6 +722,9 @@ func init() {
 	fileDefaults.repoSigningKeyName = "manage-service"
 	fileDefaults.repoMaxPackageBytes = 2 << 30
 	fileDefaults.repoDownloadWorkers = 4
+	fileDefaults.repoRevisionKeep = 10
+	fileDefaults.pluginDataRetentionHours = 168
+	fileDefaults.pluginDataMaxBytes = 20 << 20
 	fileDefaults.agentMTLSCertTTLHours = 8760
 	fileDefaults.commandDefaultTimeoutSec = 120
 	fileDefaults.commandMaxTimeoutSec = 900

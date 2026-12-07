@@ -14,10 +14,10 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/yi-nology/manage-service/internal/conf"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/paging"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // RevisionView 发布版本视图。
@@ -64,6 +64,11 @@ func (s *Service) Publish(ctx context.Context, operator *model.User, repositoryI
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := tryRepoLock(repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -164,6 +169,8 @@ func (s *Service) Publish(ctx context.Context, operator *model.User, repositoryI
 		return s.finishPublishTask(ctx, task, model.TaskStatusFailed,
 			fmt.Sprintf("switch current revision: %v", err), nil)
 	}
+	// 发布成功后按 retention 自动回收旧 revision；被分发引用的版本会跳过。
+	s.autoGCRevisions(ctx, repositoryID)
 
 	detail := publishDetail{
 		Revision:       revisionKey,

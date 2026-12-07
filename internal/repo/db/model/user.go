@@ -20,6 +20,7 @@ type User struct {
 	ID           uint64    `gorm:"primaryKey" json:"id"`
 	Username     string    `gorm:"uniqueIndex;size:64;not null" json:"username"`
 	PasswordHash string    `gorm:"size:255;not null" json:"-"`
+	Email        string    `gorm:"size:255" json:"email"`
 	DisplayName  string    `gorm:"size:128" json:"display_name"`
 	IsSuperAdmin bool      `gorm:"not null;default:false" json:"is_super_admin"`
 	Status       int8      `gorm:"not null;default:1" json:"status"`
@@ -33,13 +34,14 @@ func (User) TableName() string {
 
 // Project 项目：多租户隔离的最小单元，成员通过 ProjectMember 授权访问。
 type Project struct {
-	ID          uint64    `gorm:"primaryKey" json:"id"`
-	Name        string    `gorm:"size:128;not null" json:"name"`
-	EnName      string    `gorm:"size:128;index" json:"en_name"`
-	Description string    `gorm:"size:512" json:"description"`
-	OwnerID     uint64    `gorm:"not null;index" json:"owner_id"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID           uint64    `gorm:"primaryKey" json:"id"`
+	Name         string    `gorm:"size:128;not null" json:"name"`
+	EnName       string    `gorm:"size:128;index" json:"en_name"`
+	Organization string    `gorm:"size:128" json:"organization"`
+	Description  string    `gorm:"size:512" json:"description"`
+	OwnerID      uint64    `gorm:"not null;index" json:"owner_id"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 func (Project) TableName() string {

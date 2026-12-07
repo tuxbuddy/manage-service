@@ -8,13 +8,13 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
-	repositorymodel "github.com/yi-nology/manage-service/gen/http/model/repository"
-	agentapp "github.com/yi-nology/manage-service/internal/app/agent"
-	appauth "github.com/yi-nology/manage-service/internal/app/auth"
-	apprepo "github.com/yi-nology/manage-service/internal/app/repository"
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	repositorymodel "github.com/tuxbuddy/manage-service/gen/http/model/repository"
+	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
+	appauth "github.com/tuxbuddy/manage-service/internal/app/auth"
+	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 func toRepositoryPB(view *apprepo.View) *repositorymodel.Repository {
@@ -22,17 +22,27 @@ func toRepositoryPB(view *apprepo.View) *repositorymodel.Repository {
 		return nil
 	}
 	return &repositorymodel.Repository{
-		Id:            view.ID,
-		ProjectId:     view.ProjectID,
-		Name:          view.Name,
-		PackageFormat: view.PackageFormat,
-		Arch:          view.Arch,
-		MirrorPath:    view.MirrorPath,
-		Description:   view.Description,
-		Status:        view.Status,
-		SourceCount:   view.SourceCount,
-		CreatedAt:     view.CreatedAt.Unix(),
-		UpdatedAt:     view.UpdatedAt.Unix(),
+		Id:                    view.ID,
+		ProjectId:             view.ProjectID,
+		Name:                  view.Name,
+		PackageFormat:         view.PackageFormat,
+		Arch:                  view.Arch,
+		MirrorPath:            view.MirrorPath,
+		Description:           view.Description,
+		Status:                view.Status,
+		SourceCount:           view.SourceCount,
+		SystemProduct:         view.SystemProduct,
+		ProductVersion:        view.ProductVersion,
+		Type:                  view.RepoType,
+		GpgPolicy:             view.GPGPolicy,
+		SyncMode:              view.SyncMode,
+		BandwidthLimitBytes:   view.BandwidthLimitBytes,
+		MaxParallelDownloads:  int32(view.MaxParallelDownloads),
+		MetadataSigningKeyRef: view.MetadataSigningKeyRef,
+		AllowUpload:           view.AllowUpload,
+		PrimaryStorageNodeId:  view.PrimaryStorageNodeID,
+		CreatedAt:             view.CreatedAt.Unix(),
+		UpdatedAt:             view.UpdatedAt.Unix(),
 	}
 }
 
@@ -74,11 +84,21 @@ func CreateRepository(ctx context.Context, c *app.RequestContext) {
 	}
 
 	view, err := apprepo.NewService().Create(ctx, user, projectID, apprepo.CreateInput{
-		Name:          req.Name,
-		PackageFormat: req.PackageFormat,
-		Arch:          req.Arch,
-		MirrorPath:    req.MirrorPath,
-		Description:   req.Description,
+		Name:                  req.Name,
+		PackageFormat:         req.PackageFormat,
+		Arch:                  req.Arch,
+		MirrorPath:            req.MirrorPath,
+		Description:           req.Description,
+		SystemProduct:         req.SystemProduct,
+		ProductVersion:        req.ProductVersion,
+		RepoType:              req.Type,
+		GPGPolicy:             req.GpgPolicy,
+		SyncMode:              req.SyncMode,
+		BandwidthLimitBytes:   req.BandwidthLimitBytes,
+		MaxParallelDownloads:  int(req.MaxParallelDownloads),
+		MetadataSigningKeyRef: req.MetadataSigningKeyRef,
+		AllowUpload:           req.AllowUpload,
+		PrimaryStorageNodeID:  req.PrimaryStorageNodeId,
 	})
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -165,7 +185,16 @@ func UpdateRepository(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	view, err := apprepo.NewService().Update(ctx, user, repositoryID, req.Name, req.Description, req.Status)
+	view, err := apprepo.NewService().UpdateFull(ctx, user, repositoryID, apprepo.UpdateInput{
+		Name: req.Name, Description: req.Description, Status: req.Status,
+		SystemProduct: req.SystemProduct, ProductVersion: req.ProductVersion,
+		RepoType: req.Type, GPGPolicy: req.GpgPolicy, SyncMode: req.SyncMode,
+		BandwidthLimitBytes:   req.BandwidthLimitBytes,
+		MaxParallelDownloads:  int(req.MaxParallelDownloads),
+		MetadataSigningKeyRef: req.MetadataSigningKeyRef,
+		AllowUpload:           req.AllowUpload,
+		PrimaryStorageNodeID:  req.PrimaryStorageNodeId,
+	})
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

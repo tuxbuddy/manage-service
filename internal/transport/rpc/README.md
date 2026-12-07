@@ -29,8 +29,8 @@ rpc/
 package rpc
 
 import (
-    "github.com/yi-nology/manage-service/gen/rpc/user"
-    userSvc "github.com/yi-nology/manage-service/internal/app/user"
+    "github.com/tuxbuddy/manage-service/gen/rpc/user"
+    userSvc "github.com/tuxbuddy/manage-service/internal/app/user"
 )
 
 // UserServiceImpl 实现 Kitex 生成的 UserService 接口

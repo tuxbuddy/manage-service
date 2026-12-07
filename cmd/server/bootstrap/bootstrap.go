@@ -31,22 +31,26 @@ import (
 	mw "github.com/oekit/middleware"
 	"github.com/oekit/tracing"
 
-	agenthandler "github.com/yi-nology/manage-service/gen/http/handler/agent"
-	commandhandler "github.com/yi-nology/manage-service/gen/http/handler/command"
-	repohandler "github.com/yi-nology/manage-service/gen/http/handler/repository"
-	hertzrouter "github.com/yi-nology/manage-service/gen/http/router"
-	agentapp "github.com/yi-nology/manage-service/internal/app/agent"
-	auditsvc "github.com/yi-nology/manage-service/internal/app/audit"
-	authsvc "github.com/yi-nology/manage-service/internal/app/auth"
-	commandapp "github.com/yi-nology/manage-service/internal/app/command"
-	apprepo "github.com/yi-nology/manage-service/internal/app/repository"
-	"github.com/yi-nology/manage-service/internal/conf"
-	"github.com/yi-nology/manage-service/internal/repo/db"
-	"github.com/yi-nology/manage-service/internal/repo/redis"
-	authmw "github.com/yi-nology/manage-service/internal/transport/http/middleware"
-	mirrorhttp "github.com/yi-nology/manage-service/internal/transport/http/mirror"
-	parityhttp "github.com/yi-nology/manage-service/internal/transport/http/parity"
-	tcpgw "github.com/yi-nology/manage-service/internal/transport/tcp"
+	agenthandler "github.com/tuxbuddy/manage-service/gen/http/handler/agent"
+	commandhandler "github.com/tuxbuddy/manage-service/gen/http/handler/command"
+	repohandler "github.com/tuxbuddy/manage-service/gen/http/handler/repository"
+	hertzrouter "github.com/tuxbuddy/manage-service/gen/http/router"
+	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
+	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
+	commandapp "github.com/tuxbuddy/manage-service/internal/app/command"
+	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
+	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
+	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/redis"
+	authmw "github.com/tuxbuddy/manage-service/internal/transport/http/middleware"
+	mirrorhttp "github.com/tuxbuddy/manage-service/internal/transport/http/mirror"
+	parityhttp "github.com/tuxbuddy/manage-service/internal/transport/http/parity"
+	legacytrpc "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc"
+	"github.com/tuxbuddy/manage-service/internal/transport/legacytrpc/trpcwire"
+	tcpgw "github.com/tuxbuddy/manage-service/internal/transport/tcp"
 )
 
 // Run 启动服务；失败时打印错误并返回非 nil（main 据此 exit 1）。
@@ -194,6 +198,14 @@ func Run() error {
 			if strings.HasPrefix(path, "/repo/") {
 				return true
 			}
+			// 远程 repository-node worker：由节点 token 在 handler 内校验。
+			if strings.HasPrefix(path, "/api/v1/repository-node/") {
+				return true
+			}
+			// 旧 tRPC 契约：兼容层自行校验 X-Token/Authorization。
+			if strings.HasPrefix(path, "/trpc.") {
+				return true
+			}
 			return authmw.IsAgentEndpoint(string(c.Method()), path)
 		}))
 
@@ -216,9 +228,17 @@ func Run() error {
 		parityhttp.RegisterRepositoryExtras(h)
 		parityhttp.RegisterAgentCA(h)
 		parityhttp.RegisterAI(h)
+		go aiapp.NewService().RunAttachmentSweeper(app.Context())
 		parityhttp.RegisterFavorite(h)
 		parityhttp.RegisterOrg(h)
 		parityhttp.RegisterConnection(h)
+		parityhttp.RegisterPluginData(h)
+		parityhttp.RegisterRepositoryNode(h)
+		parityhttp.RegisterConfig(h)
+		parityhttp.RegisterCommandExtras(h)
+		legacytrpc.Register(h)
+		go plugindata.NewService().RunRetention(app.Context(), logger)
+		go apprepo.NewService().RunNodeTaskReaper(app.Context(), logger)
 
 		// 仓库定时同步调度器（随进程生命周期退出）。
 		go apprepo.NewService().RunScheduler(app.Context(), logger)
@@ -268,6 +288,28 @@ func Run() error {
 			}()
 		}
 
+		// 旧 tRPC 二进制帧兼容监听器（unary，protobuf/json）。
+		if address := strings.TrimSpace(os.Getenv("LEGACY_TRPC_LISTEN_ADDR")); address != "" {
+			gateway, gatewayErr := trpcwire.New(trpcwire.Config{
+				BaseURL:           fmt.Sprintf("http://127.0.0.1:%d", cfg.Server.Port),
+				DefaultToken:      strings.TrimSpace(os.Getenv("LEGACY_TRPC_DEFAULT_TOKEN")),
+				TLSCertFile:       strings.TrimSpace(os.Getenv("LEGACY_TRPC_TLS_CERT_FILE")),
+				TLSKeyFile:        strings.TrimSpace(os.Getenv("LEGACY_TRPC_TLS_KEY_FILE")),
+				ClientCAFile:      strings.TrimSpace(os.Getenv("LEGACY_TRPC_CLIENT_CA_FILE")),
+				RequireClientCert: strings.EqualFold(strings.TrimSpace(os.Getenv("LEGACY_TRPC_REQUIRE_CLIENT_CERT")), "true"),
+			})
+			if gatewayErr != nil {
+				logger.Error("init legacy tRPC gateway failed", logx.ErrKey, gatewayErr)
+				return gatewayErr
+			}
+			go func() {
+				if err := gateway.Run(app.Context(), address); err != nil {
+					logger.Error("legacy tRPC gateway stopped", logx.ErrKey, err)
+				}
+			}()
+			logger.Info("legacy tRPC gateway started", "addr", address, "services", gateway.ServiceCount())
+		}
+
 		logger.Info("server starting", "addr", addr)
 		<-app.Context().Done()
 		logger.Info("server stopped")
@@ -311,6 +353,7 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 	ah.GET("/api/v1/agents/:agent_id/ops-tasks", parityhttp.PullAgentOpsTasks)
 	ah.POST("/api/v1/agents/:agent_id/ops-tasks/:target_id/result", parityhttp.ReportAgentOpsTask)
 	ah.POST("/api/v1/agents/:agent_id/metrics", parityhttp.IngestMetrics)
+	ah.POST("/api/v1/agents/:agent_id/plugin-data", parityhttp.IngestPluginData)
 	ah.GET("/api/v1/agents/:agent_id/artifacts/:artifact_id/download", parityhttp.AgentDownloadArtifact)
 	ah.POST("/api/v1/agents/:agent_id/artifacts", parityhttp.UploadAgentArtifact)
 	ah.POST("/api/v1/agents/:agent_id/cert-renew", parityhttp.RenewAgentCertificate)

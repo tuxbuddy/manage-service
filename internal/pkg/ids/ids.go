@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 )
 
 // Parse 解析正整数路径参数，非法时返回 400 业务错误。

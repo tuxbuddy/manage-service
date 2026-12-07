@@ -85,8 +85,15 @@ type RepositoryStorageNode struct {
 	Status      string     `gorm:"size:24;not null;default:unknown" json:"status"`
 	Message     string     `gorm:"size:512" json:"message"`
 	LastProbeAt *time.Time `json:"last_probe_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	// LastHeartbeatAt / WorkerVersion 由远程 repository-node 心跳更新。
+	LastHeartbeatAt *time.Time `json:"last_heartbeat_at,omitempty"`
+	WorkerVersion   string     `gorm:"size:64" json:"worker_version"`
+	// 最近一次远程 publish 使用的签名密钥（节点侧库存）。
+	SigningKeyID      string     `gorm:"size:64" json:"signing_key_id"`
+	SigningKeyName    string     `gorm:"size:64" json:"signing_key_name"`
+	SigningObservedAt *time.Time `json:"signing_observed_at,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
 func (RepositoryStorageNode) TableName() string { return "repository_storage_nodes" }

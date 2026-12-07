@@ -9,8 +9,9 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	aiapp "github.com/yi-nology/manage-service/internal/app/ai"
-	"github.com/yi-nology/manage-service/internal/pkg/resp"
+	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
+	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
+	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
 func RegisterAI(h *server.Hertz) {
@@ -34,7 +35,95 @@ func RegisterAI(h *server.Hertz) {
 	g.DELETE("/sessions/:session_id", deleteAISession)
 	g.POST("/sessions/:session_id/cancel", cancelAI)
 	g.GET("/sessions/:session_id/summary", summaryAI)
+	g.POST("/sessions/:session_id/attachments", uploadAIAttachment)
+	g.GET("/sessions/:session_id/attachments", listAIAttachments)
+	g.GET("/attachments/:attachment_id/download", downloadAIAttachment)
+	g.DELETE("/attachments/:attachment_id", deleteAIAttachment)
 	g.POST("/chat", aiChat)
+}
+
+func uploadAIAttachment(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	sessionID, err := pathID(c, "session_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	header, err := c.FormFile("file")
+	if err != nil {
+		resp.BadRequest(c, "file is required")
+		return
+	}
+	file, err := header.Open()
+	if err != nil {
+		resp.BadRequest(c, "open uploaded file failed")
+		return
+	}
+	defer file.Close()
+	attachment, err := aiapp.NewService().UploadAttachment(ctx, user, sessionID,
+		header.Filename, header.Header.Get("Content-Type"), header.Size, file)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"attachment": attachment})
+}
+
+func listAIAttachments(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	sessionID, err := pathID(c, "session_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := aiapp.NewService().ListAttachments(ctx, user, sessionID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func downloadAIAttachment(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	attachmentID, err := pathID(c, "attachment_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	attachment, err := aiapp.NewService().GetAttachment(ctx, user, attachmentID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", attachment.Filename))
+	c.File(attachment.StoragePath)
+}
+
+func deleteAIAttachment(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	attachmentID, err := pathID(c, "attachment_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := aiapp.NewService().DeleteAttachment(ctx, user, attachmentID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
 }
 
 func aiConfig(ctx context.Context, c *app.RequestContext) {
@@ -117,10 +206,11 @@ func aiChat(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	var req struct {
-		SessionID uint64 `json:"session_id"`
-		ProjectID uint64 `json:"project_id"`
-		Title     string `json:"title"`
-		Message   string `json:"message"`
+		SessionID     uint64   `json:"session_id"`
+		ProjectID     uint64   `json:"project_id"`
+		Title         string   `json:"title"`
+		Message       string   `json:"message"`
+		AttachmentIDs []uint64 `json:"attachment_ids"`
 	}
 	if err := bindJSON(c, &req); err != nil {
 		resp.Fail(ctx, c, err)
@@ -155,7 +245,7 @@ func aiChat(ctx context.Context, c *app.RequestContext) {
 			_, err := fmt.Fprintf(writer, "data: %s\n\n", data)
 			return err
 		}
-		if err := svc.StreamChat(context.Background(), user, sessionID, req.Message, emit); err != nil {
+		if err := svc.StreamChat(context.Background(), user, sessionID, req.Message, req.AttachmentIDs, emit); err != nil {
 			errData, _ := json.Marshal(map[string]string{"error": err.Error()})
 			_, _ = fmt.Fprintf(writer, "event: error\ndata: %s\n\n", errData)
 		}
@@ -174,12 +264,99 @@ func RepositoryAIAnalysis(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	session, answer, err := aiapp.NewService().AnalyzeRepository(ctx, user, repositoryID)
+	session, answer, analysis, err := aiapp.NewService().AnalyzeRepository(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	resp.Success(c, map[string]any{"session": session, "answer": answer})
+	resp.Success(c, map[string]any{"session": session, "answer": answer, "analysis": analysis})
+}
+
+// RepositoryAIContext 返回拼装好的仓库诊断上下文。
+func RepositoryAIContext(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	contextText, err := aiapp.NewService().RepositoryContext(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"context": contextText})
+}
+
+func listRepositoryAnalyses(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, err := aiapp.NewService().ListRepositoryAnalyses(ctx, user, repositoryID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": rows})
+}
+
+func getRepositoryAnalysis(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	repositoryID, err := pathID(c, "repository_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	analysisID, err := pathID(c, "analysis_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	row, err := repoapp.NewService().GetAnalysis(ctx, user, repositoryID, analysisID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"analysis": row})
+}
+
+func feedbackRepositoryAnalysis(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	analysisID, err := pathID(c, "analysis_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Feedback string `json:"feedback"`
+		Rating   int    `json:"rating"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := aiapp.NewService().FeedbackRepositoryAnalysis(ctx, user, analysisID,
+		req.Feedback, req.Rating)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"analysis": view})
 }
 
 func searchAISessions(ctx context.Context, c *app.RequestContext) {

@@ -24,9 +24,11 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"gorm.io/gorm"
 
-	apperrors "github.com/yi-nology/manage-service/internal/pkg/errors"
-	"github.com/yi-nology/manage-service/internal/repo/db/dao"
-	"github.com/yi-nology/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 var packageNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+@/-]*$`)
@@ -221,6 +223,7 @@ func (s *Service) CancelTask(ctx context.Context, operator *model.User, reposito
 	}); err != nil {
 		return nil, wrapDBError(err)
 	}
+	_ = s.nodeTasks.CancelByTaskID(ctx, repositoryID, taskID)
 	s.appendTaskLog(ctx, repositoryID, taskID, "warn", "task canceled by "+operator.Username)
 	updated, err := s.tasks.GetByID(ctx, taskID)
 	if err != nil {
@@ -243,6 +246,19 @@ func (s *Service) RetryTask(ctx context.Context, operator *model.User, repositor
 	}
 	if task.RepositoryID != repositoryID {
 		return nil, apperrors.NotFound("task not found")
+	}
+	if requeued, err := s.nodeTasks.RequeueByTaskID(ctx, repositoryID, taskID); err == nil && requeued {
+		if err := s.tasks.Update(ctx, taskID, map[string]any{
+			"status": model.TaskStatusPending, "summary": "requeued",
+			"failed": 0, "succeeded": 0, "finished_at": nil,
+		}); err != nil {
+			return nil, wrapDBError(err)
+		}
+		updated, err := s.tasks.GetByID(ctx, taskID)
+		if err != nil {
+			return nil, wrapDBError(err)
+		}
+		return toTaskView(updated), nil
 	}
 	switch task.Type {
 	case model.TaskTypeRepositorySync:
@@ -553,6 +569,17 @@ func (s *Service) SetQuarantine(ctx context.Context, operator *model.User, repos
 	if err := s.pkgs.SetQuarantine(ctx, packageID, quarantined, reason); err != nil {
 		return wrapDBError(err)
 	}
+	quarantineRepo := dao.NewQuarantineRepository()
+	now := time.Now().UTC()
+	if quarantined {
+		_ = quarantineRepo.Create(ctx, &model.RepositoryQuarantineRecord{
+			RepositoryID: repositoryID, PackageID: packageID, Name: pkg.Name, Version: pkg.Version,
+			Release: pkg.Release, Arch: pkg.Arch, Reason: reason,
+			OperatorID: operator.ID, OperatorName: operator.Username, CreatedAt: now,
+		})
+	} else {
+		_ = quarantineRepo.ReleaseLatest(ctx, repositoryID, packageID, operator.Username, now)
+	}
 	return nil
 }
 
@@ -600,6 +627,9 @@ func (s *Service) BeginPackageUpload(ctx context.Context, operator *model.User, 
 	}
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
+	}
+	if !repo.AllowUpload {
+		return nil, apperrors.BadRequest("repository does not allow direct package upload")
 	}
 	filename := filepath.Base(strings.TrimSpace(in.Filename))
 	if filename == "" || filename == "." {
@@ -976,10 +1006,10 @@ func inventoryKey(name, version, release, arch string) string {
 // ---- 存储节点 / 预检 / 节点注册 / 安装源 / allowlist / 迁移 ----
 
 type StorageNodeInput struct {
-	Name     string
-	Kind     string
-	BaseURL  string
-	RootPath string
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	BaseURL  string `json:"base_url"`
+	RootPath string `json:"root_path"`
 }
 
 func (s *Service) CreateStorageNode(ctx context.Context, operator *model.User, projectID uint64,
@@ -1082,9 +1112,10 @@ func (s *Service) ProbeStorageNode(ctx context.Context, operator *model.User, no
 		status, message = "failed", "base_url is required for remote node"
 	} else {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, node.BaseURL, nil)
-		client := &http.Client{Timeout: 5 * time.Second}
-		resp, err := client.Do(req)
-		if err != nil {
+		client, clientErr := repositoryNodeClient()
+		if clientErr != nil {
+			status, message = "failed", clientErr.Error()
+		} else if resp, err := client.Do(req); err != nil {
 			status, message = "failed", err.Error()
 		} else {
 			_ = resp.Body.Close()
@@ -1267,6 +1298,11 @@ func (s *Service) MigrateRepository(ctx context.Context, operator *model.User, r
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := tryRepoLock(repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -1276,6 +1312,14 @@ func (s *Service) MigrateRepository(ctx context.Context, operator *model.User, r
 	}
 	if node.ProjectID != repo.ProjectID {
 		return nil, apperrors.BadRequest("storage node belongs to another project")
+	}
+	if node.Kind == "remote" {
+		files, err := s.BuildFileManifest(repositoryID)
+		if err != nil {
+			return nil, wrapDBError(err)
+		}
+		return s.EnqueueNodeTask(ctx, operator, repositoryID, nodeID, "migrate",
+			NodeTaskPayload{RepositoryID: repositoryID, Files: files})
 	}
 	now := time.Now().UTC()
 	task := &model.RepositoryTask{RepositoryID: repositoryID, Type: "repository_migrate",
@@ -1291,12 +1335,6 @@ func (s *Service) MigrateRepository(ctx context.Context, operator *model.User, r
 		} else {
 			target := filepath.Join(node.RootPath, strconv.FormatUint(repositoryID, 10))
 			migrateErr = copyTree(s.store.RepoRoot(repositoryID), target)
-		}
-	case "remote":
-		if strings.TrimSpace(node.BaseURL) == "" || strings.TrimSpace(node.Secret) == "" {
-			migrateErr = errors.New("remote storage node requires base_url and a node token")
-		} else {
-			migrateErr = s.pushRepositoryToNode(ctx, node, repositoryID)
 		}
 	default:
 		migrateErr = fmt.Errorf("unsupported storage node kind %q", node.Kind)
@@ -1325,9 +1363,12 @@ func boolToInt(value bool) int32 {
 // pushRepositoryToNode 把仓库目录逐文件 PUT 到远程仓库节点 worker。
 func (s *Service) pushRepositoryToNode(ctx context.Context, node *model.RepositoryStorageNode, repositoryID uint64) error {
 	root := s.store.RepoRoot(repositoryID)
-	client := &http.Client{Timeout: 10 * time.Minute}
+	client, err := repositoryNodeClient()
+	if err != nil {
+		return err
+	}
 	files := 0
-	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -1418,6 +1459,11 @@ func (s *Service) SyncRemote(ctx context.Context, operator *model.User, reposito
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := tryRepoLock(repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -1443,34 +1489,8 @@ func (s *Service) SyncRemote(ctx context.Context, operator *model.User, reposito
 	}
 	spec := WorkerSpec{RepositoryID: repositoryID, PackageFormat: repo.PackageFormat,
 		Arch: repo.Arch, Sources: urls}
-	body, _ := json.Marshal(spec)
-	raw, err := s.callRepositoryNode(ctx, node, "/api/v1/repository-node/sync", body)
-	if err != nil {
-		return s.failedRemoteTask(ctx, repo, "sync", err)
-	}
-	var result struct {
-		Packages []*model.RepositoryPackage `json:"packages"`
-	}
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return s.failedRemoteTask(ctx, repo, "sync", err)
-	}
-	for _, pkg := range result.Packages {
-		pkg.ID = 0
-		pkg.RepositoryID = repositoryID
-		pkg.Origin = "sync"
-	}
-	now := time.Now().UTC()
-	task := &model.RepositoryTask{RepositoryID: repositoryID, Type: model.TaskTypeRepositorySync,
-		Status: model.TaskStatusSuccess, Total: 1, Succeeded: 1, CreatedAt: now, FinishedAt: now,
-		Summary: fmt.Sprintf("%d packages synced by node %s", len(result.Packages), node.Name)}
-	if err := s.pkgs.Replace(ctx, repositoryID, result.Packages); err != nil {
-		return s.failedRemoteTask(ctx, repo, "sync", err)
-	}
-	if err := s.tasks.Create(ctx, task); err != nil {
-		return nil, wrapDBError(err)
-	}
-	s.appendTaskLog(ctx, repositoryID, task.ID, "info", task.Summary)
-	return toTaskView(task), nil
+	return s.EnqueueNodeTask(ctx, operator, repositoryID, nodeID, "sync",
+		NodeTaskPayload{Spec: spec})
 }
 
 // PublishRemote 让远程节点生成 repodata/Release；控制面记录 revision。
@@ -1479,6 +1499,11 @@ func (s *Service) PublishRemote(ctx context.Context, operator *model.User, repos
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := tryRepoLock(repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -1497,33 +1522,9 @@ func (s *Service) PublishRemote(ctx context.Context, operator *model.User, repos
 		return nil, apperrors.BadRequest("no packages to publish")
 	}
 	spec := WorkerSpec{RepositoryID: repositoryID, PackageFormat: repo.PackageFormat, Arch: repo.Arch}
-	payload, _ := json.Marshal(map[string]any{
-		"spec": spec, "name": repo.Name, "description": repo.Description, "packages": pkgs,
+	return s.EnqueueNodeTask(ctx, operator, repositoryID, nodeID, "publish", NodeTaskPayload{
+		Spec: spec, Name: repo.Name, Description: repo.Description, Packages: pkgs,
 	})
-	raw, err := s.callRepositoryNode(ctx, node, "/api/v1/repository-node/publish", payload)
-	if err != nil {
-		return s.failedRemoteTask(ctx, repo, "publish", err)
-	}
-	var result struct {
-		Revision     string `json:"revision"`
-		PackageCount int32  `json:"package_count"`
-	}
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return s.failedRemoteTask(ctx, repo, "publish", err)
-	}
-	now := time.Now().UTC()
-	task := &model.RepositoryTask{RepositoryID: repositoryID, Type: model.TaskTypeRepositoryPublish,
-		Status: model.TaskStatusSuccess, Total: 1, Succeeded: 1, CreatedAt: now, FinishedAt: now,
-		Summary: fmt.Sprintf("published %d packages on node %s", result.PackageCount, node.Name)}
-	if err := s.tasks.Create(ctx, task); err != nil {
-		return nil, wrapDBError(err)
-	}
-	_ = s.revisions.Create(ctx, &model.RepositoryRevision{
-		RepositoryID: repositoryID, RevisionKey: result.Revision, Status: model.RevisionStatusPublished,
-		PackageFormat: repo.PackageFormat, PackageCount: result.PackageCount, CreatedAt: now,
-	})
-	s.appendTaskLog(ctx, repositoryID, task.ID, "info", task.Summary)
-	return toTaskView(task), nil
 }
 
 func (s *Service) callRepositoryNode(ctx context.Context, node *model.RepositoryStorageNode,
@@ -1539,7 +1540,10 @@ func (s *Service) callRepositoryNode(ctx context.Context, node *model.Repository
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Repository-Node-Token", node.Secret)
-	client := &http.Client{Timeout: 30 * time.Minute}
+	client, err := repositoryNodeClient()
+	if err != nil {
+		return nil, err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -1579,7 +1583,9 @@ func (s *Service) TriggerSyncAsync(ctx context.Context, operator *model.User, re
 		return err
 	}
 	go func() {
-		_, _ = s.TriggerSync(context.Background(), operator, repositoryID)
+		if _, err := s.TriggerSync(context.Background(), operator, repositoryID); err != nil {
+			_, _ = s.failedRemoteTask(context.Background(), &model.Repository{ID: repositoryID}, "sync", err)
+		}
 	}()
 	return nil
 }
@@ -1594,7 +1600,9 @@ func (s *Service) PublishAsync(ctx context.Context, operator *model.User, reposi
 		return err
 	}
 	go func() {
-		_, _ = s.Publish(context.Background(), operator, repositoryID)
+		if _, err := s.Publish(context.Background(), operator, repositoryID); err != nil {
+			_, _ = s.failedRemoteTask(context.Background(), &model.Repository{ID: repositoryID}, "publish", err)
+		}
 	}()
 	return nil
 }
@@ -1602,17 +1610,17 @@ func (s *Service) PublishAsync(ctx context.Context, operator *model.User, reposi
 // ---- 上游 Profile / 包过滤 ----
 
 type ProfileInput struct {
-	Name            string
-	SystemProduct   string
-	ProductVersion  string
-	Channel         string
-	URLTemplate     string
-	PackageFormat   string
-	Arch            string
-	IncludePackages []string
-	ExcludePackages []string
-	Description     string
-	Enabled         bool
+	Name            string   `json:"name"`
+	SystemProduct   string   `json:"system_product"`
+	ProductVersion  string   `json:"product_version"`
+	Channel         string   `json:"channel"`
+	URLTemplate     string   `json:"url_template"`
+	PackageFormat   string   `json:"package_format"`
+	Arch            string   `json:"arch"`
+	IncludePackages []string `json:"include_packages"`
+	ExcludePackages []string `json:"exclude_packages"`
+	Description     string   `json:"description"`
+	Enabled         bool     `json:"enabled"`
 }
 
 func (s *Service) ListUpstreamProfiles(ctx context.Context, operator *model.User, projectID uint64) ([]*model.RepositoryUpstreamProfile, error) {
@@ -1642,6 +1650,19 @@ func (s *Service) CreateUpstreamProfile(ctx context.Context, operator *model.Use
 	}
 	if err := dao.NewUpstreamProfileRepository().Create(ctx, row); err != nil {
 		return nil, wrapDBError(err)
+	}
+	return row, nil
+}
+
+func (s *Service) GetUpstreamProfile(ctx context.Context, operator *model.User, profileID uint64) (
+	*model.RepositoryUpstreamProfile, error,
+) {
+	row, err := dao.NewUpstreamProfileRepository().Get(ctx, profileID)
+	if err != nil {
+		return nil, apperrors.NotFound("upstream profile not found")
+	}
+	if _, err := s.projects.Get(ctx, operator, row.ProjectID); err != nil {
+		return nil, err
 	}
 	return row, nil
 }
@@ -1702,11 +1723,21 @@ func (s *Service) SetPackageFilters(ctx context.Context, operator *model.User, r
 
 // BatchApplyItem 批量建仓/更新条目。
 type BatchApplyItem struct {
-	Name          string `json:"name"`
-	PackageFormat string `json:"package_format"`
-	Arch          string `json:"arch"`
-	MirrorPath    string `json:"mirror_path"`
-	Description   string `json:"description"`
+	Name                  string `json:"name"`
+	PackageFormat         string `json:"package_format"`
+	Arch                  string `json:"arch"`
+	MirrorPath            string `json:"mirror_path"`
+	Description           string `json:"description"`
+	SystemProduct         string `json:"system_product"`
+	ProductVersion        string `json:"product_version"`
+	RepoType              string `json:"type"`
+	GPGPolicy             string `json:"gpg_policy"`
+	SyncMode              string `json:"sync_mode"`
+	BandwidthLimitBytes   int64  `json:"bandwidth_limit_bytes"`
+	MaxParallelDownloads  int    `json:"max_parallel_downloads"`
+	MetadataSigningKeyRef string `json:"metadata_signing_key_ref"`
+	AllowUpload           *bool  `json:"allow_upload"`
+	PrimaryStorageNodeID  string `json:"primary_storage_node_id"`
 }
 
 // BatchApply 批量创建或更新仓库；按 mirror_path 匹配已有仓库。
@@ -1729,7 +1760,12 @@ func (s *Service) BatchApply(ctx context.Context, operator *model.User, projectI
 		}
 		if existing != nil {
 			fields := map[string]any{"name": item.Name, "description": item.Description,
-				"package_format": item.PackageFormat, "arch": item.Arch, "updated_at": time.Now().UTC()}
+				"package_format": item.PackageFormat, "arch": item.Arch, "updated_at": time.Now().UTC(),
+				"system_product": item.SystemProduct, "product_version": item.ProductVersion,
+				"repo_type": item.RepoType, "gpg_policy": item.GPGPolicy, "sync_mode": item.SyncMode,
+				"bandwidth_limit_bytes":    item.BandwidthLimitBytes,
+				"max_parallel_downloads":   item.MaxParallelDownloads,
+				"metadata_signing_key_ref": item.MetadataSigningKeyRef}
 			if err := s.repos.Update(ctx, existing.ID, fields); err != nil {
 				failures = append(failures, item.Name+": "+err.Error())
 				continue
@@ -1745,6 +1781,12 @@ func (s *Service) BatchApply(ctx context.Context, operator *model.User, projectI
 		view, err := s.Create(ctx, operator, projectID, CreateInput{
 			Name: item.Name, PackageFormat: item.PackageFormat, Arch: item.Arch,
 			MirrorPath: item.MirrorPath, Description: item.Description,
+			SystemProduct: item.SystemProduct, ProductVersion: item.ProductVersion,
+			RepoType: item.RepoType, GPGPolicy: item.GPGPolicy, SyncMode: item.SyncMode,
+			BandwidthLimitBytes:   item.BandwidthLimitBytes,
+			MaxParallelDownloads:  item.MaxParallelDownloads,
+			MetadataSigningKeyRef: item.MetadataSigningKeyRef,
+			AllowUpload:           item.AllowUpload, PrimaryStorageNodeID: item.PrimaryStorageNodeID,
 		})
 		if err != nil {
 			failures = append(failures, item.Name+": "+err.Error())
@@ -1851,6 +1893,11 @@ func (s *Service) GCRevisions(ctx context.Context, operator *model.User, reposit
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return 0, err
 	}
+	return s.gcRevisionsKeep(ctx, repositoryID, keep)
+}
+
+// gcRevisionsKeep 是无权限检查的 GC 实现；自动保留策略与手动 GC 共用。
+func (s *Service) gcRevisionsKeep(ctx context.Context, repositoryID uint64, keep int) (int, error) {
 	if keep <= 0 {
 		keep = 10
 	}
@@ -1865,6 +1912,9 @@ func (s *Service) GCRevisions(ctx context.Context, operator *model.User, reposit
 	removed := 0
 	for index, revision := range revisions {
 		if index < keep || revision.RevisionKey == current {
+			continue
+		}
+		if used, err := s.distributions.ExistsByRevision(ctx, revision.ID); err == nil && used {
 			continue
 		}
 		if dir, err := s.store.RevisionDir(repositoryID, revision.RevisionKey); err == nil {
@@ -1905,6 +1955,16 @@ func (s *Service) DistributeToNode(ctx context.Context, operator *model.User, re
 	if err != nil {
 		return nil, apperrors.NotFound("revision not found")
 	}
+	if node.Kind == "remote" {
+		if _, err := s.EnqueueNodeTask(ctx, operator, repositoryID, nodeID, "distribute",
+			NodeTaskPayload{RepositoryID: repositoryID, Revision: revision.RevisionKey}); err != nil {
+			return nil, err
+		}
+		now := time.Now().UTC()
+		return &model.RepositoryStorageDistribution{RepositoryID: repositoryID, NodeID: nodeID,
+			RevisionID: revision.ID, Status: model.DistributionPending,
+			Message: "queued on remote node", CreatedAt: now, UpdatedAt: now}, nil
+	}
 	status, message := model.DistributionApplied, "distributed"
 	switch node.Kind {
 	case "local":
@@ -1925,13 +1985,6 @@ func (s *Service) DistributeToNode(ctx context.Context, operator *model.User, re
 		current := filepath.Join(node.RootPath, strconv.FormatUint(repositoryID, 10), "current")
 		_ = os.RemoveAll(current)
 		if err := os.Symlink(filepath.Join("revisions", revision.RevisionKey), current); err != nil {
-			status, message = model.DistributionFailed, err.Error()
-		}
-	case "remote":
-		payload, _ := json.Marshal(map[string]any{
-			"repository_id": repositoryID, "revision": revision.RevisionKey,
-		})
-		if _, err := s.callRepositoryNode(ctx, node, "/api/v1/repository-node/distribute", payload); err != nil {
 			status, message = model.DistributionFailed, err.Error()
 		}
 	default:
@@ -1960,4 +2013,211 @@ func (s *Service) ListStorageDistributions(ctx context.Context, operator *model.
 		return nil, err
 	}
 	return dao.NewStorageDistributionRepository().List(ctx, repositoryID)
+}
+
+// SetPackageUploadPaused 暂停/恢复分片上传；paused 状态下 PutChunk 会被拒绝。
+func (s *Service) SetPackageUploadPaused(ctx context.Context, operator *model.User,
+	repositoryID, uploadID uint64, paused bool,
+) (*model.RepositoryUpload, error) {
+	upload, err := s.loadPackageUpload(ctx, operator, repositoryID, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	if upload.Status != "open" && upload.Status != "paused" {
+		return nil, apperrors.Conflict("upload is already completed or aborted")
+	}
+	status := "open"
+	if paused {
+		status = "paused"
+	}
+	if err := dao.NewRepositoryUploadRepository().Update(ctx, uploadID, map[string]any{
+		"status": status, "updated_at": time.Now().UTC(),
+	}); err != nil {
+		return nil, wrapDBError(err)
+	}
+	upload.Status = status
+	return upload, nil
+}
+
+// GetDistribution 返回单个下发记录。
+func (s *Service) GetDistribution(ctx context.Context, operator *model.User,
+	repositoryID, distributionID uint64,
+) (*model.RepositoryDistribution, error) {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
+		return nil, err
+	}
+	row, err := s.distributions.GetByID(ctx, distributionID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("distribution not found")
+		}
+		return nil, wrapDBError(err)
+	}
+	if row.RepositoryID != repositoryID {
+		return nil, apperrors.NotFound("distribution not found")
+	}
+	return row, nil
+}
+
+// ExportDistributions 返回仓库全部分发记录（最多 10000 条）。
+func (s *Service) ExportDistributions(ctx context.Context, operator *model.User,
+	repositoryID uint64,
+) ([]*model.RepositoryDistribution, error) {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
+		return nil, err
+	}
+	rows, _, err := s.distributions.ListByRepository(ctx, repositoryID, 1, 10000)
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	return rows, nil
+}
+
+// RegisterNodeArtifact 保存节点安装物料（文件 + 元数据）。
+func (s *Service) RegisterNodeArtifact(ctx context.Context, operator *model.User, repositoryID,
+	nodeID uint64, name, version, arch, filename string, size int64, reader io.Reader,
+) (*model.RepositoryNodeArtifact, error) {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
+		return nil, err
+	}
+	filename = filepath.Base(strings.TrimSpace(filename))
+	if filename == "" || filename == "." || filename == ".." {
+		return nil, apperrors.BadRequest("filename is required")
+	}
+	dir := filepath.Join(s.store.RepoRoot(repositoryID), "node-artifacts")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "create artifact dir failed", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".upload-*")
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "create artifact file failed", err)
+	}
+	tmpPath := tmp.Name()
+	hasher := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(tmp, hasher), reader)
+	closeErr := tmp.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmpPath)
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "write artifact failed", copyErr)
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "close artifact failed", closeErr)
+	}
+	checksum := hex.EncodeToString(hasher.Sum(nil))
+	target := filepath.Join(dir, checksum[:12]+"-"+filename)
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "store artifact failed", err)
+	}
+	if size <= 0 {
+		size = written
+	}
+	if strings.TrimSpace(name) == "" {
+		name = filename
+	}
+	row := &model.RepositoryNodeArtifact{
+		RepositoryID: repositoryID, NodeID: nodeID, Name: name, Version: version, Arch: arch,
+		Filename: filename, Size: size, SHA256: checksum, StoragePath: target,
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := db.GetDB().Create(row).Error; err != nil {
+		_ = os.Remove(target)
+		return nil, wrapDBError(err)
+	}
+	return row, nil
+}
+
+// ListNodeArtifacts 返回仓库登记的所有节点物料。
+func (s *Service) ListNodeArtifacts(ctx context.Context, operator *model.User,
+	repositoryID uint64,
+) ([]*model.RepositoryNodeArtifact, error) {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.projects.Get(ctx, operator, repo.ProjectID); err != nil {
+		return nil, err
+	}
+	var rows []*model.RepositoryNodeArtifact
+	err = db.GetDB().WithContext(ctx).Where("repository_id = ?", repositoryID).
+		Order("id DESC").Limit(1000).Find(&rows).Error
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	return rows, nil
+}
+
+// GetNodeArtifact 返回单个节点物料，并校验项目可见性。
+func (s *Service) GetNodeArtifact(ctx context.Context, operator *model.User,
+	repositoryID, artifactID uint64,
+) (*model.RepositoryNodeArtifact, error) {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.projects.Get(ctx, operator, repo.ProjectID); err != nil {
+		return nil, err
+	}
+	var row model.RepositoryNodeArtifact
+	if err := db.GetDB().WithContext(ctx).First(&row, artifactID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("node artifact not found")
+		}
+		return nil, wrapDBError(err)
+	}
+	if row.RepositoryID != repositoryID {
+		return nil, apperrors.NotFound("node artifact not found")
+	}
+	if row.Legacy || strings.TrimSpace(row.StoragePath) == "" {
+		return nil, apperrors.New(apperrors.CodeNotFound,
+			"legacy node artifact metadata only; re-upload the artifact on the new storage node")
+	}
+	return &row, nil
+}
+
+// DeleteNodeArtifact 删除节点物料元数据与文件。
+func (s *Service) DeleteNodeArtifact(ctx context.Context, operator *model.User,
+	repositoryID, artifactID uint64,
+) error {
+	repo, err := s.load(ctx, repositoryID)
+	if err != nil {
+		return err
+	}
+	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
+		return err
+	}
+	row, err := s.GetNodeArtifact(ctx, operator, repositoryID, artifactID)
+	if err != nil {
+		return err
+	}
+	if err := db.GetDB().WithContext(ctx).Delete(&model.RepositoryNodeArtifact{}, row.ID).Error; err != nil {
+		return wrapDBError(err)
+	}
+	_ = os.Remove(row.StoragePath)
+	return nil
+}
+
+// autoGCRevisions 按配置保留最近 N 个版本；0 表示关闭自动回收。
+func (s *Service) autoGCRevisions(ctx context.Context, repositoryID uint64) {
+	if conf.GlobalConfig == nil {
+		return
+	}
+	keep := conf.GlobalConfig.Repository.RevisionKeep
+	if keep <= 0 {
+		return
+	}
+	_, _ = s.gcRevisionsKeep(ctx, repositoryID, keep)
 }

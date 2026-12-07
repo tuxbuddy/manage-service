@@ -44,7 +44,7 @@ python scripts/create_from_template.py \
 ### 基本操作
 
 ```go
-import "github.com/yi-nology/manage-service/internal/repo/redis"
+import "github.com/tuxbuddy/manage-service/internal/repo/redis"
 
 // 设置值
 err := redis.Set(ctx, "key", "value", time.Hour)
