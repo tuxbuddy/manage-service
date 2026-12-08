@@ -26,13 +26,14 @@ func (r *OpsTaskRepository) CreateWithTargets(ctx context.Context, task *model.O
 		if err := tx.Create(task).Error; err != nil {
 			return err
 		}
+		if len(targets) == 0 {
+			return nil
+		}
 		for _, target := range targets {
 			target.TaskID = task.ID
-			if err := tx.Create(target).Error; err != nil {
-				return err
-			}
 		}
-		return nil
+		// 单条批量 INSERT 替代逐行 Create（上限 500 行，事务持有时间显著缩短）。
+		return tx.CreateInBatches(targets, 200).Error
 	})
 }
 
@@ -42,6 +43,22 @@ func (r *OpsTaskRepository) GetTask(ctx context.Context, taskID uint64) (*model.
 		return nil, err
 	}
 	return &task, nil
+}
+
+// GetTasks 按 id 集合批量取回任务；缺失的 id 不在返回值里。
+func (r *OpsTaskRepository) GetTasks(ctx context.Context, taskIDs []uint64) (map[uint64]*model.OpsTask, error) {
+	out := make(map[uint64]*model.OpsTask, len(taskIDs))
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	var tasks []*model.OpsTask
+	if err := r.db.WithContext(ctx).Where("id IN ?", taskIDs).Find(&tasks).Error; err != nil {
+		return nil, err
+	}
+	for _, task := range tasks {
+		out[task.ID] = task
+	}
+	return out, nil
 }
 
 func (r *OpsTaskRepository) ListTasks(ctx context.Context, projectID uint64, page, pageSize int,

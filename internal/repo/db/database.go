@@ -2,6 +2,9 @@ package db
 
 import (
 	"fmt"
+	"os"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/oekit/gormx"
@@ -13,6 +16,40 @@ import (
 )
 
 var DB *gorm.DB
+
+// memDBSeq 是进程内内存库命名序号（见 sqliteDSN 的 :memory: 分支）。
+var memDBSeq atomic.Uint64
+
+// sqliteMaxOpenConns 是 sqlite 连接池上限。WAL 模式下读写可并发（写仍单写者，
+// 由 busy_timeout 排队），池给到 8 足够单机控制面使用；此前固定 1 会把
+// 所有请求串行化，是默认部署下的最大延迟放大器。
+const sqliteMaxOpenConns = 8
+
+// sqliteDSN 为裸路径 DSN 补上 file: 前缀与性能/稳健性 pragma：
+//   - journal_mode(WAL)：默认 rollback journal 下读写互斥，WAL 允许读写并发；
+//   - busy_timeout(5000)：默认遇到锁立即报 SQLITE_BUSY，外部工具（sqlite3 CLI、
+//     migrate-legacy）会随机失败；
+//   - synchronous(NORMAL)：WAL 下的推荐档位，兼顾持久性与写入吞吐。
+//
+// 已含 query 参数或 file: 前缀的 DSN 视为调用方显式配置，原样透传。
+func sqliteDSN(path string) string {
+	if path == "" || strings.HasPrefix(path, "file:") || strings.Contains(path, "?") {
+		return path
+	}
+	// 内存库必须显式 cache=shared：连接池 > 1 时，每个裸 :memory: 连接都是
+	// 一个独立的空库，表会"时有时无"。共享缓存下整个池看到同一份库，
+	// 且连接常驻（sqlite 未设空闲回收），内容不会随连接关闭蒸发。
+	// 每次调用用唯一名字命名（memdb-<n>）：同进程多次 Init 得到相互隔离的
+	// 内存库，避免测试间数据串扰。
+	if strings.Contains(path, ":memory:") {
+		n := memDBSeq.Add(1)
+		return fmt.Sprintf("file:memdb-%d-%d?mode=memory&cache=shared&_pragma=busy_timeout(5000)", os.Getpid(), n)
+	}
+	return "file:" + path +
+		"?_pragma=journal_mode(WAL)" +
+		"&_pragma=busy_timeout(5000)" +
+		"&_pragma=synchronous(NORMAL)"
+}
 
 // Init 按驱动打开数据库。
 // sqlite 走 oekit/gormx/sqlitedrv（纯 Go opt-in，避免与 modernc 双注册 panic）。
@@ -40,7 +77,7 @@ func Init(cfg *conf.DatabaseConfig) error {
 		db, err = gormx.Open(postgres.Open(cfg.DSN()),
 			gormx.WithConnectionPool(100, 10, time.Hour))
 	case "sqlite":
-		db, err = sqlitedrv.Open(cfg.DBName)
+		db, err = sqlitedrv.Open(sqliteDSN(cfg.DBName))
 	default:
 		return fmt.Errorf("unsupported database driver: %s", cfg.Driver)
 	}
@@ -50,16 +87,11 @@ func Init(cfg *conf.DatabaseConfig) error {
 
 	DB = db
 
-	// mysql/postgres 的池由 OpenMySQL/gormx 默认；sqlite 单文件限制连接数
+	// mysql 的池由 OpenMySQL 默认；postgres 在 Open 时已显式给池。
 	if cfg.Driver == "sqlite" {
 		if sqlDB, err := DB.DB(); err == nil {
-			sqlDB.SetMaxOpenConns(1)
-		}
-	} else if cfg.Driver == "postgres" {
-		if sqlDB, err := DB.DB(); err == nil {
-			sqlDB.SetMaxIdleConns(10)
-			sqlDB.SetMaxOpenConns(100)
-			sqlDB.SetConnMaxLifetime(time.Hour)
+			sqlDB.SetMaxOpenConns(sqliteMaxOpenConns)
+			sqlDB.SetMaxIdleConns(sqliteMaxOpenConns)
 		}
 	}
 

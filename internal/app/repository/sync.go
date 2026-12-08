@@ -275,55 +275,28 @@ func (s *Service) finishCanceledSync(_ context.Context, task *model.RepositoryTa
 func (s *Service) materialize(ctx context.Context, client *http.Client, repositoryID uint64,
 	parsed []*parsedPackage,
 ) ([]*parsedPackage, []string) {
-	type result struct {
-		index int
-		pkg   *parsedPackage
-		err   string
-	}
 	workers := s.downloadWorkers
 	if workers <= 0 {
 		workers = defaultDownloadWorkers
 	}
-	sem := make(chan struct{}, workers)
-	results := make([]result, len(parsed))
+	// 固定 worker 池消费任务 channel：此前每个包起一个 goroutine（3 万包 =
+	// 3 万 goroutine 瞬间拉起），信号量只能在拉起之后限流。
+	jobs := make(chan int)
+	results := make([]materializeResult, len(parsed))
 	var wg sync.WaitGroup
-	for i, item := range parsed {
+	for w := 0; w < workers; w++ {
 		wg.Add(1)
-		go func(index int, candidate *parsedPackage) {
+		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			metaName := fmt.Sprintf("%s-%s.%s", candidate.metadataExt, hashBytes(candidate.metadata), candidate.metadataExt)
-			metaPath, err := s.store.WriteMetadata(repositoryID, metaName, candidate.metadata)
-			if err != nil {
-				results[index] = result{index: index, err: fmt.Sprintf("%s: write metadata: %v", candidate.pkg.Name, err)}
-				return
+			for index := range jobs {
+				s.materializeOne(ctx, client, repositoryID, parsed[index], &results[index])
 			}
-			dest, err := s.store.PackagePath(repositoryID, candidate.pkg.Location)
-			if err != nil {
-				results[index] = result{index: index, err: fmt.Sprintf("%s: invalid location %q: %v",
-					candidate.pkg.Name, candidate.pkg.Location, err)}
-				return
-			}
-			downloadCtx, cancel := context.WithTimeout(ctx, packageDownloadTimeout)
-			defer cancel()
-			if _, err := s.store.Download(downloadCtx, client, candidate.pkg.UpstreamURL,
-				candidate.pkg.ChecksumType, candidate.pkg.Checksum, candidate.pkg.Size, dest); err != nil {
-				results[index] = result{index: index, err: fmt.Sprintf("%s: %v", candidate.pkg.Name, err)}
-				return
-			}
-			if err := s.verifyRPMSignature(ctx, repositoryID, dest); err != nil {
-				candidate.pkg.Quarantined = true
-				candidate.pkg.QuarantineReason = err.Error()
-				candidate.pkg.MetadataPath = metaPath
-				results[index] = result{index: index, pkg: candidate}
-				return
-			}
-			candidate.pkg.MetadataPath = metaPath
-			results[index] = result{index: index, pkg: candidate}
-		}(i, item)
+		}()
 	}
+	for i := range parsed {
+		jobs <- i
+	}
+	close(jobs)
 	wg.Wait()
 
 	kept := make([]*parsedPackage, 0, len(parsed))
@@ -336,6 +309,47 @@ func (s *Service) materialize(ctx context.Context, client *http.Client, reposito
 		}
 	}
 	return kept, failures
+}
+
+// materializeResult 是单个包的落盘结果。
+type materializeResult struct {
+	pkg *parsedPackage
+	err string
+}
+
+// materializeOne 落盘单个包：写元数据 → 下载包体（限长+校验和）→ RPM 签名校验
+// （失败进入隔离区但仍保留索引）。结果写入 slot，供调用方按序聚合。
+func (s *Service) materializeOne(ctx context.Context, client *http.Client, repositoryID uint64,
+	candidate *parsedPackage, slot *materializeResult,
+) {
+	metaName := fmt.Sprintf("%s-%s.%s", candidate.metadataExt, hashBytes(candidate.metadata), candidate.metadataExt)
+	metaPath, err := s.store.WriteMetadata(repositoryID, metaName, candidate.metadata)
+	if err != nil {
+		slot.err = fmt.Sprintf("%s: write metadata: %v", candidate.pkg.Name, err)
+		return
+	}
+	dest, err := s.store.PackagePath(repositoryID, candidate.pkg.Location)
+	if err != nil {
+		slot.err = fmt.Sprintf("%s: invalid location %q: %v",
+			candidate.pkg.Name, candidate.pkg.Location, err)
+		return
+	}
+	downloadCtx, cancel := context.WithTimeout(ctx, packageDownloadTimeout)
+	defer cancel()
+	if _, err := s.store.Download(downloadCtx, client, candidate.pkg.UpstreamURL,
+		candidate.pkg.ChecksumType, candidate.pkg.Checksum, candidate.pkg.Size, dest); err != nil {
+		slot.err = fmt.Sprintf("%s: %v", candidate.pkg.Name, err)
+		return
+	}
+	if err := s.verifyRPMSignature(ctx, repositoryID, dest); err != nil {
+		candidate.pkg.Quarantined = true
+		candidate.pkg.QuarantineReason = err.Error()
+		candidate.pkg.MetadataPath = metaPath
+		slot.pkg = candidate
+		return
+	}
+	candidate.pkg.MetadataPath = metaPath
+	slot.pkg = candidate
 }
 
 func hashBytes(data []byte) string {

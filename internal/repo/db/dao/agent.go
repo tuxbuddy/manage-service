@@ -31,6 +31,23 @@ func (r *AgentRepository) GetByID(ctx context.Context, id uint64) (*model.Agent,
 	return &agent, nil
 }
 
+// GetByIDs 一次取回一批节点（PK IN 查询）；缺失的 id 不在返回值里。
+// 运维/命令批量下发此前逐个 GetByID，500 节点 = 500 次 PK 查询。
+func (r *AgentRepository) GetByIDs(ctx context.Context, ids []uint64) (map[uint64]*model.Agent, error) {
+	out := make(map[uint64]*model.Agent, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var agents []*model.Agent
+	if err := r.db.WithContext(ctx).Where("id IN ?", ids).Find(&agents).Error; err != nil {
+		return nil, err
+	}
+	for _, agent := range agents {
+		out[agent.ID] = agent
+	}
+	return out, nil
+}
+
 func (r *AgentRepository) GetByUUID(ctx context.Context, agentUUID string) (*model.Agent, error) {
 	var agent model.Agent
 	if err := r.db.WithContext(ctx).Where("agent_uuid = ?", agentUUID).First(&agent).Error; err != nil {
@@ -119,6 +136,29 @@ func (r *AgentRepository) CountByStatus(ctx context.Context, projectID uint64) (
 	out := make(map[string]int64, len(rows))
 	for _, item := range rows {
 		out[item.Status] = item.Total
+	}
+	return out, nil
+}
+
+// CountByCluster 统计项目内各集群的节点数（cluster_id=0 表示未分组）。
+// 集群视图此前对每个集群重新 ListByProject 全量拉取后在内存里数数，
+// C 个集群 = C 次全表；一条 GROUP BY 即可。
+func (r *AgentRepository) CountByCluster(ctx context.Context, projectID uint64) (map[uint64]int64, error) {
+	type row struct {
+		ClusterID uint64
+		Total     int64
+	}
+	var rows []row
+	if err := r.db.WithContext(ctx).Model(&model.Agent{}).
+		Select("cluster_id, COUNT(*) AS total").
+		Where("project_id = ?", projectID).
+		Group("cluster_id").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[uint64]int64, len(rows))
+	for _, item := range rows {
+		out[item.ClusterID] = item.Total
 	}
 	return out, nil
 }

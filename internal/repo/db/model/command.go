@@ -55,16 +55,16 @@ type CommandAction struct {
 	AgentIP         string     `gorm:"size:64" json:"agent_ip"`
 	ParamsJSON      string     `gorm:"column:params;type:text" json:"-"`
 	CommandLine     string     `gorm:"type:text;not null" json:"command_line"`
-	Status          string     `gorm:"size:16;not null;index:idx_action_project_status,priority:2;index:idx_action_agent_status,priority:2" json:"status"`
+	Status          string     `gorm:"size:16;not null;index:idx_action_project_status,priority:2;index:idx_action_agent_status,priority:2;index:idx_action_status_created,priority:1;index:idx_action_status_leased,priority:1" json:"status"`
 	ExitCode        int        `gorm:"not null;default:0" json:"exit_code"`
 	Output          string     `gorm:"type:text" json:"-"`
 	OutputTruncated bool       `gorm:"not null;default:false" json:"output_truncated"`
 	Error           string     `gorm:"type:text" json:"error"`
 	TimeoutSec      int        `gorm:"not null;default:120" json:"timeout_sec"`
-	LeasedAt        *time.Time `json:"leased_at,omitempty"`
+	LeasedAt        *time.Time `gorm:"index:idx_action_status_leased,priority:2" json:"leased_at,omitempty"`
 	StartedAt       *time.Time `json:"started_at,omitempty"`
 	FinishedAt      *time.Time `json:"finished_at,omitempty"`
-	CreatedAt       time.Time  `gorm:"index" json:"created_at"`
+	CreatedAt       time.Time  `gorm:"index;index:idx_action_status_created,priority:2" json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
 

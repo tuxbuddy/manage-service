@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
+	"github.com/tuxbuddy/manage-service/internal/conf"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -85,7 +86,8 @@ func (s *Service) CreateCluster(ctx context.Context, operator *model.User, proje
 	if err := s.clusters.Create(ctx, cluster); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create cluster failed", err)
 	}
-	return s.toClusterView(ctx, cluster), nil
+	counts, _ := s.agents.CountByCluster(ctx, cluster.ProjectID)
+	return s.toClusterView(cluster, counts[cluster.ID]), nil
 }
 
 // ListClusters 列出项目下集群。
@@ -101,8 +103,10 @@ func (s *Service) ListClusters(ctx context.Context, operator *model.User, projec
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list clusters failed", err)
 	}
 	views := make([]*ClusterView, 0, len(clusters))
+	// 节点数一次聚合取回，替代此前每个集群一次 ListByProject 的 N+1。
+	counts, _ := s.agents.CountByCluster(ctx, projectID)
 	for _, cluster := range clusters {
-		views = append(views, s.toClusterView(ctx, cluster))
+		views = append(views, s.toClusterView(cluster, counts[cluster.ID]))
 	}
 	return views, nil
 }
@@ -187,7 +191,12 @@ func (s *Service) Overview(ctx context.Context, operator *model.User, projectID 
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list agents failed", err)
 	}
-	agentSvc := agentsvc.NewService()
+	// 在线状态直接由已加载的行推导（与 agent.onlineOf 同一规则），
+	// 此前每个 agent 再走一次 Get 的 N+1 查询已去除。
+	offlineThreshold := agentsvc.DefaultOfflineThreshold
+	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.OfflineThresholdSec > 0 {
+		offlineThreshold = time.Duration(conf.GlobalConfig.Agent.OfflineThresholdSec) * time.Second
+	}
 	out := &Overview{ProjectID: projectID, StatusCount: map[string]int64{}}
 	for _, agent := range agents {
 		out.MachineCount++
@@ -213,11 +222,7 @@ func (s *Service) Overview(ctx context.Context, operator *model.User, projectID 
 			out.OfflineCount++
 			continue
 		}
-		view, err := agentSvc.Get(ctx, agent.ID)
-		if err != nil {
-			continue
-		}
-		if view.Online == model.AgentOnline {
+		if agent.AgentInstalled && time.Since(agent.LastSeenAt) <= offlineThreshold {
 			out.OnlineCount++
 		} else {
 			out.OfflineCount++
@@ -592,22 +597,15 @@ func (s *Service) loadClusterView(ctx context.Context, clusterID uint64) (*Clust
 	if err != nil {
 		return nil, err
 	}
-	return s.toClusterView(ctx, cluster), nil
+	counts, _ := s.agents.CountByCluster(ctx, cluster.ProjectID)
+	return s.toClusterView(cluster, counts[cluster.ID]), nil
 }
 
-func (s *Service) toClusterView(ctx context.Context, cluster *model.Cluster) *ClusterView {
-	agents, err := s.agents.ListByProject(ctx, cluster.ProjectID)
-	var count int64
-	if err == nil {
-		for _, agent := range agents {
-			if agent.ClusterID == cluster.ID {
-				count++
-			}
-		}
-	}
+// toClusterView 用预聚合的节点计数构造集群视图（见 AgentRepository.CountByCluster）。
+func (s *Service) toClusterView(cluster *model.Cluster, agentCount int64) *ClusterView {
 	return &ClusterView{
 		ID: cluster.ID, ProjectID: cluster.ProjectID, Name: cluster.Name,
-		Description: cluster.Description, AgentCount: count,
+		Description: cluster.Description, AgentCount: agentCount,
 		CreatedAt: cluster.CreatedAt, UpdatedAt: cluster.UpdatedAt,
 	}
 }

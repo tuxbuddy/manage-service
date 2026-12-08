@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -25,7 +26,14 @@ const (
 	maxPullBatch     = 20
 	defaultTimeout   = 600 * time.Second
 	reapGrace        = 60 * time.Second
+
+	// reapMinInterval 节流收割频率：收割此前随每次 agent 拉取执行，
+	// ops_task_targets 无可用索引时是全表扫描；现配合
+	// (status, leased_at) 索引与后台 reaper 至多每 30s 一次。
+	reapMinInterval = 30 * time.Second
 )
+
+var lastOpsReap atomic.Int64 // unix 秒
 
 var validActions = map[string]bool{
 	model.OpsActionUpgrade:        true,
@@ -126,14 +134,16 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 		CreatorName: operatorName(operator),
 		CreatedAt:   now,
 	}
+	// 一次 IN 查询取回全部节点做校验，替代逐个 GetByID（上限 500 次 PK 查询）。
+	byID, err := s.agents.GetByIDs(ctx, agentIDs)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
 	targets := make([]*model.OpsTaskTarget, 0, len(agentIDs))
 	for _, agentID := range agentIDs {
-		agent, err := s.agents.GetByID(ctx, agentID)
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, apperrors.NotFound(fmt.Sprintf("agent %d not found", agentID))
-			}
-			return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+		agent, ok := byID[agentID]
+		if !ok {
+			return nil, apperrors.NotFound(fmt.Sprintf("agent %d not found", agentID))
 		}
 		if agent.Status != model.AgentStatusAllowed {
 			return nil, apperrors.BadRequest(fmt.Sprintf("agent %d is blocked", agentID))
@@ -183,11 +193,18 @@ func (s *Service) Get(ctx context.Context, operator *model.User, taskID uint64) 
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list targets failed", err)
 	}
 	view := toView(task, targets)
+	// 主机名/IP 一次 IN 查询补齐，替代逐 target GetByID（上限 500 次）。
+	agentIDs := make([]uint64, 0, len(view.Targets))
 	for _, target := range view.Targets {
-		agent, err := s.agents.GetByID(ctx, target.AgentID)
-		if err == nil {
-			target.Hostname = agent.Hostname
-			target.IP = agent.IP
+		agentIDs = append(agentIDs, target.AgentID)
+	}
+	byID, err := s.agents.GetByIDs(ctx, agentIDs)
+	if err == nil {
+		for _, target := range view.Targets {
+			if agent, ok := byID[target.AgentID]; ok {
+				target.Hostname = agent.Hostname
+				target.IP = agent.IP
+			}
 		}
 	}
 	return view, nil
@@ -273,9 +290,22 @@ func (s *Service) Pull(ctx context.Context, agentID uint64, limit int) ([]*Agent
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "lease targets failed", err)
 	}
 	out := make([]*AgentTask, 0, len(leased))
+	// 租约对应的任务一次 IN 查询取回，替代逐 target GetTask。
+	taskIDs := make([]uint64, 0, len(leased))
+	seen := make(map[uint64]struct{}, len(leased))
 	for _, target := range leased {
-		task, err := s.tasks.GetTask(ctx, target.TaskID)
-		if err != nil {
+		if _, ok := seen[target.TaskID]; !ok {
+			seen[target.TaskID] = struct{}{}
+			taskIDs = append(taskIDs, target.TaskID)
+		}
+	}
+	tasksByID, err := s.tasks.GetTasks(ctx, taskIDs)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "load tasks failed", err)
+	}
+	for _, target := range leased {
+		task, ok := tasksByID[target.TaskID]
+		if !ok {
 			continue
 		}
 		timeout := defaultTimeout
@@ -400,8 +430,30 @@ func (s *Service) refreshTask(ctx context.Context, taskID uint64) {
 }
 
 func (s *Service) reap(ctx context.Context) {
+	now := time.Now().Unix()
+	last := lastOpsReap.Load()
+	if now-last < int64(reapMinInterval/time.Second) {
+		return
+	}
+	if !lastOpsReap.CompareAndSwap(last, now) {
+		return
+	}
 	cutoff := time.Now().UTC().Add(-defaultTimeout - reapGrace)
 	_, _ = s.tasks.ReapLeased(ctx, cutoff, time.Now().UTC())
+}
+
+// RunReaper 周期收割兜底，随 ctx 退出；低流量部署下保证超时 target 及时收敛。
+func (s *Service) RunReaper(ctx context.Context) {
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.reap(ctx)
+		}
+	}
 }
 
 func (s *Service) loadTask(ctx context.Context, taskID uint64) (*model.OpsTask, error) {

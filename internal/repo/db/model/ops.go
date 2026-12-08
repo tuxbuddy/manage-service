@@ -57,10 +57,10 @@ type OpsTaskTarget struct {
 	ID         uint64     `gorm:"primaryKey" json:"id"`
 	TaskID     uint64     `gorm:"not null;index:idx_ops_target_task" json:"task_id"`
 	AgentID    uint64     `gorm:"not null;index:idx_ops_target_agent_status" json:"agent_id"`
-	Status     string     `gorm:"size:24;not null;index:idx_ops_target_agent_status" json:"status"`
+	Status     string     `gorm:"size:24;not null;index:idx_ops_target_agent_status;index:idx_ops_target_status_leased,priority:1" json:"status"`
 	Message    string     `gorm:"size:512" json:"message"`
 	ResultJSON string     `gorm:"column:result;type:text" json:"-"`
-	LeasedAt   *time.Time `json:"leased_at,omitempty"`
+	LeasedAt   *time.Time `gorm:"index:idx_ops_target_status_leased,priority:2" json:"leased_at,omitempty"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`

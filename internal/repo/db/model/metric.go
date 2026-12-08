@@ -10,7 +10,7 @@ type MetricSample struct {
 	Metric  string    `gorm:"size:64;not null;index:idx_metric_agent_name_ts,priority:2" json:"metric"`
 	Value   float64   `gorm:"not null" json:"value"`
 	Tags    string    `gorm:"size:512" json:"tags"`
-	TS      time.Time `gorm:"not null;index:idx_metric_agent_name_ts,priority:3" json:"ts"`
+	TS      time.Time `gorm:"not null;index:idx_metric_agent_name_ts,priority:3;index" json:"ts"`
 }
 
 func (MetricSample) TableName() string { return "metric_samples" }

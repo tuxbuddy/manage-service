@@ -168,7 +168,9 @@ func (r *ActionRepository) List(ctx context.Context, filter ActionListFilter) ([
 		return nil, 0, err
 	}
 	var actions []*model.CommandAction
-	if err := query.Order("id DESC").
+	// 列表页不取 output（单行可到 256KB）：20 行页面可能拖回 ~5MB 文本，
+	// toActionView(action, false) 也会丢弃它；详情接口仍按行取全量。
+	if err := query.Omit("output").Order("id DESC").
 		Offset((filter.Page - 1) * filter.PageSize).
 		Limit(filter.PageSize).
 		Find(&actions).Error; err != nil {
@@ -226,8 +228,13 @@ func (r *ActionRepository) MarkResult(ctx context.Context, agentID, actionID uin
 	return result.RowsAffected > 0, nil
 }
 
+// reapScanLimit 是 ReapExpired 单轮 running 扫描上限：running 集合通常很小，
+// 上限兜底异常堆积时不至于一次拖回全表。
+const reapScanLimit = 500
+
 // ReapExpired 把等待下发过久与执行超时的记录置为 timeout。
 // pending 超过 pendingTTL，或 running 超过 leased_at + timeout + grace 视为超时。
+// 依赖 (status, created_at) / (status, leased_at) 索引，避免全表扫描。
 func (r *ActionRepository) ReapExpired(ctx context.Context, now time.Time, pendingTTL, grace time.Duration) (int64, error) {
 	pendingCutoff := now.Add(-pendingTTL)
 	pending := r.db.WithContext(ctx).Model(&model.CommandAction{}).
@@ -245,7 +252,10 @@ func (r *ActionRepository) ReapExpired(ctx context.Context, now time.Time, pendi
 
 	var running []*model.CommandAction
 	if err := r.db.WithContext(ctx).
+		Select("id", "leased_at", "timeout_sec").
 		Where("status = ? AND leased_at IS NOT NULL", model.CommandActionRunning).
+		Order("leased_at ASC").
+		Limit(reapScanLimit).
 		Find(&running).Error; err != nil {
 		return total, err
 	}

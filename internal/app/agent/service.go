@@ -30,7 +30,8 @@ import (
 )
 
 const (
-	defaultOfflineThreshold = 180 * time.Second
+	// DefaultOfflineThreshold 是节点在线判定的缺省窗口；conf 可覆盖。
+	DefaultOfflineThreshold = 180 * time.Second
 	defaultPageSize         = 20
 	maxPageSize             = 100
 )
@@ -50,7 +51,7 @@ type Service struct {
 
 // NewService 构造服务；离线阈值来自 conf.GlobalConfig（缺省 180 秒）。
 func NewService() *Service {
-	threshold := defaultOfflineThreshold
+	threshold := DefaultOfflineThreshold
 	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.OfflineThresholdSec > 0 {
 		threshold = time.Duration(conf.GlobalConfig.Agent.OfflineThresholdSec) * time.Second
 	}
@@ -307,6 +308,9 @@ func tokenID(row *model.AgentRegisterToken) uint64 {
 }
 
 // Heartbeat 刷新节点心跳。
+// 心跳是全节点最高频的请求，校验直接复用已加载的行、回包用本地补丁的
+// last_seen_at/agent_version 构造视图：3 次查询（GetByID+Touch+Get 重读）
+// 收敛为 1 次写。
 func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion string) (*View, error) {
 	current, err := s.repo.GetByID(ctx, agentID)
 	if err != nil {
@@ -318,10 +322,16 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 	if current.Status != model.AgentStatusAllowed {
 		return nil, apperrors.Forbidden("agent is blocked")
 	}
-	if err := s.repo.Touch(ctx, agentID, time.Now().UTC(), strings.TrimSpace(agentVersion)); err != nil {
+	now := time.Now().UTC()
+	version := strings.TrimSpace(agentVersion)
+	if err := s.repo.Touch(ctx, agentID, now, version); err != nil {
 		return nil, wrapDBError(err)
 	}
-	return s.Get(ctx, agentID)
+	if version != "" {
+		current.AgentVersion = version
+	}
+	current.LastSeenAt = now
+	return s.toView(current), nil
 }
 
 // Get 查询单个节点。

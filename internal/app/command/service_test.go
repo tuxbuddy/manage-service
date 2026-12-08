@@ -357,6 +357,8 @@ func TestReapPendingTimeout(t *testing.T) {
 		Update("created_at", old).Error; err != nil {
 		t.Fatalf("age action: %v", err)
 	}
+	// 收割已按 30s 节流，测试直接强制执行一次。
+	env.svc.ReapNow(ctx)
 	views, _, _, _, err := env.svc.ListActions(ctx, env.alice, env.projectID, ActionFilter{Page: 1, PageSize: 10})
 	if err != nil {
 		t.Fatalf("list actions: %v", err)

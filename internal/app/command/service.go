@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -371,14 +372,15 @@ func (s *Service) Run(ctx context.Context, operator *model.User, projectID, comm
 	if len(agentIDs) > maxAgentsPerRun {
 		return nil, apperrors.BadRequest(fmt.Sprintf("at most %d agents per run", maxAgentsPerRun))
 	}
+	byID, err := s.agents.GetByIDs(ctx, agentIDs)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
 	agents := make([]*model.Agent, 0, len(agentIDs))
 	for _, agentID := range agentIDs {
-		agent, err := s.agents.GetByID(ctx, agentID)
-		if err != nil {
-			if isNotFound(err) {
-				return nil, apperrors.NotFound(fmt.Sprintf("agent %d not found", agentID))
-			}
-			return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+		agent, ok := byID[agentID]
+		if !ok {
+			return nil, apperrors.NotFound(fmt.Sprintf("agent %d not found", agentID))
 		}
 		if agent.Status != model.AgentStatusAllowed {
 			return nil, apperrors.BadRequest(fmt.Sprintf("agent %d is blocked", agentID))
@@ -664,8 +666,44 @@ func (s *Service) normalizeInput(in CreateInput, fallbackTimeout int, useDefault
 	}, nil
 }
 
+// reapMinInterval 节流收割频率：收割此前在每次 agent 拉取和列表渲染时同步执行，
+// 扫描次数随节点数放大；配合 (status, created_at)/(status, leased_at) 索引
+// 与 bootstrap 的后台 reaper，至多每 30s 收一次即可保证超时语义。
+const reapMinInterval = 30 * time.Second
+
+var lastCommandReap atomic.Int64 // unix 秒
+
 // reap 清理等待过久 / 执行超时的记录；失败不影响主流程。
 func (s *Service) reap(ctx context.Context) {
+	now := time.Now().Unix()
+	last := lastCommandReap.Load()
+	if now-last < int64(reapMinInterval/time.Second) {
+		return
+	}
+	if !lastCommandReap.CompareAndSwap(last, now) {
+		return
+	}
+	_, _ = s.actions.ReapExpired(ctx, time.Now().UTC(), s.pendingTTL, reportGrace)
+}
+
+// RunReaper 周期收割兜底：请求路径的节流收割之外，保证低流量部署下
+// 超时记录也会被及时清理。随 ctx 退出。
+func (s *Service) RunReaper(ctx context.Context) {
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.reap(ctx)
+		}
+	}
+}
+
+// ReapNow 绕过节流立即收割一次（测试与运维工具使用）。
+func (s *Service) ReapNow(ctx context.Context) {
+	lastCommandReap.Store(time.Now().Unix())
 	_, _ = s.actions.ReapExpired(ctx, time.Now().UTC(), s.pendingTTL, reportGrace)
 }
 
