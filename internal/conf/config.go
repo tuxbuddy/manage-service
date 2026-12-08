@@ -235,6 +235,9 @@ type CommandConfig struct {
 // 新控制面默认只记写操作，读审计需显式开启。
 type AuditConfig struct {
 	ReadEnabled bool
+	// RetentionDays 审计日志保留天数，超期由后台任务分批清理；
+	// 0 表示不自动清理（表会无限增长），缺省 180。
+	RetentionDays int
 }
 
 type TracingConfig struct {
@@ -409,7 +412,8 @@ func Load() (*Config, error) {
 			MaxPayloadBytes: parseInt64Default("PLUGIN_DATA_MAX_BYTES", fileDefaults.pluginDataMaxBytes),
 		},
 		Audit: AuditConfig{
-			ReadEnabled: parseBoolDefault("AUDIT_READ_ENABLED", fileDefaults.auditReadEnabled),
+			ReadEnabled:   parseBoolDefault("AUDIT_READ_ENABLED", fileDefaults.auditReadEnabled),
+			RetentionDays: config.GetIntWithDefault("AUDIT_RETENTION_DAYS", fileDefaults.auditRetentionDays),
 		},
 		ShutdownTimeout:  config.ParseDuration(config.Get("SHUTDOWN_TIMEOUT"), 10*time.Second),
 		CORSAllowOrigins: splitCSV(config.Get("CORS_ALLOW_ORIGINS")),
@@ -577,7 +581,8 @@ type fileConfig struct {
 		RetentionHours int `yaml:"retention_hours"`
 	} `yaml:"metric"`
 	Audit struct {
-		ReadEnabled bool `yaml:"read_enabled"`
+		ReadEnabled   bool `yaml:"read_enabled"`
+		RetentionDays int  `yaml:"retention_days"`
 	} `yaml:"audit"`
 	Command struct {
 		DefaultTimeoutSec int   `yaml:"default_timeout_sec"`
@@ -635,6 +640,7 @@ var fileDefaults struct {
 	metricRetentionHours        int
 	pluginDataMaxBytes          int64
 	auditReadEnabled            bool
+	auditRetentionDays          int
 	commandDefaultTimeoutSec    int
 	commandMaxTimeoutSec        int
 	commandMaxOutputBytes       int64
@@ -739,14 +745,17 @@ func applyFileDefaults(f *fileConfig) {
 	fileDefaults.repoNodeInsecureSkip = f.Repository.NodeInsecureSkipVerify
 	if f.PluginData.RetentionHours > 0 {
 		fileDefaults.pluginDataRetentionHours = f.PluginData.RetentionHours
-		if f.Metric.RetentionHours != 0 {
-			fileDefaults.metricRetentionHours = f.Metric.RetentionHours
-		}
+	}
+	if f.Metric.RetentionHours != 0 {
+		fileDefaults.metricRetentionHours = f.Metric.RetentionHours
 	}
 	if f.PluginData.MaxPayloadBytes > 0 {
 		fileDefaults.pluginDataMaxBytes = f.PluginData.MaxPayloadBytes
 	}
 	fileDefaults.auditReadEnabled = f.Audit.ReadEnabled
+	if f.Audit.RetentionDays != 0 {
+		fileDefaults.auditRetentionDays = f.Audit.RetentionDays
+	}
 	if f.Command.DefaultTimeoutSec > 0 {
 		fileDefaults.commandDefaultTimeoutSec = f.Command.DefaultTimeoutSec
 	}
@@ -777,6 +786,7 @@ func init() {
 	fileDefaults.repoRevisionKeep = 10
 	fileDefaults.pluginDataRetentionHours = 168
 	fileDefaults.metricRetentionHours = 720
+	fileDefaults.auditRetentionDays = 180
 	fileDefaults.pluginDataMaxBytes = 20 << 20
 	fileDefaults.agentMTLSCertTTLHours = 8760
 	fileDefaults.commandDefaultTimeoutSec = 120

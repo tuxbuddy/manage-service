@@ -70,6 +70,8 @@ plugin_data:
 # 审计：默认只记写操作；开启后额外记录控制台 GET 读操作
 audit:
   read_enabled: false
+  # 审计日志保留天数；0 = 不自动清理（表无限增长）
+  retention_days: 180
 
 artifact:
   root: "./data/artifacts"

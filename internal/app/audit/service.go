@@ -47,6 +47,34 @@ func (s *Service) Record(ctx context.Context, entry Entry) {
 	})
 }
 
+// RunRetention 每小时分批清理超过保留窗口的审计日志。审计表只增不减，
+// 此前没有任何清理路径，随写入无限增长拖慢列表与 LIKE 检索。
+// retentionDays <= 0 时禁用。随 ctx 退出。
+func (s *Service) RunRetention(ctx context.Context, retentionDays int, logger interface {
+	Info(msg string, keysAndValues ...interface{})
+}) {
+	if retentionDays <= 0 {
+		return
+	}
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			purged, err := s.repo.DeleteBefore(ctx, time.Now().UTC().AddDate(0, 0, -retentionDays))
+			if err != nil {
+				logger.Info("audit retention purge failed", "error", err)
+				continue
+			}
+			if purged > 0 {
+				logger.Info("audit retention purged logs", "rows", purged)
+			}
+		}
+	}
+}
+
 type Filter struct {
 	UserID   uint64
 	Action   string

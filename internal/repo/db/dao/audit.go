@@ -86,3 +86,27 @@ func (r *AuditRepository) DeletePermission(ctx context.Context, userID uint64, p
 	return r.db.WithContext(ctx).Where("user_id = ? AND path = ?", userID, path).
 		Delete(&model.UserPermission{}).Error
 }
+
+// auditPurgeBatch 是单轮清理的行数上限：审计表是追加型大表，一次性 DELETE
+// 会长时间持锁（SQLite 写阻塞读、MySQL 大事务 binlog 压力），分批直到清完。
+const auditPurgeBatch = 5000
+
+// DeleteBefore 分批清理 cutoff 之前的审计日志，返回总删除行数。
+// id IN (子查询 LIMIT) 的写法在 SQLite 与 MySQL 上均可执行（SQLite 不保证
+// 开启 DELETE ... LIMIT 编译开关）；子查询走 (created_at) 索引。
+func (r *AuditRepository) DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	var total int64
+	for {
+		result := r.db.WithContext(ctx).Exec(
+			"DELETE FROM audit_logs WHERE id IN (SELECT id FROM audit_logs WHERE created_at < ? LIMIT ?)",
+			cutoff, auditPurgeBatch,
+		)
+		if result.Error != nil {
+			return total, result.Error
+		}
+		total += result.RowsAffected
+		if result.RowsAffected < auditPurgeBatch {
+			return total, nil
+		}
+	}
+}
