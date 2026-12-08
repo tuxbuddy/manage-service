@@ -81,6 +81,19 @@ func Wrap(code int, message string, cause error) *ektErrors.BizError {
 	return ektErrors.WrapBizErrorWithStatus(code, HTTPStatusOf(code), message, cause)
 }
 
+// MessageOf 只取业务错误里的可读描述，去掉 "biz_code:xxx http_code:xxx" 前缀。
+// 用于把错误回给最终用户（例如批量导入的失败列表）时更友好。
+func MessageOf(err error) string {
+	if err == nil {
+		return ""
+	}
+	var biz *ektErrors.BizError
+	if stderrors.As(err, &biz) && biz != nil && biz.Message != "" {
+		return biz.Message
+	}
+	return err.Error()
+}
+
 func GetMessage(code int) string {
 	if msg, ok := codeMessages[code]; ok {
 		return msg

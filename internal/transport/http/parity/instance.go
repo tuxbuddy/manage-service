@@ -492,7 +492,8 @@ func importAgents(ctx context.Context, c *app.RequestContext) {
 	for index, item := range req.Agents {
 		view, err := svc.CreateManual(ctx, user, item.toInput(projectID))
 		if err != nil {
-			failures = append(failures, map[string]any{"index": index, "error": err.Error()})
+			// 失败信息直接展示给用户，去掉 biz_code/http_code 前缀。
+			failures = append(failures, map[string]any{"index": index, "error": apperrors.MessageOf(err)})
 			continue
 		}
 		created = append(created, view)

@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"path"
@@ -544,6 +545,91 @@ type ManualInput struct {
 	OperationProduct string
 }
 
+// checkFieldLen 按 model.Agent 的列宽校验字符串长度。
+// SQLite 不校验列宽（超长照样落库），换 MySQL 后同一份数据会直接 1406 报错，
+// 所以在写库前统一拦住，避免"能导入但换库就崩"。
+func checkFieldLen(field, value string, max int) error {
+	if len([]rune(value)) > max {
+		return apperrors.BadRequest(fmt.Sprintf("%s is too long (max %d characters)", field, max))
+	}
+	return nil
+}
+
+func checkPtrLen(field string, value *string, max int) error {
+	if value == nil {
+		return nil
+	}
+	return checkFieldLen(field, *value, max)
+}
+
+// validateManualInput 校验手工导入字段长度（与 agents 表列宽保持一致）。
+func validateManualInput(in ManualInput) error {
+	checks := []struct {
+		field string
+		value string
+		max   int
+	}{
+		{"hostname", in.Hostname, 128},
+		{"ip", in.IP, 64},
+		{"mac", in.MAC, 64},
+		{"asset_id", in.AssetID, 64},
+		{"sn", in.SN, 128},
+		{"os_name", in.OSName, 128},
+		{"os_family", in.OSFamily, 32},
+		{"os_version_id", in.OSVersionID, 32},
+		{"os_kernel", in.OSKernel, 128},
+		{"arch", in.Arch, 32},
+		{"server_sub_type", in.ServerSubType, 32},
+		{"maintainer", in.Maintainer, 255},
+		{"maintainer_bak", in.MaintainerBak, 255},
+		{"business_level1", in.BusinessLevel1, 128},
+		{"business_level2", in.BusinessLevel2, 128},
+		{"business_level3", in.BusinessLevel3, 128},
+		{"department", in.Department, 128},
+		{"operation_product", in.OperationProduct, 128},
+	}
+	for _, c := range checks {
+		if err := checkFieldLen(c.field, c.value, c.max); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateAssetUpdate 校验资产更新字段长度。
+func validateAssetUpdate(in AssetUpdate) error {
+	checks := []struct {
+		field string
+		value *string
+		max   int
+	}{
+		{"hostname", in.Hostname, 128},
+		{"ip", in.IP, 64},
+		{"mac", in.MAC, 64},
+		{"asset_id", in.AssetID, 64},
+		{"sn", in.SN, 128},
+		{"os_name", in.OSName, 128},
+		{"os_family", in.OSFamily, 32},
+		{"os_version_id", in.OSVersionID, 32},
+		{"os_kernel", in.OSKernel, 128},
+		{"arch", in.Arch, 32},
+		{"server_sub_type", in.ServerSubType, 32},
+		{"maintainer", in.Maintainer, 255},
+		{"maintainer_bak", in.MaintainerBak, 255},
+		{"business_level1", in.BusinessLevel1, 128},
+		{"business_level2", in.BusinessLevel2, 128},
+		{"business_level3", in.BusinessLevel3, 128},
+		{"department", in.Department, 128},
+		{"operation_product", in.OperationProduct, 128},
+	}
+	for _, c := range checks {
+		if err := checkPtrLen(c.field, c.value, c.max); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CreateManual 手工导入一条资产；agent_installed=false，装 agent 后按 MAC 自动认领。
 func (s *Service) CreateManual(ctx context.Context, operator *model.User, in ManualInput) (*View, error) {
 	if operator == nil {
@@ -554,6 +640,9 @@ func (s *Service) CreateManual(ctx context.Context, operator *model.User, in Man
 	}
 	if strings.TrimSpace(in.Hostname) == "" && strings.TrimSpace(in.IP) == "" {
 		return nil, apperrors.BadRequest("hostname or ip is required")
+	}
+	if err := validateManualInput(in); err != nil {
+		return nil, err
 	}
 	if _, err := s.projects.Get(ctx, operator, in.ProjectID); err != nil {
 		return nil, err
@@ -821,6 +910,9 @@ func (s *Service) UpdateAsset(ctx context.Context, operator *model.User, agentID
 		return nil, err
 	}
 	if err := s.requireAgentAdmin(ctx, operator, agent); err != nil {
+		return nil, err
+	}
+	if err := validateAssetUpdate(in); err != nil {
 		return nil, err
 	}
 	fields := map[string]any{}
