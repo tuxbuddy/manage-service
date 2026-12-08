@@ -4,6 +4,7 @@ package resp
 
 import (
 	"context"
+	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
@@ -79,8 +80,21 @@ func ErrorWithData(c *app.RequestContext, code int, message string, data interfa
 	c.JSON(status, Response{Code: code, Message: message, Data: data})
 }
 
+// bindBodyErrorPrefix 是 hertz BindAndValidate 对非法请求体的固定前缀
+// （见 hertz/pkg/app/server/binding/default.go）。
+const bindBodyErrorPrefix = "bind body failed"
+
+// normalizeBindErrorMessage 把底层 JSON 解析细节收敛成统一对外文案，避免把
+// "invalid character 'b' looking for beginning of value" 这类实现细节抛给前端。
+func normalizeBindErrorMessage(message string) string {
+	if strings.HasPrefix(strings.TrimSpace(message), bindBodyErrorPrefix) {
+		return "request body is not valid JSON"
+	}
+	return strings.TrimSpace(message)
+}
+
 func BadRequest(c *app.RequestContext, message string) {
-	failBiz(c, errors.BadRequest(message))
+	failBiz(c, errors.BadRequest(normalizeBindErrorMessage(message)))
 }
 
 func NotFound(c *app.RequestContext, message string) {

@@ -79,7 +79,8 @@ func bindJSON(c *app.RequestContext, out any) error {
 		return apperrors.BadRequest("read request body failed")
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		return apperrors.BadRequest("invalid JSON body")
+		// 与 hz 生成 handler 经 resp.BadRequest 收敛后的文案保持一致。
+		return apperrors.BadRequest("request body is not valid JSON")
 	}
 	return nil
 }

@@ -53,3 +53,25 @@ func TestInternalErrorHelperMapsTo500(t *testing.T) {
 		t.Errorf("InternalError HTTP = %d, want 500", got)
 	}
 }
+
+// 非法 JSON 请求体的报错必须收敛成统一文案，不能把底层解析细节抛给前端。
+func TestNormalizeBindErrorMessage(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		// hertz BindAndValidate 的真实输出
+		{"bind body failed, err=invalid character 'b' looking for beginning of value", "request body is not valid JSON"},
+		{"  bind body failed, err=unexpected end of JSON input", "request body is not valid JSON"},
+		{"bind body failed, err=json: cannot unmarshal array into Go struct field CreateProjectReq.name of type string", "request body is not valid JSON"},
+		// 业务错误原样返回（仅去空白）
+		{"  project name is required  ", "project name is required"},
+		{"hostname is too long (max 128 characters)", "hostname is too long (max 128 characters)"},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := normalizeBindErrorMessage(c.in); got != c.want {
+			t.Errorf("normalizeBindErrorMessage(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
