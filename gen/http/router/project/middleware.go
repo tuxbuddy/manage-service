@@ -60,3 +60,13 @@ func _createprojectMw() []app.HandlerFunc {
 	// your code...
 	return nil
 }
+
+func _membersMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _removememberMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}

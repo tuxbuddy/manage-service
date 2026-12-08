@@ -89,6 +89,15 @@ message ListMembersResp {
     repeated ProjectMember list = 1 [(api.body) = "list"];
 }
 
+message RemoveMemberReq {
+    string project_id = 1 [(api.path) = "project_id"];
+    uint64 user_id = 2 [(api.path) = "user_id"];
+}
+
+message RemoveMemberResp {
+    bool ok = 1 [(api.body) = "ok"];
+}
+
 service ProjectService {
     rpc CreateProject(CreateProjectReq) returns (CreateProjectResp) {
         option (api.post) = "/api/v1/projects";
@@ -112,5 +121,10 @@ service ProjectService {
 
     rpc ListMembers(ListMembersReq) returns (ListMembersResp) {
         option (api.get) = "/api/v1/projects/:project_id/members";
+    }
+
+    // 把成员移出部门（不删除用户本身）。部门管理员或超管可操作。
+    rpc RemoveMember(RemoveMemberReq) returns (RemoveMemberResp) {
+        option (api.delete) = "/api/v1/projects/:project_id/members/:user_id";
     }
 }

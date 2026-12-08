@@ -26,6 +26,8 @@ func Register(r *server.Hertz) {
 			_projects.GET("/:project_id", append(_getprojectMw(), project.GetProject)...)
 			_project_id := _projects.Group("/:project_id", _project_idMw()...)
 			_project_id.GET("/members", append(_listmembersMw(), project.ListMembers)...)
+			_members := _project_id.Group("/members", _membersMw()...)
+			_members.DELETE("/:user_id", append(_removememberMw(), project.RemoveMember)...)
 			_project_id.POST("/members", append(_addmemberMw(), project.AddMember)...)
 			_projects.PATCH("/:project_id", append(_updateprojectMw(), project.UpdateProject)...)
 			_v1.POST("/projects", append(_createprojectMw(), project.CreateProject)...)

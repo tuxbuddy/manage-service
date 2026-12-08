@@ -279,6 +279,41 @@ func (s *Service) AddMember(ctx context.Context, operator *model.User, projectID
 	}, nil
 }
 
+// RemoveMember 把成员移出项目（项目管理员或超级管理员）。
+//
+// 只解除成员关系，不删除用户账号；项目所有者与操作者本人不能被移除，
+// 避免把自己或所有者锁在部门之外。
+func (s *Service) RemoveMember(ctx context.Context, operator *model.User, projectID, userID uint64) error {
+	project, err := s.loadProject(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	current, err := s.accessRole(ctx, operator, projectID)
+	if err != nil {
+		return err
+	}
+	if current != GlobalRole && current != model.ProjectRoleAdmin {
+		return apperrors.Forbidden("project admin required")
+	}
+	if userID == 0 {
+		return apperrors.BadRequest("user_id is required")
+	}
+	if userID == project.OwnerID {
+		return apperrors.BadRequest("cannot remove the project owner")
+	}
+	if operator != nil && userID == operator.ID {
+		return apperrors.BadRequest("cannot remove yourself")
+	}
+	removed, err := s.projects.RemoveMember(ctx, projectID, userID)
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "remove member failed", err)
+	}
+	if removed == 0 {
+		return apperrors.NotFound("member not found")
+	}
+	return nil
+}
+
 // ListMembers 查询项目成员（成员或超级管理员）。
 func (s *Service) ListMembers(ctx context.Context, operator *model.User, projectID uint64) ([]*MemberView, error) {
 	if _, err := s.loadProject(ctx, projectID); err != nil {

@@ -114,6 +114,14 @@ func (r *ProjectRepository) AddMember(ctx context.Context, member *model.Project
 		FirstOrCreate(member).Error
 }
 
+// RemoveMember 把用户移出项目，返回受影响行数（0 表示本来就不是成员）。
+func (r *ProjectRepository) RemoveMember(ctx context.Context, projectID, userID uint64) (int64, error) {
+	result := r.db.WithContext(ctx).
+		Where("project_id = ? AND user_id = ?", projectID, userID).
+		Delete(&model.ProjectMember{})
+	return result.RowsAffected, result.Error
+}
+
 func (r *ProjectRepository) GetMember(ctx context.Context, projectID, userID uint64) (*model.ProjectMember, error) {
 	var member model.ProjectMember
 	if err := r.db.WithContext(ctx).Where("project_id = ? AND user_id = ?", projectID, userID).First(&member).Error; err != nil {

@@ -180,6 +180,31 @@ func AddMember(ctx context.Context, c *app.RequestContext) {
 	resp.Success(c, map[string]any{"member": toMemberPB(view)})
 }
 
+// RemoveMember .
+// @router /api/v1/projects/:project_id/members/:user_id [DELETE]
+func RemoveMember(ctx context.Context, c *app.RequestContext) {
+	var req projectmodel.RemoveMemberReq
+	if err := c.BindAndValidate(&req); err != nil {
+		resp.BadRequest(c, err.Error())
+		return
+	}
+	user, ok := operator(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
+	projectID, err := appproject.ParseID(req.ProjectId)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := appproject.NewService().RemoveMember(ctx, user, projectID, req.UserId); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
 // ListMembers .
 // @router /api/v1/projects/:project_id/members [GET]
 func ListMembers(ctx context.Context, c *app.RequestContext) {
