@@ -3,13 +3,19 @@
 #
 # 用法：
 #   scripts/gen-legacy-trpc-descriptors.sh [旧协议目录] [输出文件]
-# 默认读取 ../ocmanager/manager/backend/protocol。
-# 注意：该路径是【功能路径】，指向本地 ocmanager 检出目录以读取旧协议 .proto，
-# 不要把这里的 ocmanager 改成「旧系统」等占位词——会让描述符生成直接失败。
+# 默认协议目录自动发现：扫描兄弟目录下含 .proto 的 manager/backend/protocol
+# （本地旧控制面检出，目录名不限）；也可用第一个参数或 OCM_PROTO_ROOT 显式指定。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-PROTO_ROOT="${1:-../ocmanager/manager/backend/protocol}"
+PROTO_ROOT="${1:-${OCM_PROTO_ROOT:-}}"
+if [[ -z "$PROTO_ROOT" ]]; then
+  for d in ../*/manager/backend/protocol; do
+    if [[ -d "$d" ]] && find "$d" -name '*.proto' -print -quit 2>/dev/null | grep -q .; then
+      PROTO_ROOT="$d"; break
+    fi
+  done
+fi
 OUT="${2:-internal/transport/legacytrpc/trpcwire/descriptors.pb}"
 GOPATH="$(go env GOPATH)"
 VALIDATE_PROTO="$(find "$GOPATH/pkg/mod/github.com/envoyproxy" -path '*protoc-gen-validate*/validate/validate.proto' 2>/dev/null | sort | tail -1)"
