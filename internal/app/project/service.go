@@ -76,9 +76,17 @@ func (s *Service) Create(ctx context.Context, operator *model.User, name, enName
 	if len([]rune(name)) > 128 {
 		return nil, apperrors.BadRequest("project name is too long")
 	}
+	enName = strings.TrimSpace(enName)
+	// 部门「标识」在控制台是区分同名部门的唯一依据（项目下拉只显示名称），
+	// 允许重复会出现两个看起来完全一样的部门，故在这里做唯一性校验。
+	if taken, err := s.projects.EnNameTaken(ctx, enName, 0); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "check en_name failed", err)
+	} else if taken {
+		return nil, apperrors.Conflict("project en_name already exists")
+	}
 	project := &model.Project{
 		Name:        name,
-		EnName:      strings.TrimSpace(enName),
+		EnName:      enName,
 		Description: strings.TrimSpace(description),
 		OwnerID:     operator.ID,
 	}
@@ -229,6 +237,11 @@ func (s *Service) UpdateProfile(ctx context.Context, operator *model.User, proje
 	organization = strings.TrimSpace(organization)
 	if len([]rune(enName)) > 128 || len([]rune(organization)) > 128 {
 		return nil, apperrors.BadRequest("en_name or organization is too long")
+	}
+	if taken, err := s.projects.EnNameTaken(ctx, enName, projectID); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "check en_name failed", err)
+	} else if taken {
+		return nil, apperrors.Conflict("project en_name already exists")
 	}
 	if err := s.projects.Update(ctx, projectID, map[string]any{
 		"en_name": enName, "organization": organization,

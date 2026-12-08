@@ -2,6 +2,7 @@ package dao
 
 import (
 	"context"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -42,6 +43,24 @@ func (r *ProjectRepository) GetByID(ctx context.Context, id uint64) (*model.Proj
 }
 
 // Update 更新可变字段（name / description）。
+// EnNameTaken 判断部门标识是否已被其他部门占用（大小写不敏感，excludeID 用于更新时排除自身）。
+func (r *ProjectRepository) EnNameTaken(ctx context.Context, enName string, excludeID uint64) (bool, error) {
+	enName = strings.TrimSpace(enName)
+	if enName == "" {
+		return false, nil
+	}
+	query := r.db.WithContext(ctx).Model(&model.Project{}).
+		Where("LOWER(en_name) = ?", strings.ToLower(enName))
+	if excludeID > 0 {
+		query = query.Where("id <> ?", excludeID)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return false, err
+	}
+	return total > 0, nil
+}
+
 func (r *ProjectRepository) Update(ctx context.Context, id uint64, fields map[string]any) error {
 	return r.db.WithContext(ctx).Model(&model.Project{}).Where("id = ?", id).Updates(fields).Error
 }
