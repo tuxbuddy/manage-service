@@ -258,7 +258,8 @@ func (s *Service) AddMember(ctx context.Context, operator *model.User, projectID
 	if role != model.ProjectRoleAdmin && role != model.ProjectRoleMember {
 		return nil, apperrors.BadRequest("role must be admin or member")
 	}
-	if _, err := s.loadProject(ctx, projectID); err != nil {
+	project, err := s.loadProject(ctx, projectID)
+	if err != nil {
 		return nil, err
 	}
 	current, err := s.accessRole(ctx, operator, projectID)
@@ -267,6 +268,10 @@ func (s *Service) AddMember(ctx context.Context, operator *model.User, projectID
 	}
 	if current != GlobalRole && current != model.ProjectRoleAdmin {
 		return nil, apperrors.Forbidden("project admin required")
+	}
+	// 项目所有者必须保持管理员：允许被降级会让部门陷入「无人可管理」的自锁状态。
+	if userID == project.OwnerID && role != model.ProjectRoleAdmin {
+		return nil, apperrors.BadRequest("cannot change the project owner's role")
 	}
 	target, err := s.users.GetByID(ctx, userID)
 	if err != nil {

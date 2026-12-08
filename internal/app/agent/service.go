@@ -593,7 +593,53 @@ func validateManualInput(in ManualInput) error {
 			return err
 		}
 	}
+	// 格式校验：IP / MAC / 设备类型。
+	if err := validateIP(in.IP); err != nil {
+		return err
+	}
+	if err := validateMAC(in.MAC); err != nil {
+		return err
+	}
+	return validateServerSubType(in.ServerSubType)
+}
+
+// validateIP 校验 IP 字面量（IPv4 / IPv6），空值表示不修改。
+func validateIP(ip string) error {
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return nil
+	}
+	if net.ParseIP(ip) == nil {
+		return apperrors.BadRequest("ip is not a valid IPv4/IPv6 address")
+	}
 	return nil
+}
+
+// validateMAC 校验 MAC 写法：xx:xx:xx:xx:xx:xx、xx-xx-…、xxxx.xxxx.xxxx 或 12 位十六进制。
+// 之前只做 trim+lower，像 "zz:zz" 这种脏值会直接落库，agent 注册时按 MAC 认领就永远匹配不上。
+func validateMAC(mac string) error {
+	mac = strings.TrimSpace(mac)
+	if mac == "" {
+		return nil
+	}
+	clean := strings.NewReplacer(":", "", "-", "", ".", "", " ", "").Replace(strings.ToLower(mac))
+	if len(clean) != 12 {
+		return apperrors.BadRequest("mac is not a valid MAC address")
+	}
+	if _, err := strconv.ParseUint(clean, 16, 64); err != nil {
+		return apperrors.BadRequest("mac is not a valid MAC address")
+	}
+	return nil
+}
+
+// validateServerSubType 设备类型只允许 physical / virtual / unknown（空表示未知）。
+func validateServerSubType(v string) error {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "physical", "virtual", "unknown":
+		return nil
+	default:
+		return apperrors.BadRequest("server_sub_type must be physical, virtual or unknown")
+	}
 }
 
 // validateAssetUpdate 校验资产更新字段长度。
@@ -626,6 +672,19 @@ func validateAssetUpdate(in AssetUpdate) error {
 		if err := checkPtrLen(c.field, c.value, c.max); err != nil {
 			return err
 		}
+	}
+	if in.IP != nil {
+		if err := validateIP(*in.IP); err != nil {
+			return err
+		}
+	}
+	if in.MAC != nil {
+		if err := validateMAC(*in.MAC); err != nil {
+			return err
+		}
+	}
+	if in.ServerSubType != nil {
+		return validateServerSubType(*in.ServerSubType)
 	}
 	return nil
 }
