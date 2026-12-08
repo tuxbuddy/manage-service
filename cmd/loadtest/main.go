@@ -19,6 +19,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/oekit/concurrency/async"
 )
 
 type envelope struct {
@@ -94,7 +96,8 @@ func main() {
 	var wg sync.WaitGroup
 	for i := 0; i < *concurrency; i++ {
 		wg.Add(1)
-		go func(worker int) {
+		worker := i
+		async.GoSafe(func() {
 			defer wg.Done()
 			seq := 0
 			for time.Now().Before(stop) {
@@ -122,7 +125,7 @@ func main() {
 				mu.Unlock()
 				seq++
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
 	report(requests.Load(), errors.Load(), latency, time.Since(startedAt))

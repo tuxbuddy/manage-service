@@ -13,8 +13,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/oekit/concurrency/fanout"
 
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
@@ -279,25 +280,12 @@ func (s *Service) materialize(ctx context.Context, client *http.Client, reposito
 	if workers <= 0 {
 		workers = defaultDownloadWorkers
 	}
-	// 固定 worker 池消费任务 channel：此前每个包起一个 goroutine（3 万包 =
-	// 3 万 goroutine 瞬间拉起），信号量只能在拉起之后限流。
-	jobs := make(chan int)
-	results := make([]materializeResult, len(parsed))
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for index := range jobs {
-				s.materializeOne(ctx, client, repositoryID, parsed[index], &results[index])
-			}
-		}()
-	}
-	for i := range parsed {
-		jobs <- i
-	}
-	close(jobs)
-	wg.Wait()
+	// fanout.Map 限并发扇出：结果按输入序、单项失败不拖垮其余、fn panic 收编
+	// 进汇总错误。此前每个包起一个 goroutine（3 万包 = 3 万 goroutine 瞬间拉起）。
+	results, mapErr := fanout.Map(ctx, parsed, workers,
+		func(ctx context.Context, candidate *parsedPackage) (materializeResult, error) {
+			return s.materializeOne(ctx, client, repositoryID, candidate), nil
+		})
 
 	kept := make([]*parsedPackage, 0, len(parsed))
 	var failures []string
@@ -306,6 +294,15 @@ func (s *Service) materialize(ctx context.Context, client *http.Client, reposito
 			kept = append(kept, item.pkg)
 		} else if item.err != "" {
 			failures = append(failures, item.err)
+		}
+	}
+	// mapErr 只在 fn panic / ctx 取消时有值；此时对应项 result 为零值（上面
+	// 两个分支都接不住），从汇总错误补记失败清单，避免静默丢包。
+	var agg *fanout.Error
+	if errors.As(mapErr, &agg) {
+		for _, it := range agg.Failed {
+			name := parsed[it.Index].pkg.Name
+			failures = append(failures, fmt.Sprintf("%s: %v", name, it.Err))
 		}
 	}
 	return kept, failures
@@ -318,38 +315,34 @@ type materializeResult struct {
 }
 
 // materializeOne 落盘单个包：写元数据 → 下载包体（限长+校验和）→ RPM 签名校验
-// （失败进入隔离区但仍保留索引）。结果写入 slot，供调用方按序聚合。
+// （失败进入隔离区但仍保留索引）。
 func (s *Service) materializeOne(ctx context.Context, client *http.Client, repositoryID uint64,
-	candidate *parsedPackage, slot *materializeResult,
-) {
+	candidate *parsedPackage,
+) materializeResult {
 	metaName := fmt.Sprintf("%s-%s.%s", candidate.metadataExt, hashBytes(candidate.metadata), candidate.metadataExt)
 	metaPath, err := s.store.WriteMetadata(repositoryID, metaName, candidate.metadata)
 	if err != nil {
-		slot.err = fmt.Sprintf("%s: write metadata: %v", candidate.pkg.Name, err)
-		return
+		return materializeResult{err: fmt.Sprintf("%s: write metadata: %v", candidate.pkg.Name, err)}
 	}
 	dest, err := s.store.PackagePath(repositoryID, candidate.pkg.Location)
 	if err != nil {
-		slot.err = fmt.Sprintf("%s: invalid location %q: %v",
-			candidate.pkg.Name, candidate.pkg.Location, err)
-		return
+		return materializeResult{err: fmt.Sprintf("%s: invalid location %q: %v",
+			candidate.pkg.Name, candidate.pkg.Location, err)}
 	}
 	downloadCtx, cancel := context.WithTimeout(ctx, packageDownloadTimeout)
 	defer cancel()
 	if _, err := s.store.Download(downloadCtx, client, candidate.pkg.UpstreamURL,
 		candidate.pkg.ChecksumType, candidate.pkg.Checksum, candidate.pkg.Size, dest); err != nil {
-		slot.err = fmt.Sprintf("%s: %v", candidate.pkg.Name, err)
-		return
+		return materializeResult{err: fmt.Sprintf("%s: %v", candidate.pkg.Name, err)}
 	}
 	if err := s.verifyRPMSignature(ctx, repositoryID, dest); err != nil {
 		candidate.pkg.Quarantined = true
 		candidate.pkg.QuarantineReason = err.Error()
 		candidate.pkg.MetadataPath = metaPath
-		slot.pkg = candidate
-		return
+		return materializeResult{pkg: candidate}
 	}
 	candidate.pkg.MetadataPath = metaPath
-	slot.pkg = candidate
+	return materializeResult{pkg: candidate}
 }
 
 func hashBytes(data []byte) string {

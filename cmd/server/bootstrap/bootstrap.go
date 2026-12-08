@@ -290,11 +290,11 @@ func Run() error {
 
 		// 旧 TCP 帧协议兼容监听器（存量 ocm-agent）。
 		if strings.TrimSpace(cfg.Agent.TCPListenAddr) != "" {
-			go func() {
+			async.GoSafe(func() {
 				if err := tcpgw.Run(app.Context(), cfg, agentSvc, logger); err != nil {
 					logger.Error("legacy TCP gateway stopped", logx.ErrKey, err)
 				}
-			}()
+			})
 		}
 
 		// 旧 tRPC 二进制帧兼容监听器（unary，protobuf/json）。
@@ -311,11 +311,11 @@ func Run() error {
 				logger.Error("init legacy tRPC gateway failed", logx.ErrKey, gatewayErr)
 				return gatewayErr
 			}
-			go func() {
+			async.GoSafe(func() {
 				if err := gateway.Run(app.Context(), address); err != nil {
 					logger.Error("legacy tRPC gateway stopped", logx.ErrKey, err)
 				}
-			}()
+			})
 			logger.Info("legacy tRPC gateway started", "addr", address, "services", gateway.ServiceCount())
 		}
 

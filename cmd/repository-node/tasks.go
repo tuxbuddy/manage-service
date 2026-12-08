@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/oekit/concurrency/async"
+	"github.com/oekit/logx"
 
 	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -156,7 +158,7 @@ func (w *taskWorker) sendHeartbeat(ctx context.Context) {
 		"node_id": w.nodeID, "version": w.version,
 	})
 	if err != nil && ctx.Err() == nil {
-		log.Printf("repository-node heartbeat failed: %v", err)
+		logx.Warn("repository-node heartbeat failed", logx.ErrKey, err)
 	}
 }
 
@@ -166,7 +168,7 @@ func (w *taskWorker) claimOnce(ctx context.Context) {
 	})
 	if err != nil {
 		if ctx.Err() == nil {
-			log.Printf("claim repository-node tasks failed: %v", err)
+			logx.Warn("claim repository-node tasks failed", logx.ErrKey, err)
 		}
 		return
 	}
@@ -174,7 +176,7 @@ func (w *taskWorker) claimOnce(ctx context.Context) {
 		List []*workerTask `json:"list"`
 	}
 	if err := json.Unmarshal(raw, &data); err != nil {
-		log.Printf("decode claimed tasks failed: %v", err)
+		logx.Warn("decode claimed tasks failed", logx.ErrKey, err)
 		return
 	}
 	for _, task := range data.List {
@@ -188,7 +190,7 @@ func (w *taskWorker) execute(ctx context.Context, task *workerTask) {
 	// 长任务执行期间续租，避免 10 分钟租约被 reaper 回收后重复执行。
 	hbCtx, stopHB := context.WithCancel(ctx)
 	defer stopHB()
-	go func() {
+	async.GoSafe(func() {
 		ticker := time.NewTicker(2 * time.Minute)
 		defer ticker.Stop()
 		for {
@@ -200,13 +202,13 @@ func (w *taskWorker) execute(ctx context.Context, task *workerTask) {
 					map[string]any{"node_id": w.nodeID, "progress": 50})
 			}
 		}
-	}()
+	})
 	result := &workerResult{}
 	message := ""
 	status := "success"
 	fail := func(err error) {
 		status, message = "failed", err.Error()
-		log.Printf("task %d (%s) failed: %v", task.ID, task.Type, err)
+		logx.Error("repository task failed", "task_id", task.ID, "type", task.Type, logx.ErrKey, err)
 	}
 	var payload workerPayload
 	if err := json.Unmarshal(task.Payload, &payload); err != nil {
@@ -263,7 +265,7 @@ func (w *taskWorker) execute(ctx context.Context, task *workerTask) {
 		"node_id": w.nodeID, "status": status, "message": message, "result": result,
 	}
 	if _, err := w.call(ctx, fmt.Sprintf("/api/v1/repository-node/tasks/%d/commit", task.ID), body); err != nil {
-		log.Printf("commit task %d failed: %v", task.ID, err)
+		logx.Warn("commit repository task failed", "task_id", task.ID, logx.ErrKey, err)
 	}
 }
 

@@ -1,7 +1,7 @@
 package repository
 
 import (
-	"sync"
+	"github.com/oekit/concurrency/syncx"
 
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 )
@@ -11,42 +11,14 @@ import (
 //
 // 旧控制面用 repository_mutation_locks 表做跨进程锁；manage-service 默认
 // 单实例部署，这里先用进程内锁。多副本部署时仍需要数据库锁/分布式锁。
-type repoLockEntry struct {
-	mu   sync.Mutex
-	refs int
-}
-
-var repoLocks = struct {
-	sync.Mutex
-	entries map[uint64]*repoLockEntry
-}{entries: map[uint64]*repoLockEntry{}}
+// 互斥原语收编为 concurrency/syncx.KeyedMutex（命中即拒、release 幂等）。
+var repoLocks = syncx.NewKeyedMutex[uint64]()
 
 // tryRepoLock 尝试获取仓库锁；已被占用时返回 Conflict。
 func tryRepoLock(repositoryID uint64) (func(), error) {
-	repoLocks.Lock()
-	entry := repoLocks.entries[repositoryID]
-	if entry == nil {
-		entry = &repoLockEntry{}
-		repoLocks.entries[repositoryID] = entry
-	}
-	entry.refs++
-	repoLocks.Unlock()
-
-	if !entry.mu.TryLock() {
-		releaseRepoRef(repositoryID, entry)
+	release, ok := repoLocks.Acquire(repositoryID)
+	if !ok {
 		return nil, apperrors.Conflict("another repository task is running")
 	}
-	return func() {
-		entry.mu.Unlock()
-		releaseRepoRef(repositoryID, entry)
-	}, nil
-}
-
-func releaseRepoRef(repositoryID uint64, entry *repoLockEntry) {
-	repoLocks.Lock()
-	entry.refs--
-	if entry.refs <= 0 {
-		delete(repoLocks.entries, repositoryID)
-	}
-	repoLocks.Unlock()
+	return release, nil
 }

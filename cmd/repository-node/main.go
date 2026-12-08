@@ -18,7 +18,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,11 +25,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/concurrency/async"
+	"github.com/oekit/logx"
+
 	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
+// fatal 启动期致命错误：记日志后退出（进程尚未进入服务循环，无需优雅关停）。
+func fatal(msg string, keysAndValues ...any) {
+	logx.Error(msg, keysAndValues...)
+	os.Exit(1)
+}
+
 func main() {
+	logx.SetDefault(logx.NewSlogLogger("repository-node"))
 	listen := flag.String("listen", ":19090", "listen address")
 	root := flag.String("root", "/data/repositories", "repository data root")
 	token := flag.String("token", os.Getenv("REPOSITORY_NODE_TOKEN"), "node access token")
@@ -60,7 +69,7 @@ func main() {
 		os.Getenv("REPOSITORY_NODE_SERVICE_INSECURE") == "1", "skip manage-service TLS verification")
 	flag.Parse()
 	if err := os.MkdirAll(*root, 0o755); err != nil {
-		log.Fatalf("create root: %v", err)
+		fatal("create root", logx.ErrKey, err)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -181,7 +190,7 @@ func main() {
 	if strings.TrimSpace(*serviceURL) != "" {
 		client, err := newServiceClient(*serviceURL, *serviceCA, *serviceCert, *serviceKey, *serviceInsecure)
 		if err != nil {
-			log.Fatalf("repository-node service client: %v", err)
+			fatal("repository-node service client", logx.ErrKey, err)
 		}
 		statePath := strings.TrimSpace(*stateFile)
 		if statePath == "" {
@@ -190,18 +199,18 @@ func main() {
 		if *nodeID == 0 || strings.TrimSpace(*token) == "" {
 			if saved, loadErr := loadNodeState(statePath); loadErr == nil && saved.NodeID > 0 {
 				*nodeID, *token = saved.NodeID, saved.NodeToken
-				log.Printf("repository-node state restored, node_id=%d", *nodeID)
+				logx.Info("repository-node state restored", "node_id", *nodeID)
 			} else if strings.TrimSpace(*enrollToken) != "" {
 				enrolled, enrollErr := enrollNode(context.Background(), client, *serviceURL,
 					*enrollToken, "1.0.0")
 				if enrollErr != nil {
-					log.Fatalf("repository-node enroll: %v", enrollErr)
+					fatal("repository-node enroll", logx.ErrKey, enrollErr)
 				}
 				*nodeID, *token = enrolled.NodeID, enrolled.NodeToken
 				if err := saveNodeState(statePath, enrolled); err != nil {
-					log.Printf("persist repository-node state failed: %v", err)
+					logx.Warn("persist repository-node state failed", logx.ErrKey, err)
 				}
-				log.Printf("repository-node enrolled, node_id=%d", *nodeID)
+				logx.Info("repository-node enrolled", "node_id", *nodeID)
 			}
 		}
 		if *nodeID > 0 && strings.TrimSpace(*token) != "" {
@@ -210,22 +219,24 @@ func main() {
 				signingKey: *signingKey, signingPass: *signingPass, signingName: *signingName,
 				client: client, version: "1.0.0",
 			}
-			go worker.run(context.Background())
-			log.Printf("repository-node task polling enabled, service=%s node_id=%d", *serviceURL, *nodeID)
+			async.GoSafe(func() {
+				worker.run(context.Background())
+			})
+			logx.Info("repository-node task polling enabled", "service", *serviceURL, "node_id", *nodeID)
 		}
 	}
 	if strings.TrimSpace(*token) == "" {
-		log.Fatal("missing -token or REPOSITORY_NODE_TOKEN (or use -enroll-token with -service-url)")
+		fatal("missing -token or REPOSITORY_NODE_TOKEN (or use -enroll-token with -service-url)")
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 	if strings.TrimSpace(*clientCA) != "" {
 		pem, err := os.ReadFile(*clientCA)
 		if err != nil {
-			log.Fatalf("read client CA: %v", err)
+			fatal("read client CA", logx.ErrKey, err)
 		}
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(pem) {
-			log.Fatal("client CA file contains no certificate")
+			fatal("client CA file contains no certificate")
 		}
 		tlsConfig.ClientCAs = pool
 		if *requireClientCert {
@@ -236,18 +247,18 @@ func main() {
 	}
 	if strings.TrimSpace(*tlsCert) != "" || strings.TrimSpace(*tlsKey) != "" {
 		if strings.TrimSpace(*tlsCert) == "" || strings.TrimSpace(*tlsKey) == "" {
-			log.Fatal("-tls-cert and -tls-key must both be set")
+			fatal("-tls-cert and -tls-key must both be set")
 		}
 		server.TLSConfig = tlsConfig
-		log.Printf("repository-node listening on %s (https), root=%s", *listen, *root)
+		logx.Info("repository-node listening", "addr", *listen, "network", "https", "root", *root)
 		if err := server.ListenAndServeTLS(*tlsCert, *tlsKey); err != nil && err != http.ErrServerClosed {
-			log.Fatal(err)
+			fatal("repository-node server exited", logx.ErrKey, err)
 		}
 		return
 	}
-	log.Printf("repository-node listening on %s (http), root=%s", *listen, *root)
+	logx.Info("repository-node listening", "addr", *listen, "network", "http", "root", *root)
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatal(err)
+		fatal("repository-node server exited", logx.ErrKey, err)
 	}
 }
 
