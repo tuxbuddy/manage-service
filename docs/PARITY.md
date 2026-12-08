@@ -196,7 +196,7 @@
 - **两阶段预览**：旧 package delete/install 的 preview/confirm 改为无状态 HMAC 令牌（使用 JWT 密钥签名，
   10 分钟过期），confirm 解码后执行；不再依赖进程内状态，多副本/重启均可用。
 - **仓库配置清单**：旧 inventory 是“仓库定义”的导入导出，新系统 inventory 是包清单；兼容层按旧 JSON
-  schema 做尽力映射：导出生成 `ocmanager.repository.inventory/v1`，导入创建仓库并回填 upstream source/
+  schema 做尽力映射：导出生成 `旧系统.repository.inventory/v1`，导入创建仓库并回填 upstream source/
   包过滤。`system_product/product_version/type/gpg_policy/sync_mode/bandwidth_limit/max_parallel/
   metadata_signing_key_ref` 已落到新 `repositories` 表并随 CRUD 返回。
 - **项目级旧接口**：节点物料清单/注册、安装源列表、注册白名单按项目聚合；旧白名单字段编码在
