@@ -47,8 +47,21 @@ func (r *UserRepository) Update(ctx context.Context, id uint64, fields map[strin
 	return r.db.WithContext(ctx).Model(&model.User{}).Where("id = ?", id).Updates(fields).Error
 }
 
+// Delete 删除用户，并级联清理其部门成员关系与路径级权限覆盖。
+//
+// 只删 users 行会留下 project_members / user_permissions 孤儿记录：部门成员
+// 列表出现没有用户名的「幽灵成员」、成员数虚高；一旦新用户复用同一主键，
+// 还会凭空继承这些部门与权限。
 func (r *UserRepository) Delete(ctx context.Context, id uint64) error {
-	return r.db.WithContext(ctx).Delete(&model.User{}, id).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", id).Delete(&model.ProjectMember{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", id).Delete(&model.UserPermission{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&model.User{}, id).Error
+	})
 }
 
 func (r *UserRepository) Count(ctx context.Context) (int64, error) {

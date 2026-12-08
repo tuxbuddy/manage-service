@@ -25,6 +25,20 @@ func AutoMigrate() error {
 	if err := renameLegacyTables(); err != nil {
 		return err
 	}
+	if err := autoMigrateTables(); err != nil {
+		return err
+	}
+	// 修复历史数据：旧版删除用户只删 users 行，project_members 会留下
+	// 没有用户名的「幽灵成员」（成员数虚高，主键复用后还会让新用户凭空继承部门）。
+	return cleanOrphanProjectMembers()
+}
+
+// cleanOrphanProjectMembers 清理指向已不存在用户的部门成员记录；幂等。
+func cleanOrphanProjectMembers() error {
+	return DB.Exec("DELETE FROM project_members WHERE user_id NOT IN (SELECT id FROM users)").Error
+}
+
+func autoMigrateTables() error {
 	return DB.AutoMigrate(
 		&model.Agent{},
 		&model.AgentRegisterToken{},
