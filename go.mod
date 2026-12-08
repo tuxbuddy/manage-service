@@ -10,13 +10,13 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/hertz-contrib/cors v0.1.0
 	github.com/oekit/bootstrap v0.9.1
-	github.com/oekit/core v0.22.0
-	github.com/oekit/gormx v0.16.2
+	github.com/oekit/core v0.23.0
+	github.com/oekit/gormx v0.17.0
 	github.com/oekit/hertz/hertzotel v0.1.2
 	github.com/oekit/logx v0.15.0
 	github.com/oekit/metrics v0.4.3
-	github.com/oekit/pkg v0.73.0
-	github.com/oekit/redisx v0.19.0
+	github.com/oekit/pkg v0.74.1
+	github.com/oekit/redisx v0.20.0
 	github.com/oekit/tracing v0.5.1
 	golang.org/x/crypto v0.59.0
 	google.golang.org/protobuf v1.36.12
@@ -65,11 +65,11 @@ require (
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
-	github.com/oekit/concurrency v0.44.0
-	github.com/oekit/core/transport/hertzbridge v0.1.1 // indirect
+	github.com/oekit/concurrency v0.44.1
+	github.com/oekit/core/transport/hertzbridge v0.1.2 // indirect
 	github.com/oekit/hertz v0.19.2
-	github.com/oekit/middleware v0.29.0
-	github.com/oekit/registry v0.11.3 // indirect
+	github.com/oekit/middleware v0.30.0
+	github.com/oekit/registry v0.11.4 // indirect
 	github.com/prometheus/client_golang v1.25.0 // indirect
 	github.com/prometheus/client_model v0.6.3 // indirect
 	github.com/prometheus/common v0.72.0 // indirect
