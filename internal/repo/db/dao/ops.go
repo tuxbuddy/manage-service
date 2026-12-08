@@ -175,3 +175,43 @@ func (r *OpsTaskRepository) ReapLeased(ctx context.Context, cutoff time.Time, no
 		Updates(map[string]any{"status": model.OpsTargetTimeout, "finished_at": now, "updated_at": now})
 	return result.RowsAffected, result.Error
 }
+
+// ReapUnclaimedTimeoutMessage 写进 target.message，让控制台能说明超时原因。
+const ReapUnclaimedTimeoutMessage = "agent 未在超时内领取任务（可能离线，或未开启 control_plane.enable_ops）"
+
+// ReapUnclaimed 把创建后超时仍未被任何 agent 领取（status=pending）的 target 置为 timeout。
+//
+// ReapLeased 只覆盖「已经下发、等待回传」的 target；一旦 agent 离线或关闭任务轮询，
+// 控制面下发的 target 会永远停在 pending，任务也就永远显示「等待执行」。
+// 这里补上未领取超时，并返回受影响的任务 id，供调用方刷新任务聚合状态。
+func (r *OpsTaskRepository) ReapUnclaimed(ctx context.Context, cutoff time.Time, now time.Time) ([]uint64, error) {
+	var taskIDs []uint64
+	seen := make(map[uint64]struct{})
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var targets []*model.OpsTaskTarget
+		if err := tx.Where("status = ? AND created_at < ?", model.OpsTargetPending, cutoff).
+			Order("id ASC").Find(&targets).Error; err != nil {
+			return err
+		}
+		for _, target := range targets {
+			// 逐条 CAS 更新，避免与 agent 并发领取时把刚领走的 target 判成超时。
+			result := tx.Model(&model.OpsTaskTarget{}).
+				Where("id = ? AND status = ?", target.ID, model.OpsTargetPending).
+				Updates(map[string]any{
+					"status": model.OpsTargetTimeout, "message": ReapUnclaimedTimeoutMessage,
+					"finished_at": now, "updated_at": now,
+				})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 1 {
+				if _, ok := seen[target.TaskID]; !ok {
+					seen[target.TaskID] = struct{}{}
+					taskIDs = append(taskIDs, target.TaskID)
+				}
+			}
+		}
+		return nil
+	})
+	return taskIDs, err
+}

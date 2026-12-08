@@ -439,7 +439,14 @@ func (s *Service) reap(ctx context.Context) {
 		return
 	}
 	cutoff := time.Now().UTC().Add(-defaultTimeout - reapGrace)
-	_, _ = s.tasks.ReapLeased(ctx, cutoff, time.Now().UTC())
+	stamp := time.Now().UTC()
+	_, _ = s.tasks.ReapLeased(ctx, cutoff, stamp)
+	// 从未被 agent 领取的 target 也要收敛：agent 离线或关闭 control_plane.enable_ops 时
+	// 控制面下发的 target 会一直停在 pending，任务于是永远显示「等待执行」。
+	taskIDs, _ := s.tasks.ReapUnclaimed(ctx, cutoff, stamp)
+	for _, taskID := range taskIDs {
+		s.refreshTask(ctx, taskID)
+	}
 }
 
 // RunReaper 周期收割兜底，随 ctx 退出；低流量部署下保证超时 target 及时收敛。
