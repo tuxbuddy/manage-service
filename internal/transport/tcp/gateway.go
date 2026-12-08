@@ -1,7 +1,7 @@
 // Package tcp 实现旧 ocm-agent 的 TCP 帧协议兼容网关。
 //
 // 存量 agent 只认识 gateway 的自定义帧协议；本监听器用同一套帧格式
-// （gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol）接收注册/心跳/证书续签，
+// （旧系统 TCP 帧协议，见 go.mod 依赖）接收注册/心跳/证书续签，
 // 并映射到新的 manage-service agent 域。任务下发、文件传输与数据面上报
 // 仍建议切到 HTTP 模式；未实现的帧会返回 TypeError，避免 agent 悬挂。
 package tcp

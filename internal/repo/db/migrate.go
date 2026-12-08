@@ -2,8 +2,29 @@ package db
 
 import "github.com/tuxbuddy/manage-service/internal/repo/db/model"
 
+// renameLegacyTables 旧表名向新表名迁移（存在旧表且新表不存在时 RENAME，
+// SQLite / MySQL 语法一致），保留存量对话与分析数据。
+func renameLegacyTables() error {
+	pairs := [][2]string{
+		{"ai_sessions", "ai_sessions"},
+		{"ai_messages", "ai_messages"},
+		{"ai_attachments", "ai_attachments"},
+	}
+	for _, p := range pairs {
+		if DB.Migrator().HasTable(p[0]) && !DB.Migrator().HasTable(p[1]) {
+			if err := DB.Exec("ALTER TABLE " + p[0] + " RENAME TO " + p[1]).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // AutoMigrate 建表 / 增量迁移。新增领域时在此追加模型。
 func AutoMigrate() error {
+	if err := renameLegacyTables(); err != nil {
+		return err
+	}
 	return DB.AutoMigrate(
 		&model.Agent{},
 		&model.AgentRegisterToken{},
