@@ -30,12 +30,22 @@ func AutoMigrate() error {
 	}
 	// 修复历史数据：旧版删除用户只删 users 行，project_members 会留下
 	// 没有用户名的「幽灵成员」（成员数虚高，主键复用后还会让新用户凭空继承部门）。
-	return cleanOrphanProjectMembers()
+	if err := cleanOrphanProjectMembers(); err != nil {
+		return err
+	}
+	// 同理：旧版删除仓库不清理 repository_ai_analyses，每条含问答全文（2~4KB）。
+	return cleanOrphanRepositoryAnalyses()
 }
 
 // cleanOrphanProjectMembers 清理指向已不存在用户的部门成员记录；幂等。
 func cleanOrphanProjectMembers() error {
 	return DB.Exec("DELETE FROM project_members WHERE user_id NOT IN (SELECT id FROM users)").Error
+}
+
+// cleanOrphanRepositoryAnalyses 清理仓库已不存在、但分析历史仍残留的记录；幂等。
+// 这一批是「删除仓库级联清理」上线前留下的数据，不清会永久占用存储。
+func cleanOrphanRepositoryAnalyses() error {
+	return DB.Exec("DELETE FROM repository_ai_analyses WHERE repository_id NOT IN (SELECT id FROM repositories)").Error
 }
 
 func autoMigrateTables() error {
