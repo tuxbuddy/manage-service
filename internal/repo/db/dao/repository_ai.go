@@ -16,6 +16,13 @@ func NewRepositoryAIRepository() *RepositoryAIRepository {
 	return &RepositoryAIRepository{db: db.GetDB()}
 }
 
+// DeleteByRepository 清理某个仓库的全部分析历史。
+// 仓库删除必须级联，否则每条分析记录（含问题与回答全文）会永久留在库里成为孤儿。
+func (r *RepositoryAIRepository) DeleteByRepository(ctx context.Context, repositoryID uint64) error {
+	return r.db.WithContext(ctx).Where("repository_id = ?", repositoryID).
+		Delete(&model.RepositoryAIAnalysis{}).Error
+}
+
 func (r *RepositoryAIRepository) Create(ctx context.Context, row *model.RepositoryAIAnalysis) error {
 	return r.db.WithContext(ctx).Create(row).Error
 }

@@ -62,6 +62,10 @@ func (s *Service) Delete(ctx context.Context, operator *model.User, repositoryID
 		func(ctx context.Context) error { return s.tasks.DeleteByRepository(ctx, repositoryID) },
 		func(ctx context.Context) error { return s.schedules.DeleteByRepository(ctx, repositoryID) },
 		func(ctx context.Context) error { return s.sources.DeleteByRepository(ctx, repositoryID) },
+		func(ctx context.Context) error {
+			// AI 分析历史含问答全文，仓库删掉后必须一起清理，避免成为孤儿数据。
+			return dao.NewRepositoryAIRepository().DeleteByRepository(ctx, repositoryID)
+		},
 	} {
 		if err := cleanup(ctx); err != nil {
 			return wrapDBError(err)
