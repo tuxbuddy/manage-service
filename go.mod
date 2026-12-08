@@ -7,16 +7,17 @@ require (
 	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/cavaliergopher/rpm v1.3.0
 	github.com/cloudwego/hertz v0.10.6
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/hertz-contrib/cors v0.1.0
-	github.com/oekit/bootstrap v0.7.15
-	github.com/oekit/core v0.19.0
-	github.com/oekit/gormx v0.15.3
-	github.com/oekit/logx v0.13.0
+	github.com/oekit/bootstrap v0.9.1
+	github.com/oekit/core v0.22.0
+	github.com/oekit/gormx v0.16.2
+	github.com/oekit/hertz/hertzotel v0.1.2
+	github.com/oekit/logx v0.15.0
 	github.com/oekit/metrics v0.4.3
-	github.com/oekit/pkg v0.62.0
-	github.com/oekit/redisx v0.16.8
-	github.com/oekit/tracing v0.5.0
+	github.com/oekit/pkg v0.73.0
+	github.com/oekit/redisx v0.19.0
+	github.com/oekit/tracing v0.5.1
 	golang.org/x/crypto v0.59.0
 	google.golang.org/protobuf v1.36.12
 	gorm.io/driver/postgres v1.6.3
@@ -24,7 +25,11 @@ require (
 	trpc.group/trpc/trpc-protocol/pb/go/trpc v1.0.1
 )
 
-require golang.org/x/crypto/openpgp v0.1.0-deprecated // indirect
+require (
+	github.com/oekit/authx v0.17.1 // indirect
+	github.com/oekit/logx/hlog v0.1.14 // indirect
+	golang.org/x/crypto/openpgp v0.1.0-deprecated // indirect
+)
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
@@ -44,7 +49,7 @@ require (
 	github.com/glebarez/sqlite v1.11.0
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
-	github.com/go-sql-driver/mysql v1.10.1
+	github.com/go-sql-driver/mysql v1.11.0
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.30.0 // indirect
 	github.com/hertz-contrib/obs-opentelemetry/tracing v0.4.1 // indirect
@@ -60,16 +65,16 @@ require (
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
-	github.com/oekit/concurrency v0.41.0 // indirect
+	github.com/oekit/concurrency v0.44.0 // indirect
 	github.com/oekit/core/transport/hertzbridge v0.1.1 // indirect
-	github.com/oekit/hertz v0.14.2
-	github.com/oekit/middleware v0.23.1
-	github.com/oekit/registry v0.8.3 // indirect
+	github.com/oekit/hertz v0.19.2
+	github.com/oekit/middleware v0.29.0
+	github.com/oekit/registry v0.11.3 // indirect
 	github.com/prometheus/client_golang v1.25.0 // indirect
 	github.com/prometheus/client_model v0.6.3 // indirect
 	github.com/prometheus/common v0.72.0 // indirect
 	github.com/prometheus/procfs v0.22.0 // indirect
-	github.com/redis/go-redis/v9 v9.23.0 // indirect
+	github.com/redis/go-redis/v9 v9.24.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/tidwall/gjson v1.18.0 // indirect
 	github.com/tidwall/match v1.1.1 // indirect
