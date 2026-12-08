@@ -47,16 +47,35 @@ func listAuditLogs(ctx context.Context, c *app.RequestContext) {
 		}
 		userID = value
 	}
+	page, pageSize := auditPaging(c)
 	svc := auditsvc.NewService()
 	rows, total, err := svc.List(ctx, user, auditsvc.Filter{
 		UserID: userID, Action: c.Query("action"), Path: c.Query("path"), Keyword: c.Query("keyword"),
-		Page: queryInt(c, "page", 1), PageSize: queryInt(c, "page_size", 20),
+		Page: page, PageSize: pageSize,
 	})
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	resp.Page(c, rows, total, queryInt(c, "page", 1), queryInt(c, "page_size", 20))
+	// 回显归一后的分页参数：此前直接把请求值写回，page_size=500 时响应写 500
+	// 而实际只返回 20 条，前端分页器会把总页数算错。
+	resp.Page(c, rows, total, page, pageSize)
+}
+
+// auditPaging 归一审计日志的分页参数，与 DAO 的裁剪口径保持一致。
+func auditPaging(c *app.RequestContext) (page, pageSize int) {
+	page = queryInt(c, "page", 1)
+	pageSize = queryInt(c, "page_size", 20)
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+	return page, pageSize
 }
 
 func recordBrowse(ctx context.Context, c *app.RequestContext) {

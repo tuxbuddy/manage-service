@@ -63,8 +63,12 @@ func (r *AuditRepository) List(ctx context.Context, filter AuditFilter) ([]*mode
 	if page <= 0 {
 		page = 1
 	}
-	if pageSize <= 0 || pageSize > 200 {
+	if pageSize <= 0 {
 		pageSize = 20
+	}
+	// 超上限按上限裁剪（之前直接退回 20 条，调用方拿到 size=500、数据只有 20 条，容易误判）。
+	if pageSize > 200 {
+		pageSize = 200
 	}
 	var rows []*model.AuditLog
 	err := query.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error
