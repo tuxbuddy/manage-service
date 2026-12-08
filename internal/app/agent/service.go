@@ -74,15 +74,19 @@ func NewService() *Service {
 
 // RegisterInput 节点注册入参。
 type RegisterInput struct {
-	AgentUUID    string
-	Hostname     string
-	IP           string
-	MAC          string
-	OSName       string
-	OSFamily     string
-	OSVersionID  string
-	Arch         string
-	AgentVersion string
+	AgentUUID   string
+	Hostname    string
+	IP          string
+	MAC         string
+	OSName      string
+	OSFamily    string
+	OSVersionID string
+	// OSKernel / ServerSubType 由 agent 注册时上报：内核版本用于资产展示与排查，
+	// ServerSubType 决定控制台「物理机 / 虚拟机」统计（physical / virtual / unknown）。
+	OSKernel      string
+	ServerSubType string
+	Arch          string
+	AgentVersion  string
 }
 
 // View 返回给接口层的节点视图，Online 为服务端推导值。
@@ -204,6 +208,7 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 			"auth_token_hash":   authHash,
 			"auth_token_prefix": authPrefix,
 		}
+		applyHardwareFields(fields, in)
 		if err := s.repo.UpdateRegistration(ctx, existing.ID, fields); err != nil {
 			return nil, wrapDBError(err)
 		}
@@ -242,6 +247,7 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 			"auth_token_hash":   authHash,
 			"auth_token_prefix": authPrefix,
 		}
+		applyHardwareFields(fields, in)
 		if err := s.repo.UpdateRegistration(ctx, byMAC.ID, fields); err != nil {
 			return nil, wrapDBError(err)
 		}
@@ -261,6 +267,8 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 		OSName:          in.OSName,
 		OSFamily:        in.OSFamily,
 		OSVersionID:     in.OSVersionID,
+		OSKernel:        in.OSKernel,
+		ServerSubType:   in.ServerSubType,
 		Arch:            in.Arch,
 		AgentVersion:    in.AgentVersion,
 		AgentInstalled:  true,
@@ -298,6 +306,18 @@ func (s *Service) finishRegister(ctx context.Context, agentID uint64, view *View
 		})
 	}
 	return result, nil
+}
+
+// applyHardwareFields 把 agent 上报的内核版本与设备类型合并进更新字段。
+// 只在非空时覆盖：老版本 agent 不上报这两项，若直接用空值覆盖会把
+// 控制台手工填写的「设备类型」「内核版本」清空。
+func applyHardwareFields(fields map[string]any, in RegisterInput) {
+	if v := strings.TrimSpace(in.OSKernel); v != "" {
+		fields["os_kernel"] = v
+	}
+	if v := strings.TrimSpace(in.ServerSubType); v != "" {
+		fields["server_sub_type"] = v
+	}
 }
 
 func tokenID(row *model.AgentRegisterToken) uint64 {

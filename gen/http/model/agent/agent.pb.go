@@ -342,6 +342,10 @@ type RegisterAgentReq struct {
 	OsVersionId  string `protobuf:"bytes,7,opt,name=os_version_id,json=osVersionId,proto3" form:"os_version_id" json:"os_version_id,omitempty"`
 	Arch         string `protobuf:"bytes,8,opt,name=arch,proto3" form:"arch" json:"arch,omitempty"`
 	AgentVersion string `protobuf:"bytes,9,opt,name=agent_version,json=agentVersion,proto3" form:"agent_version" json:"agent_version,omitempty"`
+	// OsKernel / ServerSubType 由 agent 注册时上报；仅用于 HTTP 绑定，
+	// 不参与 protobuf 序列化（该请求消息只走 HTTP）。
+	OsKernel      string `form:"os_kernel" json:"os_kernel,omitempty"`
+	ServerSubType string `form:"server_sub_type" json:"server_sub_type,omitempty"`
 	// register_token 为一次性注册令牌（也可通过 X-Register-Token 头传递）；
 	// 配置了共享 register token 时，二者至少一个有效。
 	RegisterToken string `protobuf:"bytes,10,opt,name=register_token,json=registerToken,proto3" form:"register_token" json:"register_token,omitempty"`

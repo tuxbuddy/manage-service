@@ -63,6 +63,10 @@ message RegisterAgentReq {
     // register_token 为一次性注册令牌（也可通过 X-Register-Token 头传递）；
     // 配置了共享 register token 时，二者至少一个有效。
     string register_token = 10 [(api.body) = "register_token"];
+    // os_kernel 为宿主内核版本，server_sub_type 为设备类型
+    // （physical / virtual / unknown，控制台据此统计物理机与虚拟机）。
+    string os_kernel = 11 [(api.body) = "os_kernel"];
+    string server_sub_type = 12 [(api.body) = "server_sub_type"];
 }
 
 message RegisterAgentResp {

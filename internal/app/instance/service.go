@@ -16,9 +16,9 @@ import (
 	"gorm.io/gorm"
 
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
-	"github.com/tuxbuddy/manage-service/internal/conf"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -167,20 +167,23 @@ func (s *Service) DeleteCluster(ctx context.Context, operator *model.User, clust
 
 // Overview 项目概览统计。
 type Overview struct {
-	ProjectID         uint64           `json:"project_id"`
-	MachineCount      int64            `json:"machine_count"`
-	PhysicalCount     int64            `json:"physical_machine_count"`
-	VirtualCount      int64            `json:"virtual_machine_count"`
-	PhysicalInstalled int64            `json:"physical_agent_installed_count"`
-	VirtualInstalled  int64            `json:"virtual_agent_installed_count"`
-	OnlineCount       int64            `json:"online_count"`
-	OfflineCount      int64            `json:"offline_count"`
-	AgentInstalled    int64            `json:"agent_installed_count"`
-	AgentMissing      int64            `json:"agent_missing_count"`
-	BlockedCount      int64            `json:"blocked_count"`
-	ClusterCount      int64            `json:"cluster_count"`
-	RepositoryCount   int64            `json:"repository_count"`
-	StatusCount       map[string]int64 `json:"status_count"`
+	ProjectID         uint64 `json:"project_id"`
+	MachineCount      int64  `json:"machine_count"`
+	PhysicalCount     int64  `json:"physical_machine_count"`
+	VirtualCount      int64  `json:"virtual_machine_count"`
+	PhysicalInstalled int64  `json:"physical_agent_installed_count"`
+	VirtualInstalled  int64  `json:"virtual_agent_installed_count"`
+	OnlineCount       int64  `json:"online_count"`
+	OfflineCount      int64  `json:"offline_count"`
+	AgentInstalled    int64  `json:"agent_installed_count"`
+	AgentMissing      int64  `json:"agent_missing_count"`
+	// InitCount 是「初始化中」的资产数，即已录入但尚未安装 agent 的机器。
+	// 控制台主机页的「初始化」格子读的就是这个语义（对应 status_count.init）。
+	InitCount       int64            `json:"init_count"`
+	BlockedCount    int64            `json:"blocked_count"`
+	ClusterCount    int64            `json:"cluster_count"`
+	RepositoryCount int64            `json:"repository_count"`
+	StatusCount     map[string]int64 `json:"status_count"`
 }
 
 func (s *Service) Overview(ctx context.Context, operator *model.User, projectID uint64) (*Overview, error) {
@@ -228,8 +231,16 @@ func (s *Service) Overview(ctx context.Context, operator *model.User, projectID 
 			out.OfflineCount++
 		}
 	}
-	if counts, err := s.agents.CountByStatus(ctx, projectID); err == nil {
-		out.StatusCount = counts
+	// status_count 的契约是「在线维度」：{init, online, offline}。
+	// 此前这里填的是 CountByStatus 的准入状态聚合（{allowed, blocked}），
+	// 而控制台 HostList.vue 读的是 status_count.online / .offline / .init，
+	// key 对不上 ⇒ 统计卡片恒显示 0（后端 online_count 本身是对的）。
+	// init = 已录入但未安装 agent 的资产，与 AgentMissing 同义。
+	out.InitCount = out.AgentMissing
+	out.StatusCount = map[string]int64{
+		"init":    out.InitCount,
+		"online":  out.OnlineCount,
+		"offline": out.OfflineCount,
 	}
 	out.ClusterCount, _ = s.clusters.CountByProject(ctx, projectID)
 	if _, total, err := s.repos.ListByProject(ctx, projectID, 1, 1, "", ""); err == nil {

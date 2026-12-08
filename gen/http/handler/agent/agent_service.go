@@ -77,15 +77,17 @@ func RegisterAgent(ctx context.Context, c *app.RequestContext) {
 		registerToken = ""
 	}
 	result, err := appagent.NewService().RegisterWithOptions(ctx, appagent.RegisterInput{
-		AgentUUID:    req.AgentUuid,
-		Hostname:     req.Hostname,
-		IP:           req.Ip,
-		MAC:          req.Mac,
-		OSName:       req.OsName,
-		OSFamily:     req.OsFamily,
-		OSVersionID:  req.OsVersionId,
-		Arch:         req.Arch,
-		AgentVersion: req.AgentVersion,
+		AgentUUID:     req.AgentUuid,
+		Hostname:      req.Hostname,
+		IP:            req.Ip,
+		MAC:           req.Mac,
+		OSName:        req.OsName,
+		OSFamily:      req.OsFamily,
+		OSVersionID:   req.OsVersionId,
+		OSKernel:      req.OsKernel,
+		ServerSubType: req.ServerSubType,
+		Arch:          req.Arch,
+		AgentVersion:  req.AgentVersion,
 	}, appagent.RegisterOptions{RegisterToken: registerToken})
 	if err != nil {
 		resp.Fail(ctx, c, err)
