@@ -19,6 +19,7 @@ import (
 
 	hertzapp "github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
+	hertzconfig "github.com/cloudwego/hertz/pkg/common/config"
 	"github.com/cloudwego/hertz/pkg/common/hlog"
 	"github.com/hertz-contrib/cors"
 	oekibootstrap "github.com/oekit/bootstrap"
@@ -31,6 +32,7 @@ import (
 	mw "github.com/oekit/middleware"
 	"github.com/oekit/tracing"
 
+	async "github.com/oekit/concurrency/async"
 	agenthandler "github.com/tuxbuddy/manage-service/gen/http/handler/agent"
 	commandhandler "github.com/tuxbuddy/manage-service/gen/http/handler/command"
 	repohandler "github.com/tuxbuddy/manage-service/gen/http/handler/repository"
@@ -39,7 +41,9 @@ import (
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	commandapp "github.com/tuxbuddy/manage-service/internal/app/command"
+	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
+	opsapp "github.com/tuxbuddy/manage-service/internal/app/ops"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
 	"github.com/tuxbuddy/manage-service/internal/conf"
@@ -48,6 +52,7 @@ import (
 	authmw "github.com/tuxbuddy/manage-service/internal/transport/http/middleware"
 	mirrorhttp "github.com/tuxbuddy/manage-service/internal/transport/http/mirror"
 	parityhttp "github.com/tuxbuddy/manage-service/internal/transport/http/parity"
+
 	legacytrpc "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc"
 	"github.com/tuxbuddy/manage-service/internal/transport/legacytrpc/trpcwire"
 	tcpgw "github.com/tuxbuddy/manage-service/internal/transport/tcp"
@@ -110,7 +115,7 @@ func Run() error {
 			return err
 		}
 		// 认证服务依赖全局 DB，必须在 db.Init 之后构造
-		authSvc := authsvc.NewService()
+		authSvc := authsvc.Default()
 		agentSvc := agentapp.NewService()
 		commandSvc := commandapp.NewService()
 		if created, err := commandSvc.SeedBuiltins(context.Background()); err != nil {
@@ -151,11 +156,11 @@ func Run() error {
 		// --- HTTP ---
 		addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 		htrace := hertzotel.NewServerTracing()
-		h := server.New(
+		h := server.New(append(hertzTransportOptions(cfg),
 			server.WithHostPorts(addr),
 			server.WithExitWaitTime(cfg.ShutdownTimeout),
 			htrace.Option,
-		)
+		)...)
 
 		// 标准栈：TraceID → Recovery → AccessLog（DisableResponseWrap：resp 信封自管）
 		skip := []string{"/healthz", "/health", "/ping", "/buildVersion", "/metrics", "/ready", "/live"}
@@ -228,7 +233,7 @@ func Run() error {
 		parityhttp.RegisterRepositoryExtras(h)
 		parityhttp.RegisterAgentCA(h)
 		parityhttp.RegisterAI(h)
-		go aiapp.NewService().RunAttachmentSweeper(app.Context())
+		async.GoSafeLabeled("ai-attachment-sweeper", func() { aiapp.Default().RunAttachmentSweeper(app.Context()) })
 		parityhttp.RegisterFavorite(h)
 		parityhttp.RegisterOrg(h)
 		parityhttp.RegisterConnection(h)
@@ -237,11 +242,14 @@ func Run() error {
 		parityhttp.RegisterConfig(h)
 		parityhttp.RegisterCommandExtras(h)
 		legacytrpc.Register(h)
-		go plugindata.NewService().RunRetention(app.Context(), logger)
-		go apprepo.NewService().RunNodeTaskReaper(app.Context(), logger)
+		async.GoSafeLabeled("plugindata-retention", func() { plugindata.NewService().RunRetention(app.Context(), logger) })
+		async.GoSafeLabeled("metric-retention", func() { metricsvc.NewService().RunRetention(app.Context(), cfg.Metric.RetentionHours, logger) })
+		async.GoSafeLabeled("command-reaper", func() { commandSvc.RunReaper(app.Context()) })
+		async.GoSafeLabeled("ops-reaper", func() { opsapp.NewService().RunReaper(app.Context()) })
+		async.GoSafeLabeled("node-task-reaper", func() { apprepo.Default().RunNodeTaskReaper(app.Context(), logger) })
 
 		// 仓库定时同步调度器（随进程生命周期退出）。
-		go apprepo.NewService().RunScheduler(app.Context(), logger)
+		async.GoSafeLabeled("repo-scheduler", func() { apprepo.Default().RunScheduler(app.Context(), logger) })
 
 		// 公开仓库文件服务：节点按 /repo/<id>/current 或 /repo/<id>/revisions/<rev> 拉取
 		mirrorhttp.NewHandler(apprepo.NewStore(cfg.Repository.PublishRoot,
@@ -317,24 +325,48 @@ func Run() error {
 	})
 }
 
+// hertzTransportOptions 是主服务与 agent 监听共用的传输层限制。
+// 此前 ReadTimeout/WriteTimeout 配置从未生效（Hertz 默认读窗口 3 分钟、
+// 请求体上限 4MiB）——4MiB 会把物料分片上传（默认 8MiB）、插件数据
+// （上限 20MiB）和物料 multipart（上限 2GiB）全部 413 掉。
+// 写超时按 0=不限制处理，避免掐断大文件下载与 AI SSE 流。
+func hertzTransportOptions(cfg *conf.Config) []hertzconfig.Option {
+	var opts []hertzconfig.Option
+	if d := time.Duration(cfg.Server.ReadTimeout) * time.Second; d > 0 {
+		opts = append(opts, server.WithReadTimeout(d))
+	}
+	if d := time.Duration(cfg.Server.WriteTimeout) * time.Second; d > 0 {
+		opts = append(opts, server.WithWriteTimeout(d))
+	}
+	maxBody := cfg.Artifact.MaxBytes
+	if cfg.Artifact.ChunkBytes > maxBody {
+		maxBody = cfg.Artifact.ChunkBytes
+	}
+	if cfg.PluginData.MaxPayloadBytes > maxBody {
+		maxBody = cfg.PluginData.MaxPayloadBytes
+	}
+	const maxInt = int64(^uint(0) >> 1)
+	if maxBody > 0 && maxBody < maxInt {
+		opts = append(opts, server.WithMaxRequestBodySize(int(maxBody)))
+	}
+	return opts
+}
+
 // newAgentServer 构造 agent 专用监听器（可选 TLS / mTLS）。
 func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB) (*server.Hertz, error) {
 	tlsConfig, err := buildAgentTLS(cfg.Agent, agentapp.NewCRLVerifier(agentSvc))
 	if err != nil {
 		return nil, err
 	}
+	base := append(hertzTransportOptions(cfg),
+		server.WithHostPorts(cfg.Agent.HTTPListenAddr),
+		server.WithExitWaitTime(cfg.ShutdownTimeout),
+	)
 	var ah *server.Hertz
 	if tlsConfig != nil {
-		ah = server.New(
-			server.WithHostPorts(cfg.Agent.HTTPListenAddr),
-			server.WithExitWaitTime(cfg.ShutdownTimeout),
-			server.WithTLS(tlsConfig),
-		)
+		ah = server.New(append(base, server.WithTLS(tlsConfig))...)
 	} else {
-		ah = server.New(
-			server.WithHostPorts(cfg.Agent.HTTPListenAddr),
-			server.WithExitWaitTime(cfg.ShutdownTimeout),
-		)
+		ah = server.New(base...)
 	}
 	ah.Use(mw.DefaultMiddleware(mw.StackConfig{
 		SkipPaths:           []string{"/health", "/ping", "/buildVersion"},

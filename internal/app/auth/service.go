@@ -8,9 +8,12 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/oekit/concurrency/ratelimit"
+	"github.com/oekit/pkg/cache"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
@@ -29,6 +32,11 @@ const (
 	tokenIssuer          = "manage-service"
 	defaultPageSize      = 20
 	maxPageSize          = 100
+
+	// 登录防爆破缺省参数（fail2ban 形态，oekit/concurrency Lockout）。
+	defaultLockoutThreshold = 5
+	defaultLockoutWindow    = 10 * time.Minute
+	defaultLockoutDuration  = 15 * time.Minute
 )
 
 // Service 认证与用户域服务。
@@ -38,6 +46,12 @@ type Service struct {
 	ttl         time.Duration
 	adminPwd    string
 	usingDevKey bool
+
+	// userCache 认证用户行的进程内缓存（SingleFlight 合并回源防击穿）。
+	// 命中返回共享引用，调用方一律只读；用户变更经 InvalidateAuthCache 失效。
+	userCache *cache.SingleFlightCache[model.User]
+	// lockout 登录防爆破锁：滑窗失败计数 → 阈值锁定 → 成功清零 / 到期自解。
+	lockout *ratelimit.Lockout
 }
 
 // NewService 构造服务；密钥与有效期来自 conf.GlobalConfig.Auth。
@@ -60,14 +74,54 @@ func NewService() *Service {
 	if adminPwd == "" {
 		adminPwd = DefaultAdminPassword
 	}
-	return &Service{
+	threshold := defaultLockoutThreshold
+	if cfg.LoginLockoutThreshold > 0 {
+		threshold = cfg.LoginLockoutThreshold
+	}
+	window := defaultLockoutWindow
+	if cfg.LoginLockoutWindowMinutes > 0 {
+		window = time.Duration(cfg.LoginLockoutWindowMinutes) * time.Minute
+	}
+	duration := defaultLockoutDuration
+	if cfg.LoginLockoutDurationMinutes > 0 {
+		duration = time.Duration(cfg.LoginLockoutDurationMinutes) * time.Minute
+	}
+	svc := &Service{
 		users:       dao.NewUserRepository(),
 		secret:      []byte(secret),
 		ttl:         ttl,
 		adminPwd:    adminPwd,
 		usingDevKey: usingDevKey,
+		lockout: ratelimit.NewLockout(ratelimit.LockoutConfig{
+			Window:       window,
+			Threshold:    threshold,
+			LockDuration: duration,
+		}),
 	}
+	svc.userCache = cache.NewSingleFlightCache(cache.NewLocalCache(cache.LocalConfig[model.User]{
+		TTL:     authCacheTTL,
+		MaxSize: 4096,
+		Source:  svc.loadAuthUser,
+		// 用户不存在走 null marker 防穿透；被删用户 30 秒内不重复打库。
+		NullTTL: authCacheTTL,
+	}))
+	return svc
 }
+
+// Default 返回进程级共享实例：认证 TTL 缓存与用户变更失效必须落在同一实例
+// 上才一致——parity 层每请求 NewService() 会让缓存互不命中、禁用操作失效
+// 到错误的实例上。
+func Default() *Service {
+	defaultOnce.Do(func() {
+		defaultService = NewService()
+	})
+	return defaultService
+}
+
+var (
+	defaultOnce    sync.Once
+	defaultService *Service
+)
 
 // UsingDevSecret 报告当前是否使用开发密钥（bootstrap 启动告警用）。
 func (s *Service) UsingDevSecret() bool {
@@ -91,10 +145,15 @@ type claims struct {
 }
 
 // Login 校验用户名密码并签发令牌。
+// 带 Lockout 防爆破：窗口内失败达阈值即锁定该用户名，成功登录清零。
 func (s *Service) Login(ctx context.Context, username, password string) (*View, string, error) {
 	username = strings.TrimSpace(username)
 	if username == "" || password == "" {
 		return nil, "", apperrors.BadRequest("username and password are required")
+	}
+	if locked, remain := s.lockout.CheckLocked(username); locked {
+		return nil, "", apperrors.New(apperrors.CodeTooManyRequests,
+			"too many failed logins; try again in "+remain.Round(time.Second).String())
 	}
 	user, err := s.users.GetByUsername(ctx, username)
 	if err != nil {
@@ -104,6 +163,11 @@ func (s *Service) Login(ctx context.Context, username, password string) (*View, 
 		return nil, "", apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
 	if !checkPassword(user.PasswordHash, password) {
+		// 只对存在的用户名计失败，避免随机用户名灌爆锁定表。
+		if locked, _ := s.lockout.RecordFailure(username); locked {
+			return nil, "", apperrors.New(apperrors.CodeTooManyRequests,
+				"too many failed logins; account temporarily locked")
+		}
 		return nil, "", apperrors.Unauthorized("invalid username or password")
 	}
 	// 旧控制面迁移过来的 SHA-512 密码：登录成功后透明升级为 bcrypt。
@@ -116,6 +180,7 @@ func (s *Service) Login(ctx context.Context, username, password string) (*View, 
 	if user.Status != model.UserStatusActive {
 		return nil, "", apperrors.Forbidden("user is disabled")
 	}
+	s.lockout.Reset(username)
 	token, err := s.issue(user)
 	if err != nil {
 		return nil, "", apperrors.New(apperrors.CodeInternalError, "issue token failed")
@@ -153,7 +218,12 @@ func (s *Service) issue(user *model.User) (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, tokenClaims).SignedString(s.secret)
 }
 
-// Authenticate 校验令牌并加载当前用户（每次校验都读库，禁用立即生效）。
+// authCacheTTL 是认证用户行的进程内缓存时长。每次请求读库（为了"禁用立即
+// 生效"）是控制台所有 API 的延迟下限；TTL 缓存在两者间折中——禁用/改密
+// 最多延迟 authCacheTTL 生效，换掉每请求一次 PK 查询。
+const authCacheTTL = 30 * time.Second
+
+// Authenticate 校验令牌并加载当前用户。
 func (s *Service) Authenticate(ctx context.Context, token string) (*model.User, error) {
 	parsed, err := jwt.ParseWithClaims(token, &claims{}, func(t *jwt.Token) (interface{}, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
@@ -172,17 +242,40 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*model.User, 
 	if err != nil {
 		return nil, apperrors.Unauthorized("invalid token subject")
 	}
-	user, err := s.users.GetByID(ctx, uid)
+	user, err := s.userCache.GetOrLoad(ctx, strconv.FormatUint(uid, 10))
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, apperrors.Unauthorized("user not found")
-		}
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if user == nil {
+		return nil, apperrors.Unauthorized("user not found")
 	}
 	if user.Status != model.UserStatusActive {
 		return nil, apperrors.Forbidden("user is disabled")
 	}
 	return user, nil
+}
+
+// loadAuthUser 是认证缓存（SingleFlightCache）的回源函数。
+// 用户不存在返回 (nil, nil)：LocalCache 缓存 null marker（TTL=authCacheTTL）
+// 防穿透，被删用户的令牌不会反复打库。
+func (s *Service) loadAuthUser(ctx context.Context, key string) (*model.User, error) {
+	uid, parseErr := strconv.ParseUint(key, 10, 64)
+	if parseErr != nil {
+		return nil, nil
+	}
+	user, err := s.users.GetByID(ctx, uid)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return user, nil
+}
+
+// InvalidateAuthCache 在用户被禁用/删除/改密后调用，让下次认证立即回源。
+func (s *Service) InvalidateAuthCache(uid uint64) {
+	_ = s.userCache.Del(context.Background(), strconv.FormatUint(uid, 10))
 }
 
 // EnsureAdmin 在用户表为空时创建首个超级管理员，返回是否创建。
@@ -333,6 +426,7 @@ func (s *Service) ChangePassword(ctx context.Context, userID uint64, oldPassword
 	if err := s.users.UpdatePassword(ctx, userID, string(hash)); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "update password failed", err)
 	}
+	s.InvalidateAuthCache(userID)
 	return nil
 }
 
@@ -375,6 +469,7 @@ func (s *Service) UpdateUser(ctx context.Context, operator *model.User, userID u
 	if err := s.users.Update(ctx, userID, fields); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "update user failed", err)
 	}
+	s.InvalidateAuthCache(userID)
 	updated, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "load user failed", err)
@@ -399,6 +494,7 @@ func (s *Service) DeleteUser(ctx context.Context, operator *model.User, userID u
 	if err := s.users.Delete(ctx, userID); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "delete user failed", err)
 	}
+	s.InvalidateAuthCache(userID)
 	return nil
 }
 
@@ -419,5 +515,9 @@ func (s *Service) ResetPassword(ctx context.Context, operator *model.User, userI
 	if err != nil {
 		return apperrors.New(apperrors.CodeInternalError, "hash password failed")
 	}
-	return s.users.UpdatePassword(ctx, userID, string(hash))
+	if err := s.users.UpdatePassword(ctx, userID, string(hash)); err != nil {
+		return err
+	}
+	s.InvalidateAuthCache(userID)
+	return nil
 }

@@ -23,6 +23,7 @@ type Config struct {
 	Artifact        ArtifactConfig
 	Command         CommandConfig
 	PluginData      PluginDataConfig
+	Metric          MetricConfig
 	Audit           AuditConfig
 	ShutdownTimeout time.Duration
 	// CORSAllowOrigins 生产建议显式白名单；空 = ["*"]（仅开发）。
@@ -52,6 +53,10 @@ type AIConfig struct {
 	AttachmentTextBytes int64
 	// AttachmentTTLHours 未发送附件的保留小时数；缺省 24。
 	AttachmentTTLHours int
+	// RateLimitQPS 每用户向 LLM 发起请求的限流（次/秒）；<=0 关闭限流，缺省 1。
+	RateLimitQPS int
+	// RateLimitBurst 每用户令牌桶容量；缺省 10。
+	RateLimitBurst int
 }
 
 // ClickHouseConfig 是指标写入/查询的 ClickHouse HTTP 配置。
@@ -154,6 +159,12 @@ type AuthConfig struct {
 	TokenTTLHours int
 	// AdminInitialPassword 首次启动创建 admin 时的密码；为空时用 admin123 并告警。
 	AdminInitialPassword string
+	// LoginLockoutThreshold 登录防爆破：窗口内失败次数阈值；缺省 5，0 用缺省。
+	LoginLockoutThreshold int
+	// LoginLockoutWindowMinutes 失败计数滑窗（分钟）；缺省 10。
+	LoginLockoutWindowMinutes int
+	// LoginLockoutDurationMinutes 触发后的锁定时长（分钟）；缺省 15。
+	LoginLockoutDurationMinutes int
 }
 
 // RepositoryConfig 控制私有软件仓库的镜像存储、发布与 GPG 签名。
@@ -192,6 +203,12 @@ type ArtifactConfig struct {
 	MaxBytes int64
 	// ChunkBytes 分片上传的默认分片大小；缺省 8 MiB。
 	ChunkBytes int64
+}
+
+// MetricConfig 控制节点指标采样点的保留策略。
+type MetricConfig struct {
+	// RetentionHours 采样点保留小时数；0 表示不自动清理，缺省 720（30 天）。
+	RetentionHours int
 }
 
 // PluginDataConfig 控制旧 agent 插件数据（sysinfo_collector / os_monitor）的保留与上限。
@@ -308,11 +325,13 @@ func Load() (*Config, error) {
 
 	cfg := &Config{
 		Server: ServerConfig{
-			Host:         config.GetStringWithDefault("SERVER_HOST", fileDefaults.serverHost),
-			Port:         config.GetIntWithDefault("SERVER_PORT", fileDefaults.serverPort),
-			Mode:         config.GetStringWithDefault("SERVER_MODE", "debug"),
-			ReadTimeout:  config.GetIntWithDefault("SERVER_READ_TIMEOUT", 30),
-			WriteTimeout: config.GetIntWithDefault("SERVER_WRITE_TIMEOUT", 30),
+			Host: config.GetStringWithDefault("SERVER_HOST", fileDefaults.serverHost),
+			Port: config.GetIntWithDefault("SERVER_PORT", fileDefaults.serverPort),
+			Mode: config.GetStringWithDefault("SERVER_MODE", "debug"),
+			// 读窗口需覆盖物料分片上传（默认 8MiB/片，弱网下 30s 不够）；
+			// 写窗口需覆盖大文件下载与 AI SSE（最长 120s），0 = 不限制。
+			ReadTimeout:  config.GetIntWithDefault("SERVER_READ_TIMEOUT", 120),
+			WriteTimeout: config.GetIntWithDefault("SERVER_WRITE_TIMEOUT", 300),
 		},
 		Database: DatabaseConfig{
 			Driver:   config.GetStringWithDefault("DB_DRIVER", fileDefaults.dbDriver),
@@ -350,9 +369,12 @@ func Load() (*Config, error) {
 			MTLSCertTTLHours:    config.GetIntWithDefault("AGENT_MTLS_CERT_TTL_HOURS", fileDefaults.agentMTLSCertTTLHours),
 		},
 		Auth: AuthConfig{
-			JWTSecret:            config.GetStringWithDefault("AUTH_JWT_SECRET", fileDefaults.authJWTSecret),
-			TokenTTLHours:        config.GetIntWithDefault("AUTH_TOKEN_TTL_HOURS", fileDefaults.authTokenTTLHours),
-			AdminInitialPassword: config.GetStringWithDefault("ADMIN_INITIAL_PASSWORD", fileDefaults.authAdminInitialPassword),
+			JWTSecret:                   config.GetStringWithDefault("AUTH_JWT_SECRET", fileDefaults.authJWTSecret),
+			TokenTTLHours:               config.GetIntWithDefault("AUTH_TOKEN_TTL_HOURS", fileDefaults.authTokenTTLHours),
+			AdminInitialPassword:        config.GetStringWithDefault("ADMIN_INITIAL_PASSWORD", fileDefaults.authAdminInitialPassword),
+			LoginLockoutThreshold:       config.GetIntWithDefault("AUTH_LOGIN_LOCKOUT_THRESHOLD", fileDefaults.authLoginLockoutThreshold),
+			LoginLockoutWindowMinutes:   config.GetIntWithDefault("AUTH_LOGIN_LOCKOUT_WINDOW_MIN", fileDefaults.authLoginLockoutWindowMin),
+			LoginLockoutDurationMinutes: config.GetIntWithDefault("AUTH_LOGIN_LOCKOUT_DURATION_MIN", fileDefaults.authLoginLockoutDurationMin),
 		},
 		Repository: RepositoryConfig{
 			PublishRoot:            config.GetStringWithDefault("REPOSITORY_PUBLISH_ROOT", fileDefaults.repoPublishRoot),
@@ -378,6 +400,9 @@ func Load() (*Config, error) {
 			MaxTimeoutSec:     config.GetIntWithDefault("COMMAND_MAX_TIMEOUT_SEC", fileDefaults.commandMaxTimeoutSec),
 			MaxOutputBytes:    parseInt64Default("COMMAND_MAX_OUTPUT_BYTES", fileDefaults.commandMaxOutputBytes),
 			PendingTTLMinutes: config.GetIntWithDefault("COMMAND_PENDING_TTL_MINUTES", fileDefaults.commandPendingTTLMinutes),
+		},
+		Metric: MetricConfig{
+			RetentionHours: config.GetIntWithDefault("METRIC_RETENTION_HOURS", fileDefaults.metricRetentionHours),
 		},
 		PluginData: PluginDataConfig{
 			RetentionHours:  config.GetIntWithDefault("PLUGIN_DATA_RETENTION_HOURS", fileDefaults.pluginDataRetentionHours),
@@ -405,6 +430,8 @@ func Load() (*Config, error) {
 			MaxAttachmentsPerMessage: config.GetIntWithDefault("AI_MAX_ATTACHMENTS", 5),
 			AttachmentTextBytes:      parseInt64Default("AI_ATTACHMENT_TEXT_BYTES", 64<<10),
 			AttachmentTTLHours:       config.GetIntWithDefault("AI_ATTACHMENT_TTL_HOURS", 24),
+			RateLimitQPS:             config.GetIntWithDefault("AI_RATE_QPS", 1),
+			RateLimitBurst:           config.GetIntWithDefault("AI_RATE_BURST", 10),
 		},
 		ClickHouse: ClickHouseConfig{
 			URL:      strings.TrimRight(config.Get("CLICKHOUSE_URL"), "/"),
@@ -521,9 +548,12 @@ type fileConfig struct {
 		MTLSCertTTLHours    int    `yaml:"mtls_cert_ttl_hours"`
 	} `yaml:"agent"`
 	Auth struct {
-		JWTSecret            string `yaml:"jwt_secret"`
-		TokenTTLHours        int    `yaml:"token_ttl_hours"`
-		AdminInitialPassword string `yaml:"admin_initial_password"`
+		JWTSecret                   string `yaml:"jwt_secret"`
+		TokenTTLHours               int    `yaml:"token_ttl_hours"`
+		AdminInitialPassword        string `yaml:"admin_initial_password"`
+		LoginLockoutThreshold       int    `yaml:"login_lockout_threshold"`
+		LoginLockoutWindowMinutes   int    `yaml:"login_lockout_window_minutes"`
+		LoginLockoutDurationMinutes int    `yaml:"login_lockout_duration_minutes"`
 	} `yaml:"auth"`
 	Repository struct {
 		PublishRoot            string `yaml:"publish_root"`
@@ -543,6 +573,9 @@ type fileConfig struct {
 		RetentionHours  int   `yaml:"retention_hours"`
 		MaxPayloadBytes int64 `yaml:"max_payload_bytes"`
 	} `yaml:"plugin_data"`
+	Metric struct {
+		RetentionHours int `yaml:"retention_hours"`
+	} `yaml:"metric"`
 	Audit struct {
 		ReadEnabled bool `yaml:"read_enabled"`
 	} `yaml:"audit"`
@@ -570,38 +603,42 @@ var fileDefaults struct {
 	redisPort     int
 	redisPassword string
 	// agentOfflineThresholdSec 缺省 180 秒。
-	agentOfflineThresholdSec int
-	agentRegisterToken       string
-	agentHTTPListenAddr      string
-	agentTLSCertFile         string
-	agentTLSKeyFile          string
-	agentClientCAFile        string
-	agentRequireClientCert   bool
-	agentMTLSCAFile          string
-	agentMTLSCAKeyFile       string
-	agentMTLSCertTTLHours    int
-	authJWTSecret            string
-	authTokenTTLHours        int
-	authAdminInitialPassword string
-	repoPublishRoot          string
-	repoPublicBaseURL        string
-	repoSigningKeyFile       string
-	repoSigningKeyPassphrase string
-	repoSigningKeyName       string
-	repoMaxPackageBytes      int64
-	repoDownloadWorkers      int
-	repoRevisionKeep         int
-	repoNodeCAFile           string
-	repoNodeClientCertFile   string
-	repoNodeClientKeyFile    string
-	repoNodeInsecureSkip     bool
-	pluginDataRetentionHours int
-	pluginDataMaxBytes       int64
-	auditReadEnabled         bool
-	commandDefaultTimeoutSec int
-	commandMaxTimeoutSec     int
-	commandMaxOutputBytes    int64
-	commandPendingTTLMinutes int
+	agentOfflineThresholdSec    int
+	agentRegisterToken          string
+	agentHTTPListenAddr         string
+	agentTLSCertFile            string
+	agentTLSKeyFile             string
+	agentClientCAFile           string
+	agentRequireClientCert      bool
+	agentMTLSCAFile             string
+	agentMTLSCAKeyFile          string
+	agentMTLSCertTTLHours       int
+	authJWTSecret               string
+	authTokenTTLHours           int
+	authLoginLockoutThreshold   int
+	authLoginLockoutWindowMin   int
+	authLoginLockoutDurationMin int
+	authAdminInitialPassword    string
+	repoPublishRoot             string
+	repoPublicBaseURL           string
+	repoSigningKeyFile          string
+	repoSigningKeyPassphrase    string
+	repoSigningKeyName          string
+	repoMaxPackageBytes         int64
+	repoDownloadWorkers         int
+	repoRevisionKeep            int
+	repoNodeCAFile              string
+	repoNodeClientCertFile      string
+	repoNodeClientKeyFile       string
+	repoNodeInsecureSkip        bool
+	pluginDataRetentionHours    int
+	metricRetentionHours        int
+	pluginDataMaxBytes          int64
+	auditReadEnabled            bool
+	commandDefaultTimeoutSec    int
+	commandMaxTimeoutSec        int
+	commandMaxOutputBytes       int64
+	commandPendingTTLMinutes    int
 }
 
 func applyFileDefaults(f *fileConfig) {
@@ -655,8 +692,20 @@ func applyFileDefaults(f *fileConfig) {
 	}
 	fileDefaults.authJWTSecret = f.Auth.JWTSecret
 	fileDefaults.authAdminInitialPassword = f.Auth.AdminInitialPassword
+	fileDefaults.authLoginLockoutThreshold = 5
+	fileDefaults.authLoginLockoutWindowMin = 10
+	fileDefaults.authLoginLockoutDurationMin = 15
 	if f.Auth.TokenTTLHours > 0 {
 		fileDefaults.authTokenTTLHours = f.Auth.TokenTTLHours
+		if f.Auth.LoginLockoutThreshold != 0 {
+			fileDefaults.authLoginLockoutThreshold = f.Auth.LoginLockoutThreshold
+		}
+		if f.Auth.LoginLockoutWindowMinutes != 0 {
+			fileDefaults.authLoginLockoutWindowMin = f.Auth.LoginLockoutWindowMinutes
+		}
+		if f.Auth.LoginLockoutDurationMinutes != 0 {
+			fileDefaults.authLoginLockoutDurationMin = f.Auth.LoginLockoutDurationMinutes
+		}
 	} else if fileDefaults.authTokenTTLHours <= 0 {
 		fileDefaults.authTokenTTLHours = 24
 	}
@@ -690,6 +739,9 @@ func applyFileDefaults(f *fileConfig) {
 	fileDefaults.repoNodeInsecureSkip = f.Repository.NodeInsecureSkipVerify
 	if f.PluginData.RetentionHours > 0 {
 		fileDefaults.pluginDataRetentionHours = f.PluginData.RetentionHours
+		if f.Metric.RetentionHours != 0 {
+			fileDefaults.metricRetentionHours = f.Metric.RetentionHours
+		}
 	}
 	if f.PluginData.MaxPayloadBytes > 0 {
 		fileDefaults.pluginDataMaxBytes = f.PluginData.MaxPayloadBytes
@@ -724,6 +776,7 @@ func init() {
 	fileDefaults.repoDownloadWorkers = 4
 	fileDefaults.repoRevisionKeep = 10
 	fileDefaults.pluginDataRetentionHours = 168
+	fileDefaults.metricRetentionHours = 720
 	fileDefaults.pluginDataMaxBytes = 20 << 20
 	fileDefaults.agentMTLSCertTTLHours = 8760
 	fileDefaults.commandDefaultTimeoutSec = 120

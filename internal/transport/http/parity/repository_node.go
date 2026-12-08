@@ -33,7 +33,7 @@ func authenticateNode(ctx context.Context, c *app.RequestContext, nodeID uint64)
 	if nodeID == 0 {
 		return apperrors.BadRequest("node_id is required")
 	}
-	node, err := repoApp.NewService().GetStorageNodeForWorker(ctx, nodeID)
+	node, err := repoApp.Default().GetStorageNodeForWorker(ctx, nodeID)
 	if err != nil {
 		return apperrors.NotFound("storage node not found")
 	}
@@ -53,7 +53,7 @@ func nodeEnroll(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	result, err := repoApp.NewService().ExchangeEnrollment(ctx, req.Token, req.Version)
+	result, err := repoApp.Default().ExchangeEnrollment(ctx, req.Token, req.Version)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -74,7 +74,7 @@ func nodeHeartbeat(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().HeartbeatNode(ctx, req.NodeID, req.Version); err != nil {
+	if err := repoApp.Default().HeartbeatNode(ctx, req.NodeID, req.Version); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -94,7 +94,7 @@ func nodeClaimTasks(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	tasks, err := repoApp.NewService().ClaimNodeTasks(ctx, req.NodeID, req.Limit)
+	tasks, err := repoApp.Default().ClaimNodeTasks(ctx, req.NodeID, req.Limit)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -120,7 +120,7 @@ func nodeTaskHeartbeat(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().HeartbeatNodeTask(ctx, req.NodeID, taskID, req.Progress); err != nil {
+	if err := repoApp.Default().HeartbeatNodeTask(ctx, req.NodeID, taskID, req.Progress); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -147,7 +147,7 @@ func nodeCommitTask(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	task, err := repoApp.NewService().CommitNodeTask(ctx, req.NodeID, taskID, req.Status, req.Message,
+	task, err := repoApp.Default().CommitNodeTask(ctx, req.NodeID, taskID, req.Status, req.Message,
 		string(req.Result))
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -172,10 +172,11 @@ func nodeRepositoryFile(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	path, err := repoApp.NewService().RepositoryFilePathForNode(ctx, nodeID, repositoryID, c.Query("path"))
+	path, err := repoApp.Default().RepositoryFilePathForNode(ctx, nodeID, repositoryID, c.Query("path"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	c.File(path)
+	// ServeFileUncompressed：c.File 会按 Accept-Encoding 把已压缩的 RPM/附件再 gzip 一份写到同目录（<file>.hertzgzip），浪费 CPU 且发布目录膨胀。
+	app.ServeFileUncompressed(c, path)
 }

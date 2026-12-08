@@ -75,7 +75,8 @@ func (h *Handler) serve(ctx *app.RequestContext, revisionKey string) {
 	if contentType := contentTypeFor(target); contentType != "" {
 		ctx.Header("Content-Type", contentType)
 	}
-	ctx.File(target)
+	// 不走 ctx.File 的按需 gzip：仓库 payload 本身已压缩，gzip 只会烧 CPU 并把 <file>.hertzgzip 写进发布树。
+	app.ServeFileUncompressed(ctx, target)
 }
 
 func contentTypeFor(name string) string {

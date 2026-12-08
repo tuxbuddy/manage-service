@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"strings"
 	"time"
 
@@ -1135,7 +1136,9 @@ func fetchWithHeaders(ctx context.Context, method, path string, payload []byte,
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
-	client := &http.Client{Timeout: 10 * time.Minute}
+	// 单例客户端：适配层每调用新建 client 会丢弃 keep-alive 连接池，
+	// 兼容层是纯转发，连接应跨请求复用。
+	client := legacyBackendClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", err
@@ -1149,6 +1152,19 @@ func fetchWithHeaders(ctx context.Context, method, path string, payload []byte,
 		return nil, "", fmt.Errorf("backend HTTP %d", resp.StatusCode)
 	}
 	return raw, resp.Header.Get("Content-Type"), nil
+}
+
+// legacyBackendClient 返回进程级共享的转发客户端（配置固定，可安全复用）。
+var legacyBackendOnce struct {
+	sync.Once
+	client *http.Client
+}
+
+func legacyBackendClient() *http.Client {
+	legacyBackendOnce.Do(func() {
+		legacyBackendOnce.client = &http.Client{Timeout: 10 * time.Minute}
+	})
+	return legacyBackendOnce.client
 }
 
 func legacyToken(c *app.RequestContext) string {

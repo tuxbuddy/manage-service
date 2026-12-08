@@ -94,7 +94,8 @@ func downloadArtifact(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", artifact.Filename))
-	c.File(artifact.StoragePath)
+	// ServeFileUncompressed：c.File 会按 Accept-Encoding 把已压缩的 RPM/附件再 gzip 一份写到同目录（<file>.hertzgzip），浪费 CPU 且发布目录膨胀。
+	app.ServeFileUncompressed(c, artifact.StoragePath)
 }
 
 func deleteArtifact(ctx context.Context, c *app.RequestContext) {
@@ -244,7 +245,8 @@ func agentDownloadArtifact(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", artifact.Filename))
-	c.File(artifact.StoragePath)
+	// ServeFileUncompressed：c.File 会按 Accept-Encoding 把已压缩的 RPM/附件再 gzip 一份写到同目录（<file>.hertzgzip），浪费 CPU 且发布目录膨胀。
+	app.ServeFileUncompressed(c, artifact.StoragePath)
 }
 
 // AgentDownloadArtifact 是 agent 专用监听器使用的导出入口。

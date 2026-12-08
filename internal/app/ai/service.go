@@ -20,13 +20,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"golang.org/x/time/rate"
 	"gorm.io/gorm"
 
 	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
+	"github.com/oekit/concurrency/breaker"
+	"github.com/oekit/concurrency/ratelimit"
+
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
@@ -45,12 +50,34 @@ type Service struct {
 	cancelMu   sync.Mutex
 	cancels    map[uint64]context.CancelFunc
 
+	// rate 按用户令牌桶限流（保护上游 LLM 预算）；nil = 不限流。
+	rate *ratelimit.KeyedLimiter
+	// upstream 熔断上游模型调用：连续失败/错误率超阈值后快速拒绝，
+	// 冷却期后半开探测，避免上游故障时每个请求都等满 timeout。
+	upstream breaker.Breaker
+
 	attachmentDir     string
 	maxAttachmentSize int64
 	maxAttachments    int
 	attachmentText    int64
 	attachmentTTL     time.Duration
 }
+
+// Default 返回进程级共享实例。取消注册表（cancels map）只有在同一实例上
+// 才能跨请求命中——此前 parity 层每请求 NewService()，取消端点永远找不到
+// 流式会话注册的 cancel，被"取消"的流会一直跑到超时。构造是纯配置读取，
+// 共享单例没有可变状态问题。
+func Default() *Service {
+	defaultOnce.Do(func() {
+		defaultService = NewService()
+	})
+	return defaultService
+}
+
+var (
+	defaultOnce    sync.Once
+	defaultService *Service
+)
 
 func NewService() *Service {
 	cfg := conf.AIConfig{}
@@ -81,11 +108,29 @@ func NewService() *Service {
 	if ttlHours <= 0 {
 		ttlHours = 24
 	}
+	// 按用户限流缺省 1 QPS / burst 10；显式配置 0 以下不启用。
+	var limiter *ratelimit.KeyedLimiter
+	if cfg.RateLimitQPS > 0 {
+		burst := cfg.RateLimitBurst
+		if burst <= 0 {
+			burst = 10
+		}
+		qps := rate.Limit(cfg.RateLimitQPS)
+		limiter = ratelimit.NewKeyedLimiter(func() ratelimit.Limiter {
+			return ratelimit.NewTokenBucket(qps, burst)
+		}, 30*time.Minute)
+	}
 	return &Service{
 		repo: dao.NewAIRepository(), analyses: dao.NewRepositoryAIRepository(),
 		baseURL: strings.TrimRight(cfg.BaseURL, "/"),
 		apiKey:  cfg.APIKey, model: cfg.Model, system: cfg.SystemPrompt,
 		httpClient: &http.Client{}, timeout: timeout, cancels: map[uint64]context.CancelFunc{},
+		rate: limiter,
+		// 上游 LLM 是典型长尾依赖：冷却期与探测时限分开配——冷却给上游
+		// 恢复留窗口（30s），单次探测上界 15s（略小于缺省请求超时）。
+		upstream: breaker.NewBreaker("ai-upstream",
+			breaker.WithCooldown(30*time.Second),
+			breaker.WithProbeTimeout(15*time.Second)),
 		attachmentDir: attachmentDir, maxAttachmentSize: maxAttachmentSize,
 		maxAttachments: maxAttachments, attachmentText: attachmentText,
 		attachmentTTL: time.Duration(ttlHours) * time.Hour,
@@ -94,6 +139,18 @@ func NewService() *Service {
 
 func (s *Service) Configured() bool { return s.baseURL != "" }
 func (s *Service) Model() string    { return s.model }
+
+// allowUser 按用户令牌桶限流（保护上游 LLM 预算）；未启用时恒放行。
+func (s *Service) allowUser(user *model.User) error {
+	if s.rate == nil || user == nil {
+		return nil
+	}
+	if !s.rate.Allow(strconv.FormatUint(user.ID, 10)) {
+		return apperrors.New(apperrors.CodeTooManyRequests,
+			"AI requests too frequent; slow down a little")
+	}
+	return nil
+}
 
 type SessionView struct {
 	ID        uint64    `json:"id"`
@@ -175,6 +232,9 @@ func (s *Service) Cancel(user *model.User, sessionID uint64) bool {
 
 // SessionSummary 返回会话轻量摘要。
 func (s *Service) SessionSummary(ctx context.Context, user *model.User, sessionID uint64) (map[string]any, error) {
+	if err := s.allowUser(user); err != nil {
+		return nil, err
+	}
 	session, messages, err := s.GetSession(ctx, user, sessionID)
 	if err != nil {
 		return nil, err
@@ -322,7 +382,8 @@ func (s *Service) UploadAttachment(ctx context.Context, user *model.User, sessio
 		_ = os.Remove(finalPath)
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "save attachment failed", err)
 	}
-	go s.sweepExpiredAttachments(context.Background())
+	// 兜底清理由 bootstrap 的 RunAttachmentSweeper 每小时执行；
+	// 此前每次上传再起一个 goroutine 扫库，纯属重复开销。
 	return toAttachmentView(row), nil
 }
 
@@ -435,6 +496,9 @@ func (s *Service) StreamChat(ctx context.Context, user *model.User, sessionID ui
 	if !s.Configured() {
 		return apperrors.New(apperrors.CodeServiceUnavailable, "AI is not configured (set AI_BASE_URL)")
 	}
+	if err := s.allowUser(user); err != nil {
+		return err
+	}
 	message = strings.TrimSpace(message)
 	if message == "" {
 		return apperrors.BadRequest("message is required")
@@ -527,7 +591,7 @@ func (s *Service) RepositoryContext(ctx context.Context, user *model.User,
 func (s *Service) buildRepositoryPrompt(ctx context.Context, user *model.User,
 	repositoryID uint64,
 ) (*repoapp.View, string, error) {
-	repoSvc := repoapp.NewService()
+	repoSvc := repoapp.Default()
 	repo, err := repoSvc.Get(ctx, user, repositoryID)
 	if err != nil {
 		return nil, "", err
@@ -560,6 +624,9 @@ func (s *Service) AnalyzeRepository(ctx context.Context, user *model.User,
 ) (*SessionView, string, *AIAnalysisView, error) {
 	if !s.Configured() {
 		return nil, "", nil, apperrors.New(apperrors.CodeServiceUnavailable, "AI is not configured (set AI_BASE_URL)")
+	}
+	if err := s.allowUser(user); err != nil {
+		return nil, "", nil, err
 	}
 	repo, prompt, err := s.buildRepositoryPrompt(ctx, user, repositoryID)
 	if err != nil {
@@ -594,7 +661,7 @@ func (s *Service) AnalyzeRepository(ctx context.Context, user *model.User,
 func (s *Service) ListRepositoryAnalyses(ctx context.Context, user *model.User,
 	repositoryID uint64,
 ) ([]*AIAnalysisView, error) {
-	if _, err := repoapp.NewService().Get(ctx, user, repositoryID); err != nil {
+	if _, err := repoapp.Default().Get(ctx, user, repositoryID); err != nil {
 		return nil, err
 	}
 	rows, err := s.analyses.List(ctx, repositoryID)
@@ -619,7 +686,7 @@ func (s *Service) FeedbackRepositoryAnalysis(ctx context.Context, user *model.Us
 		}
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "load analysis failed", err)
 	}
-	if _, err := repoapp.NewService().Get(ctx, user, row.RepositoryID); err != nil {
+	if _, err := repoapp.Default().Get(ctx, user, row.RepositoryID); err != nil {
 		return nil, err
 	}
 	if rating < 0 || rating > 5 {
@@ -727,6 +794,9 @@ func (s *Service) callOnce(ctx context.Context, messages []map[string]string) (s
 	return payload.Choices[0].Text, nil
 }
 
+// request 是 AI 上游调用的唯一入口，包一层熔断：连接失败/5xx 记入熔断窗口，
+// 上游故障时快速拒绝（ErrCircuitOpen）而不是每个请求都等满超时；
+// 4xx（密钥/模型配置错误）不算上游可用性失败，不推进熔断。
 func (s *Service) request(ctx context.Context, messages []map[string]string, stream bool) (io.ReadCloser, error) {
 	payload, _ := json.Marshal(map[string]any{
 		"model": s.model, "messages": messages, "stream": stream,
@@ -742,17 +812,46 @@ func (s *Service) request(ctx context.Context, messages []map[string]string, str
 	if s.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+s.apiKey)
 	}
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
+	var resp *http.Response
+	callErr := s.upstream.DoWithAcceptable(reqCtx, func() error {
+		var doErr error
+		resp, doErr = s.httpClient.Do(req)
+		if doErr != nil {
+			return apperrors.Wrap(apperrors.CodeServiceUnavailable, "call AI upstream failed", doErr)
+		}
+		if resp.StatusCode >= 500 {
+			statusCode := resp.StatusCode
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			resp = nil
+			return apperrors.New(apperrors.CodeServiceUnavailable,
+				fmt.Sprintf("AI upstream HTTP %d: %s", statusCode, truncate(string(raw), 200)))
+		}
+		return nil
+	}, func(err error) bool {
+		var biz *apperrors.AppError
+		if errors.As(err, &biz) {
+			return biz.BizCode != apperrors.CodeServiceUnavailable
+		}
+		return false
+	})
+	if callErr != nil {
 		cancel()
-		return nil, apperrors.Wrap(apperrors.CodeServiceUnavailable, "call AI upstream failed", err)
+		if errors.Is(callErr, breaker.ErrCircuitOpen) {
+			return nil, apperrors.New(apperrors.CodeServiceUnavailable,
+				"AI upstream is temporarily unavailable (circuit open); retry shortly")
+		}
+		return nil, callErr
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
+	if resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		status := "unknown"
+		if resp != nil {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			status = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
+		}
 		cancel()
-		return nil, apperrors.New(apperrors.CodeServiceUnavailable,
-			fmt.Sprintf("AI upstream HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200)))
+		return nil, apperrors.New(apperrors.CodeServiceUnavailable, "AI upstream "+status)
 	}
 	return &cancelReader{ReadCloser: resp.Body, cancel: cancel}, nil
 }

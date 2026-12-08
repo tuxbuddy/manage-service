@@ -21,6 +21,7 @@ import (
 	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
 
 	"github.com/oekit/logx"
+	"github.com/oekit/concurrency/async"
 
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	"github.com/tuxbuddy/manage-service/internal/conf"
@@ -48,12 +49,12 @@ func Run(ctx context.Context, cfg *conf.Config, svc *agentsvc.Service, log logx.
 	}
 	defer ln.Close()
 	bridge := newBridge(svc, log)
-	go bridge.runPusher(ctx)
+	async.GoSafeLabeled("tcp-gateway-pusher", func() { bridge.runPusher(ctx) })
 	log.Info("legacy TCP agent gateway listening", "addr", addr, "tls", cfg.Agent.TLSCertFile != "")
-	go func() {
+	async.GoSafeLabeled("tcp-gateway-close-watch", func() {
 		<-ctx.Done()
 		_ = ln.Close()
-	}()
+	})
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -63,7 +64,7 @@ func Run(ctx context.Context, cfg *conf.Config, svc *agentsvc.Service, log logx.
 			log.Warn("accept agent connection failed", "error", err)
 			continue
 		}
-		go serveConn(ctx, conn, bridge)
+		async.GoSafeLabeled("tcp-gateway-conn", func() { serveConn(ctx, conn, bridge) })
 	}
 }
 

@@ -2,8 +2,8 @@ server:
   host: "0.0.0.0"
   port: 18080
   mode: "debug"
-  read_timeout: 30
-  write_timeout: 30
+  read_timeout: 120
+  write_timeout: 300
 
 database:
   driver: "sqlite"

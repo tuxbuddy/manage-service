@@ -21,6 +21,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/concurrency/async"
+	"github.com/oekit/concurrency/breaker"
+
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"gorm.io/gorm"
 
@@ -392,12 +395,13 @@ func (s *Service) RunScheduler(ctx context.Context, logger interface {
 			for _, schedule := range due {
 				next := now.Add(time.Duration(schedule.IntervalSec) * time.Second)
 				_ = s.schedules.MarkRun(ctx, schedule.ID, now, next)
-				go func(repositoryID uint64) {
+				scheduledRepoID := schedule.RepositoryID
+				async.GoSafeLabeled("repo-schedule-sync", func() {
 					system := &model.User{ID: 0, Username: "scheduler", IsSuperAdmin: true}
-					if _, err := s.TriggerSync(context.Background(), system, repositoryID); err != nil {
-						logger.Error("scheduled repository sync failed", "repository_id", repositoryID, "error", err)
+					if _, err := s.TriggerSync(context.Background(), system, scheduledRepoID); err != nil {
+						logger.Error("scheduled repository sync failed", "repository_id", scheduledRepoID, "error", err)
 					}
-				}(schedule.RepositoryID)
+				})
 			}
 		}
 	}
@@ -1527,34 +1531,62 @@ func (s *Service) PublishRemote(ctx context.Context, operator *model.User, repos
 	})
 }
 
+// repositoryNodeBreaker 熔断对远程 repository-node 的调用：节点掉线时快速
+// 失败（入队/心跳/文件拉取不再逐个等满超时），冷却期满后半开探测恢复。
+// 4xx（令牌失效/权限/不存在）属配置错误，不算上游可用性失败。
+var repositoryNodeBreaker = breaker.NewBreaker("repository-node",
+	breaker.WithCooldown(30*time.Second),
+	breaker.WithProbeTimeout(10*time.Second))
+
+// nodeHTTPError 携带节点响应状态码，供熔断 acceptable 区分 4xx/5xx。
+type nodeHTTPError struct {
+	code int
+	body string
+}
+
+func (e *nodeHTTPError) Error() string { return fmt.Sprintf("node HTTP %d: %s", e.code, e.body) }
+
 func (s *Service) callRepositoryNode(ctx context.Context, node *model.RepositoryStorageNode,
 	path string, body []byte,
 ) ([]byte, error) {
 	if strings.TrimSpace(node.BaseURL) == "" || strings.TrimSpace(node.Secret) == "" {
 		return nil, errors.New("remote node has no base_url/token")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		strings.TrimRight(node.BaseURL, "/")+path, bytes.NewReader(body))
+	var raw []byte
+	err := repositoryNodeBreaker.DoWithAcceptable(ctx, func() error {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost,
+			strings.TrimRight(node.BaseURL, "/")+path, bytes.NewReader(body))
+		if reqErr != nil {
+			return reqErr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Repository-Node-Token", node.Secret)
+		client, clientErr := repositoryNodeClient()
+		if clientErr != nil {
+			return clientErr
+		}
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			return doErr
+		}
+		defer resp.Body.Close()
+		raw, doErr = io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+		if doErr != nil {
+			return doErr
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return &nodeHTTPError{code: resp.StatusCode, body: string(raw)}
+		}
+		return nil
+	}, func(callErr error) bool {
+		var httpErr *nodeHTTPError
+		return errors.As(callErr, &httpErr) && httpErr.code >= 400 && httpErr.code < 500
+	})
 	if err != nil {
+		if errors.Is(err, breaker.ErrCircuitOpen) {
+			return nil, fmt.Errorf("repository node %s is unreachable (circuit open); retry shortly", node.BaseURL)
+		}
 		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Repository-Node-Token", node.Secret)
-	client, err := repositoryNodeClient()
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("node HTTP %d: %s", resp.StatusCode, string(raw))
 	}
 	return raw, nil
 }
@@ -1582,11 +1614,11 @@ func (s *Service) TriggerSyncAsync(ctx context.Context, operator *model.User, re
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return err
 	}
-	go func() {
+	async.GoSafeLabeled("repo-sync-async", func() {
 		if _, err := s.TriggerSync(context.Background(), operator, repositoryID); err != nil {
 			_, _ = s.failedRemoteTask(context.Background(), &model.Repository{ID: repositoryID}, "sync", err)
 		}
-	}()
+	})
 	return nil
 }
 
@@ -1599,11 +1631,11 @@ func (s *Service) PublishAsync(ctx context.Context, operator *model.User, reposi
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return err
 	}
-	go func() {
+	async.GoSafeLabeled("repo-publish-async", func() {
 		if _, err := s.Publish(context.Background(), operator, repositoryID); err != nil {
 			_, _ = s.failedRemoteTask(context.Background(), &model.Repository{ID: repositoryID}, "publish", err)
 		}
-	}()
+	})
 	return nil
 }
 
@@ -2106,11 +2138,17 @@ func (s *Service) RegisterNodeArtifact(ctx context.Context, operator *model.User
 	}
 	tmpPath := tmp.Name()
 	hasher := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(tmp, hasher), reader)
+	// LimitReader 封顶：超限即拒绝，任何已认证用户都不能借此写满节点磁盘。
+	written, copyErr := io.Copy(io.MultiWriter(tmp, hasher),
+		io.LimitReader(reader, s.store.maxPackageBytes+1))
 	closeErr := tmp.Close()
 	if copyErr != nil {
 		_ = os.Remove(tmpPath)
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "write artifact failed", copyErr)
+	}
+	if written > s.store.maxPackageBytes {
+		_ = os.Remove(tmpPath)
+		return nil, apperrors.BadRequest(fmt.Sprintf("artifact exceeds max package bytes (%d)", s.store.maxPackageBytes))
 	}
 	if closeErr != nil {
 		_ = os.Remove(tmpPath)

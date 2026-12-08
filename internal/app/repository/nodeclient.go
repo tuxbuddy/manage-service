@@ -7,15 +7,44 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 )
 
+// repository-node 的配置（CA/客户端证书/跳过校验）在进程内不变，客户端单例：
+// 此前每次调用都新建 Transport（含 TLS 配置），到远程节点的每个请求都要重新
+// TCP+TLS 握手，且旧连接池无法复用。这里按进程缓存一次构造结果。
+var (
+	nodeClientMu     sync.Mutex
+	nodeClientCached *http.Client
+)
+
+func repositoryNodeClient() (*http.Client, error) {
+	nodeClientMu.Lock()
+	defer nodeClientMu.Unlock()
+	if nodeClientCached != nil {
+		return nodeClientCached, nil
+	}
+	client, err := buildRepositoryNodeClient()
+	if err != nil {
+		return nil, err
+	}
+	nodeClientCached = client
+	return client, nil
+}
+
 // repositoryNodeClient 构造访问远程 repository-node 的 HTTP 客户端。
 // 支持 HARBOR/自签场景下的自定义 CA 与 mTLS 客户端证书。
-func repositoryNodeClient() (*http.Client, error) {
-	transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
+func buildRepositoryNodeClient() (*http.Client, error) {
+	transport := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        8,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
 	if conf.GlobalConfig == nil {
 		return &http.Client{Timeout: 30 * time.Minute, Transport: transport}, nil
 	}

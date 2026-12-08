@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/oekit/concurrency/breaker"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -203,6 +206,9 @@ func (c *clickhouseStore) execBody(ctx context.Context, sql string, body []byte)
 	return c.execEndpoint(ctx, endpoint, sql, body)
 }
 
+// execEndpoint 是全部 ClickHouse 访问的收口，统一走熔断：
+// 连接失败/5xx 记入熔断窗口，CH 掉线时写入与查询快速失败而不是
+// 每个请求等满 30s 客户端超时；4xx（库表/权限配置问题）不计失败。
 func (c *clickhouseStore) execEndpoint(ctx context.Context, endpoint, sql string, body []byte) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -213,20 +219,49 @@ func (c *clickhouseStore) execEndpoint(ctx context.Context, endpoint, sql string
 	if c.password != "" {
 		req.Header.Set("X-ClickHouse-Key", c.password)
 	}
-	resp, err := c.client.Do(req)
+	var raw []byte
+	err = chBreaker.DoWithAcceptable(ctx, func() error {
+		resp, doErr := c.client.Do(req)
+		if doErr != nil {
+			return doErr
+		}
+		defer resp.Body.Close()
+		raw, doErr = io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		if doErr != nil {
+			return doErr
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return &chHTTPError{code: resp.StatusCode, body: truncateCH(string(raw), 300)}
+		}
+		return nil
+	}, func(callErr error) bool {
+		var httpErr *chHTTPError
+		return errors.As(callErr, &httpErr) && httpErr.code >= 400 && httpErr.code < 500
+	})
 	if err != nil {
+		if errors.Is(err, breaker.ErrCircuitOpen) {
+			return nil, errors.New("clickhouse is temporarily unavailable (circuit open); retry shortly")
+		}
 		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("clickhouse: HTTP %d: %s", resp.StatusCode, truncateCH(string(raw), 300))
 	}
 	return raw, nil
 }
+
+// chHTTPError 携带 ClickHouse 响应状态码，供熔断 acceptable 区分 4xx/5xx。
+type chHTTPError struct {
+	code int
+	body string
+}
+
+func (e *chHTTPError) Error() string {
+	return fmt.Sprintf("clickhouse: HTTP %d: %s", e.code, e.body)
+}
+
+// chBreaker 熔断 ClickHouse 调用：CH 掉线时指标写入/查询快速失败，
+// 不再每个请求等满 30s 客户端超时；冷却期满后半开探测。
+var chBreaker = breaker.NewBreaker("clickhouse",
+	breaker.WithCooldown(30*time.Second),
+	breaker.WithProbeTimeout(10*time.Second))
 
 func joinUint64(ids []uint64) string {
 	parts := make([]string, 0, len(ids))

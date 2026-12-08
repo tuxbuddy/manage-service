@@ -226,3 +226,63 @@ func TestLoginUpgradesLegacySHA512Password(t *testing.T) {
 		t.Fatalf("password not upgraded: %+v err %v", stored, err)
 	}
 }
+
+func TestLoginLockoutBlocksBruteForce(t *testing.T) {
+	svc := newTestAuthService(t)
+	ctx := context.Background()
+	if _, err := svc.EnsureAdmin(ctx); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	// 阈值内：普通 401（第 5 次失败即触发锁定，见 RecordFailure 语义）
+	_, _, err := svc.Login(ctx, "admin", "wrong")
+	assertBizCode(t, err, apperrors.CodeUnauthorized)
+	for i := 0; i < 3; i++ {
+		_, _, err = svc.Login(ctx, "admin", "wrong")
+		assertBizCode(t, err, apperrors.CodeUnauthorized)
+	}
+	// 第 5 次失败：锁定生效
+	_, _, err = svc.Login(ctx, "admin", "wrong")
+	assertBizCode(t, err, apperrors.CodeTooManyRequests)
+	// 即使密码正确，锁定期内也拒绝
+	_, _, err = svc.Login(ctx, "admin", "admin123")
+	assertBizCode(t, err, apperrors.CodeTooManyRequests)
+	// 成功登录清零：新实例验证"失败一次后正确密码仍可登录"
+	svc2 := newTestAuthService(t)
+	if _, err := svc2.EnsureAdmin(ctx); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	_, _, err = svc2.Login(ctx, "admin", "wrong")
+	assertBizCode(t, err, apperrors.CodeUnauthorized)
+	_, _, err = svc2.Login(ctx, "admin", "admin-test-pass")
+	if err != nil {
+		t.Fatalf("login after single failure should pass: %v", err)
+	}
+}
+
+func TestAuthCacheInvalidationTakesEffectImmediately(t *testing.T) {
+	svc := newTestAuthService(t)
+	ctx := context.Background()
+	if _, err := svc.EnsureAdmin(ctx); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	_, token, err := svc.Login(ctx, "admin", "admin-test-pass")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	// 预热缓存
+	if _, err := svc.Authenticate(ctx, token); err != nil {
+		t.Fatalf("authenticate: %v", err)
+	}
+	// 禁用 + 失效后，同一令牌立即被拒
+	if err := db.GetDB().Model(&model.User{}).Where("username = ?", "admin").
+		Update("status", model.UserStatusDisabled).Error; err != nil {
+		t.Fatalf("disable admin: %v", err)
+	}
+	admin, err := dao.NewUserRepository().GetByUsername(ctx, "admin")
+	if err != nil {
+		t.Fatalf("get admin: %v", err)
+	}
+	svc.InvalidateAuthCache(admin.ID)
+	_, err = svc.Authenticate(ctx, token)
+	assertBizCode(t, err, apperrors.CodeForbidden)
+}

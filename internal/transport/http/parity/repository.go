@@ -117,7 +117,7 @@ func deleteRepository(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().Delete(ctx, user, repositoryID); err != nil {
+	if err := repoApp.Default().Delete(ctx, user, repositoryID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -153,7 +153,7 @@ func updateRepositorySource(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := repoApp.NewService().UpdateSource(ctx, user, repositoryID, sourceID, repoApp.SourceUpdate{
+	view, err := repoApp.Default().UpdateSource(ctx, user, repositoryID, sourceID, repoApp.SourceUpdate{
 		Name: req.Name, URL: req.URL, PackageFormat: req.PackageFormat, Arch: req.Arch,
 		Description: req.Description, Enabled: req.Enabled,
 	})
@@ -179,7 +179,7 @@ func deleteRepositorySource(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().DeleteSource(ctx, user, repositoryID, sourceID); err != nil {
+	if err := repoApp.Default().DeleteSource(ctx, user, repositoryID, sourceID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -201,7 +201,7 @@ func getRepositoryTask(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	detail, err := repoApp.NewService().GetTaskDetail(ctx, user, repositoryID, taskID)
+	detail, err := repoApp.Default().GetTaskDetail(ctx, user, repositoryID, taskID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -224,7 +224,7 @@ func cancelRepositoryTask(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := repoApp.NewService().CancelTask(ctx, user, repositoryID, taskID)
+	view, err := repoApp.Default().CancelTask(ctx, user, repositoryID, taskID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -247,7 +247,7 @@ func retryRepositoryTask(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := repoApp.NewService().RetryTask(ctx, user, repositoryID, taskID)
+	view, err := repoApp.Default().RetryTask(ctx, user, repositoryID, taskID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -265,7 +265,7 @@ func getRepositorySchedule(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := repoApp.NewService().GetSchedule(ctx, user, repositoryID)
+	view, err := repoApp.Default().GetSchedule(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -291,7 +291,7 @@ func upsertRepositorySchedule(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := repoApp.NewService().UpsertSchedule(ctx, user, repositoryID, req.IntervalSec, req.Enabled)
+	view, err := repoApp.Default().UpsertSchedule(ctx, user, repositoryID, req.IntervalSec, req.Enabled)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -317,7 +317,7 @@ func setRepositoryScheduleEnabled(ctx context.Context, c *app.RequestContext, en
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := repoApp.NewService().SetScheduleEnabled(ctx, user, repositoryID, enabled)
+	view, err := repoApp.Default().SetScheduleEnabled(ctx, user, repositoryID, enabled)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -335,7 +335,7 @@ func listRepositoryGPGKeys(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ListGPGKeys(ctx, user, repositoryID)
+	rows, err := repoApp.Default().ListGPGKeys(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -353,7 +353,7 @@ func listRepositorySigningKeys(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().SigningKeys(ctx, user, repositoryID)
+	rows, err := repoApp.Default().SigningKeys(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -371,7 +371,7 @@ func listRepositoryNodeTasks(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ListNodeTasks(ctx, user, repositoryID, queryInt(c, "limit", 100))
+	rows, err := repoApp.Default().ListNodeTasks(ctx, user, repositoryID, queryInt(c, "limit", 100))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -397,7 +397,7 @@ func createRepositoryGPGKey(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := repoApp.NewService().RegisterGPGKey(ctx, user, repositoryID, req.Name, req.PublicKey)
+	view, err := repoApp.Default().RegisterGPGKey(ctx, user, repositoryID, req.Name, req.PublicKey)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -420,7 +420,7 @@ func deleteRepositoryGPGKey(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().DeleteGPGKey(ctx, user, repositoryID, keyID); err != nil {
+	if err := repoApp.Default().DeleteGPGKey(ctx, user, repositoryID, keyID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -437,7 +437,7 @@ func listRepositoryQuarantine(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ListQuarantine(ctx, user, repositoryID)
+	rows, err := repoApp.Default().ListQuarantine(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -472,7 +472,7 @@ func setPackageQuarantine(ctx context.Context, c *app.RequestContext, quarantine
 		Reason string `json:"reason"`
 	}
 	_ = bindJSON(c, &req)
-	if err := repoApp.NewService().SetQuarantine(ctx, user, repositoryID, packageID, quarantined, req.Reason); err != nil {
+	if err := repoApp.Default().SetQuarantine(ctx, user, repositoryID, packageID, quarantined, req.Reason); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -494,7 +494,7 @@ func deleteRepositoryPackage(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	task, err := repoApp.NewService().DeletePackage(ctx, user, repositoryID, packageID)
+	task, err := repoApp.Default().DeletePackage(ctx, user, repositoryID, packageID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -512,7 +512,7 @@ func exportRepositoryInventory(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ExportInventory(ctx, user, repositoryID)
+	rows, err := repoApp.Default().ExportInventory(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -546,7 +546,7 @@ func installRepositoryPackages(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	repoView, err := repoApp.NewService().Get(ctx, user, repositoryID)
+	repoView, err := repoApp.Default().Get(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -595,7 +595,7 @@ func beginPackageUpload(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	upload, err := repoApp.NewService().BeginPackageUpload(ctx, user, repositoryID, repoApp.PackageUploadInput{
+	upload, err := repoApp.Default().BeginPackageUpload(ctx, user, repositoryID, repoApp.PackageUploadInput{
 		Filename: req.Filename, Name: req.Name, Version: req.Version, Release: req.Release,
 		Arch: req.Arch, Size: req.Size, ChunkSize: req.ChunkSize,
 	})
@@ -621,7 +621,7 @@ func getPackageUpload(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	upload, err := repoApp.NewService().GetPackageUpload(ctx, user, repositoryID, uploadID)
+	upload, err := repoApp.Default().GetPackageUpload(ctx, user, repositoryID, uploadID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -654,7 +654,7 @@ func putPackageChunk(ctx context.Context, c *app.RequestContext) {
 		resp.BadRequest(c, "read chunk failed")
 		return
 	}
-	upload, err := repoApp.NewService().PutPackageChunk(ctx, user, repositoryID, uploadID, index, body)
+	upload, err := repoApp.Default().PutPackageChunk(ctx, user, repositoryID, uploadID, index, body)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -677,7 +677,7 @@ func completePackageUpload(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	pkg, err := repoApp.NewService().CompletePackageUpload(ctx, user, repositoryID, uploadID)
+	pkg, err := repoApp.Default().CompletePackageUpload(ctx, user, repositoryID, uploadID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -700,7 +700,7 @@ func abortPackageUpload(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().AbortPackageUpload(ctx, user, repositoryID, uploadID); err != nil {
+	if err := repoApp.Default().AbortPackageUpload(ctx, user, repositoryID, uploadID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -724,7 +724,7 @@ func previewInventoryImport(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	preview, err := repoApp.NewService().PreviewInventoryImport(ctx, user, repositoryID, req.Rows)
+	preview, err := repoApp.Default().PreviewInventoryImport(ctx, user, repositoryID, req.Rows)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -750,7 +750,7 @@ func confirmInventoryImport(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	updated, missing, err := repoApp.NewService().ConfirmInventoryImport(ctx, user, repositoryID, req.Rows, req.Mode)
+	updated, missing, err := repoApp.Default().ConfirmInventoryImport(ctx, user, repositoryID, req.Rows, req.Mode)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -770,7 +770,7 @@ func listStorageNodes(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ListStorageNodes(ctx, user, projectID)
+	rows, err := repoApp.Default().ListStorageNodes(ctx, user, projectID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -793,7 +793,7 @@ func createStorageNode(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	node, err := repoApp.NewService().CreateStorageNode(ctx, user, projectID, req)
+	node, err := repoApp.Default().CreateStorageNode(ctx, user, projectID, req)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -820,7 +820,7 @@ func updateStorageNode(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	node, err := repoApp.NewService().UpdateStorageNode(ctx, user, nodeID, req.Name, req.BaseURL, req.RootPath)
+	node, err := repoApp.Default().UpdateStorageNode(ctx, user, nodeID, req.Name, req.BaseURL, req.RootPath)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -838,7 +838,7 @@ func deleteStorageNode(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().DeleteStorageNode(ctx, user, nodeID); err != nil {
+	if err := repoApp.Default().DeleteStorageNode(ctx, user, nodeID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -855,7 +855,7 @@ func probeStorageNode(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	node, err := repoApp.NewService().ProbeStorageNode(ctx, user, nodeID)
+	node, err := repoApp.Default().ProbeStorageNode(ctx, user, nodeID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -873,7 +873,7 @@ func getStorageNode(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	node, err := repoApp.NewService().GetStorageNode(ctx, user, nodeID)
+	node, err := repoApp.Default().GetStorageNode(ctx, user, nodeID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -891,7 +891,7 @@ func listPreflight(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ListPreflight(ctx, user, repositoryID)
+	rows, err := repoApp.Default().ListPreflight(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -916,7 +916,7 @@ func createPreflight(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	record, err := repoApp.NewService().Preflight(ctx, user, repositoryID, req.NodeID)
+	record, err := repoApp.Default().Preflight(ctx, user, repositoryID, req.NodeID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -934,7 +934,7 @@ func listEnrollments(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ListEnrollments(ctx, user, repositoryID)
+	rows, err := repoApp.Default().ListEnrollments(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -960,7 +960,7 @@ func createEnrollment(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	token, row, err := repoApp.NewService().CreateEnrollment(ctx, user, repositoryID, req.NodeID, req.TTLHours)
+	token, row, err := repoApp.Default().CreateEnrollment(ctx, user, repositoryID, req.NodeID, req.TTLHours)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -978,7 +978,7 @@ func listInstallSources(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ListInstallSources(ctx, user, repositoryID)
+	rows, err := repoApp.Default().ListInstallSources(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1004,7 +1004,7 @@ func createInstallSource(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := repoApp.NewService().CreateInstallSource(ctx, user, repositoryID, req.Name, req.URL)
+	row, err := repoApp.Default().CreateInstallSource(ctx, user, repositoryID, req.Name, req.URL)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1027,7 +1027,7 @@ func deleteInstallSource(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().DeleteInstallSource(ctx, user, repositoryID, sourceID); err != nil {
+	if err := repoApp.Default().DeleteInstallSource(ctx, user, repositoryID, sourceID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -1044,7 +1044,7 @@ func listAllowlist(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ListAllowlist(ctx, user, projectID)
+	rows, err := repoApp.Default().ListAllowlist(ctx, user, projectID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1070,7 +1070,7 @@ func createAllowlist(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := repoApp.NewService().CreateAllowlist(ctx, user, projectID, req.Pattern, req.Note)
+	row, err := repoApp.Default().CreateAllowlist(ctx, user, projectID, req.Pattern, req.Note)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1093,7 +1093,7 @@ func deleteAllowlist(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().DeleteAllowlist(ctx, user, projectID, id); err != nil {
+	if err := repoApp.Default().DeleteAllowlist(ctx, user, projectID, id); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -1117,7 +1117,7 @@ func migrateRepository(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	task, err := repoApp.NewService().MigrateRepository(ctx, user, repositoryID, req.NodeID)
+	task, err := repoApp.Default().MigrateRepository(ctx, user, repositoryID, req.NodeID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1142,7 +1142,7 @@ func syncRepositoryRemote(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	task, err := repoApp.NewService().SyncRemote(ctx, user, repositoryID, req.NodeID)
+	task, err := repoApp.Default().SyncRemote(ctx, user, repositoryID, req.NodeID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1167,7 +1167,7 @@ func publishRepositoryRemote(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	task, err := repoApp.NewService().PublishRemote(ctx, user, repositoryID, req.NodeID)
+	task, err := repoApp.Default().PublishRemote(ctx, user, repositoryID, req.NodeID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1185,7 +1185,7 @@ func asyncSyncRepository(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().TriggerSyncAsync(ctx, user, repositoryID); err != nil {
+	if err := repoApp.Default().TriggerSyncAsync(ctx, user, repositoryID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -1202,7 +1202,7 @@ func asyncPublishRepository(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().PublishAsync(ctx, user, repositoryID); err != nil {
+	if err := repoApp.Default().PublishAsync(ctx, user, repositoryID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -1219,7 +1219,7 @@ func listUpstreamProfiles(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ListUpstreamProfiles(ctx, user, projectID)
+	rows, err := repoApp.Default().ListUpstreamProfiles(ctx, user, projectID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1242,7 +1242,7 @@ func createUpstreamProfile(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := repoApp.NewService().CreateUpstreamProfile(ctx, user, projectID, req)
+	row, err := repoApp.Default().CreateUpstreamProfile(ctx, user, projectID, req)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1260,7 +1260,7 @@ func getUpstreamProfile(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := repoApp.NewService().GetUpstreamProfile(ctx, user, profileID)
+	row, err := repoApp.Default().GetUpstreamProfile(ctx, user, profileID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1283,7 +1283,7 @@ func updateUpstreamProfile(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := repoApp.NewService().UpdateUpstreamProfile(ctx, user, profileID, req)
+	row, err := repoApp.Default().UpdateUpstreamProfile(ctx, user, profileID, req)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1301,7 +1301,7 @@ func deleteUpstreamProfile(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().DeleteUpstreamProfile(ctx, user, profileID); err != nil {
+	if err := repoApp.Default().DeleteUpstreamProfile(ctx, user, profileID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -1326,7 +1326,7 @@ func setRepositoryFilters(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().SetPackageFilters(ctx, user, repositoryID, req.Include, req.Exclude); err != nil {
+	if err := repoApp.Default().SetPackageFilters(ctx, user, repositoryID, req.Include, req.Exclude); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -1350,7 +1350,7 @@ func batchApplyRepositories(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	views, failures, err := repoApp.NewService().BatchApply(ctx, user, projectID, req.Items)
+	views, failures, err := repoApp.Default().BatchApply(ctx, user, projectID, req.Items)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1373,7 +1373,7 @@ func previewPackageDelete(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	pkg, err := repoApp.NewService().PreviewPackageDelete(ctx, user, repositoryID, packageID)
+	pkg, err := repoApp.Default().PreviewPackageDelete(ctx, user, repositoryID, packageID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1400,7 +1400,7 @@ func previewPackageInstall(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	preview, err := repoApp.NewService().PreviewPackageInstall(ctx, user, repositoryID,
+	preview, err := repoApp.Default().PreviewPackageInstall(ctx, user, repositoryID,
 		req.AgentIDs, req.Packages, req.Action)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -1424,7 +1424,7 @@ func listRepositoryTaskLogs(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().TaskLogs(ctx, user, repositoryID, taskID)
+	rows, err := repoApp.Default().TaskLogs(ctx, user, repositoryID, taskID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1447,7 +1447,7 @@ func listPackageUploadChunks(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	upload, chunks, err := repoApp.NewService().PackageUploadChunks(ctx, user, repositoryID, uploadID)
+	upload, chunks, err := repoApp.Default().PackageUploadChunks(ctx, user, repositoryID, uploadID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1465,7 +1465,7 @@ func listRepositoryQuarantineHistory(ctx context.Context, c *app.RequestContext)
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().QuarantineHistory(ctx, user, repositoryID, queryInt(c, "limit", 200))
+	rows, err := repoApp.Default().QuarantineHistory(ctx, user, repositoryID, queryInt(c, "limit", 200))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1483,7 +1483,7 @@ func exportRepositoryValidationReport(ctx context.Context, c *app.RequestContext
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ValidationReport(ctx, user, repositoryID)
+	rows, err := repoApp.Default().ValidationReport(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1520,7 +1520,7 @@ func downloadTaskLogs(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	text, err := repoApp.NewService().TaskLogsText(ctx, user, repositoryID, taskID)
+	text, err := repoApp.Default().TaskLogsText(ctx, user, repositoryID, taskID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1545,7 +1545,7 @@ func taskDiagnosis(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	detail, err := repoApp.NewService().TaskDiagnosis(ctx, user, repositoryID, taskID)
+	detail, err := repoApp.Default().TaskDiagnosis(ctx, user, repositoryID, taskID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1573,7 +1573,7 @@ func gcRevisions(ctx context.Context, c *app.RequestContext) {
 		Keep int `json:"keep"`
 	}
 	_ = bindJSON(c, &req)
-	removed, err := repoApp.NewService().GCRevisions(ctx, user, repositoryID, req.Keep)
+	removed, err := repoApp.Default().GCRevisions(ctx, user, repositoryID, req.Keep)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1599,7 +1599,7 @@ func distributeToStorageNode(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := repoApp.NewService().DistributeToNode(ctx, user, repositoryID, req.NodeID, req.Revision)
+	row, err := repoApp.Default().DistributeToNode(ctx, user, repositoryID, req.NodeID, req.Revision)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1617,7 +1617,7 @@ func listStorageDistributions(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ListStorageDistributions(ctx, user, repositoryID)
+	rows, err := repoApp.Default().ListStorageDistributions(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1641,7 +1641,7 @@ func setPackageUploadPaused(paused bool) app.HandlerFunc {
 			resp.Fail(ctx, c, err)
 			return
 		}
-		upload, err := repoApp.NewService().SetPackageUploadPaused(ctx, user, repositoryID, uploadID, paused)
+		upload, err := repoApp.Default().SetPackageUploadPaused(ctx, user, repositoryID, uploadID, paused)
 		if err != nil {
 			resp.Fail(ctx, c, err)
 			return
@@ -1673,7 +1673,7 @@ func getDistribution(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := repoApp.NewService().GetDistribution(ctx, user, repositoryID, distributionID)
+	row, err := repoApp.Default().GetDistribution(ctx, user, repositoryID, distributionID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1691,7 +1691,7 @@ func listDistributionNodes(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().DistributionNodes(ctx, user, repositoryID)
+	rows, err := repoApp.Default().DistributionNodes(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1709,7 +1709,7 @@ func exportDistributions(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ExportDistributions(ctx, user, repositoryID)
+	rows, err := repoApp.Default().ExportDistributions(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1741,7 +1741,7 @@ func listNodeArtifacts(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := repoApp.NewService().ListNodeArtifacts(ctx, user, repositoryID)
+	rows, err := repoApp.Default().ListNodeArtifacts(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -1771,7 +1771,7 @@ func uploadNodeArtifact(ctx context.Context, c *app.RequestContext) {
 	}
 	defer file.Close()
 	nodeID, _ := strconv.ParseUint(strings.TrimSpace(c.PostForm("node_id")), 10, 64)
-	row, err := repoApp.NewService().RegisterNodeArtifact(ctx, user, repositoryID, nodeID,
+	row, err := repoApp.Default().RegisterNodeArtifact(ctx, user, repositoryID, nodeID,
 		c.PostForm("name"), c.PostForm("version"), c.PostForm("arch"), header.Filename,
 		header.Size, file)
 	if err != nil {
@@ -1796,13 +1796,14 @@ func downloadNodeArtifact(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := repoApp.NewService().GetNodeArtifact(ctx, user, repositoryID, artifactID)
+	row, err := repoApp.Default().GetNodeArtifact(ctx, user, repositoryID, artifactID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", row.Filename))
-	c.File(row.StoragePath)
+	// ServeFileUncompressed：c.File 会按 Accept-Encoding 把已压缩的 RPM/附件再 gzip 一份写到同目录（<file>.hertzgzip），浪费 CPU 且发布目录膨胀。
+	app.ServeFileUncompressed(c, row.StoragePath)
 }
 
 func deleteNodeArtifact(ctx context.Context, c *app.RequestContext) {
@@ -1820,7 +1821,7 @@ func deleteNodeArtifact(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := repoApp.NewService().DeleteNodeArtifact(ctx, user, repositoryID, artifactID); err != nil {
+	if err := repoApp.Default().DeleteNodeArtifact(ctx, user, repositoryID, artifactID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}

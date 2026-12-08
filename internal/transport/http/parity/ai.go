@@ -8,6 +8,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/oekit/concurrency/async"
 
 	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
 	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
@@ -18,7 +19,7 @@ func RegisterAI(h *server.Hertz) {
 	g := h.Group("/api/v1/ai")
 	g.GET("/config", aiConfig)
 	g.GET("/models", func(_ context.Context, c *app.RequestContext) {
-		resp.Success(c, map[string]any{"list": []map[string]string{{"id": aiapp.NewService().Model()}}})
+		resp.Success(c, map[string]any{"list": []map[string]string{{"id": aiapp.Default().Model()}}})
 	})
 	g.GET("/suggestions", func(_ context.Context, c *app.RequestContext) {
 		resp.Success(c, map[string]any{"list": []string{
@@ -63,7 +64,7 @@ func uploadAIAttachment(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	defer file.Close()
-	attachment, err := aiapp.NewService().UploadAttachment(ctx, user, sessionID,
+	attachment, err := aiapp.Default().UploadAttachment(ctx, user, sessionID,
 		header.Filename, header.Header.Get("Content-Type"), header.Size, file)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -82,7 +83,7 @@ func listAIAttachments(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := aiapp.NewService().ListAttachments(ctx, user, sessionID)
+	rows, err := aiapp.Default().ListAttachments(ctx, user, sessionID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -100,13 +101,14 @@ func downloadAIAttachment(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	attachment, err := aiapp.NewService().GetAttachment(ctx, user, attachmentID)
+	attachment, err := aiapp.Default().GetAttachment(ctx, user, attachmentID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", attachment.Filename))
-	c.File(attachment.StoragePath)
+	// ServeFileUncompressed：c.File 会按 Accept-Encoding 把已压缩的 RPM/附件再 gzip 一份写到同目录（<file>.hertzgzip），浪费 CPU 且发布目录膨胀。
+	app.ServeFileUncompressed(c, attachment.StoragePath)
 }
 
 func deleteAIAttachment(ctx context.Context, c *app.RequestContext) {
@@ -119,7 +121,7 @@ func deleteAIAttachment(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := aiapp.NewService().DeleteAttachment(ctx, user, attachmentID); err != nil {
+	if err := aiapp.Default().DeleteAttachment(ctx, user, attachmentID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -127,7 +129,7 @@ func deleteAIAttachment(ctx context.Context, c *app.RequestContext) {
 }
 
 func aiConfig(ctx context.Context, c *app.RequestContext) {
-	svc := aiapp.NewService()
+	svc := aiapp.Default()
 	resp.Success(c, map[string]any{"configured": svc.Configured(), "model": svc.Model()})
 }
 
@@ -136,7 +138,7 @@ func listAISessions(ctx context.Context, c *app.RequestContext) {
 	if !ok {
 		return
 	}
-	rows, err := aiapp.NewService().ListSessions(ctx, user)
+	rows, err := aiapp.Default().ListSessions(ctx, user)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -157,7 +159,7 @@ func createAISession(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := aiapp.NewService().CreateSession(ctx, user, req.ProjectID, req.Title)
+	view, err := aiapp.Default().CreateSession(ctx, user, req.ProjectID, req.Title)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -175,7 +177,7 @@ func getAISession(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	session, messages, err := aiapp.NewService().GetSession(ctx, user, sessionID)
+	session, messages, err := aiapp.Default().GetSession(ctx, user, sessionID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -193,7 +195,7 @@ func deleteAISession(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := aiapp.NewService().DeleteSession(ctx, user, sessionID); err != nil {
+	if err := aiapp.Default().DeleteSession(ctx, user, sessionID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -216,7 +218,7 @@ func aiChat(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	svc := aiapp.NewService()
+	svc := aiapp.Default()
 	if !svc.Configured() {
 		resp.Fail(ctx, c, fmt.Errorf("AI is not configured (set AI_BASE_URL)"))
 		return
@@ -236,7 +238,7 @@ func aiChat(ctx context.Context, c *app.RequestContext) {
 	c.Header("X-Accel-Buffering", "no")
 	reader, writer := io.Pipe()
 	c.SetBodyStream(reader, -1)
-	go func() {
+	async.GoSafeLabeled("ai-sse-stream", func() {
 		defer writer.Close()
 		payload, _ := json.Marshal(map[string]any{"session_id": sessionID})
 		_, _ = fmt.Fprintf(writer, "event: session\ndata: %s\n\n", payload)
@@ -250,7 +252,7 @@ func aiChat(ctx context.Context, c *app.RequestContext) {
 			_, _ = fmt.Fprintf(writer, "event: error\ndata: %s\n\n", errData)
 		}
 		_, _ = fmt.Fprint(writer, "data: [DONE]\n\n")
-	}()
+	})
 }
 
 // RepositoryAIAnalysis 处理仓库诊断分析。
@@ -264,7 +266,7 @@ func RepositoryAIAnalysis(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	session, answer, analysis, err := aiapp.NewService().AnalyzeRepository(ctx, user, repositoryID)
+	session, answer, analysis, err := aiapp.Default().AnalyzeRepository(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -283,7 +285,7 @@ func RepositoryAIContext(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	contextText, err := aiapp.NewService().RepositoryContext(ctx, user, repositoryID)
+	contextText, err := aiapp.Default().RepositoryContext(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -301,7 +303,7 @@ func listRepositoryAnalyses(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := aiapp.NewService().ListRepositoryAnalyses(ctx, user, repositoryID)
+	rows, err := aiapp.Default().ListRepositoryAnalyses(ctx, user, repositoryID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -324,7 +326,7 @@ func getRepositoryAnalysis(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := repoapp.NewService().GetAnalysis(ctx, user, repositoryID, analysisID)
+	row, err := repoapp.Default().GetAnalysis(ctx, user, repositoryID, analysisID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -350,7 +352,7 @@ func feedbackRepositoryAnalysis(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := aiapp.NewService().FeedbackRepositoryAnalysis(ctx, user, analysisID,
+	view, err := aiapp.Default().FeedbackRepositoryAnalysis(ctx, user, analysisID,
 		req.Feedback, req.Rating)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -364,7 +366,7 @@ func searchAISessions(ctx context.Context, c *app.RequestContext) {
 	if !ok {
 		return
 	}
-	rows, err := aiapp.NewService().SearchSessions(ctx, user, c.Query("keyword"))
+	rows, err := aiapp.Default().SearchSessions(ctx, user, c.Query("keyword"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -382,7 +384,7 @@ func cancelAI(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	resp.Success(c, map[string]any{"cancelled": aiapp.NewService().Cancel(user, sessionID)})
+	resp.Success(c, map[string]any{"cancelled": aiapp.Default().Cancel(user, sessionID)})
 }
 
 func summaryAI(ctx context.Context, c *app.RequestContext) {
@@ -395,7 +397,7 @@ func summaryAI(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	summary, err := aiapp.NewService().SessionSummary(ctx, user, sessionID)
+	summary, err := aiapp.Default().SessionSummary(ctx, user, sessionID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

@@ -25,6 +25,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oekit/concurrency/async"
+
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -119,10 +121,10 @@ func (g *Gateway) Run(ctx context.Context, addr string) error {
 	defer listener.Close()
 	var closed sync.Once
 	closeListener := func() { closed.Do(func() { _ = listener.Close() }) }
-	go func() {
+	async.GoSafeLabeled("trpcwire-close-watch", func() {
 		<-ctx.Done()
 		closeListener()
-	}()
+	})
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -131,7 +133,7 @@ func (g *Gateway) Run(ctx context.Context, addr string) error {
 			}
 			return err
 		}
-		go g.serveConn(ctx, conn)
+		async.GoSafeLabeled("trpcwire-conn", func() { g.serveConn(ctx, conn) })
 	}
 }
 

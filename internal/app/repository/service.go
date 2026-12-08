@@ -94,6 +94,21 @@ func NewService() *Service {
 	}
 }
 
+// Default 返回进程级共享实例。同步/发布的取消注册表（cancelFuncs）与定时
+// 调度器必须落在同一实例上才能互相命中——此前 parity 层每请求 NewService()，
+// "取消任务"永远找不到在途 sync 的 cancel；构造是纯配置读取，可安全共享。
+func Default() *Service {
+	defaultOnce.Do(func() {
+		defaultService = NewService()
+	})
+	return defaultService
+}
+
+var (
+	defaultOnce    sync.Once
+	defaultService *Service
+)
+
 // TaskView 仓库任务视图。
 type TaskView struct {
 	ID           uint64    `json:"id"`

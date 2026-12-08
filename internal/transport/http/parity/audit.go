@@ -224,7 +224,7 @@ func ChangePassword(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := authsvc.NewService().ChangePassword(ctx, user.ID, req.OldPassword, req.NewPassword); err != nil {
+	if err := authsvc.Default().ChangePassword(ctx, user.ID, req.OldPassword, req.NewPassword); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -243,7 +243,7 @@ func GetUser(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := authsvc.NewService().GetUser(ctx, operator, userID)
+	view, err := authsvc.Default().GetUser(ctx, operator, userID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -271,7 +271,7 @@ func UpdateUser(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := authsvc.NewService().UpdateUser(ctx, operator, userID, req.DisplayName, req.Username,
+	view, err := authsvc.Default().UpdateUser(ctx, operator, userID, req.DisplayName, req.Username,
 		req.IsSuperAdmin, req.Status)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -291,7 +291,7 @@ func DeleteUser(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := authsvc.NewService().DeleteUser(ctx, operator, userID); err != nil {
+	if err := authsvc.Default().DeleteUser(ctx, operator, userID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -316,7 +316,7 @@ func ResetUserPassword(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := authsvc.NewService().ResetPassword(ctx, operator, userID, req.NewPassword); err != nil {
+	if err := authsvc.Default().ResetPassword(ctx, operator, userID, req.NewPassword); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}

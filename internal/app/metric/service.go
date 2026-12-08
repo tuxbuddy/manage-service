@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/oekit/logx"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -29,19 +31,40 @@ type Service struct {
 	ch       *clickhouseStore
 }
 
+// ClickHouse 配置在进程内不变，store（含建库建表）按进程单例缓存。
+// 此前每个请求 NewService() 都会走 ensureDatabase + CREATE TABLE 两次
+// ClickHouse HTTP 往返，指标上报是全节点心跳级频率，开销不可忽视。
+var (
+	chStoreMu sync.Mutex
+	chStore   *clickhouseStore
+)
+
+func sharedClickHouseStore() *clickhouseStore {
+	chStoreMu.Lock()
+	defer chStoreMu.Unlock()
+	if chStore != nil {
+		return chStore
+	}
+	if conf.GlobalConfig == nil || conf.GlobalConfig.ClickHouse.URL == "" {
+		return nil
+	}
+	store, err := newClickHouseStore(conf.GlobalConfig.ClickHouse)
+	if err != nil {
+		logx.Warn("init clickhouse metric store failed", "error", err)
+		return nil
+	}
+	chStore = store
+	return chStore
+}
+
 func NewService() *Service {
-	svc := &Service{
+	return &Service{
 		metrics:  dao.NewMetricRepository(),
 		agents:   dao.NewAgentRepository(),
 		projects: projectsvc.NewService(),
 		meta:     dao.NewMetricMetaRepository(),
+		ch:       sharedClickHouseStore(),
 	}
-	if conf.GlobalConfig != nil && conf.GlobalConfig.ClickHouse.URL != "" {
-		if store, err := newClickHouseStore(conf.GlobalConfig.ClickHouse); err == nil {
-			svc.ch = store
-		}
-	}
-	return svc
 }
 
 type Sample struct {
@@ -205,6 +228,34 @@ func (s *Service) PurgeBefore(ctx context.Context, cutoff time.Time) (int64, err
 		return 0, nil
 	}
 	return s.metrics.DeleteBefore(ctx, cutoff)
+}
+
+// RunRetention 每小时清理超过保留窗口的采样点。此前 PurgeBefore 没有任何
+// 生产调用方，metric_samples 随心跳写入无限增长，查询成本随之上升。
+// retentionHours <= 0 时禁用。随 ctx 退出。
+func (s *Service) RunRetention(ctx context.Context, retentionHours int, logger interface {
+	Info(msg string, keysAndValues ...interface{})
+}) {
+	if retentionHours <= 0 {
+		return
+	}
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			purged, err := s.PurgeBefore(ctx, time.Now().UTC().Add(-time.Duration(retentionHours)*time.Hour))
+			if err != nil {
+				logger.Info("metric retention purge failed", "error", err)
+				continue
+			}
+			if purged > 0 {
+				logger.Info("metric retention purged samples", "rows", purged)
+			}
+		}
+	}
 }
 
 func encodeTags(tags map[string]string) string {
