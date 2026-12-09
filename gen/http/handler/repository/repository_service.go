@@ -43,6 +43,15 @@ func toRepositoryPB(view *apprepo.View) *repositorymodel.Repository {
 		PrimaryStorageNodeId:  view.PrimaryStorageNodeID,
 		CreatedAt:             view.CreatedAt.Unix(),
 		UpdatedAt:             view.UpdatedAt.Unix(),
+		PackageCount:          view.PackageCount,
+		ContentBytes:          view.ContentBytes,
+		PublishedRevision:     view.PublishedRevision,
+		LastSyncAt: func() int64 {
+			if view.LastSyncAt == nil {
+				return 0
+			}
+			return view.LastSyncAt.Unix()
+		}(),
 	}
 }
 

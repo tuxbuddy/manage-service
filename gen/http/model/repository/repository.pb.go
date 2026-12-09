@@ -49,6 +49,13 @@ type Repository struct {
 	MetadataSigningKeyRef string `protobuf:"bytes,19,opt,name=metadata_signing_key_ref,json=metadataSigningKeyRef,proto3" form:"metadata_signing_key_ref" json:"metadata_signing_key_ref,omitempty"`
 	AllowUpload           bool   `protobuf:"varint,20,opt,name=allow_upload,json=allowUpload,proto3" form:"allow_upload" json:"allow_upload,omitempty"`
 	PrimaryStorageNodeId  string `protobuf:"bytes,21,opt,name=primary_storage_node_id,json=primaryStorageNodeId,proto3" form:"primary_storage_node_id" json:"primary_storage_node_id,omitempty"`
+
+	// 控制台列表聚合字段（手工扩展，不参与 protobuf 编解码，仅供 JSON 返回）。
+	// 原版列表展示「软件包数量 / 当前内容大小 / 最近同步 / 当前发布版本」。
+	PackageCount      int64  `form:"package_count" json:"package_count"`
+	ContentBytes      int64  `form:"content_bytes" json:"content_bytes"`
+	LastSyncAt        int64  `form:"last_sync_at" json:"last_sync_at,omitempty"`
+	PublishedRevision string `form:"published_revision" json:"published_revision,omitempty"`
 }
 
 func (x *Repository) Reset() {

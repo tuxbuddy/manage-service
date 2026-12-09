@@ -146,6 +146,11 @@ type View struct {
 	PrimaryStorageNodeID  string    `json:"primary_storage_node_id"`
 	CreatedAt             time.Time `json:"created_at"`
 	UpdatedAt             time.Time `json:"updated_at"`
+	// 控制台列表聚合字段（原版「软件包数量 / 当前内容大小 / 最近同步 / 当前发布版本」）。
+	PackageCount      int64      `json:"package_count"`
+	ContentBytes      int64      `json:"content_bytes"`
+	LastSyncAt        *time.Time `json:"last_sync_at,omitempty"`
+	PublishedRevision string     `json:"published_revision,omitempty"`
 }
 
 // SourceView 上游源视图。
@@ -262,9 +267,24 @@ func (s *Service) List(ctx context.Context, operator *model.User, projectID uint
 	if err != nil {
 		return nil, 0, page, pageSize, wrapDBError(err)
 	}
+	// 列表聚合：包数量 / 内容大小 / 最近同步 / 当前发布版本，避免逐行查询。
+	statsRepo := dao.NewRepositoryStatsRepository()
+	pkgStats, _ := statsRepo.PackageStats(ctx, repoIDs)
+	lastSync, _ := statsRepo.LastSync(ctx, repoIDs)
+	published, _ := statsRepo.PublishedRevisions(ctx, repoIDs)
 	views := make([]*View, 0, len(repos))
 	for _, repo := range repos {
-		views = append(views, toView(repo, counts[repo.ID]))
+		view := toView(repo, counts[repo.ID])
+		if stat, ok := pkgStats[repo.ID]; ok {
+			view.PackageCount = stat.PackageCount
+			view.ContentBytes = stat.ContentBytes
+		}
+		if at, ok := lastSync[repo.ID]; ok && !at.IsZero() {
+			value := at
+			view.LastSyncAt = &value
+		}
+		view.PublishedRevision = published[repo.ID]
+		views = append(views, view)
 	}
 	return views, total, page, pageSize, nil
 }
