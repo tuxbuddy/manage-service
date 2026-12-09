@@ -4,6 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# 本机若存在上级 go.work（上游开发工作区），仓内构建必须脱离 workspace 模式。
+export GOWORK="${GOWORK:-off}"
+
 export SERVER_HOST="${E2E_SERVICE_HOST:-127.0.0.1}"
 export SERVER_PORT="${E2E_SERVICE_PORT:-18080}"
 export SERVER_MODE="${SERVER_MODE:-debug}"
