@@ -47,6 +47,16 @@ func (r *OrganizationRepository) ListDepartments(ctx context.Context) ([]*model.
 func (r *OrganizationRepository) UpdateDepartment(ctx context.Context, id uint64, fields map[string]any) error {
 	return r.db.WithContext(ctx).Model(&model.Department{}).Where("id = ?", id).Updates(fields).Error
 }
+// CountChildDepartments 统计某部门的直接子部门数量。
+func (r *OrganizationRepository) CountChildDepartments(ctx context.Context, id uint64) (int64, error) {
+	var total int64
+	if err := r.db.WithContext(ctx).Model(&model.Department{}).
+		Where("parent_id = ?", id).Count(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
 func (r *OrganizationRepository) DeleteDepartment(ctx context.Context, id uint64) error {
 	return r.db.WithContext(ctx).Delete(&model.Department{}, id).Error
 }

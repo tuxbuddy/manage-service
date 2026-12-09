@@ -127,6 +127,12 @@ func (s *Service) UpdateDepartment(ctx context.Context, operator *model.User, id
 	if _, err := s.repo.GetDepartment(ctx, id); err != nil {
 		return nil, apperrors.NotFound("department not found")
 	}
+	// 名称必填：此前直接写库，传空白串会把部门名改成 "  "，
+	// 组织树里就会出现一个看不见名字的节点。
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, apperrors.BadRequest("name is required")
+	}
 	fields := map[string]any{"name": name, "parent_id": parentID, "level": level, "updated_at": time.Now().UTC()}
 	if err := s.repo.UpdateDepartment(ctx, id, fields); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "update failed", err)
@@ -140,6 +146,15 @@ func (s *Service) DeleteDepartment(ctx context.Context, operator *model.User, id
 	}
 	if _, err := s.repo.GetDepartment(ctx, id); err != nil {
 		return apperrors.NotFound("department not found")
+	}
+	// 有子部门时拒绝删除：此前直接删父节点，子部门会留下指向已删部门的 parent_id，
+	// 组织树里就出现孤儿节点（既不属于根，也挂不到任何父节点下）。
+	children, err := s.repo.CountChildDepartments(ctx, id)
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "count child departments failed", err)
+	}
+	if children > 0 {
+		return apperrors.Conflict("department still has child departments; delete them first")
 	}
 	if err := s.repo.DeleteDepartment(ctx, id); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "delete failed", err)
