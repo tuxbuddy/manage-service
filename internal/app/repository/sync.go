@@ -151,6 +151,47 @@ func (s *Service) TriggerSync(ctx context.Context, operator *model.User, reposit
 	s.appendTaskLog(ctx, repositoryID, task.ID, "info",
 		fmt.Sprintf("sync started with %d enabled sources", len(enabled)))
 
+	collected, details, payloadErrors := s.syncSources(ctx, repo, repositoryID, task, enabled)
+
+	if ctx.Err() != nil {
+		return s.finishCanceledSync(ctx, task, repositoryID), nil
+	}
+	final := dedupePackages(collected)
+	if err := s.pkgs.Replace(ctx, repositoryID, flattenPackages(final)); err != nil {
+		if ctx.Err() != nil {
+			return s.finishCanceledSync(ctx, task, repositoryID), nil
+		}
+		return nil, wrapDBError(err)
+	}
+
+	summarizeSync(task, final, details)
+	if ctx.Err() != nil {
+		return s.finishCanceledSync(ctx, task, repositoryID), nil
+	}
+	task.FinishedAt = time.Now().UTC()
+	if detail, err := json.Marshal(syncDetail{Sources: details, PayloadErrors: payloadErrors}); err == nil {
+		task.Detail = string(detail)
+	}
+	if err := s.tasks.Update(ctx, task.ID, map[string]any{
+		"status":      task.Status,
+		"summary":     task.Summary,
+		"detail":      task.Detail,
+		"succeeded":   task.Succeeded,
+		"failed":      task.Failed,
+		"finished_at": task.FinishedAt,
+	}); err != nil {
+		return nil, wrapDBError(err)
+	}
+	s.appendTaskLog(ctx, repositoryID, task.ID, "info", "sync finished: "+task.Summary)
+	return toTaskView(task), nil
+}
+
+// syncSources 逐启用源抓取索引、落盘包体，聚合采集结果与逐源明细。
+// task.Succeeded/Failed 计数在此推进；payloadErrors 截到
+// maxPayloadErrorsInTask（任务 detail 的容量护栏）。
+func (s *Service) syncSources(ctx context.Context, repo *model.Repository, repositoryID uint64,
+	task *model.RepositoryTask, enabled []*model.UpstreamSource,
+) ([]*parsedPackage, []syncSourceDetail, []string) {
 	client := &http.Client{Timeout: primaryFetchTimeout}
 	downloadClient := &http.Client{Timeout: packageDownloadTimeout}
 	var collected []*parsedPackage
@@ -200,27 +241,17 @@ func (s *Service) TriggerSync(ctx context.Context, operator *model.User, reposit
 		task.Succeeded++
 		details = append(details, detail)
 	}
+	return collected, details, payloadErrors
+}
 
-	if ctx.Err() != nil {
-		return s.finishCanceledSync(ctx, task, repositoryID), nil
-	}
-	final := dedupePackages(collected)
-	if err := s.pkgs.Replace(ctx, repositoryID, flattenPackages(final)); err != nil {
-		if ctx.Err() != nil {
-			return s.finishCanceledSync(ctx, task, repositoryID), nil
-		}
-		return nil, wrapDBError(err)
-	}
-
+// summarizeSync 依据逐源明细与去重结果给出任务终态与摘要（纯函数）。
+func summarizeSync(task *model.RepositoryTask, final []*parsedPackage, details []syncSourceDetail) {
 	payloadFailures := 0
-	for _, detail := range details {
-		payloadFailures += detail.PayloadFailed
-	}
 	downloaded := 0
 	for _, detail := range details {
+		payloadFailures += detail.PayloadFailed
 		downloaded += detail.Downloaded
 	}
-
 	switch {
 	case task.Total == 0:
 		task.Status = model.TaskStatusSuccess
@@ -240,25 +271,6 @@ func (s *Service) TriggerSync(ctx context.Context, operator *model.User, reposit
 		task.Summary = fmt.Sprintf("%d packages from %d/%d sources (%d payloads mirrored)",
 			len(final), task.Succeeded, task.Total, downloaded)
 	}
-	if ctx.Err() != nil {
-		return s.finishCanceledSync(ctx, task, repositoryID), nil
-	}
-	task.FinishedAt = time.Now().UTC()
-	if detail, err := json.Marshal(syncDetail{Sources: details, PayloadErrors: payloadErrors}); err == nil {
-		task.Detail = string(detail)
-	}
-	if err := s.tasks.Update(ctx, task.ID, map[string]any{
-		"status":      task.Status,
-		"summary":     task.Summary,
-		"detail":      task.Detail,
-		"succeeded":   task.Succeeded,
-		"failed":      task.Failed,
-		"finished_at": task.FinishedAt,
-	}); err != nil {
-		return nil, wrapDBError(err)
-	}
-	s.appendTaskLog(ctx, repositoryID, task.ID, "info", "sync finished: "+task.Summary)
-	return toTaskView(task), nil
 }
 
 // finishCanceledSync 把被取消的同步任务收敛为 canceled。
