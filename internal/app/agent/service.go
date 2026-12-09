@@ -603,6 +603,9 @@ func validateManualInput(in ManualInput) error {
 	return validateServerSubType(in.ServerSubType)
 }
 
+// ValidateIP 校验 IP 字面量（IPv4 / IPv6），空值合法。供资产 IP 映射等其他域复用。
+func ValidateIP(ip string) error { return validateIP(ip) }
+
 // validateIP 校验 IP 字面量（IPv4 / IPv6），空值表示不修改。
 func validateIP(ip string) error {
 	ip = strings.TrimSpace(ip)

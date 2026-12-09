@@ -673,6 +673,11 @@ func (s *Service) AddIPMapping(ctx context.Context, operator *model.User, agentI
 	if ip == "" {
 		return nil, apperrors.BadRequest("ip is required")
 	}
+	// 映射 IP 与资产 IP 同源校验：脏值（如 999.9.9.9）落库后既不能被识别，
+	// 也会让主机的多 IP 列表出现无法使用的地址。
+	if err := agentsvc.ValidateIP(ip); err != nil {
+		return nil, err
+	}
 	row := &model.InstanceIPMapping{AgentID: agentID, IP: ip, IsPrimary: primary, CreatedAt: time.Now().UTC()}
 	if err := dao.NewInstanceIPRepository().Create(ctx, row); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "add ip mapping failed", err)
