@@ -20,18 +20,9 @@ func NewService() *Service {
 	return &Service{repo: dao.NewOrganizationRepository(), projects: projectsvc.NewService()}
 }
 
+// requireAdmin 语义单源 projectsvc.RequireAdmin。
 func (s *Service) requireAdmin(ctx context.Context, operator *model.User, projectID uint64) error {
-	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
-		return err
-	}
-	role, err := s.projects.AccessRole(ctx, operator, projectID)
-	if err != nil {
-		return err
-	}
-	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
-		return apperrors.Forbidden("project admin required")
-	}
-	return nil
+	return s.projects.RequireAdmin(ctx, operator, projectID)
 }
 
 func businessParentLevel(parent *model.BusinessHierarchy) *int {

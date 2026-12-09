@@ -26,6 +26,7 @@ import (
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -925,17 +926,14 @@ func normalizePaging(page, pageSize int) (int, int) {
 	return page, pageSize
 }
 
+// wrapDBError 语义单源 apperrors.WrapDB（nil 透传——此前缺 nil 判断会包装 nil）。
 func wrapDBError(err error) error {
-	return apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	return apperrors.WrapDB(err)
 }
 
-// ParseProjectID 解析项目 ID。
+// ParseProjectID 解析项目 ID（语义单源 ids.ParseProject；gen handler 引用面保留）。
 func ParseProjectID(raw string) (uint64, error) {
-	id, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
-	if err != nil || id == 0 {
-		return 0, apperrors.BadRequest("project_id must be a positive integer")
-	}
-	return id, nil
+	return ids.ParseProject(raw)
 }
 
 // AssetUpdate 是可修改的资产字段（项目/集群走 Assign）。

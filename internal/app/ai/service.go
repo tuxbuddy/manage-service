@@ -35,6 +35,7 @@ import (
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/taskcancel"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -48,8 +49,8 @@ type Service struct {
 	system     string
 	httpClient *http.Client
 	timeout    time.Duration
-	cancelMu   sync.Mutex
-	cancels    map[uint64]context.CancelFunc
+	// cancels 进行中流式回答的取消注册表（进程内单源 internal/pkg/taskcancel）。
+	cancels *taskcancel.Registry[uint64]
 
 	// rate 按用户令牌桶限流（保护上游 LLM 预算）；nil = 不限流。
 	rate *ratelimit.KeyedLimiter
@@ -125,7 +126,7 @@ func NewService() *Service {
 		repo: dao.NewAIRepository(), analyses: dao.NewRepositoryAIRepository(),
 		baseURL: strings.TrimRight(cfg.BaseURL, "/"),
 		apiKey:  cfg.APIKey, model: cfg.Model, system: cfg.SystemPrompt,
-		httpClient: &http.Client{}, timeout: timeout, cancels: map[uint64]context.CancelFunc{},
+		httpClient: &http.Client{}, timeout: timeout, cancels: taskcancel.New[uint64](),
 		rate: limiter,
 		// 上游 LLM 是典型长尾依赖：冷却期与探测时限分开配——冷却给上游
 		// 恢复留窗口（30s），单次探测上界 15s（略小于缺省请求超时）。
@@ -221,14 +222,7 @@ func (s *Service) SearchSessions(ctx context.Context, user *model.User, keyword 
 
 // Cancel 取消正在进行的流式回答。
 func (s *Service) Cancel(user *model.User, sessionID uint64) bool {
-	s.cancelMu.Lock()
-	cancel := s.cancels[sessionID]
-	s.cancelMu.Unlock()
-	if cancel == nil {
-		return false
-	}
-	cancel()
-	return true
+	return s.cancels.Cancel(sessionID)
 }
 
 // SessionSummary 返回会话轻量摘要。
@@ -559,13 +553,9 @@ func (s *Service) StreamChat(ctx context.Context, user *model.User, sessionID ui
 	payloadMessages = append(payloadMessages, map[string]string{"role": "user", "content": userContent})
 
 	runCtx, cancel := context.WithCancel(ctx)
-	s.cancelMu.Lock()
-	s.cancels[sessionID] = cancel
-	s.cancelMu.Unlock()
+	s.cancels.Register(sessionID, cancel)
 	defer func() {
-		s.cancelMu.Lock()
-		delete(s.cancels, sessionID)
-		s.cancelMu.Unlock()
+		s.cancels.Unregister(sessionID)
 		cancel()
 	}()
 	assistant, err := s.callStream(runCtx, payloadMessages, emit)

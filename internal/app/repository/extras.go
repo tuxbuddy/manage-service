@@ -29,6 +29,7 @@ import (
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/upstream"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -218,10 +219,7 @@ func (s *Service) CancelTask(ctx context.Context, operator *model.User, reposito
 	if task.RepositoryID != repositoryID {
 		return nil, apperrors.NotFound("task not found")
 	}
-	s.cancelMu.Lock()
-	cancel := s.cancelFuncs[taskID]
-	s.cancelMu.Unlock()
-	if cancel != nil {
+	if cancel := s.cancelFuncs.Lookup(taskID); cancel != nil {
 		cancel()
 	}
 	now := time.Now().UTC()
@@ -280,15 +278,11 @@ func (s *Service) RetryTask(ctx context.Context, operator *model.User, repositor
 }
 
 func (s *Service) registerCancel(taskID uint64, cancel context.CancelFunc) {
-	s.cancelMu.Lock()
-	s.cancelFuncs[taskID] = cancel
-	s.cancelMu.Unlock()
+	s.cancelFuncs.Register(taskID, cancel)
 }
 
 func (s *Service) unregisterCancel(taskID uint64) {
-	s.cancelMu.Lock()
-	delete(s.cancelFuncs, taskID)
-	s.cancelMu.Unlock()
+	s.cancelFuncs.Unregister(taskID)
 }
 
 func (s *Service) appendTaskLog(ctx context.Context, repositoryID, taskID uint64, level, message string) {
@@ -1543,50 +1537,29 @@ var repositoryNodeBreaker = breaker.NewBreaker("repository-node",
 	breaker.WithCooldown(30*time.Second),
 	breaker.WithProbeTimeout(10*time.Second))
 
-// nodeHTTPError 携带节点响应状态码，供熔断 acceptable 区分 4xx/5xx。
-type nodeHTTPError struct {
-	code int
-	body string
-}
-
-func (e *nodeHTTPError) Error() string { return fmt.Sprintf("node HTTP %d: %s", e.code, e.body) }
-
+// callRepositoryNode 熔断封套单源 internal/pkg/upstream.Call
+// （骨架此前与 clickhouse 逐字同构：typed 状态错误 → 4xx 可接受 → 熔断文案）。
 func (s *Service) callRepositoryNode(ctx context.Context, node *model.RepositoryStorageNode,
 	path string, body []byte,
 ) ([]byte, error) {
 	if strings.TrimSpace(node.BaseURL) == "" || strings.TrimSpace(node.Secret) == "" {
 		return nil, errors.New("remote node has no base_url/token")
 	}
-	var raw []byte
-	err := repositoryNodeBreaker.DoWithAcceptable(ctx, func() error {
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost,
-			strings.TrimRight(node.BaseURL, "/")+path, bytes.NewReader(body))
-		if reqErr != nil {
-			return reqErr
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Repository-Node-Token", node.Secret)
-		client, clientErr := repositoryNodeClient()
-		if clientErr != nil {
-			return clientErr
-		}
-		resp, doErr := client.Do(req)
-		if doErr != nil {
-			return doErr
-		}
-		defer resp.Body.Close()
-		raw, doErr = io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-		if doErr != nil {
-			return doErr
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return &nodeHTTPError{code: resp.StatusCode, body: string(raw)}
-		}
-		return nil
-	}, func(callErr error) bool {
-		var httpErr *nodeHTTPError
-		return errors.As(callErr, &httpErr) && httpErr.code >= 400 && httpErr.code < 500
-	})
+	client, clientErr := repositoryNodeClient()
+	if clientErr != nil {
+		return nil, clientErr
+	}
+	raw, err := upstream.Call(ctx, repositoryNodeBreaker, client, 32<<20,
+		"node", func() (*http.Request, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+				strings.TrimRight(node.BaseURL, "/")+path, bytes.NewReader(body))
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Repository-Node-Token", node.Secret)
+			return req, nil
+		})
 	if err != nil {
 		if errors.Is(err, breaker.ErrCircuitOpen) {
 			return nil, fmt.Errorf("repository node %s is unreachable (circuit open); retry shortly", node.BaseURL)

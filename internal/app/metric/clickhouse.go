@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -15,9 +14,9 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/breaker"
-	"github.com/oekit/pkg/stringx"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/pkg/upstream"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
@@ -218,35 +217,21 @@ func (c *clickhouseStore) execBody(ctx context.Context, sql string, body []byte)
 // execEndpoint 是全部 ClickHouse 访问的收口，统一走熔断：
 // 连接失败/5xx 记入熔断窗口，CH 掉线时写入与查询快速失败而不是
 // 每个请求等满 30s 客户端超时；4xx（库表/权限配置问题）不计失败。
+// 熔断封套单源 internal/pkg/upstream.Call（骨架与 repository-node 同构）。
 func (c *clickhouseStore) execEndpoint(ctx context.Context, endpoint, sql string, body []byte) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.URL.RawQuery += "&query=" + url.QueryEscape(sql)
-	req.Header.Set("X-ClickHouse-User", c.user)
-	if c.password != "" {
-		req.Header.Set("X-ClickHouse-Key", c.password)
-	}
-	var raw []byte
-	err = chBreaker.DoWithAcceptable(ctx, func() error {
-		resp, doErr := c.client.Do(req)
-		if doErr != nil {
-			return doErr
-		}
-		defer resp.Body.Close()
-		raw, doErr = io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-		if doErr != nil {
-			return doErr
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return &chHTTPError{code: resp.StatusCode, body: truncateCH(string(raw), 300)}
-		}
-		return nil
-	}, func(callErr error) bool {
-		var httpErr *chHTTPError
-		return errors.As(callErr, &httpErr) && httpErr.code >= 400 && httpErr.code < 500
-	})
+	raw, err := upstream.Call(ctx, chBreaker, c.client, 16<<20, "clickhouse",
+		func() (*http.Request, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+			if err != nil {
+				return nil, err
+			}
+			req.URL.RawQuery += "&query=" + url.QueryEscape(sql)
+			req.Header.Set("X-ClickHouse-User", c.user)
+			if c.password != "" {
+				req.Header.Set("X-ClickHouse-Key", c.password)
+			}
+			return req, nil
+		})
 	if err != nil {
 		if errors.Is(err, breaker.ErrCircuitOpen) {
 			return nil, errors.New("clickhouse is temporarily unavailable (circuit open); retry shortly")
@@ -254,16 +239,6 @@ func (c *clickhouseStore) execEndpoint(ctx context.Context, endpoint, sql string
 		return nil, err
 	}
 	return raw, nil
-}
-
-// chHTTPError 携带 ClickHouse 响应状态码，供熔断 acceptable 区分 4xx/5xx。
-type chHTTPError struct {
-	code int
-	body string
-}
-
-func (e *chHTTPError) Error() string {
-	return fmt.Sprintf("clickhouse: HTTP %d: %s", e.code, e.body)
 }
 
 // chBreaker 熔断 ClickHouse 调用：CH 掉线时指标写入/查询快速失败，
@@ -288,10 +263,4 @@ func chQuote(value string) string {
 
 func chTime(value time.Time) string {
 	return "toDateTime64('" + value.UTC().Format("2006-01-02 15:04:05.000") + "', 3)"
-}
-
-// truncateCH 收敛 oekit stringx 单源（字节预算：错误响应体留痕）。
-func truncateCH(value string, limit int) string {
-	out, _ := stringx.TruncBytes(value, limit)
-	return out
 }

@@ -150,6 +150,16 @@ func DBError(message string) *ektErrors.BizError {
 	return ektErrors.NewBizErrorWithStatus(CodeDBError, 500, message)
 }
 
+// WrapDB 数据层错误统一包装：nil 透传，其余包 DBError 500。
+// repository/agent 两域各自的 wrapDBError 语义单源（agent 版此前缺 nil 判断——
+// 包装 nil 会凭空造出一条"数据库错误"）。
+func WrapDB(err error) error {
+	if err == nil {
+		return nil
+	}
+	return Wrap(CodeDBError, "database error", err)
+}
+
 // IsAppError 穿透包装链识别业务错误（与 GetErrorCode 成对；测试作穿透探针）。
 func IsAppError(err error) bool {
 	_, ok := ektErrors.AsBizError(err)

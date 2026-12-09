@@ -26,6 +26,7 @@ import (
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
+	"github.com/tuxbuddy/manage-service/internal/pkg/taskcancel"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 
@@ -55,8 +56,8 @@ type Service struct {
 	gpgKeys         *dao.GPGKeyRepository
 	nodeTasks       *dao.NodeTaskRepository
 
-	cancelMu    sync.Mutex
-	cancelFuncs map[uint64]context.CancelFunc
+	// cancelFuncs 进行中任务的取消注册表（进程内单源 internal/pkg/taskcancel）。
+	cancelFuncs *taskcancel.Registry[uint64]
 }
 
 func NewService() *Service {
@@ -88,7 +89,7 @@ func NewService() *Service {
 		schedules:       dao.NewScheduleRepository(),
 		gpgKeys:         dao.NewGPGKeyRepository(),
 		nodeTasks:       dao.NewNodeTaskRepository(),
-		cancelFuncs:     make(map[uint64]context.CancelFunc),
+		cancelFuncs:     taskcancel.New[uint64](),
 		projects:        projectsvc.NewService(),
 		store:           NewStore(publishRoot, maxPackageBytes),
 		downloadWorkers: workers,
@@ -636,19 +637,9 @@ func failureSummary(task *model.RepositoryTask) string {
 	return summary
 }
 
-// requireProjectAdmin 校验项目存在且当前用户是项目管理员或超级管理员。
+// requireProjectAdmin 语义单源 projectsvc.RequireAdmin。
 func (s *Service) requireProjectAdmin(ctx context.Context, operator *model.User, projectID uint64) error {
-	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
-		return err
-	}
-	role, err := s.projects.AccessRole(ctx, operator, projectID)
-	if err != nil {
-		return err
-	}
-	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
-		return apperrors.Forbidden("project admin required")
-	}
-	return nil
+	return s.projects.RequireAdmin(ctx, operator, projectID)
 }
 
 func (s *Service) load(ctx context.Context, repositoryID uint64) (*model.Repository, error) {
@@ -671,13 +662,9 @@ func ParseRepositoryID(raw string) (uint64, error) {
 	return id, nil
 }
 
-// ParseProjectID 解析路径中的项目 ID。
+// ParseProjectID 解析路径中的项目 ID（语义单源 ids.ParseProject；gen handler 引用面保留）。
 func ParseProjectID(raw string) (uint64, error) {
-	id, err := ids.Parse(raw)
-	if err != nil {
-		return 0, apperrors.BadRequest("project_id must be a positive integer")
-	}
-	return id, nil
+	return ids.ParseProject(raw)
 }
 
 func toView(repo *model.Repository, sourceCount int32) *View {
@@ -717,11 +704,9 @@ func toSourceView(source *model.UpstreamSource) *SourceView {
 	}
 }
 
+// wrapDBError 语义单源 apperrors.WrapDB（nil 透传）。
 func wrapDBError(err error) error {
-	if err == nil {
-		return nil
-	}
-	return apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	return apperrors.WrapDB(err)
 }
 
 // StoreRoot 返回仓库落盘根目录（迁移/测试用）。

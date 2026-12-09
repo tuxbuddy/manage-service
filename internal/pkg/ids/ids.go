@@ -16,3 +16,13 @@ func Parse(raw string) (uint64, error) {
 	}
 	return id, nil
 }
+
+// ParseProject 解析项目 ID 路径参数（错误文案点名 project_id）。
+// repository/agent/command 三域的 ParseProjectID 语义单源。
+func ParseProject(raw string) (uint64, error) {
+	id, err := Parse(raw)
+	if err != nil {
+		return 0, apperrors.BadRequest("project_id must be a positive integer")
+	}
+	return id, nil
+}

@@ -373,6 +373,23 @@ func (s *Service) AccessRole(ctx context.Context, operator *model.User, projectI
 	return s.accessRole(ctx, operator, projectID)
 }
 
+// RequireAdmin 校验项目存在且当前用户是项目管理员或超级管理员。
+// instance/repository/org 三域各自手写的 requireProjectAdmin/requireAdmin
+// 的语义单源（operator 为 nil 视为未登录）。
+func (s *Service) RequireAdmin(ctx context.Context, operator *model.User, projectID uint64) error {
+	if _, err := s.Get(ctx, operator, projectID); err != nil {
+		return err
+	}
+	role, err := s.AccessRole(ctx, operator, projectID)
+	if err != nil {
+		return err
+	}
+	if role != GlobalRole && role != model.ProjectRoleAdmin {
+		return apperrors.Forbidden("project admin required")
+	}
+	return nil
+}
+
 // accessRole 返回当前用户在项目内的角色；超级管理员返回 GlobalRole。
 func (s *Service) accessRole(ctx context.Context, operator *model.User, projectID uint64) (string, error) {
 	if operator == nil {

@@ -944,13 +944,9 @@ func matchesMaintainer(list, username string) bool {
 	return false
 }
 
-// ParseProjectID 解析路径中的项目 ID。
+// ParseProjectID 解析路径中的项目 ID（语义单源 ids.ParseProject；gen handler 引用面保留）。
 func ParseProjectID(raw string) (uint64, error) {
-	id, err := ids.Parse(raw)
-	if err != nil {
-		return 0, apperrors.BadRequest("project_id must be a positive integer")
-	}
-	return id, nil
+	return ids.ParseProject(raw)
 }
 
 // ParseCommandID 解析路径中的命令 ID。
