@@ -168,6 +168,74 @@ func (r *OpsTaskRepository) CancelTask(ctx context.Context, taskID uint64, now t
 	})
 }
 
+// TerminalTaskStatuses 运维任务的终态集合：只有终态允许被清理。
+// pending / running 保留——那是在途任务，删掉会让 agent 的回传落空。
+var TerminalTaskStatuses = []string{
+	model.OpsTaskSuccess, model.OpsTaskPartialSuccess, model.OpsTaskFailed, model.OpsTaskCanceled,
+}
+
+// TaskCleanupFilter 运维任务清理条件。
+type TaskCleanupFilter struct {
+	ProjectID uint64
+	Statuses  []string
+	Before    *time.Time
+}
+
+func (r *OpsTaskRepository) cleanupQuery(ctx context.Context, f TaskCleanupFilter) *gorm.DB {
+	statuses := f.Statuses
+	if len(statuses) == 0 {
+		statuses = TerminalTaskStatuses
+	}
+	query := r.db.WithContext(ctx).Model(&model.OpsTask{}).
+		Where("project_id = ?", f.ProjectID).
+		Where("status IN ?", statuses)
+	if f.Before != nil {
+		query = query.Where("created_at < ?", *f.Before)
+	}
+	return query
+}
+
+// CountTerminalTasks 统计命中清理条件的任务数（dry-run 用）。
+func (r *OpsTaskRepository) CountTerminalTasks(ctx context.Context, f TaskCleanupFilter) (int64, error) {
+	var total int64
+	if err := r.cleanupQuery(ctx, f).Count(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// cleanupChunkSize 单批删除的任务数：先按批取 id，再删 target 与 task，
+// 避免一次性把几万行 id 塞进 IN 条件。
+const cleanupChunkSize = 500
+
+// DeleteTerminalTasks 删除命中条件的任务及其 target，返回删除的任务数。
+// 事务内先删 target 再删 task，避免留下孤儿 target。
+func (r *OpsTaskRepository) DeleteTerminalTasks(ctx context.Context, f TaskCleanupFilter) (int64, error) {
+	deleted := int64(0)
+	for {
+		var ids []uint64
+		if err := r.cleanupQuery(ctx, f).Order("id ASC").Limit(cleanupChunkSize).Pluck("id", &ids).Error; err != nil {
+			return deleted, err
+		}
+		if len(ids) == 0 {
+			return deleted, nil
+		}
+		err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Where("task_id IN ?", ids).Delete(&model.OpsTaskTarget{}).Error; err != nil {
+				return err
+			}
+			return tx.Where("id IN ?", ids).Delete(&model.OpsTask{}).Error
+		})
+		if err != nil {
+			return deleted, err
+		}
+		deleted += int64(len(ids))
+		if len(ids) < cleanupChunkSize {
+			return deleted, nil
+		}
+	}
+}
+
 // ReapLeased 把租约超时仍未回传的 target 置为 timeout。
 func (r *OpsTaskRepository) ReapLeased(ctx context.Context, cutoff time.Time, now time.Time) (int64, error) {
 	result := r.db.WithContext(ctx).Model(&model.OpsTaskTarget{}).

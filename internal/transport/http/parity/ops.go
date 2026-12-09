@@ -3,6 +3,7 @@ package parity
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -19,6 +20,8 @@ func RegisterOps(h *server.Hertz) {
 	g.POST("/ops-tasks/:task_id/cancel", cancelOpsTask)
 	g.POST("/ops-tasks/:task_id/retry", retryOpsTask)
 
+	// 运维任务归档清理：只删终态任务及其 target，dry_run 默认 true。
+	g.POST("/projects/:project_id/ops-tasks/cleanup", cleanupOpsTasks)
 	g.GET("/agents/:agent_id/ops-tasks", pullAgentOpsTasks)
 	g.POST("/agents/:agent_id/ops-tasks/:target_id/result", reportAgentOpsTask)
 }
@@ -53,6 +56,45 @@ func createOpsTask(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"task": view})
+}
+
+func cleanupOpsTasks(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Before   int64    `json:"before"`
+		Statuses []string `json:"statuses"`
+		DryRun   *bool    `json:"dry_run"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	dryRun := true
+	if req.DryRun != nil {
+		dryRun = *req.DryRun
+	}
+	var before *time.Time
+	if req.Before > 0 {
+		stamp := time.Unix(req.Before, 0).UTC()
+		before = &stamp
+	}
+	matched, deleted, statuses, err := opssvc.NewService().Cleanup(
+		ctx, user, projectID, before, req.Statuses, dryRun)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{
+		"matched": matched, "deleted": deleted, "dry_run": dryRun, "statuses": statuses,
+	})
 }
 
 func listOpsTasks(ctx context.Context, c *app.RequestContext) {

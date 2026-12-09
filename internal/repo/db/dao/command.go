@@ -228,6 +228,51 @@ func (r *ActionRepository) MarkResult(ctx context.Context, agentID, actionID uin
 	return result.RowsAffected > 0, nil
 }
 
+// TerminalActionStatuses 命令执行记录的终态集合：只有终态允许被清理。
+// pending / running 一律不删——那是在途状态，删掉会让 agent 的回传落空。
+var TerminalActionStatuses = []string{
+	model.CommandActionSuccess, model.CommandActionFailed, model.CommandActionTimeout,
+}
+
+// ActionCleanupFilter 执行记录清理条件。
+type ActionCleanupFilter struct {
+	ProjectID uint64
+	Statuses  []string
+	Before    *time.Time
+}
+
+func (r *ActionRepository) cleanupQuery(ctx context.Context, f ActionCleanupFilter) *gorm.DB {
+	statuses := f.Statuses
+	if len(statuses) == 0 {
+		statuses = TerminalActionStatuses
+	}
+	query := r.db.WithContext(ctx).Model(&model.CommandAction{}).
+		Where("project_id = ?", f.ProjectID).
+		Where("status IN ?", statuses)
+	if f.Before != nil {
+		query = query.Where("created_at < ?", *f.Before)
+	}
+	return query
+}
+
+// CountTerminal 统计命中清理条件的执行记录数（dry-run 用）。
+func (r *ActionRepository) CountTerminal(ctx context.Context, f ActionCleanupFilter) (int64, error) {
+	var total int64
+	if err := r.cleanupQuery(ctx, f).Count(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// DeleteTerminal 删除命中清理条件的执行记录，返回删除行数。
+func (r *ActionRepository) DeleteTerminal(ctx context.Context, f ActionCleanupFilter) (int64, error) {
+	result := r.cleanupQuery(ctx, f).Delete(&model.CommandAction{})
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	return result.RowsAffected, nil
+}
+
 // reapScanLimit 是 ReapExpired 单轮 running 扫描上限：running 集合通常很小，
 // 上限兜底异常堆积时不至于一次拖回全表。
 const reapScanLimit = 500

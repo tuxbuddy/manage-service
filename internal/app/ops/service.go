@@ -442,6 +442,74 @@ func (s *Service) refreshTask(ctx context.Context, taskID uint64) {
 	_ = s.tasks.UpdateTask(ctx, taskID, map[string]any{"status": status, "finished_at": now})
 }
 
+// Cleanup 归档清理运维任务：只删终态（success/partial_success/failed/canceled），
+// 在途任务（pending/running）不受影响；连带的 target 一并删除。
+// 需要项目管理员或超级管理员；DryRun 只统计不删除。
+func (s *Service) Cleanup(ctx context.Context, operator *model.User, projectID uint64,
+	before *time.Time, statuses []string, dryRun bool,
+) (matched int64, deleted int64, effective []string, err error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return 0, 0, nil, err
+	}
+	role, accessErr := s.projects.AccessRole(ctx, operator, projectID)
+	if accessErr != nil {
+		return 0, 0, nil, accessErr
+	}
+	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
+		return 0, 0, nil, apperrors.Forbidden("project admin required")
+	}
+	effective, err = normalizeCleanupStatuses(statuses, dao.TerminalTaskStatuses)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	filter := dao.TaskCleanupFilter{ProjectID: projectID, Statuses: effective, Before: before}
+	matched, err = s.tasks.CountTerminalTasks(ctx, filter)
+	if err != nil {
+		return 0, 0, effective, apperrors.Wrap(apperrors.CodeDBError, "count ops tasks failed", err)
+	}
+	if dryRun || matched == 0 {
+		return matched, 0, effective, nil
+	}
+	deleted, err = s.tasks.DeleteTerminalTasks(ctx, filter)
+	if err != nil {
+		return matched, 0, effective, apperrors.Wrap(apperrors.CodeDBError, "delete ops tasks failed", err)
+	}
+	return matched, deleted, effective, nil
+}
+
+// normalizeCleanupStatuses 校验清理状态集合：缺省用全部终态；
+// 传了非终态（pending/running）直接拒绝，避免误删在途任务。
+func normalizeCleanupStatuses(input []string, terminal []string) ([]string, error) {
+	allowed := make(map[string]bool, len(terminal))
+	for _, status := range terminal {
+		allowed[status] = true
+	}
+	if len(input) == 0 {
+		return terminal, nil
+	}
+	seen := make(map[string]bool, len(input))
+	out := make([]string, 0, len(input))
+	for _, raw := range input {
+		status := strings.ToLower(strings.TrimSpace(raw))
+		if status == "" {
+			continue
+		}
+		if !allowed[status] {
+			return nil, apperrors.BadRequest(fmt.Sprintf(
+				"status %q cannot be cleaned; only finished tasks are allowed", raw))
+		}
+		if seen[status] {
+			continue
+		}
+		seen[status] = true
+		out = append(out, status)
+	}
+	if len(out) == 0 {
+		return terminal, nil
+	}
+	return out, nil
+}
+
 func (s *Service) reap(ctx context.Context) {
 	now := time.Now().Unix()
 	last := lastOpsReap.Load()

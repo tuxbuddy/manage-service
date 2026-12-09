@@ -452,6 +452,90 @@ func (s *Service) Run(ctx context.Context, operator *model.User, projectID, comm
 	return views, nil
 }
 
+// CleanupInput 历史清理条件；Before 为空表示不限时间。
+type CleanupInput struct {
+	Before   *time.Time
+	Statuses []string
+	DryRun   bool
+}
+
+// CleanupResult 清理结果：Matched 是命中数，Deleted 是实际删除数（dry-run 恒为 0）。
+type CleanupResult struct {
+	Matched  int64    `json:"matched"`
+	Deleted  int64    `json:"deleted"`
+	DryRun   bool     `json:"dry_run"`
+	Statuses []string `json:"statuses"`
+}
+
+// Cleanup 归档清理执行记录：只删终态（success/failed/timeout），在途记录不受影响。
+// 需要项目管理员或超级管理员；DryRun 只统计不删除。
+func (s *Service) Cleanup(ctx context.Context, operator *model.User, projectID uint64,
+	in CleanupInput,
+) (*CleanupResult, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	role, err := s.projects.AccessRole(ctx, operator, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
+		return nil, apperrors.Forbidden("project admin required")
+	}
+	statuses, err := normalizeCleanupStatuses(in.Statuses, dao.TerminalActionStatuses)
+	if err != nil {
+		return nil, err
+	}
+	filter := dao.ActionCleanupFilter{ProjectID: projectID, Statuses: statuses, Before: in.Before}
+	matched, err := s.actions.CountTerminal(ctx, filter)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "count command actions failed", err)
+	}
+	result := &CleanupResult{Matched: matched, DryRun: in.DryRun, Statuses: statuses}
+	if in.DryRun || matched == 0 {
+		return result, nil
+	}
+	deleted, err := s.actions.DeleteTerminal(ctx, filter)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "delete command actions failed", err)
+	}
+	result.Deleted = deleted
+	return result, nil
+}
+
+// normalizeCleanupStatuses 校验清理状态集合：缺省用全部终态；
+// 传了非终态（pending/running）直接拒绝，避免误删在途记录。
+func normalizeCleanupStatuses(input []string, terminal []string) ([]string, error) {
+	allowed := make(map[string]bool, len(terminal))
+	for _, status := range terminal {
+		allowed[status] = true
+	}
+	if len(input) == 0 {
+		return terminal, nil
+	}
+	seen := make(map[string]bool, len(input))
+	out := make([]string, 0, len(input))
+	for _, raw := range input {
+		status := strings.ToLower(strings.TrimSpace(raw))
+		if status == "" {
+			continue
+		}
+		if !allowed[status] {
+			return nil, apperrors.BadRequest(fmt.Sprintf(
+				"status %q cannot be cleaned; only finished records are allowed", raw))
+		}
+		if seen[status] {
+			continue
+		}
+		seen[status] = true
+		out = append(out, status)
+	}
+	if len(out) == 0 {
+		return terminal, nil
+	}
+	return out, nil
+}
+
 // ListActions 分页查询项目的执行历史；列表不返回输出正文。
 func (s *Service) ListActions(ctx context.Context, operator *model.User, projectID uint64,
 	filter ActionFilter,
