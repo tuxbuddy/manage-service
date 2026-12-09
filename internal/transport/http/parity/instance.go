@@ -377,7 +377,8 @@ func listProjectInstances(ctx context.Context, c *app.RequestContext) {
 	}
 	clusterID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("cluster_id")), 10, 64)
 	views, total, page, pageSize, err := agentsvc.NewService().ListProjectFor(ctx, user, projectID,
-		queryInt(c, "page", 1), queryInt(c, "page_size", 20), c.Query("status"), c.Query("keyword"), clusterID)
+		queryInt(c, "page", 1), queryInt(c, "page_size", 20), c.Query("status"), c.Query("keyword"), clusterID,
+		c.Query("os_name"), c.Query("os_kernel"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

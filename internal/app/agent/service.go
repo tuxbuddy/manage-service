@@ -419,7 +419,7 @@ func (s *Service) ListFor(ctx context.Context, operator *model.User, page, pageS
 	if err != nil {
 		return nil, 0, page, pageSize, err
 	}
-	agents, total, err := s.repo.ListScoped(ctx, page, pageSize, status, strings.TrimSpace(keyword), projectIDs, all, 0)
+	agents, total, err := s.repo.ListScoped(ctx, page, pageSize, status, strings.TrimSpace(keyword), projectIDs, all, 0, "", "")
 	if err != nil {
 		return nil, 0, page, pageSize, wrapDBError(err)
 	}
@@ -1068,7 +1068,7 @@ func (s *Service) BatchDeleteFor(ctx context.Context, operator *model.User, agen
 
 // ListProjectFor 查询指定项目下的节点（项目成员可见）。
 func (s *Service) ListProjectFor(ctx context.Context, operator *model.User, projectID uint64,
-	page, pageSize int, status, keyword string, clusterID uint64,
+	page, pageSize int, status, keyword string, clusterID uint64, osName, osKernel string,
 ) ([]*View, int64, int, int, error) {
 	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
 		return nil, 0, 0, 0, err
@@ -1079,7 +1079,7 @@ func (s *Service) ListProjectFor(ctx context.Context, operator *model.User, proj
 		return nil, 0, page, pageSize, apperrors.BadRequest("status must be allowed or blocked")
 	}
 	agents, total, err := s.repo.ListScoped(ctx, page, pageSize, status, strings.TrimSpace(keyword),
-		[]uint64{projectID}, false, clusterID)
+		[]uint64{projectID}, false, clusterID, osName, osKernel)
 	if err != nil {
 		return nil, 0, page, pageSize, wrapDBError(err)
 	}

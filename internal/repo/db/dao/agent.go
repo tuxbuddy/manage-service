@@ -2,6 +2,7 @@ package dao
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -184,13 +185,13 @@ func (r *AgentRepository) CountByCluster(ctx context.Context, projectID uint64) 
 
 // List 分页查询；status 精确过滤，keyword 模糊匹配主机名 / IP / MAC。
 func (r *AgentRepository) List(ctx context.Context, page, pageSize int, status, keyword string) ([]*model.Agent, int64, error) {
-	return r.ListScoped(ctx, page, pageSize, status, keyword, nil, true, 0)
+	return r.ListScoped(ctx, page, pageSize, status, keyword, nil, true, 0, "", "")
 }
 
 // ListScoped 按项目范围分页查询。
 // all=true 表示超级管理员视角；projectIDs 为空且 all=false 时返回空集。
 func (r *AgentRepository) ListScoped(ctx context.Context, page, pageSize int, status, keyword string,
-	projectIDs []uint64, all bool, clusterID uint64,
+	projectIDs []uint64, all bool, clusterID uint64, osName, osKernel string,
 ) ([]*model.Agent, int64, error) {
 	if !all && len(projectIDs) == 0 {
 		return []*model.Agent{}, 0, nil
@@ -209,6 +210,12 @@ func (r *AgentRepository) ListScoped(ctx context.Context, page, pageSize int, st
 		like := "%" + keyword + "%"
 		query = query.Where("hostname LIKE ? OR ip LIKE ? OR mac LIKE ? OR asset_id LIKE ? OR sn LIKE ?",
 			like, like, like, like, like)
+	}
+	if osName = strings.TrimSpace(osName); osName != "" {
+		query = query.Where("os_name LIKE ?", "%"+osName+"%")
+	}
+	if osKernel = strings.TrimSpace(osKernel); osKernel != "" {
+		query = query.Where("os_kernel LIKE ?", "%"+osKernel+"%")
 	}
 
 	var total int64

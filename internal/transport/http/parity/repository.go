@@ -19,6 +19,7 @@ import (
 
 func RegisterRepositoryExtras(h *server.Hertz) {
 	g := h.Group("/api/v1")
+	RegisterStorageNodeAccess(g)
 	g.DELETE("/repositories/:repository_id", deleteRepository)
 	g.POST("/projects/:project_id/repositories/batch-apply", batchApplyRepositories)
 	g.GET("/projects/:project_id/upstream-profiles", listUpstreamProfiles)
