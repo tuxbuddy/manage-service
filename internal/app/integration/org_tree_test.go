@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	orgsvc "github.com/tuxbuddy/manage-service/internal/app/org"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
-	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 )
 
 func wantError(t *testing.T, err error, want string) {

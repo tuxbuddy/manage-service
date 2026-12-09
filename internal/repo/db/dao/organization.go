@@ -26,6 +26,7 @@ func (r *OrganizationRepository) ListBusiness(ctx context.Context, projectID uin
 func (r *OrganizationRepository) UpdateBusiness(ctx context.Context, id uint64, fields map[string]any) error {
 	return r.db.WithContext(ctx).Model(&model.BusinessHierarchy{}).Where("id = ?", id).Updates(fields).Error
 }
+
 // CountBusinessByName 统计同项目、同父节点下的同名业务层级；excludeID>0 时排除自身（更新场景）。
 func (r *OrganizationRepository) CountBusinessByName(ctx context.Context, projectID, parentID uint64, name string, excludeID uint64) (int64, error) {
 	var total int64
@@ -71,6 +72,7 @@ func (r *OrganizationRepository) ListDepartments(ctx context.Context) ([]*model.
 func (r *OrganizationRepository) UpdateDepartment(ctx context.Context, id uint64, fields map[string]any) error {
 	return r.db.WithContext(ctx).Model(&model.Department{}).Where("id = ?", id).Updates(fields).Error
 }
+
 // CountChildDepartments 统计某部门的直接子部门数量。
 func (r *OrganizationRepository) CountChildDepartments(ctx context.Context, id uint64) (int64, error) {
 	var total int64
