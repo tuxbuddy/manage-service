@@ -108,13 +108,21 @@ func (c *clickhouseStore) Query(ctx context.Context, agentIDs []uint64, metric s
 	if !to.IsZero() {
 		where = append(where, "ts <= "+chTime(to))
 	}
-	sql := fmt.Sprintf("SELECT agent_id, metric, value, tags, ts FROM %s.%s WHERE %s ORDER BY ts ASC LIMIT %d FORMAT JSON",
+	// limit 截断时保留窗口内最新的 limit 条（返回顺序仍为时间升序），与关系库实现保持一致。
+	sql := fmt.Sprintf("SELECT agent_id, metric, value, tags, ts FROM %s.%s WHERE %s ORDER BY ts DESC LIMIT %d FORMAT JSON",
 		c.database, c.table, strings.Join(where, " AND "), limit)
 	raw, err := c.exec(ctx, sql)
 	if err != nil {
 		return nil, err
 	}
-	return decodeCHSamples(raw)
+	rows, err := decodeCHSamples(raw)
+	if err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
+	return rows, nil
 }
 
 func (c *clickhouseStore) Names(ctx context.Context, agentIDs []uint64) ([]string, error) {

@@ -27,6 +27,9 @@ func (r *MetricRepository) Insert(ctx context.Context, samples []*model.MetricSa
 }
 
 // Query 按项目/节点/指标/时间窗口查询原始采样点。
+// limit 截断时保留窗口内最新的 limit 条（返回顺序仍为时间升序）：
+// 监控页查询 3d/7d 这类宽窗口时，窗口内采样点数量远超上限，
+// 若按时间升序截断只会取到最旧的一段，图表右侧（最近时段）会整段缺失。
 func (r *MetricRepository) Query(ctx context.Context, projectID, agentID uint64, metric string,
 	from, to time.Time, limit int,
 ) ([]*model.MetricSample, error) {
@@ -50,8 +53,14 @@ func (r *MetricRepository) Query(ctx context.Context, projectID, agentID uint64,
 		limit = 2000
 	}
 	var rows []*model.MetricSample
-	err := query.Order("m.ts ASC").Limit(limit).Scan(&rows).Error
-	return rows, err
+	if err := query.Order("m.ts DESC").Limit(limit).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	// 反转回时间升序，保持对外的时间序契约。
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
+	return rows, nil
 }
 
 // Names 返回项目内出现过的指标名。
