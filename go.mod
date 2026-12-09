@@ -15,7 +15,7 @@ require (
 	github.com/oekit/hertz/hertzotel v0.1.2
 	github.com/oekit/logx v0.15.0
 	github.com/oekit/metrics v0.4.3
-	github.com/oekit/pkg v0.74.1
+	github.com/oekit/pkg v0.76.0
 	github.com/oekit/redisx v0.20.0
 	github.com/oekit/tracing v0.5.1
 	golang.org/x/crypto v0.59.0
@@ -65,7 +65,7 @@ require (
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/ncruces/go-strftime v1.0.0 // indirect
-	github.com/oekit/concurrency v0.44.1
+	github.com/oekit/concurrency v0.45.0
 	github.com/oekit/core/transport/hertzbridge v0.1.2 // indirect
 	github.com/oekit/hertz v0.19.2
 	github.com/oekit/middleware v0.30.0
