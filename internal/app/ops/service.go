@@ -187,16 +187,17 @@ func (s *Service) List(ctx context.Context, operator *model.User, projectID uint
 	for _, task := range tasks {
 		taskIDs = append(taskIDs, task.ID)
 	}
-	reasons, err := s.tasks.FailureMessages(ctx, taskIDs)
+	failures, err := s.tasks.FailureTargets(ctx, taskIDs)
 	if err != nil {
 		// 原因只是辅助信息，查失败不阻断列表。
-		reasons = map[uint64]string{}
+		failures = map[uint64]*model.OpsTaskTarget{}
 	}
 	views := make([]*View, 0, len(tasks))
 	for _, task := range tasks {
 		view := toView(task, nil)
-		if reason := firstFailureReason(reasons[task.ID], ""); reason != "" {
-			view.Reason = reason
+		if target, ok := failures[task.ID]; ok {
+			// 带上 target 的 status：节点回空消息时按状态兜底，避免「失败但原因列空白」。
+			view.Reason = firstFailureReason(target.Message, target.Status)
 		}
 		views = append(views, view)
 	}

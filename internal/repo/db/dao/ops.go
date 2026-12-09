@@ -236,12 +236,13 @@ func (r *OpsTaskRepository) DeleteTerminalTasks(ctx context.Context, f TaskClean
 	}
 }
 
-// FailureMessages 一次查回一批任务的失败原因（取每个任务第一个非成功 target 的 message）。
+// FailureTargets 一次查回一批任务里第一个非成功 target（取 status 与 message）。
 //
 // 列表页此前只显示「失败」，用户必须逐个进详情才能知道原因；这里按页一次 IN 查询，
-// 避免每个任务一次查询的 N+1。
-func (r *OpsTaskRepository) FailureMessages(ctx context.Context, taskIDs []uint64) (map[uint64]string, error) {
-	out := make(map[uint64]string, len(taskIDs))
+// 避免每个任务一次查询的 N+1。返回整行而不是只返回 message，是因为节点可能回一条
+// 空消息，调用方需要 status 来兜底文案。
+func (r *OpsTaskRepository) FailureTargets(ctx context.Context, taskIDs []uint64) (map[uint64]*model.OpsTaskTarget, error) {
+	out := make(map[uint64]*model.OpsTaskTarget, len(taskIDs))
 	if len(taskIDs) == 0 {
 		return out, nil
 	}
@@ -258,7 +259,7 @@ func (r *OpsTaskRepository) FailureMessages(ctx context.Context, taskIDs []uint6
 		if _, seen := out[row.TaskID]; seen {
 			continue
 		}
-		out[row.TaskID] = row.Message
+		out[row.TaskID] = row
 	}
 	return out, nil
 }
