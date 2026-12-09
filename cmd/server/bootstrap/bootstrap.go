@@ -38,11 +38,11 @@ import (
 	repohandler "github.com/tuxbuddy/manage-service/gen/http/handler/repository"
 	hertzrouter "github.com/tuxbuddy/manage-service/gen/http/router"
 	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
+	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	commandapp "github.com/tuxbuddy/manage-service/internal/app/command"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
-	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
 	opsapp "github.com/tuxbuddy/manage-service/internal/app/ops"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
@@ -105,42 +105,12 @@ func Run() error {
 			return traceProv.Shutdown(ctx)
 		})
 
-		// --- 数据层 ---
-		if err := db.Init(&cfg.Database); err != nil {
-			logger.Error("init database failed", logx.ErrKey, err)
-			return err
-		}
-		if err := db.AutoMigrate(); err != nil {
-			logger.Error("auto migrate failed", logx.ErrKey, err)
-			return err
-		}
-		// 认证服务依赖全局 DB，必须在 db.Init 之后构造
-		authSvc := authsvc.Default()
-		agentSvc := agentapp.NewService()
-		commandSvc := commandapp.NewService()
-		if created, err := commandSvc.SeedBuiltins(context.Background()); err != nil {
-			logger.Error("seed builtin commands failed", logx.ErrKey, err)
-			return err
-		} else if created > 0 {
-			logger.Info("builtin commands seeded", "count", created)
-		}
-		if authSvc.UsingDevSecret() {
-			logger.Warn("AUTH_JWT_SECRET is not set; using the development JWT secret")
-		}
-		if created, err := authSvc.EnsureAdmin(context.Background()); err != nil {
-			logger.Error("ensure initial admin failed", logx.ErrKey, err)
-			return err
-		} else if created {
-			logger.Info("initial admin user created", "username", "admin")
-		}
-		sqlDB, err := db.GetDB().DB()
+		// --- 数据层（db/redis/种子数据 + 生命周期资源登记）---
+		sqlDB, svc, err := initDataLayer(app, cfg, logger)
 		if err != nil {
-			logger.Error("get sql.DB failed", logx.ErrKey, err)
 			return err
 		}
-		app.AddResourceTimeout("database", 5*time.Second, func(ctx context.Context) error {
-			return sqlDB.Close()
-		})
+		authSvc, agentSvc, commandSvc, auditSvc := svc.auth, svc.agent, svc.command, svc.audit
 
 		if cfg.Redis != nil {
 			if err := redis.Init(cfg.Redis); err != nil {
@@ -219,7 +189,7 @@ func Run() error {
 			logger.Warn("AGENT_REGISTER_TOKEN is not set; agent registration/heartbeat endpoints are unauthenticated")
 		}
 		h.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken))
-		auditSvc := auditsvc.NewService()
+		auditSvc = auditsvc.NewService()
 		h.Use(authmw.Audit(auditSvc))
 
 		// IDL 生成路由
@@ -233,7 +203,6 @@ func Run() error {
 		parityhttp.RegisterRepositoryExtras(h)
 		parityhttp.RegisterAgentCA(h)
 		parityhttp.RegisterAI(h)
-		async.GoSafeLabeled("ai-attachment-sweeper", func() { aiapp.Default().RunAttachmentSweeper(app.Context()) })
 		parityhttp.RegisterFavorite(h)
 		parityhttp.RegisterOrg(h)
 		parityhttp.RegisterConnection(h)
@@ -242,15 +211,6 @@ func Run() error {
 		parityhttp.RegisterConfig(h)
 		parityhttp.RegisterCommandExtras(h)
 		legacytrpc.Register(h)
-		async.GoSafeLabeled("plugindata-retention", func() { plugindata.NewService().RunRetention(app.Context(), logger) })
-		async.GoSafeLabeled("metric-retention", func() { metricsvc.NewService().RunRetention(app.Context(), cfg.Metric.RetentionHours, logger) })
-		async.GoSafeLabeled("audit-retention", func() { auditSvc.RunRetention(app.Context(), cfg.Audit.RetentionDays, logger) })
-		async.GoSafeLabeled("command-reaper", func() { commandSvc.RunReaper(app.Context()) })
-		async.GoSafeLabeled("ops-reaper", func() { opsapp.NewService().RunReaper(app.Context()) })
-		async.GoSafeLabeled("node-task-reaper", func() { apprepo.Default().RunNodeTaskReaper(app.Context(), logger) })
-
-		// 仓库定时同步调度器（随进程生命周期退出）。
-		async.GoSafeLabeled("repo-scheduler", func() { apprepo.Default().RunScheduler(app.Context(), logger) })
 
 		// 公开仓库文件服务：节点按 /repo/<id>/current 或 /repo/<id>/revisions/<rev> 拉取
 		mirrorhttp.NewHandler(apprepo.NewStore(cfg.Repository.PublishRoot,
@@ -266,6 +226,8 @@ func Run() error {
 
 		// Prometheus 抓取面
 		h.GET("/metrics", hzmetrics.MetricsHandler())
+
+		startBackgroundWorkers(app, cfg, logger, auditSvc, commandSvc)
 
 		// 就绪门：TCP 可建连后置 Ready（接入 NNS / K8s readiness 时生效）
 		oekithz.RunServer(app, "hertz", h, oekithz.WithOnReady(func(ctx context.Context) {
@@ -288,35 +250,8 @@ func Run() error {
 			logger.Warn("agent TLS/mTLS files are configured but AGENT_HTTP_LISTEN_ADDR is empty; ignored")
 		}
 
-		// 旧 TCP 帧协议兼容监听器（存量 ocm-agent）。
-		if strings.TrimSpace(cfg.Agent.TCPListenAddr) != "" {
-			async.GoSafe(func() {
-				if err := tcpgw.Run(app.Context(), cfg, agentSvc, logger); err != nil {
-					logger.Error("legacy TCP gateway stopped", logx.ErrKey, err)
-				}
-			})
-		}
-
-		// 旧 tRPC 二进制帧兼容监听器（unary，protobuf/json）。
-		if address := strings.TrimSpace(os.Getenv("LEGACY_TRPC_LISTEN_ADDR")); address != "" {
-			gateway, gatewayErr := trpcwire.New(trpcwire.Config{
-				BaseURL:           fmt.Sprintf("http://127.0.0.1:%d", cfg.Server.Port),
-				DefaultToken:      strings.TrimSpace(os.Getenv("LEGACY_TRPC_DEFAULT_TOKEN")),
-				TLSCertFile:       strings.TrimSpace(os.Getenv("LEGACY_TRPC_TLS_CERT_FILE")),
-				TLSKeyFile:        strings.TrimSpace(os.Getenv("LEGACY_TRPC_TLS_KEY_FILE")),
-				ClientCAFile:      strings.TrimSpace(os.Getenv("LEGACY_TRPC_CLIENT_CA_FILE")),
-				RequireClientCert: strings.EqualFold(strings.TrimSpace(os.Getenv("LEGACY_TRPC_REQUIRE_CLIENT_CERT")), "true"),
-			})
-			if gatewayErr != nil {
-				logger.Error("init legacy tRPC gateway failed", logx.ErrKey, gatewayErr)
-				return gatewayErr
-			}
-			async.GoSafe(func() {
-				if err := gateway.Run(app.Context(), address); err != nil {
-					logger.Error("legacy tRPC gateway stopped", logx.ErrKey, err)
-				}
-			})
-			logger.Info("legacy tRPC gateway started", "addr", address, "services", gateway.ServiceCount())
+		if err := startCompatListeners(app, cfg, logger, agentSvc); err != nil {
+			return err
 		}
 
 		logger.Info("server starting", "addr", addr)
@@ -324,6 +259,110 @@ func Run() error {
 		logger.Info("server stopped")
 		return nil
 	})
+}
+
+// svcDeps 数据层就绪后构造的领域服务集合（HTTP 中间件与后台 worker 共用）。
+type svcDeps struct {
+	auth    *authsvc.Service
+	agent   *agentapp.Service
+	command *commandapp.Service
+	audit   *auditsvc.Service
+}
+
+// initDataLayer 打开数据库、迁移、种子数据（内置命令/初始管理员），
+// 并把 db 生命周期登记进 bootstrap。返回裸 sql.DB 供健康检查与 agent 监听复用。
+func initDataLayer(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
+) (*sql.DB, svcDeps, error) {
+	if err := db.Init(&cfg.Database); err != nil {
+		logger.Error("init database failed", logx.ErrKey, err)
+		return nil, svcDeps{}, err
+	}
+	if err := db.AutoMigrate(); err != nil {
+		logger.Error("auto migrate failed", logx.ErrKey, err)
+		return nil, svcDeps{}, err
+	}
+	// 认证服务依赖全局 DB，必须在 db.Init 之后构造
+	authSvc := authsvc.Default()
+	agentSvc := agentapp.NewService()
+	commandSvc := commandapp.NewService()
+	if created, err := commandSvc.SeedBuiltins(context.Background()); err != nil {
+		logger.Error("seed builtin commands failed", logx.ErrKey, err)
+		return nil, svcDeps{}, err
+	} else if created > 0 {
+		logger.Info("builtin commands seeded", "count", created)
+	}
+	if authSvc.UsingDevSecret() {
+		logger.Warn("AUTH_JWT_SECRET is not set; using the development JWT secret")
+	}
+	if created, err := authSvc.EnsureAdmin(context.Background()); err != nil {
+		logger.Error("ensure initial admin failed", logx.ErrKey, err)
+		return nil, svcDeps{}, err
+	} else if created {
+		logger.Info("initial admin user created", "username", "admin")
+	}
+	sqlDB, err := db.GetDB().DB()
+	if err != nil {
+		logger.Error("get sql.DB failed", logx.ErrKey, err)
+		return nil, svcDeps{}, err
+	}
+	app.AddResourceTimeout("database", 5*time.Second, func(ctx context.Context) error {
+		return sqlDB.Close()
+	})
+	return sqlDB, svcDeps{auth: authSvc, agent: agentSvc, command: commandSvc}, nil
+}
+
+// startBackgroundWorkers 拉起全部随进程生命周期运行的后台任务
+// （保留期清扫 / 租约收割 / 定时同步调度器）。
+func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
+	auditSvc *auditsvc.Service, commandSvc *commandapp.Service,
+) {
+	async.GoSafeLabeled("ai-attachment-sweeper", func() { aiapp.Default().RunAttachmentSweeper(app.Context()) })
+	async.GoSafeLabeled("plugindata-retention", func() { plugindata.NewService().RunRetention(app.Context(), logger) })
+	async.GoSafeLabeled("metric-retention", func() { metricsvc.NewService().RunRetention(app.Context(), cfg.Metric.RetentionHours, logger) })
+	async.GoSafeLabeled("audit-retention", func() { auditSvc.RunRetention(app.Context(), cfg.Audit.RetentionDays, logger) })
+	async.GoSafeLabeled("command-reaper", func() { commandSvc.RunReaper(app.Context()) })
+	async.GoSafeLabeled("ops-reaper", func() { opsapp.NewService().RunReaper(app.Context()) })
+	async.GoSafeLabeled("node-task-reaper", func() { apprepo.Default().RunNodeTaskReaper(app.Context(), logger) })
+	// 仓库定时同步调度器（随进程生命周期退出）。
+	async.GoSafeLabeled("repo-scheduler", func() { apprepo.Default().RunScheduler(app.Context(), logger) })
+}
+
+// startCompatListeners 拉起存量协议兼容监听器：旧 TCP 帧（ocm-agent）与
+// 旧 tRPC 二进制帧（LEGACY_TRPC_LISTEN_ADDR 环境变量门控）。
+func startCompatListeners(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
+	agentSvc *agentapp.Service,
+) error {
+	// 旧 TCP 帧协议兼容监听器（存量 ocm-agent）。
+	if strings.TrimSpace(cfg.Agent.TCPListenAddr) != "" {
+		async.GoSafe(func() {
+			if err := tcpgw.Run(app.Context(), cfg, agentSvc, logger); err != nil {
+				logger.Error("legacy TCP gateway stopped", logx.ErrKey, err)
+			}
+		})
+	}
+
+	// 旧 tRPC 二进制帧兼容监听器（unary，protobuf/json）。
+	if address := strings.TrimSpace(os.Getenv("LEGACY_TRPC_LISTEN_ADDR")); address != "" {
+		gateway, gatewayErr := trpcwire.New(trpcwire.Config{
+			BaseURL:           fmt.Sprintf("http://127.0.0.1:%d", cfg.Server.Port),
+			DefaultToken:      strings.TrimSpace(os.Getenv("LEGACY_TRPC_DEFAULT_TOKEN")),
+			TLSCertFile:       strings.TrimSpace(os.Getenv("LEGACY_TRPC_TLS_CERT_FILE")),
+			TLSKeyFile:        strings.TrimSpace(os.Getenv("LEGACY_TRPC_TLS_KEY_FILE")),
+			ClientCAFile:      strings.TrimSpace(os.Getenv("LEGACY_TRPC_CLIENT_CA_FILE")),
+			RequireClientCert: strings.EqualFold(strings.TrimSpace(os.Getenv("LEGACY_TRPC_REQUIRE_CLIENT_CERT")), "true"),
+		})
+		if gatewayErr != nil {
+			logger.Error("init legacy tRPC gateway failed", logx.ErrKey, gatewayErr)
+			return gatewayErr
+		}
+		async.GoSafe(func() {
+			if err := gateway.Run(app.Context(), address); err != nil {
+				logger.Error("legacy tRPC gateway stopped", logx.ErrKey, err)
+			}
+		})
+		logger.Info("legacy tRPC gateway started", "addr", address, "services", gateway.ServiceCount())
+	}
+	return nil
 }
 
 // hertzTransportOptions 是主服务与 agent 监听共用的传输层限制。
