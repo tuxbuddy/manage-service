@@ -20,6 +20,8 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+
+	"github.com/oekit/pkg/stringx"
 )
 
 const (
@@ -901,18 +903,18 @@ func dedupeIDs(values []uint64) []uint64 {
 	return result
 }
 
+// truncateText 收敛 oekit stringx 单源（字节预算：命令输出落库上限）。
 func truncateText(text string, limit int64) (string, bool) {
-	if limit <= 0 || int64(len(text)) <= limit {
+	if limit <= 0 {
 		return text, false
 	}
-	return text[:limit], true
+	return stringx.TruncBytes(text, int(limit))
 }
 
+// truncateString 收敛 oekit stringx 单源（错误消息列宽）。
 func truncateString(text string, limit int) string {
-	if len(text) <= limit {
-		return text
-	}
-	return text[:limit]
+	out, _ := stringx.TruncBytes(text, limit)
+	return out
 }
 
 func unixOr(value int64, fallback time.Time) time.Time {

@@ -9,6 +9,8 @@ import (
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+
+	"github.com/oekit/pkg/stringx"
 )
 
 type Service struct {
@@ -179,9 +181,8 @@ func (s *Service) AllowPermissions(ctx context.Context, operator *model.User) ([
 	return paths, nil
 }
 
+// truncate 收敛 oekit stringx 单源（字节预算：审计字段列宽）。
 func truncate(text string, limit int) string {
-	if len(text) <= limit {
-		return text
-	}
-	return text[:limit]
+	out, _ := stringx.TruncBytes(text, limit)
+	return out
 }

@@ -9,6 +9,8 @@ import (
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+
+	"github.com/oekit/pkg/stringx"
 )
 
 // NodeTaskRepository 远程节点任务队列。
@@ -196,9 +198,8 @@ func (r *NodeTaskRepository) ListByRepository(ctx context.Context, repositoryID 
 	return rows, err
 }
 
+// truncate 收敛 oekit stringx 单源（字节预算：任务消息列宽）。
 func truncate(value string, max int) string {
-	if len(value) <= max {
-		return value
-	}
-	return value[:max]
+	out, _ := stringx.TruncBytes(value, max)
+	return out
 }

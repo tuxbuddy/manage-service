@@ -28,6 +28,8 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+
+	"github.com/oekit/pkg/stringx"
 )
 
 const (
@@ -465,11 +467,11 @@ func (s *Service) TriggerCheck(ctx context.Context, operator *model.User, reposi
 
 	startedAt := time.Now().UTC()
 	task := &model.RepositoryTask{
-		RepositoryID: repositoryID,
-		Type:         model.TaskTypeRepositoryCheck,
-		Status:       model.TaskStatusSuccess,
-		Total:        int32(len(enabled)),
-		CreatedAt:    startedAt,
+		RepositoryID:  repositoryID,
+		Type:          model.TaskTypeRepositoryCheck,
+		Status:        model.TaskStatusSuccess,
+		Total:         int32(len(enabled)),
+		CreatedAt:     startedAt,
 		StartedAt:     &startedAt,
 		TriggerSource: model.TaskTriggerManual,
 	}
@@ -594,29 +596,28 @@ func probeSource(ctx context.Context, client *http.Client, source *model.Upstrea
 	return check
 }
 
+// truncate 收敛 oekit stringx 单源（字节预算：错误文案落库列宽）。
 func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max]
+	out, _ := stringx.TruncBytes(s, max)
+	return out
 }
 
 func toTaskView(task *model.RepositoryTask) *TaskView {
 	return &TaskView{
-		ID:           task.ID,
-		RepositoryID: task.RepositoryID,
-		Type:         task.Type,
-		Status:       task.Status,
-		Summary:      task.Summary,
-		Total:        task.Total,
-		Succeeded:    task.Succeeded,
-		Failed:       task.Failed,
-		CreatedAt:    task.CreatedAt,
-		FinishedAt:   task.FinishedAt,
-		StorageNodeID: task.StorageNodeID,
+		ID:             task.ID,
+		RepositoryID:   task.RepositoryID,
+		Type:           task.Type,
+		Status:         task.Status,
+		Summary:        task.Summary,
+		Total:          task.Total,
+		Succeeded:      task.Succeeded,
+		Failed:         task.Failed,
+		CreatedAt:      task.CreatedAt,
+		FinishedAt:     task.FinishedAt,
+		StorageNodeID:  task.StorageNodeID,
 		FailureSummary: failureSummary(task),
-		StartedAt: task.StartedAt,
-		Trigger:   task.TriggerSource,
+		StartedAt:      task.StartedAt,
+		Trigger:        task.TriggerSource,
 	}
 }
 

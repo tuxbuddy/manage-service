@@ -28,9 +28,10 @@ import (
 	"golang.org/x/time/rate"
 	"gorm.io/gorm"
 
-	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
 	"github.com/oekit/concurrency/breaker"
 	"github.com/oekit/concurrency/ratelimit"
+	"github.com/oekit/pkg/stringx"
+	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -899,11 +900,10 @@ func toSessionView(session *model.AISession) *SessionView {
 		CreatedAt: session.CreatedAt, UpdatedAt: session.UpdatedAt}
 }
 
+// truncate 收敛 oekit stringx 单源（字节预算：反馈列宽 / 错误体留痕）。
 func truncate(text string, limit int) string {
-	if len(text) <= limit {
-		return text
-	}
-	return text[:limit]
+	out, _ := stringx.TruncBytes(text, limit)
+	return out
 }
 
 func toAttachmentView(row *model.AIAttachment) *AttachmentView {

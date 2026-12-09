@@ -15,6 +15,8 @@ import (
 
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+
+	"github.com/oekit/pkg/stringx"
 )
 
 const (
@@ -184,9 +186,9 @@ func toRegisterTokenView(row *model.AgentRegisterToken) *RegisterTokenView {
 	}
 }
 
+// truncateText 收敛 oekit stringx 单源（按 rune 截断：VARCHAR 列宽按字符计，
+// 此前按字节切会把中文描述腰斩成半个字符）。
 func truncateText(value string, max int) string {
-	if len(value) <= max {
-		return value
-	}
-	return value[:max]
+	out, _ := stringx.TruncRunes(value, max)
+	return out
 }

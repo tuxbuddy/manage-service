@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -21,6 +20,8 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+
+	"github.com/oekit/pkg/stringx"
 )
 
 const (
@@ -428,15 +429,13 @@ const (
 	snapshotPluginMsgMax     = 512
 )
 
-// truncateRunes 按字符（不是字节）截断，避免把中文名截成半个字符。
+// truncateRunes 收敛 oekit stringx 单源（按字符截断：插件名/版本列宽按字符计）。
 func truncateRunes(value string, limit int) string {
 	if limit <= 0 {
 		return ""
 	}
-	if utf8.RuneCountInString(value) <= limit {
-		return value
-	}
-	return string([]rune(value)[:limit])
+	out, _ := stringx.TruncRunes(value, limit)
+	return out
 }
 
 // normalizePluginSnapshot 清洗 agent 回传的快照：
@@ -709,10 +708,8 @@ func operatorName(user *model.User) string {
 	return user.Username
 }
 
+// truncate 收敛 oekit stringx 单源（字节预算：任务消息列宽）。
 func truncate(text string, limit int) string {
-	text = strings.TrimSpace(text)
-	if len(text) <= limit {
-		return text
-	}
-	return text[:limit]
+	out, _ := stringx.TruncBytes(strings.TrimSpace(text), limit)
+	return out
 }

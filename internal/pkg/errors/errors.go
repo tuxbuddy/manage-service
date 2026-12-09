@@ -150,7 +150,7 @@ func DBError(message string) *ektErrors.BizError {
 	return ektErrors.NewBizErrorWithStatus(CodeDBError, 500, message)
 }
 
-// IsAppError 穿透包装链识别业务错误。
+// IsAppError 穿透包装链识别业务错误（与 GetErrorCode 成对；测试作穿透探针）。
 func IsAppError(err error) bool {
 	_, ok := ektErrors.AsBizError(err)
 	return ok

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/breaker"
+	"github.com/oekit/pkg/stringx"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -289,9 +290,8 @@ func chTime(value time.Time) string {
 	return "toDateTime64('" + value.UTC().Format("2006-01-02 15:04:05.000") + "', 3)"
 }
 
+// truncateCH 收敛 oekit stringx 单源（字节预算：错误响应体留痕）。
 func truncateCH(value string, limit int) string {
-	if len(value) <= limit {
-		return value
-	}
-	return value[:limit]
+	out, _ := stringx.TruncBytes(value, limit)
+	return out
 }
