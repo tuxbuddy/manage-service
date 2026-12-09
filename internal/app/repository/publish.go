@@ -79,11 +79,11 @@ func (s *Service) Publish(ctx context.Context, operator *model.User, repositoryI
 
 	startedAt := time.Now().UTC()
 	task := &model.RepositoryTask{
-		RepositoryID: repositoryID,
-		Type:         model.TaskTypeRepositoryPublish,
-		Status:       model.TaskStatusSuccess,
-		Total:        1,
-		CreatedAt:    startedAt,
+		RepositoryID:  repositoryID,
+		Type:          model.TaskTypeRepositoryPublish,
+		Status:        model.TaskStatusSuccess,
+		Total:         1,
+		CreatedAt:     startedAt,
 		StartedAt:     &startedAt,
 		TriggerSource: model.TaskTriggerManual,
 	}
