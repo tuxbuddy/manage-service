@@ -4,6 +4,7 @@
 package ops
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -123,6 +124,12 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 	}
 	if !json.Valid(payload) {
 		return nil, apperrors.BadRequest("payload must be valid JSON")
+	}
+	// payload 必须是 JSON 对象：所有动作（restart/config_push/plugin_action/...）都按对象取字段，
+	// 传 "string" / 123 / [] 虽然语法合法，但下发后 agent 侧必然解析失败，等于制造一个
+	// 注定失败的任务，还会把错误信息推到节点上。这里提前拒掉。
+	if !isJSONObject(payload) {
+		return nil, apperrors.BadRequest("payload must be a JSON object")
 	}
 	now := time.Now().UTC()
 	task := &model.OpsTask{
@@ -394,6 +401,12 @@ func (s *Service) persistPluginSnapshot(ctx context.Context, agentID uint64, raw
 		plugin.CollectedAt = now
 	}
 	_ = s.inventory.ReplacePlugins(ctx, agentID, payload.Plugins)
+}
+
+// isJSONObject 判断 payload 是否为一个 JSON 对象（允许带前后空白）。
+func isJSONObject(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}'
 }
 
 func (s *Service) refreshTask(ctx context.Context, taskID uint64) {
