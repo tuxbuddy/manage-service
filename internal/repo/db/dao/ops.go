@@ -236,6 +236,30 @@ func (r *OpsTaskRepository) DeleteTerminalTasks(ctx context.Context, f TaskClean
 	}
 }
 
+// ListUnconvergedTasks 找出「target 已全部终态、但任务状态仍非终态」的任务。
+//
+// 背景：ReapLeased（已下发未回传转 timeout）与 ReapUnclaimed（从未领取转 timeout）
+// 都会改 target 状态，但任务聚合状态要另有人刷新。此前只在 ReapUnclaimed 分支里
+// 刷新任务状态，于是「已下发→租约超时」这条路径上的任务会永久停在 pending：
+// target 全是 timeout 了，控制台却一直显示「等待执行」，且清理接口只删终态，
+// 这类任务既不动也删不掉。这里按「target 全终态但 task 非终态」兜底收敛。
+func (r *OpsTaskRepository) ListUnconvergedTasks(ctx context.Context, limit int) ([]uint64, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	var ids []uint64
+	err := r.db.WithContext(ctx).Model(&model.OpsTask{}).
+		Where("status IN ?", []string{model.OpsTaskPending, model.OpsTaskRunning}).
+		Where("EXISTS (SELECT 1 FROM ops_task_targets g WHERE g.task_id = ops_tasks.id)").
+		Where("NOT EXISTS (SELECT 1 FROM ops_task_targets g WHERE g.task_id = ops_tasks.id AND g.status IN ?)",
+			[]string{model.OpsTargetPending, model.OpsTargetSent, model.OpsTargetRunning}).
+		Order("id ASC").Limit(limit).Pluck("id", &ids).Error
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 // ReapLeased 把租约超时仍未回传的 target 置为 timeout。
 func (r *OpsTaskRepository) ReapLeased(ctx context.Context, cutoff time.Time, now time.Time) (int64, error) {
 	result := r.db.WithContext(ctx).Model(&model.OpsTaskTarget{}).

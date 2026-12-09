@@ -519,13 +519,22 @@ func (s *Service) reap(ctx context.Context) {
 	if !lastOpsReap.CompareAndSwap(last, now) {
 		return
 	}
+	s.reapTargets(ctx)
+}
+
+// ReapNow 绕过节流立即收割一次（测试与运维工具使用）。
+func (s *Service) ReapNow(ctx context.Context) {
+	lastOpsReap.Store(time.Now().Unix())
+	s.reapTargets(ctx)
+}
+
+func (s *Service) reapTargets(ctx context.Context) {
 	cutoff := time.Now().UTC().Add(-defaultTimeout - reapGrace)
 	stamp := time.Now().UTC()
 	_, _ = s.tasks.ReapLeased(ctx, cutoff, stamp)
-	// 从未被 agent 领取的 target 也要收敛：agent 离线或关闭 control_plane.enable_ops 时
-	// 控制面下发的 target 会一直停在 pending，任务于是永远显示「等待执行」。
 	taskIDs, _ := s.tasks.ReapUnclaimed(ctx, cutoff, stamp)
-	for _, taskID := range taskIDs {
+	staleIDs, _ := s.tasks.ListUnconvergedTasks(ctx, 200)
+	for _, taskID := range append(taskIDs, staleIDs...) {
 		s.refreshTask(ctx, taskID)
 	}
 }
