@@ -82,6 +82,11 @@ func (s *Service) CreateCluster(ctx context.Context, operator *model.User, proje
 	if name == "" {
 		return nil, apperrors.BadRequest("cluster name is required")
 	}
+	if taken, err := s.clusters.NameTaken(ctx, projectID, name, 0); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "check cluster name failed", err)
+	} else if taken {
+		return nil, apperrors.Conflict("cluster name already exists")
+	}
 	cluster := &model.Cluster{ProjectID: projectID, Name: name, Description: strings.TrimSpace(description)}
 	if err := s.clusters.Create(ctx, cluster); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create cluster failed", err)
@@ -127,6 +132,11 @@ func (s *Service) UpdateCluster(ctx context.Context, operator *model.User, clust
 		value := strings.TrimSpace(*name)
 		if value == "" {
 			return nil, apperrors.BadRequest("cluster name is required")
+		}
+		if taken, err := s.clusters.NameTaken(ctx, cluster.ProjectID, value, clusterID); err != nil {
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "check cluster name failed", err)
+		} else if taken {
+			return nil, apperrors.Conflict("cluster name already exists")
 		}
 		fields["name"] = value
 	}

@@ -22,6 +22,24 @@ func (r *ClusterRepository) Create(ctx context.Context, cluster *model.Cluster) 
 	return r.db.WithContext(ctx).Create(cluster).Error
 }
 
+// NameTaken 判断同项目下集群名是否已被占用；excludeID 用于改名时排除自身。
+// clusters 上有 (project_id, name) 唯一索引，重名会直接撞索引变成 500，
+// 这里先查一次以便返回可读的冲突提示。
+func (r *ClusterRepository) NameTaken(ctx context.Context, projectID uint64, name string,
+	excludeID uint64,
+) (bool, error) {
+	query := r.db.WithContext(ctx).Model(&model.Cluster{}).
+		Where("project_id = ? AND name = ?", projectID, name)
+	if excludeID > 0 {
+		query = query.Where("id <> ?", excludeID)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return false, err
+	}
+	return total > 0, nil
+}
+
 func (r *ClusterRepository) GetByID(ctx context.Context, id uint64) (*model.Cluster, error) {
 	var cluster model.Cluster
 	if err := r.db.WithContext(ctx).First(&cluster, id).Error; err != nil {
