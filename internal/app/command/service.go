@@ -289,6 +289,20 @@ func (s *Service) Update(ctx context.Context, operator *model.User, commandID ui
 			in.Params = existing
 		}
 	}
+	// PATCH 语义：省略的字段沿用原值。type/domain/params 原本就是这样处理的，
+	// title/content 也必须一致，否则「只改描述」「只改超时」这类部分更新会被
+	// 当成整包提交校验，直接以 "title is required" / "command content is required" 拒绝。
+	//
+	// 边界：detail 仍是整体替换（省略即清空）。IDL 里字段都是非 optional 的 string，
+	// 请求层无法区分「没传」和「传了空串」，要支持「省略沿用、空串清空」得先把
+	// UpdateCommandReq.detail 改成 proto3 optional。控制台编辑弹窗提交的是整包，
+	// 清空描述因此仍然可用；只有直接调 API 的部分更新会清掉 detail。
+	if strings.TrimSpace(in.Title) == "" {
+		in.Title = command.Title
+	}
+	if strings.TrimSpace(in.Content) == "" {
+		in.Content = command.Content
+	}
 	normalized, err := s.normalizeInput(CreateInput{
 		Type: in.Type, Domain: in.Domain, Title: in.Title, Detail: in.Detail,
 		Content: in.Content, Params: in.Params, TimeoutSec: in.TimeoutSec,

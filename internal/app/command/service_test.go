@@ -398,6 +398,61 @@ func TestUpdateCanClearAllParams(t *testing.T) {
 	}
 }
 
+// TestUpdateAcceptsPartialPatch 覆盖 PATCH 部分更新语义：
+// 只传需要改的字段时，其余字段（title/content/type/domain/params）都应沿用原值。
+//
+// 修复前 Update 只对 type/domain/params 做沿用处理，title 与 content 缺失会直接被
+// 当成整包提交校验，返回 "title is required" / "command content is required"，
+// 使「只改描述」「只改超时」这类部分更新无法完成。
+func TestUpdateAcceptsPartialPatch(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	cmd, err := env.svc.Create(ctx, env.alice, env.projectID, CreateInput{
+		Type: "custom", Domain: "测试", Title: "partial", Detail: "old",
+		Content: "echo {word}", Params: []Param{{Name: "word", Type: ParamTypeInput, Required: true}},
+		TimeoutSec: 30,
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	got, err := env.svc.Update(ctx, env.alice, cmd.ID, UpdateInput{Detail: "only-detail"})
+	if err != nil {
+		t.Fatalf("partial update: %v", err)
+	}
+	if got.Detail != "only-detail" {
+		t.Fatalf("detail = %q", got.Detail)
+	}
+	if got.Title != cmd.Title || got.Content != cmd.Content {
+		t.Fatalf("title/content should be kept: %q %q", got.Title, got.Content)
+	}
+	if got.Type != cmd.Type || got.Domain != cmd.Domain || got.TimeoutSec != cmd.TimeoutSec {
+		t.Fatalf("type/domain/timeout should be kept: %+v", got)
+	}
+	if len(got.Params) != 1 {
+		t.Fatalf("params should be kept: %+v", got.Params)
+	}
+
+	// 只改 title 时 content 仍沿用原值，且仍能做重名冲突检测。
+	if _, err := env.svc.Update(ctx, env.alice, cmd.ID, UpdateInput{Title: "renamed"}); err != nil {
+		t.Fatalf("rename only: %v", err)
+	}
+	renamed, err := env.svc.Get(ctx, env.alice, cmd.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if renamed.Title != "renamed" || renamed.Content != cmd.Content {
+		t.Fatalf("unexpected after rename: %+v", renamed)
+	}
+	other, err := env.svc.Create(ctx, env.alice, env.projectID, CreateInput{Title: "other", Content: "echo x"})
+	if err != nil {
+		t.Fatalf("create other: %v", err)
+	}
+	if _, err := env.svc.Update(ctx, env.alice, other.ID, UpdateInput{Title: "renamed"}); err == nil {
+		t.Fatal("duplicate title accepted on partial update")
+	}
+}
+
 func TestRunScopesAgentsByProjectAndMaintainer(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
