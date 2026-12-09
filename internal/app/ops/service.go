@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -416,6 +417,62 @@ func (s *Service) Report(ctx context.Context, agentID, targetID uint64, status, 
 	return nil
 }
 
+// 插件快照入库前按 instance_plugins 的列宽裁剪。MySQL 下超长值会让整条事务失败，
+// 快照被静默丢弃、控制台一直显示旧清单；SQLite 不校验长度，问题会藏到换库那天。
+const (
+	snapshotPluginNameMax    = 128
+	snapshotPluginVersionMax = 64
+	snapshotPluginStatusMax  = 32
+	snapshotPluginDescMax    = 255
+	snapshotPluginCronMax    = 64
+	snapshotPluginMsgMax     = 512
+)
+
+// truncateRunes 按字符（不是字节）截断，避免把中文名截成半个字符。
+func truncateRunes(value string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(value) <= limit {
+		return value
+	}
+	return string([]rune(value)[:limit])
+}
+
+// normalizePluginSnapshot 清洗 agent 回传的快照：
+//   - 丢掉没有名字的条目：列表里就是一行空白，既不能看也不能操作，还会让前端 row-key 重复；
+//   - 同名条目只保留最后一条（快照里后出现的通常是最新状态）；
+//   - 所有字段按列宽裁剪，pid 负值归零。
+func normalizePluginSnapshot(agentID uint64, items []model.InstancePlugin, now time.Time) []model.InstancePlugin {
+	out := make([]model.InstancePlugin, 0, len(items))
+	indexByName := make(map[string]int, len(items))
+	for _, item := range items {
+		plugin := item
+		plugin.ID = 0
+		plugin.AgentID = agentID
+		plugin.CollectedAt = now
+		plugin.Name = truncateRunes(strings.TrimSpace(plugin.Name), snapshotPluginNameMax)
+		if plugin.Name == "" {
+			continue
+		}
+		plugin.Version = truncateRunes(strings.TrimSpace(plugin.Version), snapshotPluginVersionMax)
+		plugin.Status = truncateRunes(strings.TrimSpace(plugin.Status), snapshotPluginStatusMax)
+		plugin.Description = truncateRunes(plugin.Description, snapshotPluginDescMax)
+		plugin.Cron = truncateRunes(plugin.Cron, snapshotPluginCronMax)
+		plugin.LastMessage = truncateRunes(plugin.LastMessage, snapshotPluginMsgMax)
+		if plugin.PID < 0 {
+			plugin.PID = 0
+		}
+		if index, ok := indexByName[plugin.Name]; ok {
+			out[index] = plugin
+			continue
+		}
+		indexByName[plugin.Name] = len(out)
+		out = append(out, plugin)
+	}
+	return out
+}
+
 // persistPluginSnapshot 把 plugin_action 回传的快照写入 instance_plugins。
 // 快照是权威数据（包含禁用插件），因此整体替换；失败不影响任务结果。
 func (s *Service) persistPluginSnapshot(ctx context.Context, agentID uint64, raw json.RawMessage) {
@@ -428,14 +485,12 @@ func (s *Service) persistPluginSnapshot(ctx context.Context, agentID uint64, raw
 	if err := json.Unmarshal(raw, &payload); err != nil || payload.Plugins == nil {
 		return
 	}
-	now := time.Now().UTC()
-	for index := range payload.Plugins {
-		plugin := &payload.Plugins[index]
-		plugin.ID = 0
-		plugin.AgentID = agentID
-		plugin.CollectedAt = now
+	plugins := normalizePluginSnapshot(agentID, payload.Plugins, time.Now().UTC())
+	// 有内容但全部被清洗掉，说明快照本身有问题；此时保留原清单，避免误清空。
+	if len(payload.Plugins) > 0 && len(plugins) == 0 {
+		return
 	}
-	_ = s.inventory.ReplacePlugins(ctx, agentID, payload.Plugins)
+	_ = s.inventory.ReplacePlugins(ctx, agentID, plugins)
 }
 
 // isJSONObject 判断 payload 是否为一个 JSON 对象（允许带前后空白）。
