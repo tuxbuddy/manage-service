@@ -6,11 +6,14 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
+	"gopkg.in/yaml.v3"
 
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
@@ -174,6 +177,53 @@ var pluginActions = map[string]bool{
 	"install": true, "uninstall": true,
 }
 
+// pluginNamePattern 与 agent 侧 executePluginAction 的规则保持一致。
+// 安装/卸载会把插件名拼进配置文件与二进制路径，非法名字必须在控制面拦掉，
+// 否则要等 agent 执行时才失败：控制台只见一个必然 failed 的任务。
+var pluginNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// maxPluginNameBytes 与 instance_plugins.name 列宽一致：更长的名字即使下发成功，
+// 回传快照也存不进清单，属于注定无效的任务。
+const maxPluginNameBytes = 128
+
+// maxPluginConfigBytes 限制插件 YAML 体积：配置随任务 payload 落库，
+// 不设上限时一次超大提交会把 ops_tasks 撑大。
+const maxPluginConfigBytes = 64 << 10
+
+// normalizePluginConfig 校验插件 YAML 并裁掉首尾空白。
+// agent 会往这份 YAML 里写 name/exec_path/enable，因此必须是 mapping；
+// 非法内容在控制面直接拒绝，避免下发后才在节点上失败。
+func normalizePluginConfig(raw string) (string, error) {
+	config := strings.TrimSpace(raw)
+	if config == "" {
+		return "", apperrors.BadRequest("config (YAML) is required")
+	}
+	if len(config) > maxPluginConfigBytes {
+		return "", apperrors.BadRequest("config (YAML) is too large")
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(config), &doc); err != nil {
+		return "", apperrors.BadRequest("config (YAML) is invalid")
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return "", apperrors.BadRequest("config (YAML) must be a mapping")
+	}
+	return config, nil
+}
+
+// normalizePluginFilename 只保留文件名部分。agent 侧也会 filepath.Base，
+// 但控制面不应把 ../ 这类路径原样写进任务 payload（审计、日志都会留存）。
+func normalizePluginFilename(plugin, filename string) string {
+	name := filepath.Base(strings.TrimSpace(filename))
+	if name == "" || name == "." || name == string(filepath.Separator) || name == ".." {
+		name = plugin + ".bin"
+	}
+	if len(name) > 200 {
+		name = name[:200]
+	}
+	return name
+}
+
 // pluginAction 是新增的 agent 插件管理契约：控制面创建一个 plugin_action 运维任务，
 // 由 agent 执行并把最新插件快照写回任务结果。
 func pluginAction(ctx context.Context, c *app.RequestContext) {
@@ -202,9 +252,20 @@ func pluginAction(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, apperrors.BadRequest("unsupported plugin action"))
 		return
 	}
+	req.Plugin = strings.TrimSpace(req.Plugin)
 	if req.Action != "list" && req.Action != "status" && req.Plugin == "" {
 		resp.Fail(ctx, c, apperrors.BadRequest("plugin is required"))
 		return
+	}
+	if len(req.Plugin) > maxPluginNameBytes {
+		resp.Fail(ctx, c, apperrors.BadRequest("plugin name is too long"))
+		return
+	}
+	if req.Action == "install" || req.Action == "uninstall" {
+		if !pluginNamePattern.MatchString(req.Plugin) {
+			resp.Fail(ctx, c, apperrors.BadRequest("invalid plugin name"))
+			return
+		}
 	}
 	agent, err := agentsvc.NewService().GetFor(ctx, user, agentID)
 	if err != nil {
@@ -221,13 +282,15 @@ func pluginAction(ctx context.Context, c *app.RequestContext) {
 			resp.Fail(ctx, c, apperrors.BadRequest("artifact_id is required"))
 			return
 		}
-		artifact, err := artifactsvc.NewService().Get(ctx, req.ArtifactID)
+		// 先做便宜的本地校验，再查物料：配置非法时不该因为物料不存在而报另一个错。
+		config, err := normalizePluginConfig(req.Config)
 		if err != nil {
 			resp.Fail(ctx, c, err)
 			return
 		}
-		if strings.TrimSpace(req.Config) == "" {
-			resp.Fail(ctx, c, apperrors.BadRequest("config (YAML) is required"))
+		artifact, err := artifactsvc.NewService().Get(ctx, req.ArtifactID)
+		if err != nil {
+			resp.Fail(ctx, c, err)
 			return
 		}
 		filename := strings.TrimSpace(req.Filename)
@@ -239,9 +302,9 @@ func pluginAction(ctx context.Context, c *app.RequestContext) {
 			enable = *req.Enable
 		}
 		payloadMap["artifact_id"] = artifact.ID
-		payloadMap["filename"] = filename
+		payloadMap["filename"] = normalizePluginFilename(req.Plugin, filename)
 		payloadMap["sha256"] = artifact.SHA256
-		payloadMap["config"] = req.Config
+		payloadMap["config"] = config
 		payloadMap["enable"] = enable
 	}
 	payload, err := json.Marshal(payloadMap)
