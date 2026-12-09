@@ -284,6 +284,9 @@ func toTaskPB(view *apprepo.TaskView) *repositorymodel.RepositoryTask {
 		Failed:       view.Failed,
 		CreatedAt:    view.CreatedAt.Unix(),
 		FinishedAt:   view.FinishedAt.Unix(),
+		StorageNodeId:   view.StorageNodeID,
+		StorageNodeName: view.StorageNodeName,
+		FailureSummary:  view.FailureSummary,
 	}
 }
 

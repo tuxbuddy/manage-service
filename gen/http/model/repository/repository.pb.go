@@ -1200,6 +1200,11 @@ type RepositoryTask struct {
 	Failed       int32  `protobuf:"varint,8,opt,name=failed,proto3" form:"failed" json:"failed,omitempty"`
 	CreatedAt    int64  `protobuf:"varint,9,opt,name=created_at,json=createdAt,proto3" form:"created_at" json:"created_at,omitempty"`
 	FinishedAt   int64  `protobuf:"varint,10,opt,name=finished_at,json=finishedAt,proto3" form:"finished_at" json:"finished_at,omitempty"`
+
+	// 控制台扩展字段（手工添加，不参与 protobuf 编解码）。
+	StorageNodeId   uint64 `form:"storage_node_id" json:"storage_node_id,omitempty"`
+	StorageNodeName string `form:"storage_node_name" json:"storage_node_name,omitempty"`
+	FailureSummary  string `form:"failure_summary" json:"failure_summary,omitempty"`
 }
 
 func (x *RepositoryTask) Reset() {
