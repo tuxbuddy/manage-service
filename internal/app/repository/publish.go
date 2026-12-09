@@ -77,12 +77,15 @@ func (s *Service) Publish(ctx context.Context, operator *model.User, repositoryI
 		return nil, wrapDBError(err)
 	}
 
+	startedAt := time.Now().UTC()
 	task := &model.RepositoryTask{
 		RepositoryID: repositoryID,
 		Type:         model.TaskTypeRepositoryPublish,
 		Status:       model.TaskStatusSuccess,
 		Total:        1,
-		CreatedAt:    time.Now().UTC(),
+		CreatedAt:    startedAt,
+		StartedAt:     &startedAt,
+		TriggerSource: model.TaskTriggerManual,
 	}
 	if err := s.tasks.Create(ctx, task); err != nil {
 		return nil, wrapDBError(err)

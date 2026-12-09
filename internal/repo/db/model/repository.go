@@ -80,6 +80,13 @@ const (
 )
 
 // RepositoryTask 仓库操作任务记录；sync / publish 后续复用同一结构。
+// 任务触发方式（原版任务总览的「触发方式」列）。
+const (
+	TaskTriggerManual   = "manual"
+	TaskTriggerSchedule = "schedule"
+	TaskTriggerNode     = "node"
+)
+
 type RepositoryTask struct {
 	ID           uint64 `gorm:"primaryKey" json:"id"`
 	RepositoryID uint64 `gorm:"not null;index" json:"repository_id"`
@@ -93,6 +100,11 @@ type RepositoryTask struct {
 	Total         int32     `gorm:"not null;default:0" json:"total"`
 	Succeeded     int32     `gorm:"not null;default:0" json:"succeeded"`
 	Failed        int32     `gorm:"not null;default:0" json:"failed"`
+	// StartedAt 是任务真正开始执行的时间（pending 任务在节点领取后才写入）；
+	// TriggerSource 记录触发方式：manual / schedule / node。
+	// 列名用 trigger_source：trigger 是 SQL 保留字（SQLite/PG 都会撞）。
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	TriggerSource string    `gorm:"size:16" json:"trigger,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	FinishedAt    time.Time `json:"finished_at"`
 }

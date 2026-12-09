@@ -50,6 +50,9 @@ type ClusterView struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	AgentCount  int64     `json:"agent_count"`
+	// CreatedBy 创建人 ID；CreatorName 由列表接口按 ID 回填（原版「创建人」列）。
+	CreatedBy   uint64 `json:"created_by"`
+	CreatorName string `json:"creator_name,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -87,12 +90,20 @@ func (s *Service) CreateCluster(ctx context.Context, operator *model.User, proje
 	} else if taken {
 		return nil, apperrors.Conflict("cluster name already exists")
 	}
-	cluster := &model.Cluster{ProjectID: projectID, Name: name, Description: strings.TrimSpace(description)}
+	cluster := &model.Cluster{ProjectID: projectID, Name: name, Description: strings.TrimSpace(description),
+		CreatedBy: operator.ID}
 	if err := s.clusters.Create(ctx, cluster); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create cluster failed", err)
 	}
 	counts, _ := s.agents.CountByCluster(ctx, cluster.ProjectID)
-	return s.toClusterView(cluster, counts[cluster.ID]), nil
+	view := s.toClusterView(cluster, counts[cluster.ID])
+	// 创建响应也带上创建人名字，避免前端要等下一次列表刷新才能显示。
+	if strings.TrimSpace(operator.DisplayName) != "" {
+		view.CreatorName = operator.DisplayName
+	} else {
+		view.CreatorName = operator.Username
+	}
+	return view, nil
 }
 
 // ListClusters 列出项目下集群。
@@ -110,8 +121,23 @@ func (s *Service) ListClusters(ctx context.Context, operator *model.User, projec
 	views := make([]*ClusterView, 0, len(clusters))
 	// 节点数一次聚合取回，替代此前每个集群一次 ListByProject 的 N+1。
 	counts, _ := s.agents.CountByCluster(ctx, projectID)
+	// 创建人用户名批量回填（同一个人只查一次）。
+	userNames := map[uint64]string{}
 	for _, cluster := range clusters {
-		views = append(views, s.toClusterView(cluster, counts[cluster.ID]))
+		view := s.toClusterView(cluster, counts[cluster.ID])
+		if cluster.CreatedBy > 0 {
+			if name, ok := userNames[cluster.CreatedBy]; ok {
+				view.CreatorName = name
+			} else if user, userErr := dao.NewUserRepository().GetByID(ctx, cluster.CreatedBy); userErr == nil && user != nil {
+				name = user.DisplayName
+				if strings.TrimSpace(name) == "" {
+					name = user.Username
+				}
+				userNames[cluster.CreatedBy] = name
+				view.CreatorName = name
+			}
+		}
+		views = append(views, view)
 	}
 	return views, nil
 }
@@ -627,6 +653,7 @@ func (s *Service) toClusterView(cluster *model.Cluster, agentCount int64) *Clust
 	return &ClusterView{
 		ID: cluster.ID, ProjectID: cluster.ProjectID, Name: cluster.Name,
 		Description: cluster.Description, AgentCount: agentCount,
+		CreatedBy: cluster.CreatedBy,
 		CreatedAt: cluster.CreatedAt, UpdatedAt: cluster.UpdatedAt,
 	}
 }

@@ -121,6 +121,13 @@ type TaskView struct {
 	Failed       int32     `json:"failed"`
 	CreatedAt    time.Time `json:"created_at"`
 	FinishedAt   time.Time `json:"finished_at"`
+	// 原版任务总览的「执行节点 / 失败摘要」。
+	StorageNodeID   uint64 `json:"storage_node_id"`
+	StorageNodeName string `json:"storage_node_name,omitempty"`
+	FailureSummary  string `json:"failure_summary,omitempty"`
+	// 原版任务总览的「开始时间 / 触发方式」。
+	StartedAt *time.Time `json:"started_at,omitempty"`
+	Trigger   string     `json:"trigger,omitempty"`
 }
 
 // View 仓库视图。
@@ -456,12 +463,15 @@ func (s *Service) TriggerCheck(ctx context.Context, operator *model.User, reposi
 		}
 	}
 
+	startedAt := time.Now().UTC()
 	task := &model.RepositoryTask{
 		RepositoryID: repositoryID,
 		Type:         model.TaskTypeRepositoryCheck,
 		Status:       model.TaskStatusSuccess,
 		Total:        int32(len(enabled)),
-		CreatedAt:    time.Now().UTC(),
+		CreatedAt:    startedAt,
+		StartedAt:     &startedAt,
+		TriggerSource: model.TaskTriggerManual,
 	}
 	if err := s.tasks.Create(ctx, task); err != nil {
 		return nil, wrapDBError(err)
@@ -519,9 +529,20 @@ func (s *Service) ListTasks(ctx context.Context, operator *model.User, repositor
 	if err != nil {
 		return nil, 0, page, pageSize, wrapDBError(err)
 	}
+	// 执行节点名称映射（原版「执行节点」列）。
+	nodeNames := map[uint64]string{}
+	if nodes, nodeErr := dao.NewStorageNodeRepository().List(ctx, repo.ProjectID); nodeErr == nil {
+		for _, node := range nodes {
+			nodeNames[node.ID] = node.Name
+		}
+	}
 	views := make([]*TaskView, 0, len(tasks))
 	for _, task := range tasks {
-		views = append(views, toTaskView(task))
+		view := toTaskView(task)
+		if name, ok := nodeNames[task.StorageNodeID]; ok {
+			view.StorageNodeName = name
+		}
+		views = append(views, view)
 	}
 	return views, total, page, pageSize, nil
 }
@@ -592,7 +613,26 @@ func toTaskView(task *model.RepositoryTask) *TaskView {
 		Failed:       task.Failed,
 		CreatedAt:    task.CreatedAt,
 		FinishedAt:   task.FinishedAt,
+		StorageNodeID: task.StorageNodeID,
+		FailureSummary: failureSummary(task),
+		StartedAt: task.StartedAt,
+		Trigger:   task.TriggerSource,
 	}
+}
+
+// failureSummary 取失败任务的失败原因摘要（Detail 优先，截断 200 字符）。
+func failureSummary(task *model.RepositoryTask) string {
+	if task == nil || task.Failed == 0 {
+		return ""
+	}
+	summary := strings.TrimSpace(task.Detail)
+	if summary == "" {
+		summary = strings.TrimSpace(task.Summary)
+	}
+	if len(summary) > 200 {
+		summary = summary[:200] + "…"
+	}
+	return summary
 }
 
 // requireProjectAdmin 校验项目存在且当前用户是项目管理员或超级管理员。

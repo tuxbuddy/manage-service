@@ -91,9 +91,10 @@ func (s *Service) EnqueueNodeTask(ctx context.Context, operator *model.User, rep
 	if err != nil {
 		return nil, apperrors.BadRequest("invalid task payload")
 	}
+	// pending：真正开始时间等节点领取时再写 started_at
 	task := &model.RepositoryTask{RepositoryID: repositoryID, Type: taskType,
 		Status: model.TaskStatusPending, Total: 1, Summary: "queued on node " + node.Name,
-		CreatedAt: now}
+		CreatedAt: now, TriggerSource: model.TaskTriggerManual}
 	if err := s.tasks.Create(ctx, task); err != nil {
 		return nil, wrapDBError(err)
 	}

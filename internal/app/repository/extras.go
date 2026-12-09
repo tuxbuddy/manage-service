@@ -535,7 +535,8 @@ func (s *Service) DeletePackage(ctx context.Context, operator *model.User, repos
 	}
 	now := time.Now().UTC()
 	task := &model.RepositoryTask{RepositoryID: repositoryID, Type: "repository_package_delete",
-		Status: model.TaskStatusRunning, Total: 1, CreatedAt: now}
+		Status: model.TaskStatusRunning, Total: 1, CreatedAt: now,
+		StartedAt: &now, TriggerSource: model.TaskTriggerManual}
 	if err := s.tasks.Create(ctx, task); err != nil {
 		return nil, wrapDBError(err)
 	}

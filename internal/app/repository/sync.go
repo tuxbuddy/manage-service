@@ -130,12 +130,16 @@ func (s *Service) TriggerSync(ctx context.Context, operator *model.User, reposit
 		}
 	}
 
+	startedAt := time.Now().UTC()
 	task := &model.RepositoryTask{
 		RepositoryID: repositoryID,
 		Type:         model.TaskTypeRepositorySync,
 		Status:       model.TaskStatusRunning,
 		Total:        int32(len(enabled)),
-		CreatedAt:    time.Now().UTC(),
+		CreatedAt:    startedAt,
+		// 同步由调度器/定时任务触发
+		StartedAt:     &startedAt,
+		TriggerSource: model.TaskTriggerSchedule,
 	}
 	if err := s.tasks.Create(ctx, task); err != nil {
 		return nil, wrapDBError(err)
