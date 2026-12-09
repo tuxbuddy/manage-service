@@ -49,7 +49,7 @@ func aggregateMetrics(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	agentID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("agent_id")), 10, 64)
-	rows, err := metricsvc.NewService().Aggregate(ctx, user, metricsvc.Query{
+	rows, err := S().Metric.Aggregate(ctx, user, metricsvc.Query{
 		ProjectID: projectID, AgentID: agentID, Metric: c.Query("metric"), From: from, To: to,
 	}, queryInt(c, "step", 60), c.Query("agg"))
 	if err != nil {
@@ -72,7 +72,7 @@ func metricTagValues(ctx context.Context, c *app.RequestContext) {
 	from, _ := parseTime(c.Query("from"))
 	to, _ := parseTime(c.Query("to"))
 	agentID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("agent_id")), 10, 64)
-	values, err := metricsvc.NewService().TagValues(ctx, user, metricsvc.Query{
+	values, err := S().Metric.TagValues(ctx, user, metricsvc.Query{
 		ProjectID: projectID, AgentID: agentID, Metric: c.Query("metric"), From: from, To: to,
 	}, c.Query("tag"))
 	if err != nil {
@@ -86,7 +86,7 @@ func listMetricMeta(ctx context.Context, c *app.RequestContext) {
 	if _, ok := requireUser(ctx, c); !ok {
 		return
 	}
-	rows, err := metricsvc.NewService().MetricDescriptions(ctx, c.Query("metric"))
+	rows, err := S().Metric.MetricDescriptions(ctx, c.Query("metric"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -111,7 +111,7 @@ func saveMetricMeta(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := metricsvc.NewService().SaveMetricDescription(ctx, user, &model.MetricDescription{
+	row, err := S().Metric.SaveMetricDescription(ctx, user, &model.MetricDescription{
 		PluginName: req.PluginName, MetricsName: c.Param("metric"),
 		GroupName: req.GroupName, GroupChName: req.GroupChName,
 		MetricsChName: req.MetricsChName, Unit: req.Unit, Description: req.Description,
@@ -127,7 +127,7 @@ func listMetricTagMeta(ctx context.Context, c *app.RequestContext) {
 	if _, ok := requireUser(ctx, c); !ok {
 		return
 	}
-	rows, err := metricsvc.NewService().MetricTagInfos(ctx, c.Query("metric"))
+	rows, err := S().Metric.MetricTagInfos(ctx, c.Query("metric"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -148,7 +148,7 @@ func ingestMetrics(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := metricsvc.NewService().Ingest(ctx, agentID, req.Samples); err != nil {
+	if err := S().Metric.Ingest(ctx, agentID, req.Samples); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -176,7 +176,7 @@ func queryMetrics(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := metricsvc.NewService().Query(ctx, user, metricsvc.Query{
+	rows, err := S().Metric.Query(ctx, user, metricsvc.Query{
 		ProjectID: projectID, AgentID: agentID, Metric: c.Query("metric"),
 		From: from, To: to, Limit: queryInt(c, "limit", 2000),
 	})
@@ -197,7 +197,7 @@ func metricNames(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	names, err := metricsvc.NewService().Names(ctx, user, projectID)
+	names, err := S().Metric.Names(ctx, user, projectID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -215,7 +215,7 @@ func latestMetrics(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := metricsvc.NewService().Latest(ctx, user, agentID)
+	rows, err := S().Metric.Latest(ctx, user, agentID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

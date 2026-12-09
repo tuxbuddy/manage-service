@@ -7,7 +7,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
@@ -31,7 +30,7 @@ func listPluginData(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	latest := c.Query("latest") == "1" || strings.EqualFold(c.Query("latest"), "true")
-	rows, err := plugindata.NewService().List(ctx, user, agentID,
+	rows, err := S().PluginData.List(ctx, user, agentID,
 		c.Query("plugin"), c.Query("group"), c.Query("keyword"), latest, queryInt(c, "limit", 1000))
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -50,7 +49,7 @@ func listPluginGroups(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	groups, err := plugindata.NewService().Groups(ctx, user, agentID)
+	groups, err := S().PluginData.Groups(ctx, user, agentID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -82,7 +81,7 @@ func IngestPluginData(ctx context.Context, c *app.RequestContext) {
 		resp.BadRequest(c, "plugin payload too large")
 		return
 	}
-	count, err := plugindata.NewService().Ingest(ctx, agentID, body)
+	count, err := S().PluginData.Ingest(ctx, agentID, body)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

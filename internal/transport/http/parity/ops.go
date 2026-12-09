@@ -8,7 +8,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
@@ -50,7 +49,7 @@ func createOpsTask(ctx context.Context, c *app.RequestContext) {
 	if len(req.Payload) == 0 {
 		req.Payload = json.RawMessage(`{}`)
 	}
-	view, err := opssvc.NewService().Create(ctx, user, projectID, req.Action, req.AgentIDs, req.Payload)
+	view, err := S().Ops.Create(ctx, user, projectID, req.Action, req.AgentIDs, req.Payload)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -86,7 +85,7 @@ func cleanupOpsTasks(ctx context.Context, c *app.RequestContext) {
 		stamp := time.Unix(req.Before, 0).UTC()
 		before = &stamp
 	}
-	matched, deleted, statuses, err := opssvc.NewService().Cleanup(
+	matched, deleted, statuses, err := S().Ops.Cleanup(
 		ctx, user, projectID, before, req.Statuses, dryRun)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -107,7 +106,7 @@ func listOpsTasks(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	views, total, page, pageSize, err := opssvc.NewService().List(ctx, user, projectID,
+	views, total, page, pageSize, err := S().Ops.List(ctx, user, projectID,
 		queryInt(c, "page", 1), queryInt(c, "page_size", 20), c.Query("status"), c.Query("action"),
 		uint64(queryInt(c, "agent_id", 0)))
 	if err != nil {
@@ -127,7 +126,7 @@ func getOpsTask(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := opssvc.NewService().Get(ctx, user, taskID)
+	view, err := S().Ops.Get(ctx, user, taskID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -145,7 +144,7 @@ func cancelOpsTask(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := opssvc.NewService().Cancel(ctx, user, taskID)
+	view, err := S().Ops.Cancel(ctx, user, taskID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -163,7 +162,7 @@ func retryOpsTask(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := opssvc.NewService().Retry(ctx, user, taskID)
+	view, err := S().Ops.Retry(ctx, user, taskID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -177,7 +176,7 @@ func pullAgentOpsTasks(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	tasks, err := opssvc.NewService().Pull(ctx, agentID, queryInt(c, "limit", 5))
+	tasks, err := S().Ops.Pull(ctx, agentID, queryInt(c, "limit", 5))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -205,7 +204,7 @@ func reportAgentOpsTask(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := opssvc.NewService().Report(ctx, agentID, targetID, req.Status, req.Message, req.Result); err != nil {
+	if err := S().Ops.Report(ctx, agentID, targetID, req.Status, req.Message, req.Result); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}

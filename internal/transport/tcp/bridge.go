@@ -24,8 +24,8 @@ import (
 
 	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
-	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
 	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
+	appservices "github.com/tuxbuddy/manage-service/internal/app/services"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -58,7 +58,7 @@ type agentUpload struct {
 }
 
 func newBridge(svc *agentsvc.Service, log logx.Logger) *bridge {
-	b := &bridge{svc: svc, ops: opssvc.NewService(), log: log,
+	b := &bridge{svc: svc, ops: appservices.Get().Ops, log: log,
 		uploads: make(map[string]*agentUpload), large: make(map[uint64]*largeSession)}
 	b.largeSeq.Store(1)
 	return b
@@ -491,7 +491,7 @@ func (b *bridge) handleUploadFinish(ctx context.Context, conn net.Conn, frame *p
 	if name == "" {
 		name = "agent-file"
 	}
-	artifact, err := artifactsvc.NewService().Save(ctx, &model.User{Username: "legacy-tcp-agent"},
+	artifact, err := appservices.Get().Artifact.Save(ctx, &model.User{Username: "legacy-tcp-agent"},
 		name, name, "application/octet-stream", bytes.NewReader(buf.Bytes()), int64(buf.Len()))
 	if err != nil {
 		_ = writeFrame(conn, frame.SeqID, protocol.TypeArtifactPutFinishResp,
@@ -499,7 +499,7 @@ func (b *bridge) handleUploadFinish(ctx context.Context, conn net.Conn, frame *p
 		return
 	}
 	if upload.declaredMD5 != "" && !strings.EqualFold(upload.declaredMD5, artifact.MD5) {
-		_ = artifactsvc.NewService().Delete(ctx, artifact.ID)
+		_ = appservices.Get().Artifact.Delete(ctx, artifact.ID)
 		_ = writeFrame(conn, frame.SeqID, protocol.TypeArtifactPutFinishResp,
 			encodeUploadFinishResp("", artifact.MD5, artifact.Size, 1, "md5 mismatch"))
 		return

@@ -12,7 +12,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
-	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
+	appservices "github.com/tuxbuddy/manage-service/internal/app/services"
 )
 
 // 大数据拉取协议（0x10–0x17）服务端实现。
@@ -242,7 +242,7 @@ func (b *bridge) handleLargeFrag(ctx context.Context, conn net.Conn, frame *prot
 			encodeRestart(req.taskID, session.dataID, err.Error()))
 		return
 	}
-	if _, err := plugindata.NewService().Ingest(ctx, agentID, assembled); err != nil {
+	if _, err := appservices.Get().PluginData.Ingest(ctx, agentID, assembled); err != nil {
 		delete(b.large, session.taskID)
 		b.largeMu.Unlock()
 		b.log.Warn("legacy large-data plugin ingest failed",

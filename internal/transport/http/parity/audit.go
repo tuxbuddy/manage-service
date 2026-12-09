@@ -48,7 +48,7 @@ func listAuditLogs(ctx context.Context, c *app.RequestContext) {
 		userID = value
 	}
 	page, pageSize := auditPaging(c)
-	svc := auditsvc.NewService()
+	svc := S().Audit
 	rows, total, err := svc.List(ctx, user, auditsvc.Filter{
 		UserID: userID, Action: c.Query("action"), Path: c.Query("path"), Keyword: c.Query("keyword"),
 		Page: page, PageSize: pageSize,
@@ -91,7 +91,7 @@ func recordBrowse(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	auditsvc.NewService().Record(ctx, auditsvc.Entry{
+	S().Audit.Record(ctx, auditsvc.Entry{
 		UserID: user.ID, Username: user.Username, Action: model.AuditActionBrowse,
 		Method: "BROWSE", Path: req.Path, ModuleID: req.ModuleID,
 		IP: c.ClientIP(), UserAgent: string(c.UserAgent()), Status: 200,
@@ -104,7 +104,7 @@ func listMenus(ctx context.Context, c *app.RequestContext) {
 	if !ok {
 		return
 	}
-	menus, err := auditsvc.NewService().Menus(ctx, user)
+	menus, err := S().Audit.Menus(ctx, user)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -122,7 +122,7 @@ func checkPermission(ctx context.Context, c *app.RequestContext) {
 		resp.BadRequest(c, "path is required")
 		return
 	}
-	allowed, err := auditsvc.NewService().HasPermission(ctx, user, path)
+	allowed, err := S().Audit.HasPermission(ctx, user, path)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -135,7 +135,7 @@ func allowPermissions(ctx context.Context, c *app.RequestContext) {
 	if !ok {
 		return
 	}
-	paths, err := auditsvc.NewService().AllowPermissions(ctx, user)
+	paths, err := S().Audit.AllowPermissions(ctx, user)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

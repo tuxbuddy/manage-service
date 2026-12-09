@@ -9,7 +9,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -49,7 +48,7 @@ func uploadArtifact(ctx context.Context, c *app.RequestContext) {
 	}
 	defer file.Close()
 	name := strings.TrimSpace(c.PostForm("name"))
-	artifact, err := artifactsvc.NewService().Save(ctx, user, name, header.Filename,
+	artifact, err := S().Artifact.Save(ctx, user, name, header.Filename,
 		header.Header.Get("Content-Type"), file, header.Size)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -59,7 +58,7 @@ func uploadArtifact(ctx context.Context, c *app.RequestContext) {
 }
 
 func listArtifacts(ctx context.Context, c *app.RequestContext) {
-	rows, total, page, pageSize, err := artifactsvc.NewService().List(ctx,
+	rows, total, page, pageSize, err := S().Artifact.List(ctx,
 		queryInt(c, "page", 1), queryInt(c, "page_size", 20), c.Query("keyword"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -74,7 +73,7 @@ func getArtifact(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	artifact, err := artifactsvc.NewService().Get(ctx, id)
+	artifact, err := S().Artifact.Get(ctx, id)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -88,7 +87,7 @@ func downloadArtifact(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	artifact, err := artifactsvc.NewService().Get(ctx, id)
+	artifact, err := S().Artifact.Get(ctx, id)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -108,7 +107,7 @@ func deleteArtifact(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	artifact, err := artifactsvc.NewService().Get(ctx, id)
+	artifact, err := S().Artifact.Get(ctx, id)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -117,7 +116,7 @@ func deleteArtifact(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, forbidden("only creator or super admin can delete artifacts"))
 		return
 	}
-	if err := artifactsvc.NewService().Delete(ctx, id); err != nil {
+	if err := S().Artifact.Delete(ctx, id); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -139,7 +138,7 @@ func beginArtifactUpload(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	upload, err := artifactsvc.NewService().BeginUpload(ctx, user, req.Name, req.Filename,
+	upload, err := S().Artifact.BeginUpload(ctx, user, req.Name, req.Filename,
 		req.Size, req.ChunkSize)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -158,7 +157,7 @@ func getArtifactUpload(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	upload, err := artifactsvc.NewService().GetUpload(ctx, user, uploadID)
+	upload, err := S().Artifact.GetUpload(ctx, user, uploadID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -186,7 +185,7 @@ func putArtifactChunk(ctx context.Context, c *app.RequestContext) {
 		resp.BadRequest(c, "read chunk failed")
 		return
 	}
-	upload, err := artifactsvc.NewService().PutChunk(ctx, user, uploadID, index, body)
+	upload, err := S().Artifact.PutChunk(ctx, user, uploadID, index, body)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -208,7 +207,7 @@ func completeArtifactUpload(ctx context.Context, c *app.RequestContext) {
 		Name string `json:"name"`
 	}
 	_ = bindJSON(c, &req)
-	artifact, err := artifactsvc.NewService().CompleteUpload(ctx, user, uploadID, req.Name)
+	artifact, err := S().Artifact.CompleteUpload(ctx, user, uploadID, req.Name)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -226,7 +225,7 @@ func abortArtifactUpload(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := artifactsvc.NewService().AbortUpload(ctx, user, uploadID); err != nil {
+	if err := S().Artifact.AbortUpload(ctx, user, uploadID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -239,7 +238,7 @@ func agentDownloadArtifact(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	artifact, err := artifactsvc.NewService().Get(ctx, id)
+	artifact, err := S().Artifact.Get(ctx, id)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -271,7 +270,7 @@ func UploadAgentArtifact(ctx context.Context, c *app.RequestContext) {
 	}
 	defer file.Close()
 	name := strings.TrimSpace(c.PostForm("name"))
-	artifact, err := artifactsvc.NewService().Save(ctx,
+	artifact, err := S().Artifact.Save(ctx,
 		&model.User{Username: "agent-" + strconv.FormatUint(agentID, 10)},
 		name, header.Filename, header.Header.Get("Content-Type"), file, header.Size)
 	if err != nil {

@@ -6,7 +6,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 	tcpgw "github.com/tuxbuddy/manage-service/internal/transport/tcp"
@@ -29,7 +28,7 @@ func agentConnection(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if _, err := agentsvc.NewService().GetFor(ctx, user, agentID); err != nil {
+	if _, err := S().Agent.GetFor(ctx, user, agentID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}

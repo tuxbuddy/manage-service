@@ -12,7 +12,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
 	repoApp "github.com/tuxbuddy/manage-service/internal/app/repository"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
@@ -562,7 +561,7 @@ func installRepositoryPackages(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	payload, _ := json.Marshal(map[string]any{"packages": req.Packages, "action": req.Action})
-	task, err := opssvc.NewService().Create(ctx, user, repoView.ProjectID, "package_install",
+	task, err := S().Ops.Create(ctx, user, repoView.ProjectID, "package_install",
 		req.AgentIDs, payload)
 	if err != nil {
 		resp.Fail(ctx, c, err)

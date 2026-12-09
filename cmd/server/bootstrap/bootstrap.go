@@ -110,6 +110,8 @@ func Run() error {
 		if err != nil {
 			return err
 		}
+		// parity handler 的领域服务装载（进程内一次；此前每请求 NewService 实例分裂）
+		parityhttp.InitServices()
 		authSvc, agentSvc, commandSvc, auditSvc := svc.auth, svc.agent, svc.command, svc.audit
 
 		if cfg.Redis != nil {

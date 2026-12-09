@@ -6,7 +6,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
@@ -14,7 +13,7 @@ import (
 func RegisterAgentCA(h *server.Hertz) {
 	g := h.Group("/api/v1/agent-ca")
 	g.GET("/cert", func(_ context.Context, c *app.RequestContext) {
-		pemData := agentsvc.NewService().CACertPEM()
+		pemData := S().Agent.CACertPEM()
 		if len(pemData) == 0 {
 			resp.NotFound(c, "agent CA is not configured")
 			return
@@ -24,7 +23,7 @@ func RegisterAgentCA(h *server.Hertz) {
 	})
 	g.POST("/agents/:agent_id/cert-renew", RenewAgentCertificate)
 	g.GET("/crl", func(ctx context.Context, c *app.RequestContext) {
-		pemData, err := agentsvc.NewService().CRL(ctx)
+		pemData, err := S().Agent.CRL(ctx)
 		if err != nil {
 			resp.Fail(ctx, c, err)
 			return
@@ -41,7 +40,7 @@ func RenewAgentCertificate(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	issued, err := agentsvc.NewService().IssueCert(ctx, agentID)
+	issued, err := S().Agent.IssueCert(ctx, agentID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

@@ -7,7 +7,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 
 	orgsvc "github.com/tuxbuddy/manage-service/internal/app/org"
-	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
@@ -35,7 +34,7 @@ func getProjectProfile(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := projectsvc.NewService().Get(ctx, user, projectID)
+	view, err := S().Project.Get(ctx, user, projectID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -61,7 +60,7 @@ func updateProjectProfile(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := projectsvc.NewService().UpdateProfile(ctx, user, projectID, req.EnName, req.Organization)
+	view, err := S().Project.UpdateProfile(ctx, user, projectID, req.EnName, req.Organization)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -79,7 +78,7 @@ func listBusiness(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := orgsvc.NewService().ListBusiness(ctx, user, projectID)
+	rows, err := S().Org.ListBusiness(ctx, user, projectID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -102,7 +101,7 @@ func createBusiness(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := orgsvc.NewService().CreateBusiness(ctx, user, projectID, req)
+	row, err := S().Org.CreateBusiness(ctx, user, projectID, req)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -125,7 +124,7 @@ func updateBusiness(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := orgsvc.NewService().UpdateBusiness(ctx, user, id, req)
+	row, err := S().Org.UpdateBusiness(ctx, user, id, req)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -143,7 +142,7 @@ func deleteBusiness(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := orgsvc.NewService().DeleteBusiness(ctx, user, id); err != nil {
+	if err := S().Org.DeleteBusiness(ctx, user, id); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -151,7 +150,7 @@ func deleteBusiness(ctx context.Context, c *app.RequestContext) {
 }
 
 func listDepartments(ctx context.Context, c *app.RequestContext) {
-	rows, err := orgsvc.NewService().ListDepartments(ctx)
+	rows, err := S().Org.ListDepartments(ctx)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -173,7 +172,7 @@ func createDepartment(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := orgsvc.NewService().CreateDepartment(ctx, user, req.Name, req.ParentID, req.Level)
+	row, err := S().Org.CreateDepartment(ctx, user, req.Name, req.ParentID, req.Level)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -200,7 +199,7 @@ func updateDepartment(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := orgsvc.NewService().UpdateDepartment(ctx, user, id, req.Name, req.ParentID, req.Level)
+	row, err := S().Org.UpdateDepartment(ctx, user, id, req.Name, req.ParentID, req.Level)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -218,7 +217,7 @@ func deleteDepartment(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := orgsvc.NewService().DeleteDepartment(ctx, user, id); err != nil {
+	if err := S().Org.DeleteDepartment(ctx, user, id); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}

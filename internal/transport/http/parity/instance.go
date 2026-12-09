@@ -13,16 +13,13 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
-	"gopkg.in/yaml.v3"
 
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
-	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
-	commandsvc "github.com/tuxbuddy/manage-service/internal/app/command"
 	instancesvc "github.com/tuxbuddy/manage-service/internal/app/instance"
-	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
-	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+
+	"gopkg.in/yaml.v3"
 )
 
 // RegisterInstance 注册实例/集群/资产清单路由。
@@ -85,7 +82,7 @@ func previewCommand(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	commandLine, timeout, err := commandsvc.NewService().Preview(ctx, user, projectID, commandID, req.Params)
+	commandLine, timeout, err := S().Command.Preview(ctx, user, projectID, commandID, req.Params)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -104,7 +101,7 @@ func clusterKernelStats(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	clusterID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("cluster_id")), 10, 64)
-	rows, err := instancesvc.NewService().ClusterKernelStats(ctx, user, projectID, clusterID,
+	rows, err := S().Instance.ClusterKernelStats(ctx, user, projectID, clusterID,
 		c.Query("kernel"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -127,7 +124,7 @@ func businessInstanceCounts(ctx context.Context, c *app.RequestContext) {
 	if raw := strings.TrimSpace(c.Query("level3")); raw != "" {
 		level3 = strings.Split(raw, ",")
 	}
-	rows, err := instancesvc.NewService().BusinessInstanceCounts(ctx, user, projectID,
+	rows, err := S().Instance.BusinessInstanceCounts(ctx, user, projectID,
 		c.Query("level1"), c.Query("level2"), level3)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -146,7 +143,7 @@ func listAgentPlugins(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := instancesvc.NewService().ListAgentPlugins(ctx, user, agentID)
+	rows, err := S().Instance.ListAgentPlugins(ctx, user, agentID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -164,7 +161,7 @@ func listProjectPlugins(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := instancesvc.NewService().ListProjectPlugins(ctx, user, projectID)
+	rows, err := S().Instance.ListProjectPlugins(ctx, user, projectID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -267,7 +264,7 @@ func pluginAction(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 	}
-	agent, err := agentsvc.NewService().GetFor(ctx, user, agentID)
+	agent, err := S().Agent.GetFor(ctx, user, agentID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -288,7 +285,7 @@ func pluginAction(ctx context.Context, c *app.RequestContext) {
 			resp.Fail(ctx, c, err)
 			return
 		}
-		artifact, err := artifactsvc.NewService().Get(ctx, req.ArtifactID)
+		artifact, err := S().Artifact.Get(ctx, req.ArtifactID)
 		if err != nil {
 			resp.Fail(ctx, c, err)
 			return
@@ -312,7 +309,7 @@ func pluginAction(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	task, err := opssvc.NewService().Create(ctx, user, agent.ProjectID, "plugin_action",
+	task, err := S().Ops.Create(ctx, user, agent.ProjectID, "plugin_action",
 		[]uint64{agentID}, payload)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -331,7 +328,7 @@ func listClusters(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	views, err := instancesvc.NewService().ListClusters(ctx, user, projectID)
+	views, err := S().Instance.ListClusters(ctx, user, projectID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -359,7 +356,7 @@ func createCluster(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := instancesvc.NewService().CreateCluster(ctx, user, projectID, req.Name, req.Description)
+	view, err := S().Instance.CreateCluster(ctx, user, projectID, req.Name, req.Description)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -385,7 +382,7 @@ func updateCluster(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := instancesvc.NewService().UpdateCluster(ctx, user, clusterID, req.Name, req.Description)
+	view, err := S().Instance.UpdateCluster(ctx, user, clusterID, req.Name, req.Description)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -403,7 +400,7 @@ func deleteCluster(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := instancesvc.NewService().DeleteCluster(ctx, user, clusterID); err != nil {
+	if err := S().Instance.DeleteCluster(ctx, user, clusterID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -420,7 +417,7 @@ func projectOverview(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := instancesvc.NewService().Overview(ctx, user, projectID)
+	view, err := S().Instance.Overview(ctx, user, projectID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -439,7 +436,7 @@ func listProjectInstances(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	clusterID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("cluster_id")), 10, 64)
-	views, total, page, pageSize, err := agentsvc.NewService().ListProjectFor(ctx, user, projectID,
+	views, total, page, pageSize, err := S().Agent.ListProjectFor(ctx, user, projectID,
 		queryInt(c, "page", 1), queryInt(c, "page_size", 20), c.Query("status"), c.Query("keyword"), clusterID,
 		c.Query("os_name"), c.Query("os_kernel"))
 	if err != nil {
@@ -459,7 +456,7 @@ func exportAgents(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	views, err := agentsvc.NewService().ListProjectAll(ctx, user, projectID)
+	views, err := S().Agent.ListProjectAll(ctx, user, projectID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -550,7 +547,7 @@ func importAgents(ctx context.Context, c *app.RequestContext) {
 		resp.BadRequest(c, "at most 1000 agents per import")
 		return
 	}
-	svc := agentsvc.NewService()
+	svc := S().Agent
 	created := make([]any, 0, len(req.Agents))
 	failures := make([]map[string]any, 0)
 	for index, item := range req.Agents {
@@ -577,7 +574,7 @@ func batchDeleteAgents(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	deleted, err := agentsvc.NewService().BatchDeleteFor(ctx, user, req.AgentIDs)
+	deleted, err := S().Agent.BatchDeleteFor(ctx, user, req.AgentIDs)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -624,7 +621,7 @@ func updateAgentAsset(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := agentsvc.NewService().UpdateAsset(ctx, user, agentID, agentsvc.AssetUpdate{
+	view, err := S().Agent.UpdateAsset(ctx, user, agentID, agentsvc.AssetUpdate{
 		Hostname: req.Hostname, IP: req.IP, MAC: req.MAC, AssetID: req.AssetID, SN: req.SN,
 		OSName: req.OSName, OSFamily: req.OSFamily, OSVersionID: req.OSVersionID,
 		OSKernel: req.OSKernel, Arch: req.Arch, ServerSubType: req.ServerSubType,
@@ -650,7 +647,7 @@ func deleteAgent(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := agentsvc.NewService().DeleteFor(ctx, user, agentID); err != nil {
+	if err := S().Agent.DeleteFor(ctx, user, agentID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -667,7 +664,7 @@ func getInventory(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := instancesvc.NewService().GetInventory(ctx, user, agentID)
+	view, err := S().Instance.GetInventory(ctx, user, agentID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -685,7 +682,7 @@ func listAgentPackages(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := instancesvc.NewService().ListPackages(ctx, user, agentID, c.Query("keyword"))
+	rows, err := S().Instance.ListPackages(ctx, user, agentID, c.Query("keyword"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -705,7 +702,7 @@ func UploadInventory(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := instancesvc.NewService().ReplaceInventory(ctx, agentID, payload); err != nil {
+	if err := S().Instance.ReplaceInventory(ctx, agentID, payload); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -722,7 +719,7 @@ func deleteProject(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := projectsvc.NewService().Delete(ctx, user, projectID); err != nil {
+	if err := S().Project.Delete(ctx, user, projectID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -734,7 +731,7 @@ func listOSNames(ctx context.Context, c *app.RequestContext) {
 	if !ok {
 		return
 	}
-	names, _, err := instancesvc.NewService().Catalogs(ctx, user)
+	names, _, err := S().Instance.Catalogs(ctx, user)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -747,7 +744,7 @@ func listKernelReleases(ctx context.Context, c *app.RequestContext) {
 	if !ok {
 		return
 	}
-	_, kernels, err := instancesvc.NewService().Catalogs(ctx, user)
+	_, kernels, err := S().Instance.Catalogs(ctx, user)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -765,7 +762,7 @@ func listInstanceIPs(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rows, err := instancesvc.NewService().ListIPMappings(ctx, user, agentID)
+	rows, err := S().Instance.ListIPMappings(ctx, user, agentID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -791,7 +788,7 @@ func addInstanceIP(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := instancesvc.NewService().AddIPMapping(ctx, user, agentID, req.IP, req.Primary)
+	row, err := S().Instance.AddIPMapping(ctx, user, agentID, req.IP, req.Primary)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -814,7 +811,7 @@ func deleteInstanceIP(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := instancesvc.NewService().DeleteIPMapping(ctx, user, agentID, mappingID); err != nil {
+	if err := S().Instance.DeleteIPMapping(ctx, user, agentID, mappingID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -826,7 +823,7 @@ func quickSearchInstances(ctx context.Context, c *app.RequestContext) {
 	if !ok {
 		return
 	}
-	rows, err := instancesvc.NewService().QuickSearch(ctx, user, c.Query("keyword"))
+	rows, err := S().Instance.QuickSearch(ctx, user, c.Query("keyword"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -845,7 +842,7 @@ func listClusterInstanceMappings(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	clusterID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("cluster_id")), 10, 64)
-	rows, err := instancesvc.NewService().ListClusterMappings(ctx, user, projectID, clusterID)
+	rows, err := S().Instance.ListClusterMappings(ctx, user, projectID, clusterID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -871,7 +868,7 @@ func addClusterInstanceMapping(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := instancesvc.NewService().AddClusterMapping(ctx, user, projectID, req.ClusterID,
+	if err := S().Instance.AddClusterMapping(ctx, user, projectID, req.ClusterID,
 		req.Instance); err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -897,7 +894,7 @@ func importClusterInstanceMappings(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	assigned, failures, err := instancesvc.NewService().ImportClusterMappings(ctx, user, projectID,
+	assigned, failures, err := S().Instance.ImportClusterMappings(ctx, user, projectID,
 		req.ClusterID, req.Instances)
 	if err != nil {
 		resp.Fail(ctx, c, err)

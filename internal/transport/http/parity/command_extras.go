@@ -49,7 +49,7 @@ func cleanupCommandActions(ctx context.Context, c *app.RequestContext) {
 		stamp := time.Unix(req.Before, 0).UTC()
 		before = &stamp
 	}
-	result, err := commandsvc.NewService().Cleanup(ctx, user, projectID, commandsvc.CleanupInput{
+	result, err := S().Command.Cleanup(ctx, user, projectID, commandsvc.CleanupInput{
 		Before: before, Statuses: req.Statuses, DryRun: dryRun,
 	})
 	if err != nil {
@@ -64,7 +64,7 @@ func listBuiltinCommands(ctx context.Context, c *app.RequestContext) {
 	if !ok {
 		return
 	}
-	rows, err := commandsvc.NewService().Builtins(ctx, user)
+	rows, err := S().Command.Builtins(ctx, user)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -82,7 +82,7 @@ func listCommandTypes(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	types, err := commandsvc.NewService().Types(ctx, user, projectID)
+	types, err := S().Command.Types(ctx, user, projectID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

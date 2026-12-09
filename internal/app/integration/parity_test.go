@@ -14,17 +14,18 @@ import (
 	"time"
 
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
+	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
 	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	instancesvc "github.com/tuxbuddy/manage-service/internal/app/instance"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
-	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
 	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
 	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+	parityhttp "github.com/tuxbuddy/manage-service/internal/transport/http/parity"
 )
 
 type env struct {
@@ -38,6 +39,8 @@ func setup(t *testing.T) *env {
 	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
 		t.Fatalf("db init: %v", err)
 	}
+	// parity handler 服务装载（每用例新实例，绑定本用例内存库）
+	parityhttp.InitServices()
 	t.Cleanup(func() { _ = db.Close() })
 	if err := db.AutoMigrate(); err != nil {
 		t.Fatalf("migrate: %v", err)

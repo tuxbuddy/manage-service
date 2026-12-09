@@ -13,6 +13,7 @@ import (
 	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
+	appservices "github.com/tuxbuddy/manage-service/internal/app/services"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 )
 
@@ -43,7 +44,7 @@ func (b *bridge) handleDataSmall(ctx context.Context, conn net.Conn, frame *prot
 				writeSmallAck(conn, frame.SeqID, seqID, false, "agent not registered")
 				return
 			}
-			if _, err := plugindata.NewService().Ingest(ctx, agentID, req.payload); err != nil {
+			if _, err := appservices.Get().PluginData.Ingest(ctx, agentID, req.payload); err != nil {
 				b.log.Warn("legacy plugin data ingest failed",
 					"agent_id", agentID, "error", err.Error())
 				writeSmallAck(conn, frame.SeqID, seqID, false, err.Error())
@@ -69,7 +70,7 @@ func (b *bridge) handleDataSmall(ctx context.Context, conn net.Conn, frame *prot
 		}
 	}
 	if agentID != 0 && len(samples) > 0 {
-		if err := metricsvc.NewService().Ingest(ctx, agentID, samples); err != nil {
+		if err := appservices.Get().Metric.Ingest(ctx, agentID, samples); err != nil {
 			b.log.Warn("legacy metrics ingest failed", "agent_id", agentID, "error", err)
 			writeSmallAck(conn, frame.SeqID, seqID, false, err.Error())
 			return
