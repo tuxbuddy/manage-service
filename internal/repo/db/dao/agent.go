@@ -99,8 +99,27 @@ func (r *AgentRepository) UpdateFields(ctx context.Context, id uint64, fields ma
 }
 
 // Delete 删除节点资产记录。
+//
+// 只删 agents 行会留下节点侧的孤儿数据：IP 映射、软件包/补丁/插件清单、节点证书
+// 仍指向已不存在的节点；主键复用时新节点还会凭空继承这些记录。
+// 操作历史类数据（命令执行记录、运维任务目标、指标采样）属于留痕，保留不删。
 func (r *AgentRepository) Delete(ctx context.Context, id uint64) error {
-	return r.db.WithContext(ctx).Delete(&model.Agent{}, id).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, row := range []any{
+			&model.InstanceIPMapping{},
+			&model.InstancePackage{},
+			&model.InstancePatch{},
+			&model.InstancePlugin{},
+			&model.InstanceSystemArg{},
+			&model.InstancePluginData{},
+			&model.AgentCertificate{},
+		} {
+			if err := tx.Where("agent_id = ?", id).Delete(row).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Delete(&model.Agent{}, id).Error
+	})
 }
 
 // ListByProject 返回项目下全部节点（导出用）。

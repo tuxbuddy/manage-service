@@ -33,6 +33,15 @@ func AutoMigrate() error {
 	if err := cleanOrphanProjectMembers(); err != nil {
 		return err
 	}
+	// 同理：旧版删除用户不清理 user_permissions，会留下指向已删用户的幽灵授权；
+	// 主键复用后新用户会凭空继承这些路径权限。
+	if err := cleanOrphanUserPermissions(); err != nil {
+		return err
+	}
+	// 旧版删除节点不清理 IP 映射与资产清单，会留下指向已删节点的孤儿记录。
+	if err := cleanOrphanAgentAssets(); err != nil {
+		return err
+	}
 	// 同理：旧版删除仓库不清理 repository_ai_analyses，每条含问答全文（2~4KB）。
 	return cleanOrphanRepositoryAnalyses()
 }
@@ -40,6 +49,31 @@ func AutoMigrate() error {
 // cleanOrphanProjectMembers 清理指向已不存在用户的部门成员记录；幂等。
 func cleanOrphanProjectMembers() error {
 	return DB.Exec("DELETE FROM project_members WHERE user_id NOT IN (SELECT id FROM users)").Error
+}
+
+// cleanOrphanUserPermissions 清理指向已不存在用户的路径级权限；幂等。
+func cleanOrphanUserPermissions() error {
+	return DB.Exec("DELETE FROM user_permissions WHERE user_id NOT IN (SELECT id FROM users)").Error
+}
+
+// cleanOrphanAgentAssets 清理节点已不存在的资产侧数据；幂等。
+// IP 映射、软件包/补丁/插件清单、节点证书都挂在节点上，节点删除后必须一并清掉。
+func cleanOrphanAgentAssets() error {
+	statements := []string{
+		"DELETE FROM instance_ip_mappings WHERE agent_id NOT IN (SELECT id FROM agents)",
+		"DELETE FROM instance_packages WHERE agent_id NOT IN (SELECT id FROM agents)",
+		"DELETE FROM instance_patches WHERE agent_id NOT IN (SELECT id FROM agents)",
+		"DELETE FROM instance_plugins WHERE agent_id NOT IN (SELECT id FROM agents)",
+		"DELETE FROM instance_system_args WHERE agent_id NOT IN (SELECT id FROM agents)",
+		"DELETE FROM instance_plugin_data WHERE agent_id NOT IN (SELECT id FROM agents)",
+		"DELETE FROM agent_certificates WHERE agent_id NOT IN (SELECT id FROM agents)",
+	}
+	for _, stmt := range statements {
+		if err := DB.Exec(stmt).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // cleanOrphanRepositoryAnalyses 清理仓库已不存在、但分析历史仍残留的记录；幂等。
