@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
