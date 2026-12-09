@@ -73,8 +73,10 @@ var builtinCommands = []builtinCommand{
 	},
 	{
 		Type: "audit", Domain: "审计", Title: "监控文件修改",
-		Detail:     "用 auditd 监控文件/目录的写入与属性变更",
-		Content:    "auditctl -w {path} -p wa -k {key} && auditctl -l | grep {key}",
+		Detail: "用 auditd 监控文件/目录的写入与属性变更",
+		// 规则已存在时 auditctl 会返回 "Rule exists"（退出码 255）；这里只过滤这一种
+		// 幂等情况，其它错误照常输出，最后由 grep 是否命中判定成败。
+		Content:    "auditctl -w {path} -p wa -k {key} 2>&1 | grep -vE 'Rule exists|error while processing'; auditctl -l | grep {key}",
 		TimeoutSec: 60,
 		Params: []Param{
 			{Name: "path", Type: ParamTypeInput, Required: true, Describe: "文件或目录绝对路径"},
@@ -84,13 +86,20 @@ var builtinCommands = []builtinCommand{
 	{
 		Type: "audit", Domain: "审计", Title: "监控系统时间修改",
 		Detail:     "监控 /etc/localtime 与时钟相关配置的变更",
-		Content:    "auditctl -w /etc/localtime -p wa -k ocm_time_change && auditctl -l | grep ocm_time_change",
+		Content:    "auditctl -w /etc/localtime -p wa -k ocm_time_change 2>&1 | grep -vE 'Rule exists|error while processing'; auditctl -l | grep ocm_time_change",
 		TimeoutSec: 60,
 	},
 	{
 		Type: "audit", Domain: "审计", Title: "查看审计事件",
-		Detail:     "按 key 查询最近的 auditd 事件",
-		Content:    "aureport --start recent --summary -k {key} 2>/dev/null || ausearch -k {key} -i | tail -n 200",
+		// aureport 不支持 --summary 与 -k 同时使用（会报 Unimplemented option），
+		// 查询按 key 用 ausearch；没有事件时退回 aureport 的 key 汇总。
+		// 注意不能写成 "ausearch | tail || aureport"：管道的退出码取自 tail（恒为 0），
+		// ausearch 的 "<no matches>"（退出码 1）到不了 || 分支。这里先取输出再判断。
+		// -ts recent 把扫描范围限制在最近 10 分钟，避免大日志下 ausearch 扫全量拖到超时。
+		Detail: "按 key 查询最近 10 分钟的 auditd 事件，没有事件时给 key 汇总",
+		Content: "out=$(ausearch -k {key} -ts recent -i 2>/dev/null); " +
+			"if [ -n \"$out\" ] && [ \"$out\" != \"<no matches>\" ]; then printf '%s\\n' \"$out\" | tail -n 200; " +
+			"else echo '最近 10 分钟没有该 key 的审计事件，下面是 key 汇总：'; aureport -k --start recent | tail -n 50; fi",
 		TimeoutSec: 60,
 		Params: []Param{
 			{Name: "key", Type: ParamTypeInput, Default: "ocm_file_change", Describe: "审计 key"},
