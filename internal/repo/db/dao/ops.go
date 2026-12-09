@@ -236,6 +236,33 @@ func (r *OpsTaskRepository) DeleteTerminalTasks(ctx context.Context, f TaskClean
 	}
 }
 
+// FailureMessages 一次查回一批任务的失败原因（取每个任务第一个非成功 target 的 message）。
+//
+// 列表页此前只显示「失败」，用户必须逐个进详情才能知道原因；这里按页一次 IN 查询，
+// 避免每个任务一次查询的 N+1。
+func (r *OpsTaskRepository) FailureMessages(ctx context.Context, taskIDs []uint64) (map[uint64]string, error) {
+	out := make(map[uint64]string, len(taskIDs))
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	var rows []*model.OpsTaskTarget
+	if err := r.db.WithContext(ctx).
+		Select("id", "task_id", "status", "message").
+		Where("task_id IN ?", taskIDs).
+		Where("status IN ?", []string{model.OpsTargetFailed, model.OpsTargetTimeout, model.OpsTargetCanceled}).
+		Order("task_id ASC, id ASC").
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if _, seen := out[row.TaskID]; seen {
+			continue
+		}
+		out[row.TaskID] = row.Message
+	}
+	return out, nil
+}
+
 // ListUnconvergedTasks 找出「target 已全部终态、但任务状态仍非终态」的任务。
 //
 // 背景：ReapLeased（已下发未回传转 timeout）与 ReapUnclaimed（从未领取转 timeout）

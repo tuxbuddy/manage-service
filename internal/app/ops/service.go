@@ -76,6 +76,9 @@ type View struct {
 	CreatedAt   time.Time       `json:"created_at"`
 	FinishedAt  *time.Time      `json:"finished_at,omitempty"`
 	Targets     []*TargetView   `json:"targets,omitempty"`
+	// Reason 是任务级失败原因（第一个非成功目标的 message），成功任务为空。
+	// 列表页据此直接展示原因，不必逐个进详情。
+	Reason string `json:"reason,omitempty"`
 }
 
 type TargetView struct {
@@ -180,11 +183,42 @@ func (s *Service) List(ctx context.Context, operator *model.User, projectID uint
 	if err != nil {
 		return nil, 0, page, pageSize, apperrors.Wrap(apperrors.CodeDBError, "list ops tasks failed", err)
 	}
+	taskIDs := make([]uint64, 0, len(tasks))
+	for _, task := range tasks {
+		taskIDs = append(taskIDs, task.ID)
+	}
+	reasons, err := s.tasks.FailureMessages(ctx, taskIDs)
+	if err != nil {
+		// 原因只是辅助信息，查失败不阻断列表。
+		reasons = map[uint64]string{}
+	}
 	views := make([]*View, 0, len(tasks))
 	for _, task := range tasks {
-		views = append(views, toView(task, nil))
+		view := toView(task, nil)
+		if reason := firstFailureReason(reasons[task.ID], ""); reason != "" {
+			view.Reason = reason
+		}
+		views = append(views, view)
 	}
 	return views, total, page, pageSize, nil
+}
+
+// firstFailureReason 归一失败原因：优先用节点给的消息，缺失时按状态兜底一句，
+// 避免详情里出现「失败了但什么都没写」。
+func firstFailureReason(message, status string) string {
+	message = strings.TrimSpace(message)
+	if message != "" {
+		return message
+	}
+	switch status {
+	case model.OpsTargetTimeout:
+		return "节点未在超时内领取任务（可能离线或未开启相关开关）"
+	case model.OpsTargetCanceled:
+		return "任务被取消，该节点未执行"
+	case model.OpsTargetFailed:
+		return "节点未返回失败原因"
+	}
+	return ""
 }
 
 func (s *Service) Get(ctx context.Context, operator *model.User, taskID uint64) (*View, error) {
@@ -583,9 +617,13 @@ func toView(task *model.OpsTask, targets []*model.OpsTaskTarget) *View {
 		CreatedAt: task.CreatedAt, FinishedAt: task.FinishedAt,
 	}
 	for _, target := range targets {
+		message := firstFailureReason(target.Message, target.Status)
+		if view.Reason == "" && message != "" {
+			view.Reason = message
+		}
 		view.Targets = append(view.Targets, &TargetView{
 			ID: target.ID, TaskID: target.TaskID, AgentID: target.AgentID, Status: target.Status,
-			Message: target.Message, Result: json.RawMessage(target.ResultJSON),
+			Message: message, Result: json.RawMessage(target.ResultJSON),
 			LeasedAt: target.LeasedAt, FinishedAt: target.FinishedAt,
 		})
 	}

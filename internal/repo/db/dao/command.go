@@ -286,7 +286,7 @@ func (r *ActionRepository) ReapExpired(ctx context.Context, now time.Time, pendi
 		Where("status = ? AND created_at < ?", model.CommandActionPending, pendingCutoff).
 		Updates(map[string]any{
 			"status":      model.CommandActionTimeout,
-			"error":       "timed out waiting for an agent to pick up the command",
+			"error":       "等待超时：节点未在有效期内领取命令（节点可能离线，或未开启 control_plane.execute_commands）",
 			"finished_at": now,
 			"updated_at":  now,
 		})
@@ -313,7 +313,7 @@ func (r *ActionRepository) ReapExpired(ctx context.Context, now time.Time, pendi
 			Where("id = ? AND status = ?", action.ID, model.CommandActionRunning).
 			Updates(map[string]any{
 				"status":      model.CommandActionTimeout,
-				"error":       "execution timed out (agent did not report a result)",
+				"error":       "执行超时：节点已领取但未在超时内回传结果",
 				"finished_at": now,
 				"updated_at":  now,
 			})
