@@ -29,7 +29,14 @@ const sqliteMaxOpenConns = 8
 //   - journal_mode(WAL)：默认 rollback journal 下读写互斥，WAL 允许读写并发；
 //   - busy_timeout(5000)：默认遇到锁立即报 SQLITE_BUSY，外部工具（sqlite3 CLI、
 //     migrate-legacy）会随机失败；
-//   - synchronous(NORMAL)：WAL 下的推荐档位，兼顾持久性与写入吞吐。
+//   - synchronous(NORMAL)：WAL 下的推荐档位，兼顾持久性与写入吞吐；
+//   - _txlock=immediate：事务开启即取写锁。
+//
+// _txlock=immediate 是并发写的关键：事务若"先 SELECT 后 INSERT/UPDATE"，deferred
+// 事务会先拿读快照再升级写锁，别处一旦已提交，升级即返回 SQLITE_BUSY_SNAPSHOT——
+// busy_timeout 对该错误无效（不能靠等待解决），表现为瞬时 "database is locked"。
+// 控制面的 DAO 里这类读后写事务很多（用户/资产/任务），改用 immediate 后写锁在
+// 事务开头排队获取，并发写互相等待而不是打死。
 //
 // 已含 query 参数或 file: 前缀的 DSN 视为调用方显式配置，原样透传。
 func sqliteDSN(path string) string {
@@ -43,12 +50,13 @@ func sqliteDSN(path string) string {
 	// 内存库，避免测试间数据串扰。
 	if strings.Contains(path, ":memory:") {
 		n := memDBSeq.Add(1)
-		return fmt.Sprintf("file:memdb-%d-%d?mode=memory&cache=shared&_pragma=busy_timeout(5000)", os.Getpid(), n)
+		return fmt.Sprintf("file:memdb-%d-%d?mode=memory&cache=shared&_pragma=busy_timeout(5000)&_txlock=immediate", os.Getpid(), n)
 	}
 	return "file:" + path +
 		"?_pragma=journal_mode(WAL)" +
 		"&_pragma=busy_timeout(5000)" +
-		"&_pragma=synchronous(NORMAL)"
+		"&_pragma=synchronous(NORMAL)" +
+		"&_txlock=immediate"
 }
 
 // Init 按驱动打开数据库。
