@@ -1,4 +1,4 @@
-.PHONY: build run test test-race test-cover clean docker-build docker-run lint gen-http-new gen-http-update gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get e2e e2e-legacy-tcp e2e-legacy-trpc e2e-real loadtest
+.PHONY: build build-linux-arm64 build-linux-amd64 verify-version run dev test test-race test-cover clean docker-build docker-run lint gen-http-new gen-http-update gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get e2e e2e-legacy-tcp e2e-legacy-trpc e2e-real loadtest
 
 APP_NAME=manage-service
 MODULE_NAME=github.com/tuxbuddy/manage-service
@@ -6,16 +6,42 @@ MAIN_PATH=./cmd/server
 IDL_PATH=idl
 GEN_SCRIPT=./scripts/gen.sh
 
+# ===== 构建期版本信息 =====
+# 默认从 git 推导，任何 make 构建都自带 commit，不再依赖发布脚本额外传参。
+# /version 读取的是 oekit/core 的 version 包变量，只能靠 -X 注入；漏注入时二进制自报 dev，
+# 线上就无法分辨跑的是哪个提交（曾经就是这样）。
+VERSION ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
+BUILD_COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
+BUILD_TIME ?= $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
+VERSION_PKG := github.com/oekit/core/version
+BUILD_LDFLAGS := -s -w \
+  -X $(VERSION_PKG).Version=$(VERSION) \
+  -X $(VERSION_PKG).BuildCommit=$(BUILD_COMMIT) \
+  -X $(VERSION_PKG).BuildTime=$(BUILD_TIME)
+OUT ?= bin/$(APP_NAME)
+
 # ===== 构建与运行 =====
 
 build:
-	go build -o bin/$(APP_NAME) $(MAIN_PATH)
+	go build -trimpath -ldflags "$(BUILD_LDFLAGS)" -o $(OUT) $(MAIN_PATH)
+
+# 交叉编译（发布用）：OUT 可覆盖，发布脚本据此直接产出 service-dist/server。
+build-linux-arm64:
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$(BUILD_LDFLAGS)" -o $(OUT) $(MAIN_PATH)
+
+build-linux-amd64:
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(BUILD_LDFLAGS)" -o $(OUT) $(MAIN_PATH)
+
+# 断言产物里真的有 commit：发版前 / CI 可直接跑，防止版本注入被悄悄丢掉。
+verify-version:
+	@grep -aq "$(BUILD_COMMIT)" $(OUT) || { echo "✗ $(OUT) 未注入 commit $(BUILD_COMMIT)"; exit 1; }
+	@echo "✓ $(OUT) version=$(VERSION) commit=$(BUILD_COMMIT) built=$(BUILD_TIME)"
 
 run:
-	go run $(MAIN_PATH)/main.go
+	go run -ldflags "$(BUILD_LDFLAGS)" $(MAIN_PATH)
 
 dev:
-	go run $(MAIN_PATH)/main.go
+	go run -ldflags "$(BUILD_LDFLAGS)" $(MAIN_PATH)
 
 test:
 	go test ./... -count=1
