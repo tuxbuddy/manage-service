@@ -24,8 +24,8 @@ func TestListPackagesExposesOrigin(t *testing.T) {
 	}
 	packages := dao.NewPackageRepository()
 	for _, pkg := range []*model.RepositoryPackage{
-		{RepositoryID: repo.ID, Name: "bash", Version: "5.1.8", Release: "6", Arch: "x86_64", Origin: "sync"},
-		{RepositoryID: repo.ID, Name: "vim", Version: "9.0", Release: "1", Arch: "x86_64", Origin: "upload"},
+		{RepositoryID: repo.ID, Name: "bash", Version: "5.1.8", Release: "6", Arch: "x86_64", Origin: "sync", Size: 100},
+		{RepositoryID: repo.ID, Name: "vim", Version: "9.0", Release: "1", Arch: "x86_64", Origin: "upload", Size: 200},
 	} {
 		if err := packages.Create(ctx, pkg); err != nil {
 			t.Fatalf("create package: %v", err)
@@ -49,5 +49,26 @@ func TestListPackagesExposesOrigin(t *testing.T) {
 	}
 	if origins["bash"] != "sync" || origins["vim"] != "upload" {
 		t.Fatalf("origins = %v, want bash=sync vim=upload", origins)
+	}
+
+	// 单查与列表必须同一口径：详情页概览的「软件包 / 内容大小」来自 Get，
+	// 曾经 Get 不填统计，导致详情显示 0 而列表显示 2。
+	single, err := svc.Get(ctx, e.admin, repo.ID)
+	if err != nil {
+		t.Fatalf("get repository: %v", err)
+	}
+	if single.PackageCount != 2 {
+		t.Fatalf("single package_count = %d, want 2", single.PackageCount)
+	}
+	if single.ContentBytes != 300 {
+		t.Fatalf("single content_bytes = %d, want 300", single.ContentBytes)
+	}
+	listed, _, _, _, err := svc.List(ctx, e.admin, e.project.ID, 1, 20, "", "")
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("list = %d err %v", len(listed), err)
+	}
+	if listed[0].PackageCount != single.PackageCount || listed[0].ContentBytes != single.ContentBytes {
+		t.Fatalf("list(%d/%d) != get(%d/%d)", listed[0].PackageCount, listed[0].ContentBytes,
+			single.PackageCount, single.ContentBytes)
 	}
 }

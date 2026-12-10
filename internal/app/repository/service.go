@@ -277,25 +277,12 @@ func (s *Service) List(ctx context.Context, operator *model.User, projectID uint
 	if err != nil {
 		return nil, 0, page, pageSize, wrapDBError(err)
 	}
-	// 列表聚合：包数量 / 内容大小 / 最近同步 / 当前发布版本，避免逐行查询。
-	statsRepo := dao.NewRepositoryStatsRepository()
-	pkgStats, _ := statsRepo.PackageStats(ctx, repoIDs)
-	lastSync, _ := statsRepo.LastSync(ctx, repoIDs)
-	published, _ := statsRepo.PublishedRevisions(ctx, repoIDs)
 	views := make([]*View, 0, len(repos))
 	for _, repo := range repos {
-		view := toView(repo, counts[repo.ID])
-		if stat, ok := pkgStats[repo.ID]; ok {
-			view.PackageCount = stat.PackageCount
-			view.ContentBytes = stat.ContentBytes
-		}
-		if at, ok := lastSync[repo.ID]; ok && !at.IsZero() {
-			value := at
-			view.LastSyncAt = &value
-		}
-		view.PublishedRevision = published[repo.ID]
-		views = append(views, view)
+		views = append(views, toView(repo, counts[repo.ID]))
 	}
+	// 聚合：包数量 / 内容大小 / 最近同步 / 当前发布版本（列表与单查共用）。
+	s.enrichStats(ctx, views)
 	return views, total, page, pageSize, nil
 }
 
@@ -312,7 +299,37 @@ func (s *Service) Get(ctx context.Context, operator *model.User, repositoryID ui
 	if err != nil {
 		return nil, wrapDBError(err)
 	}
-	return toView(repo, counts[repo.ID]), nil
+	view := toView(repo, counts[repo.ID])
+	// 单查同样要带统计，否则详情页概览会说「软件包 0 / 尚未发布」，
+	// 而列表里同一个仓库显示正确——同一个 View，不该有两种口径。
+	s.enrichStats(ctx, []*View{view})
+	return view, nil
+}
+
+// enrichStats 批量补齐仓库的包数量、内容大小、最近同步时间与当前发布版本。
+func (s *Service) enrichStats(ctx context.Context, views []*View) {
+	if len(views) == 0 {
+		return
+	}
+	ids := make([]uint64, 0, len(views))
+	for _, view := range views {
+		ids = append(ids, view.ID)
+	}
+	statsRepo := dao.NewRepositoryStatsRepository()
+	pkgStats, _ := statsRepo.PackageStats(ctx, ids)
+	lastSync, _ := statsRepo.LastSync(ctx, ids)
+	published, _ := statsRepo.PublishedRevisions(ctx, ids)
+	for _, view := range views {
+		if stat, ok := pkgStats[view.ID]; ok {
+			view.PackageCount = stat.PackageCount
+			view.ContentBytes = stat.ContentBytes
+		}
+		if at, ok := lastSync[view.ID]; ok && !at.IsZero() {
+			value := at
+			view.LastSyncAt = &value
+		}
+		view.PublishedRevision = published[view.ID]
+	}
 }
 
 // Update 修改仓库（项目管理员或超级管理员）。
