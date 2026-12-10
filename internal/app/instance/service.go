@@ -273,6 +273,33 @@ func (s *Service) Overview(ctx context.Context, operator *model.User, projectID 
 	return out, nil
 }
 
+// 资产上报的单类条数上限：agent 侧已按 100 个挂载点截断，这里再兜一层，
+// 防止异常 agent 用超大数组把库撑爆（真实主机 users<100、nics<500、mounts<200、pci<200）。
+const maxInventoryAssetRows = 5000
+
+// truncateRunes 按字符（不是字节）截断到列宽。SQLite 不校验 varchar 长度，
+// MySQL 会直接让整条 INSERT 失败——一个超长的用户名就会让该节点本轮资产整体丢失，
+// 所以入库前必须按列宽收敛（与插件快照写回同一处理原则）。
+func truncateRunes(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if limit <= 0 {
+		return value
+	}
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit])
+}
+
+// capInventoryRows 把上报条数收敛到上限，超出部分丢弃。
+func capInventoryRows[T any](rows []T) []T {
+	if len(rows) <= maxInventoryAssetRows {
+		return rows
+	}
+	return rows[:maxInventoryAssetRows]
+}
+
 // InventoryPayload 是 agent 上报的完整清单。
 type InventoryPayload struct {
 	OSKernel   string               `json:"os_kernel"`
@@ -421,45 +448,47 @@ func (s *Service) ReplaceInventory(ctx context.Context, agentID uint64, in Inven
 	// 主机资产四类单独落库：老版本 agent 不报这些字段，此时是空切片，
 	// ReplaceAssets 会把该节点对应的四张表清空——与「整表替换」语义一致。
 	users := make([]model.InstanceUser, 0, len(in.Users))
-	for _, item := range in.Users {
+	for _, item := range capInventoryRows(in.Users) {
 		if strings.TrimSpace(item.Name) == "" {
 			continue
 		}
 		users = append(users, model.InstanceUser{
-			AgentID: agentID, Name: strings.TrimSpace(item.Name), UID: item.UID, GID: item.GID,
-			GroupName: item.Group, Home: item.Home, Shell: item.Shell, LastLogin: item.LastLogin,
-			CollectedAt: now,
+			AgentID: agentID, Name: truncateRunes(item.Name, 128), UID: truncateRunes(item.UID, 32),
+			GID: truncateRunes(item.GID, 32), GroupName: truncateRunes(item.Group, 128),
+			Home: truncateRunes(item.Home, 255), Shell: truncateRunes(item.Shell, 255),
+			LastLogin: truncateRunes(item.LastLogin, 255), CollectedAt: now,
 		})
 	}
 	nics := make([]model.InstanceNIC, 0, len(in.NICs))
-	for _, item := range in.NICs {
+	for _, item := range capInventoryRows(in.NICs) {
 		if strings.TrimSpace(item.Name) == "" {
 			continue
 		}
 		nics = append(nics, model.InstanceNIC{
-			AgentID: agentID, Name: strings.TrimSpace(item.Name), MAC: item.MAC,
-			MTU: item.MTU, State: item.State, IPs: item.IPs, CollectedAt: now,
+			AgentID: agentID, Name: truncateRunes(item.Name, 128), MAC: truncateRunes(item.MAC, 64),
+			MTU: item.MTU, State: truncateRunes(item.State, 16), IPs: item.IPs, CollectedAt: now,
 		})
 	}
 	disks := make([]model.InstanceDisk, 0, len(in.Disks))
-	for _, item := range in.Disks {
+	for _, item := range capInventoryRows(in.Disks) {
 		if strings.TrimSpace(item.MountPoint) == "" {
 			continue
 		}
 		disks = append(disks, model.InstanceDisk{
-			AgentID: agentID, Device: item.Device, MountPoint: item.MountPoint,
-			Filesystem: item.Filesystem, TotalBytes: item.TotalBytes,
-			UsedBytes: item.UsedBytes, AvailBytes: item.AvailBytes, CollectedAt: now,
+			AgentID: agentID, Device: truncateRunes(item.Device, 255),
+			MountPoint: truncateRunes(item.MountPoint, 255), Filesystem: truncateRunes(item.Filesystem, 64),
+			TotalBytes: item.TotalBytes,
+			UsedBytes:  item.UsedBytes, AvailBytes: item.AvailBytes, CollectedAt: now,
 		})
 	}
 	pci := make([]model.InstancePCIDevice, 0, len(in.PCI))
-	for _, item := range in.PCI {
+	for _, item := range capInventoryRows(in.PCI) {
 		if strings.TrimSpace(item.Slot) == "" && strings.TrimSpace(item.Type) == "" {
 			continue
 		}
 		pci = append(pci, model.InstancePCIDevice{
-			AgentID: agentID, Slot: item.Slot, DeviceType: item.Type, Vendor: item.Vendor,
-			CollectedAt: now,
+			AgentID: agentID, Slot: truncateRunes(item.Slot, 64), DeviceType: truncateRunes(item.Type, 128),
+			Vendor: truncateRunes(item.Vendor, 255), CollectedAt: now,
 		})
 	}
 	if err := s.inventory.ReplaceAssets(ctx, agentID, users, nics, disks, pci); err != nil {

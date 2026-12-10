@@ -2,9 +2,12 @@ package integration
 
 import (
 	"context"
+	"strconv"
+	"strings"
 	"testing"
 
 	instancesvc "github.com/tuxbuddy/manage-service/internal/app/instance"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // 主机资产四类（用户 / 网卡 / 磁盘 / PCI）的上报 → 入库 → 读回闭环，
@@ -94,3 +97,62 @@ func TestInventoryAssetsRoundTrip(t *testing.T) {
 			len(view.Users), len(view.NICs), len(view.Disks), len(view.PCI))
 	}
 }
+
+// 超长字段必须按列宽截断：SQLite 不校验 varchar，MySQL 会让整条 INSERT 失败，
+// 一个 300 字符的用户名就能让该节点本轮资产整体丢失（与插件快照写回同类问题）。
+// 同时验证单类条数上限，防止异常 agent 用超大数组撑爆库。
+func TestInventoryAssetsTruncateAndCap(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := instancesvc.NewService()
+
+	longName := strings.Repeat("u", 300)
+	longMount := "/" + strings.Repeat("m", 300)
+	users := make([]instancesvc.InventoryUser, 0, 6000)
+	users = append(users, instancesvc.InventoryUser{Name: longName, UID: strings.Repeat("1", 40), Group: longName})
+	for i := 0; i < 5999; i++ {
+		users = append(users, instancesvc.InventoryUser{Name: "u" + strconv.Itoa(i), UID: strconv.Itoa(i)})
+	}
+	payload := instancesvc.InventoryPayload{
+		Users: users,
+		Disks: []instancesvc.InventoryDisk{{MountPoint: longMount, Device: longMount, Filesystem: strings.Repeat("f", 100)}},
+		PCI: []instancesvc.InventoryPCIDevice{{
+			Slot: strings.Repeat("s", 100), Type: strings.Repeat("t", 200), Vendor: strings.Repeat("v", 300),
+		}},
+	}
+	if err := svc.ReplaceInventory(ctx, e.agent.ID, payload); err != nil {
+		t.Fatalf("replace inventory: %v", err)
+	}
+	view, err := svc.GetInventory(ctx, e.admin, e.agent.ID)
+	if err != nil {
+		t.Fatalf("get inventory: %v", err)
+	}
+	if len(view.Users) != maxInventoryAssetRowsForTest {
+		t.Fatalf("users = %d, want capped %d", len(view.Users), maxInventoryAssetRowsForTest)
+	}
+	var longUser *model.InstanceUser
+	for _, user := range view.Users {
+		if strings.HasPrefix(user.Name, "uuuu") {
+			longUser = user
+			break
+		}
+	}
+	if longUser == nil {
+		t.Fatal("long user name row missing after cap")
+	}
+	if len([]rune(longUser.Name)) != 128 || len([]rune(longUser.GroupName)) != 128 || len([]rune(longUser.UID)) != 32 {
+		t.Fatalf("user fields not truncated: name=%d group=%d uid=%d",
+			len([]rune(longUser.Name)), len([]rune(longUser.GroupName)), len([]rune(longUser.UID)))
+	}
+	if len(view.Disks) != 1 || len([]rune(view.Disks[0].MountPoint)) != 255 ||
+		len([]rune(view.Disks[0].Filesystem)) != 64 {
+		t.Fatalf("disk fields not truncated: %+v", view.Disks[0])
+	}
+	if len(view.PCI) != 1 || len([]rune(view.PCI[0].Slot)) != 64 ||
+		len([]rune(view.PCI[0].DeviceType)) != 128 || len([]rune(view.PCI[0].Vendor)) != 255 {
+		t.Fatalf("pci fields not truncated: %+v", view.PCI[0])
+	}
+}
+
+// maxInventoryAssetRowsForTest 与 app 层 maxInventoryAssetRows 保持一致。
+const maxInventoryAssetRowsForTest = 5000
