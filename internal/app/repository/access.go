@@ -79,7 +79,7 @@ func BuildStorageNodeAccess(node *model.RepositoryStorageNode, baseURL, token st
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	root := strings.TrimSpace(node.RootPath)
 	if root == "" {
-		root = "/var/lib/ocm-storage"
+		root = "/var/lib/manage-storage"
 	}
 	access := &StorageNodeAccess{
 		NodeID: node.ID, NodeName: node.Name, Kind: node.Kind,
@@ -92,13 +92,13 @@ func BuildStorageNodeAccess(node *model.RepositoryStorageNode, baseURL, token st
 		return access
 	}
 	access.InstallCommand = fmt.Sprintf(
-		"# 在节点主机执行（需已放置 ocm-storage-node 二进制）\n"+
+		"# 在节点主机执行（需已放置 manage-storage-node 二进制）\n"+
 			"sudo install -d -m 0750 %s\n"+
-			"sudo ocm-storage-node --control-plane %s --node-id %d --token %s --root %s",
+			"sudo manage-storage-node --control-plane %s --node-id %d --token %s --root %s",
 		root, base, node.ID, token, root,
 	)
 	access.UpgradeCommand = "# 用新二进制覆盖后重启\n" +
-		"sudo install -m 0755 ./ocm-storage-node /usr/local/bin/ocm-storage-node\n" +
-		"sudo systemctl restart ocm-storage-node"
+		"sudo install -m 0755 ./manage-storage-node /usr/local/bin/manage-storage-node\n" +
+		"sudo systemctl restart manage-storage-node"
 	return access
 }

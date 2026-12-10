@@ -210,7 +210,7 @@ make vet
 
 仍然存在的边界（非阻塞）：
 
-1. **旧 tRPC 契约**：新控制台与文档走原生 `/api/v1`；旧客户端可用 `/trpc.ocmanager.*` JSON 入口或 `LEGACY_TRPC_LISTEN_ADDR` 二进制 unary 网关，167 个旧方法均映射到新 REST，不运行旧控制面。
+1. **旧 tRPC 契约**：新控制台与文档走原生 `/api/v1`；旧客户端可用 `/trpc.manage.*` JSON 入口或 `LEGACY_TRPC_LISTEN_ADDR` 二进制 unary 网关，167 个旧方法均映射到新 REST，不运行旧控制面。
 2. **细粒度 RBAC**：旧版本身没有；当前保持超管 + 项目 admin/member 模型，用户级菜单/路径覆盖权限通过 `/permissions/allow` 维护。
 3. **仓库 revision 回收**：由 `REPOSITORY_REVISION_KEEP` 控制，默认保留最近 10 个版本。
 4. **旧版生态**：不再运行 footstone / sysdiagnose / msg-etl / Kafka / Redis 依赖链，数据迁移见下节。
@@ -241,7 +241,7 @@ make vet
 
 ### 旧控制面接口策略
 
-旧 tRPC 接口不再通过代理复用：新控制台全部走 `/api/v1` 原生 REST，旧前端主入口/详情页已重定向到新控制台。旧客户端可走 `/trpc.ocmanager.*` JSON 入口，或设置 `LEGACY_TRPC_LISTEN_ADDR=:19090` 使用旧 tRPC 二进制 unary 帧（protobuf/json 双序列化）；两种入口逐方法映射到新 REST，覆盖旧协议 167/167 个方法，不运行旧 footstone/sysdiagnose/msg-etl。二进制网关鉴权读取 metadata `X-Token`/`Authorization`，也支持 `LEGACY_TRPC_DEFAULT_TOKEN` 注入。repositorynode 旧 mTLS 内部 RPC 改由节点 token 认证，详见 `docs/PARITY.md`。
+旧 tRPC 接口不再通过代理复用：新控制台全部走 `/api/v1` 原生 REST，旧前端主入口/详情页已重定向到新控制台。旧客户端可走 `/trpc.manage.*` JSON 入口，或设置 `LEGACY_TRPC_LISTEN_ADDR=:19090` 使用旧 tRPC 二进制 unary 帧（protobuf/json 双序列化）；两种入口逐方法映射到新 REST，覆盖旧协议 167/167 个方法，不运行旧 footstone/sysdiagnose/msg-etl。二进制网关鉴权读取 metadata `X-Token`/`Authorization`，也支持 `LEGACY_TRPC_DEFAULT_TOKEN` 注入。repositorynode 旧 mTLS 内部 RPC 改由节点 token 认证，详见 `docs/PARITY.md`。
 
 ## 第二轮补齐（2026-12-06）
 
@@ -281,7 +281,7 @@ make vet
 - **旧包体元数据增强**：迁移时用 Go RPM 解析器读取真实包头，生成包含 provides/requires/conflicts/obsoletes/license/vendor/sourcerpm/header-range 的 primary 元数据；解析失败才回退最小 XML。
 - **旧 revision/分发历史**：旧 revision 以 `legacy` 状态保留元数据，旧分发以 `legacy` 状态记录且不会被 agent 拉取；旧 install source 迁为禁用占位，enrollment 迁为不可用历史。
 - **旧节点 artifact**：第六轮时旧表是节点全局文件、控制面无法读取，仅保留说明；第十一轮已改为项目级元数据登记，下载返回元数据/`immutable_url`。
-- **tRPC/特殊账号**：旧 tRPC 已在第十轮提供 `/trpc.ocmanager.*` 兼容入口；`RegisterAccount` 旧版本身不支持，`QueryJWTSecret` 泄露签名密钥，新架构刻意不实现。
+- **tRPC/特殊账号**：旧 tRPC 已在第十轮提供 `/trpc.manage.*` 兼容入口；`RegisterAccount` 旧版本身不支持，`QueryJWTSecret` 泄露签名密钥，新架构刻意不实现。
 
 ## 第七轮补齐（2026-12-06 深度对齐）
 
@@ -311,7 +311,7 @@ make vet
 
 ## 第十轮补齐（旧 tRPC 契约入口）
 
-- 新增 `internal/transport/legacytrpc`：`/trpc.ocmanager.*` 旧方法入口，按映射表调用新 REST，不运行旧控制面。
+- 新增 `internal/transport/legacytrpc`：`/trpc.manage.*` 旧方法入口，按映射表调用新 REST，不运行旧控制面。
 - 认证兼容 `X-Token` / `Authorization: Bearer`；`IdentifyAccount` 返回旧 `{jwt_token,jwt_key,user}`。
 - 列表响应补旧域字段与 `page_response`；覆盖 repository、项目/实例/集群、命令助手、指标/收藏、审计等。
 - 复杂旧 UI 字段按新模型 + 常用别名返回，旧页面逐页回归需按实际客户端补充。

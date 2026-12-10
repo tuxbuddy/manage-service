@@ -1,4 +1,4 @@
-// Command legacy-tcp-probe 模拟存量 ocm-agent 的旧 TCP 帧协议：
+// Command legacy-tcp-probe 模拟存量旧版 agent 的旧 TCP 帧协议：
 // 建立连接 → REGISTER → HEARTBEAT → 校验响应。用于端到端验证兼容网关。
 package main
 
@@ -12,7 +12,7 @@ import (
 	"os"
 	"time"
 
-	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
+	"github.com/tuxbuddy/manage-service/internal/protocol"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 

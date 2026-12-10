@@ -11,8 +11,8 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 
-	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
 	appservices "github.com/tuxbuddy/manage-service/internal/app/services"
+	"github.com/tuxbuddy/manage-service/internal/protocol"
 )
 
 // 大数据拉取协议（0x10–0x17）服务端实现。

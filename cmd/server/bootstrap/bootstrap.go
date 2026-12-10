@@ -329,12 +329,12 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	async.GoSafeLabeled("repo-scheduler", func() { apprepo.Default().RunScheduler(app.Context(), logger) })
 }
 
-// startCompatListeners 拉起存量协议兼容监听器：旧 TCP 帧（ocm-agent）与
+// startCompatListeners 拉起存量协议兼容监听器：旧 TCP 帧（旧版 agent）与
 // 旧 tRPC 二进制帧（LEGACY_TRPC_LISTEN_ADDR 环境变量门控）。
 func startCompatListeners(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
 	agentSvc *agentapp.Service,
 ) error {
-	// 旧 TCP 帧协议兼容监听器（存量 ocm-agent）。
+	// 旧 TCP 帧协议兼容监听器（存量旧版 agent）。
 	if strings.TrimSpace(cfg.Agent.TCPListenAddr) != "" {
 		async.GoSafe(func() {
 			if err := tcpgw.Run(app.Context(), cfg, agentSvc, logger); err != nil {

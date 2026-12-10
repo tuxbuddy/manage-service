@@ -91,7 +91,7 @@ health：`GET /ping`；指标：`GET /metrics`。
 插件安装/卸载会写入 `<plugins_conf_dir>` 与 `<data_dir>/plugins/bin`，并重启 agent 让插件管理器重新加载；需显式开启
 `control_plane.enable_ops` 与 `control_plane.allow_plugin_management`。
 
-HTTP 模式还会在 `control_plane.plugin_socket`（默认 `/opt/ocm-agent/var/chan.sock`）监听插件 SDK 推送；
+HTTP 模式还会在 `control_plane.plugin_socket`（默认 `/opt/manage-agent/var/chan.sock`）监听插件 SDK 推送；
 `sysinfo_collector` / `os_monitor` 的数据经 `POST /api/v1/agents/:id/plugin-data` 入库，实例详情“系统信息”页签可见。
 
 ## 4.1 远程仓库节点 TLS

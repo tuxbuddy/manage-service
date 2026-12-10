@@ -1,7 +1,5 @@
 filippo.io/edwards25519 v1.2.0 h1:crnVqOiS4jqYleHd9vaKZ+HKtHfllngJIiOpNpoJsjo=
 filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q77mc=
-gitee.com/OpenCloudOS/ocmanager/tms/pkg v0.0.0-20260612085435-10fa3415a2cc h1:9mg8lMT+KyDbOkNBb1kYwr41XTW9edtEwPB7JMdEpms=
-gitee.com/OpenCloudOS/ocmanager/tms/pkg v0.0.0-20260612085435-10fa3415a2cc/go.mod h1:K9eQh6LycubGqDLUw9cRoRt+0Z8tU3bE5pMld83RZBw=
 github.com/ProtonMail/go-crypto v1.5.2 h1:cucYnvqcY7UOXVD//mSyjeaPY0SSN3v5cDkYPxumINk=
 github.com/ProtonMail/go-crypto v1.5.2/go.mod h1:/RaSu30DaKO4RY+XdV/ACcCcZkGr7AhUIduq5sjzzCo=
 github.com/alicebob/miniredis/v2 v2.41.0 h1:LnpAh9DPc7EVkpykUnub2L+yPnZF1INHaNvdCMJSmqI=

@@ -1,7 +1,7 @@
 # 与旧 旧系统 的能力对齐矩阵
 
 - 更新日期：2026-12-07
-- 对照基线：`旧系统` 的 `manager/backend` + `tms/*` 与 `ocm-agent`
+- 对照基线：`旧系统` 的 `manager/backend` + `tms/*` 与 `旧版 agent`
 - 状态标记：✅ 已原生化 / 🟡 部分或简化 / ⛔ 未实现 / 🔁 旧控制面兼容代理
 
 > 说明：旧控制面共 167 个 tRPC 方法 + 18 个 tms/api HTTP 接口。本项目按域重写为 `/api/v1` 原生 REST，
@@ -13,7 +13,7 @@
 
 | 领域 | 旧实现 | 新实现 | 状态 |
 |---|---|---|---|
-| 旧 tRPC 契约 | 167 个方法 | `/trpc.ocmanager.*` JSON 入口 + `LEGACY_TRPC_LISTEN_ADDR` 旧 tRPC unary 二进制网关（protobuf/json、gzip/zlib）；167 个路由名全部挂载并可执行 | ✅ |
+| 旧 tRPC 契约 | 167 个方法 | `/trpc.manage.*` JSON 入口 + `LEGACY_TRPC_LISTEN_ADDR` 旧 tRPC unary 二进制网关（protobuf/json、gzip/zlib）；167 个路由名全部挂载并可执行 | ✅ |
 | 登录鉴权 | IdentifyAccount / 本地账号 / JWT | `/api/v1/auth/login`、`/me`，bcrypt + HS256 JWT | ✅ |
 | 用户管理 | user.proto 10 RPC | 建用户/列/搜索/改密/重置/删除；超管或本人 | ✅ |
 | 项目/成员 | footstone project + role | 项目 CRUD、成员、项目角色 | ✅ |
@@ -97,7 +97,7 @@
 | 真实 rpmkeys | `make e2e-real` | 容器内构建签名 RPM 与公钥；本机无 rpmkeys 时把 Linux 测试二进制放进 Rocky 容器执行 |
 | 压测 | `make loadtest` / `go run ./cmd/loadtest` | 读（实例列表）或写（指标上报）模式，输出 QPS 与 p50/p95/p99 |
 
-仍然未完成：旧 `RegisterAccount` 原本就返回“不支持”，`QueryJWTSecret` 会把签名密钥暴露给 API，新架构刻意不提供（改用可轮换的环境变量）。旧 revision 自动回收已在第六轮实现；远程节点任务队列已在第八轮实现；旧 tRPC 方法已由 `/trpc.ocmanager.*` 兼容入口承接。
+仍然未完成：旧 `RegisterAccount` 原本就返回“不支持”，`QueryJWTSecret` 会把签名密钥暴露给 API，新架构刻意不提供（改用可轮换的环境变量）。旧 revision 自动回收已在第六轮实现；远程节点任务队列已在第八轮实现；旧 tRPC 方法已由 `/trpc.manage.*` 兼容入口承接。
 
 ## 第五轮补齐（2026-12-06）
 
@@ -124,7 +124,7 @@
 | 旧 TCP DATA_SMALL 真实协议 | 解析 `SmallDataRequest{identity,payload,seq_id}` → zlib 解压 `PluginData` → `MetricsData`；回 `SmallDataAck`（回传完整 seq_id）。直接发送 `MetricsMessage` 的旧探针仍兼容 |
 | 旧 TCP large-data（0x10–0x17） | `DATA_REQ_NEW` / `DATA_UPLOAD_FRAG` / `DATA_FINISH` / `DATA_RESTART` / `DATA_ERROR` 完整服务端；32 KiB 分片、20 MiB 上限、MD5 校验、会话续传/过期、FINISH 重放；>64KB 指标不再丢 |
 | 插件数据存储 | 新表 `instance_plugin_data`：plugin/version/group/metric/num_value/str_value/tags/ts；数值同时写 `metric_samples`，字符串型保留原值；`GET /agents/:id/plugin-data`、`GET /agents/:id/plugin-groups` |
-| HTTP 模式插件通道 | agent HTTP 模式启动 `chan.sock`（`control_plane.plugin_socket`，默认 `/opt/ocm-agent/var/chan.sock`），通过 `POST /api/v1/agents/:id/plugin-data` 上报原始 PluginData；插件不再“只运行不上报” |
+| HTTP 模式插件通道 | agent HTTP 模式启动 `chan.sock`（`control_plane.plugin_socket`，默认 `/opt/manage-agent/var/chan.sock`），通过 `POST /api/v1/agents/:id/plugin-data` 上报原始 PluginData；插件不再“只运行不上报” |
 | 实例系统信息 | `InventoryView` 合并 sysinfo `modules`/`system_args`；实例详情新增“系统信息”页签，可查看 hardware/users/systemd/logs 等全部 group；补丁扩展 size/load_count/dependencies/offset |
 | 仓库节点 TLS/mTLS | repository-node 支持 `-tls-cert/-tls-key/-client-ca/-require-client-cert`；控制面支持 `REPOSITORY_NODE_CA_FILE/CLIENT_CERT_FILE/CLIENT_KEY_FILE/INSECURE_SKIP_VERIFY` |
 | 仓库并发/长尾 | 进程内 per-repo 互斥（sync/publish/migrate/remote 互斥）；`GET tasks/:id/logs`；`GET uploads/:id/chunks`；`GET quarantine/history`（隔离/解除历史）；`GET validation-report`（JSON/CSV） |
@@ -164,8 +164,8 @@
 
 ## 第十轮补齐（旧 tRPC 契约入口）
 
-- 新增 `internal/transport/legacytrpc`：`/trpc.ocmanager.repository.RepositoryService/<Method>`、
-  `/trpc.ocmanager.footstone.*`、`/trpc.ocmanager.sysdiagnose.Project/*`、`/trpc.ocmanager.msg_etl.Metrics/*`
+- 新增 `internal/transport/legacytrpc`：`/trpc.manage.repository.RepositoryService/<Method>`、
+  `/trpc.manage.footstone.*`、`/trpc.manage.sysdiagnose.Project/*`、`/trpc.manage.msg_etl.Metrics/*`
   统一入口。
 - 不运行旧 footstone/sysdiagnose/msg-etl，也不反向代理：每个方法按映射表调用新 REST。
 - 兼容认证：`X-Token`、`Authorization: Bearer`；登录 `IdentifyAccount` 返回旧 `{jwt_token,jwt_key,user}` 形态。

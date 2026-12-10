@@ -1,4 +1,4 @@
-// Package tcp 实现旧 ocm-agent 的 TCP 帧协议兼容网关。
+// Package tcp 实现旧版 agent 的 TCP 帧协议兼容网关。
 //
 // 存量 agent 只认识 gateway 的自定义帧协议；本监听器用同一套帧格式
 // （旧系统 TCP 帧协议，见 go.mod 依赖）接收注册/心跳/证书续签，
@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
+	"github.com/tuxbuddy/manage-service/internal/protocol"
 
 	"github.com/oekit/concurrency/async"
 	"github.com/oekit/logx"

@@ -10,10 +10,10 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 
-	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	appservices "github.com/tuxbuddy/manage-service/internal/app/services"
+	"github.com/tuxbuddy/manage-service/internal/protocol"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 )
 

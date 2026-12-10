@@ -141,7 +141,7 @@ type AgentConfig struct {
 	ClientCAFile string
 	// RequireClientCert 为 true 时强制要求并校验客户端证书；否则仅在提供时校验。
 	RequireClientCert bool
-	// TCPListenAddr 非空时启动旧 TCP 帧协议监听器（兼容存量 ocm-agent）。
+	// TCPListenAddr 非空时启动旧 TCP 帧协议监听器（兼容存量旧版 agent）。
 	TCPListenAddr string
 	// TCPRequireCert 为 true 时旧 TCP 监听器强制客户端证书。
 	TCPRequireCert bool

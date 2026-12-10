@@ -13,8 +13,8 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 
-	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
 	"github.com/oekit/logx"
+	"github.com/tuxbuddy/manage-service/internal/protocol"
 
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	instancesvc "github.com/tuxbuddy/manage-service/internal/app/instance"

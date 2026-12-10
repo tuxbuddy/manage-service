@@ -22,10 +22,10 @@ import (
 
 	"github.com/oekit/logx"
 
-	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
 	appservices "github.com/tuxbuddy/manage-service/internal/app/services"
+	"github.com/tuxbuddy/manage-service/internal/protocol"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )

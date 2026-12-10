@@ -1,4 +1,4 @@
-// Package plugindata 解码旧 ocm-agent 插件上报的 PluginData / MetricsData。
+// Package plugindata 解码旧版 agent 插件上报的 PluginData / MetricsData。
 //
 // 旧链路：
 //
