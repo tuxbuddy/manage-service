@@ -283,6 +283,48 @@ type InventoryPayload struct {
 	Patches    []InventoryPatch     `json:"patches"`
 	Plugins    []InventoryPlugin    `json:"plugins"`
 	SystemArgs []InventorySystemArg `json:"system_args"`
+	// 主机资产四类（原版主机详情页签），采集见 manage-agent inventory_assets.go。
+	Users []InventoryUser      `json:"users"`
+	NICs  []InventoryNIC       `json:"nics"`
+	Disks []InventoryDisk      `json:"disks"`
+	PCI   []InventoryPCIDevice `json:"pci"`
+}
+
+// InventoryUser 是节点账号资产。
+type InventoryUser struct {
+	Name      string `json:"name"`
+	UID       string `json:"uid"`
+	GID       string `json:"gid"`
+	Group     string `json:"group"`
+	Home      string `json:"home"`
+	Shell     string `json:"shell"`
+	LastLogin string `json:"last_login"`
+}
+
+// InventoryNIC 是节点网卡资产。
+type InventoryNIC struct {
+	Name  string `json:"name"`
+	MAC   string `json:"mac"`
+	MTU   int    `json:"mtu"`
+	State string `json:"state"`
+	IPs   string `json:"ips"`
+}
+
+// InventoryDisk 是节点挂载点资产。
+type InventoryDisk struct {
+	Device     string `json:"device"`
+	MountPoint string `json:"mount_point"`
+	Filesystem string `json:"filesystem"`
+	TotalBytes uint64 `json:"total_bytes"`
+	UsedBytes  uint64 `json:"used_bytes"`
+	AvailBytes uint64 `json:"avail_bytes"`
+}
+
+// InventoryPCIDevice 是节点 PCI 设备资产。
+type InventoryPCIDevice struct {
+	Slot   string `json:"slot"`
+	Type   string `json:"type"`
+	Vendor string `json:"vendor"`
 }
 
 type InventoryPackage struct {
@@ -376,6 +418,53 @@ func (s *Service) ReplaceInventory(ctx context.Context, agentID uint64, in Inven
 	if err := s.inventory.Replace(ctx, agentID, packages, patches, plugins, args); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "replace inventory failed", err)
 	}
+	// 主机资产四类单独落库：老版本 agent 不报这些字段，此时是空切片，
+	// ReplaceAssets 会把该节点对应的四张表清空——与「整表替换」语义一致。
+	users := make([]model.InstanceUser, 0, len(in.Users))
+	for _, item := range in.Users {
+		if strings.TrimSpace(item.Name) == "" {
+			continue
+		}
+		users = append(users, model.InstanceUser{
+			AgentID: agentID, Name: strings.TrimSpace(item.Name), UID: item.UID, GID: item.GID,
+			GroupName: item.Group, Home: item.Home, Shell: item.Shell, LastLogin: item.LastLogin,
+			CollectedAt: now,
+		})
+	}
+	nics := make([]model.InstanceNIC, 0, len(in.NICs))
+	for _, item := range in.NICs {
+		if strings.TrimSpace(item.Name) == "" {
+			continue
+		}
+		nics = append(nics, model.InstanceNIC{
+			AgentID: agentID, Name: strings.TrimSpace(item.Name), MAC: item.MAC,
+			MTU: item.MTU, State: item.State, IPs: item.IPs, CollectedAt: now,
+		})
+	}
+	disks := make([]model.InstanceDisk, 0, len(in.Disks))
+	for _, item := range in.Disks {
+		if strings.TrimSpace(item.MountPoint) == "" {
+			continue
+		}
+		disks = append(disks, model.InstanceDisk{
+			AgentID: agentID, Device: item.Device, MountPoint: item.MountPoint,
+			Filesystem: item.Filesystem, TotalBytes: item.TotalBytes,
+			UsedBytes: item.UsedBytes, AvailBytes: item.AvailBytes, CollectedAt: now,
+		})
+	}
+	pci := make([]model.InstancePCIDevice, 0, len(in.PCI))
+	for _, item := range in.PCI {
+		if strings.TrimSpace(item.Slot) == "" && strings.TrimSpace(item.Type) == "" {
+			continue
+		}
+		pci = append(pci, model.InstancePCIDevice{
+			AgentID: agentID, Slot: item.Slot, DeviceType: item.Type, Vendor: item.Vendor,
+			CollectedAt: now,
+		})
+	}
+	if err := s.inventory.ReplaceAssets(ctx, agentID, users, nics, disks, pci); err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "replace inventory assets failed", err)
+	}
 	fields := map[string]any{"last_seen_at": now}
 	if in.OSKernel != "" {
 		fields["os_kernel"] = in.OSKernel
@@ -402,6 +491,11 @@ type InventoryView struct {
 	Patches    []*model.InstancePatch     `json:"patches"`
 	Plugins    []*model.InstancePlugin    `json:"plugins"`
 	SystemArgs []*model.InstanceSystemArg `json:"system_args"`
+	// 主机资产四类（对齐原版主机详情的用户 / 网卡 / PCI / 磁盘）。
+	Users []*model.InstanceUser      `json:"users"`
+	NICs  []*model.InstanceNIC       `json:"nics"`
+	Disks []*model.InstanceDisk      `json:"disks"`
+	PCI   []*model.InstancePCIDevice `json:"pci"`
 }
 
 func (s *Service) GetInventory(ctx context.Context, operator *model.User, agentID uint64) (*InventoryView, error) {
@@ -429,8 +523,13 @@ func (s *Service) GetInventory(ctx context.Context, operator *model.User, agentI
 	pluginPatches, pluginArgs := s.pluginInventory(ctx, agentID)
 	patches = mergePatches(patches, pluginPatches)
 	args = mergeSystemArgs(args, pluginArgs)
+	// 资产四类：读失败不影响主清单，返回空切片让页面显式显示「暂无数据」。
+	users, _ := s.inventory.ListUsers(ctx, agentID)
+	nics, _ := s.inventory.ListNICs(ctx, agentID)
+	disks, _ := s.inventory.ListDisks(ctx, agentID)
+	pci, _ := s.inventory.ListPCI(ctx, agentID)
 	return &InventoryView{AgentID: agentID, Packages: packages, Patches: patches, Plugins: plugins,
-		SystemArgs: args}, nil
+		SystemArgs: args, Users: users, NICs: nics, Disks: disks, PCI: pci}, nil
 }
 
 func (s *Service) pluginInventory(ctx context.Context, agentID uint64) (
