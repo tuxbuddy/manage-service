@@ -253,7 +253,7 @@ func (s *Service) RunScheduler(ctx context.Context, logger interface {
 				scheduledRepoID := schedule.RepositoryID
 				async.GoSafeLabeled("repo-schedule-sync", func() {
 					system := &model.User{ID: 0, Username: "scheduler", IsSuperAdmin: true}
-					if _, err := s.TriggerSync(context.Background(), system, scheduledRepoID); err != nil {
+					if _, err := s.triggerSync(context.Background(), system, scheduledRepoID, model.TaskTriggerSchedule); err != nil {
 						logger.Error("scheduled repository sync failed", "repository_id", scheduledRepoID, "error", err)
 					}
 				})

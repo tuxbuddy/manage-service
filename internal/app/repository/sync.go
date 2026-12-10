@@ -103,7 +103,17 @@ type syncDetail struct {
 
 // TriggerSync 同步仓库：拉取上游包索引、下载并校验包体，最后整体替换包索引。
 // 元数据文件与包体都落在镜像目录，发布时直接使用。
+//
+// 这里只服务「有人手动点同步」的入口（接口、重试、异步同步）；定时调度走
+// triggerSync 并显式传 schedule，否则任务总览会把手动同步误标成「定时」。
 func (s *Service) TriggerSync(ctx context.Context, operator *model.User, repositoryID uint64) (*TaskView, error) {
+	return s.triggerSync(ctx, operator, repositoryID, model.TaskTriggerManual)
+}
+
+// triggerSync 是 TriggerSync 的实现，trigger 记录本次同步的触发来源。
+func (s *Service) triggerSync(ctx context.Context, operator *model.User, repositoryID uint64,
+	trigger string,
+) (*TaskView, error) {
 	repo, err := s.load(ctx, repositoryID)
 	if err != nil {
 		return nil, err
@@ -132,14 +142,13 @@ func (s *Service) TriggerSync(ctx context.Context, operator *model.User, reposit
 
 	startedAt := time.Now().UTC()
 	task := &model.RepositoryTask{
-		RepositoryID: repositoryID,
-		Type:         model.TaskTypeRepositorySync,
-		Status:       model.TaskStatusRunning,
-		Total:        int32(len(enabled)),
-		CreatedAt:    startedAt,
-		// 同步由调度器/定时任务触发
+		RepositoryID:  repositoryID,
+		Type:          model.TaskTypeRepositorySync,
+		Status:        model.TaskStatusRunning,
+		Total:         int32(len(enabled)),
+		CreatedAt:     startedAt,
 		StartedAt:     &startedAt,
-		TriggerSource: model.TaskTriggerSchedule,
+		TriggerSource: trigger,
 	}
 	if err := s.tasks.Create(ctx, task); err != nil {
 		return nil, wrapDBError(err)
