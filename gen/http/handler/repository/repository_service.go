@@ -374,6 +374,7 @@ func toPackagePB(view *apprepo.PackageView) *repositorymodel.RepositoryPackage {
 		Summary:      view.Summary,
 		Epoch:        view.Epoch,
 		UpstreamUrl:  view.UpstreamURL,
+		Origin:       view.Origin,
 	}
 }
 

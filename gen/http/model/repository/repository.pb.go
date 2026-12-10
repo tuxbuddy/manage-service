@@ -1558,6 +1558,9 @@ type RepositoryPackage struct {
 	Summary      string `protobuf:"bytes,11,opt,name=summary,proto3" form:"summary" json:"summary,omitempty"`
 	Epoch        string `protobuf:"bytes,12,opt,name=epoch,proto3" form:"epoch" json:"epoch,omitempty"`
 	UpstreamUrl  string `protobuf:"bytes,13,opt,name=upstream_url,json=upstreamUrl,proto3" form:"upstream_url" json:"upstream_url,omitempty"`
+
+	// 控制台扩展字段（手工添加，不参与 protobuf 编解码）：包来源 sync / upload。
+	Origin string `form:"origin" json:"origin,omitempty"`
 }
 
 func (x *RepositoryPackage) Reset() {

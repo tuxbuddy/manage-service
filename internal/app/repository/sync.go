@@ -46,6 +46,8 @@ type PackageView struct {
 	Checksum     string
 	Size         int64
 	Summary      string
+	// Origin 是包来源（sync / upload），原版仓库详情的「来源」列；此前只在模型里，没透出。
+	Origin string
 }
 
 type repomdDoc struct {
@@ -616,6 +618,7 @@ func toPackageView(pkg *model.RepositoryPackage) *PackageView {
 		Checksum:     pkg.Checksum,
 		Size:         pkg.Size,
 		Summary:      pkg.Summary,
+		Origin:       pkg.Origin,
 	}
 }
 
