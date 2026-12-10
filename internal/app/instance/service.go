@@ -45,14 +45,14 @@ func NewService() *Service {
 
 // ClusterView 集群视图。
 type ClusterView struct {
-	ID          uint64    `json:"id"`
-	ProjectID   uint64    `json:"project_id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	AgentCount  int64     `json:"agent_count"`
+	ID          uint64 `json:"id"`
+	ProjectID   uint64 `json:"project_id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	AgentCount  int64  `json:"agent_count"`
 	// CreatedBy 创建人 ID；CreatorName 由列表接口按 ID 回填（原版「创建人」列）。
-	CreatedBy   uint64 `json:"created_by"`
-	CreatorName string `json:"creator_name,omitempty"`
+	CreatedBy   uint64    `json:"created_by"`
+	CreatorName string    `json:"creator_name,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }

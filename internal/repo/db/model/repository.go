@@ -91,22 +91,22 @@ type RepositoryTask struct {
 	ID           uint64 `gorm:"primaryKey" json:"id"`
 	RepositoryID uint64 `gorm:"not null;index" json:"repository_id"`
 	// ProjectID/StorageNodeID 支持旧项目级节点任务（repository_id=0）。
-	ProjectID     uint64    `gorm:"not null;default:0;index" json:"project_id"`
-	StorageNodeID uint64    `gorm:"not null;default:0;index" json:"storage_node_id"`
-	Type          string    `gorm:"size:32;not null;index" json:"type"`
-	Status        string    `gorm:"size:16;not null;index" json:"status"`
-	Summary       string    `gorm:"size:255" json:"summary"`
-	Detail        string    `gorm:"type:text" json:"detail"`
-	Total         int32     `gorm:"not null;default:0" json:"total"`
-	Succeeded     int32     `gorm:"not null;default:0" json:"succeeded"`
-	Failed        int32     `gorm:"not null;default:0" json:"failed"`
+	ProjectID     uint64 `gorm:"not null;default:0;index" json:"project_id"`
+	StorageNodeID uint64 `gorm:"not null;default:0;index" json:"storage_node_id"`
+	Type          string `gorm:"size:32;not null;index" json:"type"`
+	Status        string `gorm:"size:16;not null;index" json:"status"`
+	Summary       string `gorm:"size:255" json:"summary"`
+	Detail        string `gorm:"type:text" json:"detail"`
+	Total         int32  `gorm:"not null;default:0" json:"total"`
+	Succeeded     int32  `gorm:"not null;default:0" json:"succeeded"`
+	Failed        int32  `gorm:"not null;default:0" json:"failed"`
 	// StartedAt 是任务真正开始执行的时间（pending 任务在节点领取后才写入）；
 	// TriggerSource 记录触发方式：manual / schedule / node。
 	// 列名用 trigger_source：trigger 是 SQL 保留字（SQLite/PG 都会撞）。
-	StartedAt    *time.Time `json:"started_at,omitempty"`
-	TriggerSource string    `gorm:"size:16" json:"trigger,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	FinishedAt    time.Time `json:"finished_at"`
+	StartedAt     *time.Time `json:"started_at,omitempty"`
+	TriggerSource string     `gorm:"size:16" json:"trigger,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	FinishedAt    time.Time  `json:"finished_at"`
 }
 
 func (RepositoryTask) TableName() string {

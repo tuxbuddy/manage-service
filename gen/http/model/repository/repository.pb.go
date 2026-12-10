@@ -1205,6 +1205,9 @@ type RepositoryTask struct {
 	StorageNodeId   uint64 `form:"storage_node_id" json:"storage_node_id,omitempty"`
 	StorageNodeName string `form:"storage_node_name" json:"storage_node_name,omitempty"`
 	FailureSummary  string `form:"failure_summary" json:"failure_summary,omitempty"`
+	// 原版任务总览的「开始时间 / 触发方式」。
+	StartedAt int64  `form:"started_at" json:"started_at,omitempty"`
+	Trigger   string `form:"trigger" json:"trigger,omitempty"`
 }
 
 func (x *RepositoryTask) Reset() {

@@ -273,20 +273,27 @@ func toTaskPB(view *apprepo.TaskView) *repositorymodel.RepositoryTask {
 	if view == nil {
 		return nil
 	}
+	// started_at 在视图里是可空指针（pending 任务还没开始），nil 时按 0 输出，前端显示 '-'。
+	var startedAt int64
+	if view.StartedAt != nil {
+		startedAt = view.StartedAt.Unix()
+	}
 	return &repositorymodel.RepositoryTask{
-		Id:           view.ID,
-		RepositoryId: view.RepositoryID,
-		Type:         view.Type,
-		Status:       view.Status,
-		Summary:      view.Summary,
-		Total:        view.Total,
-		Succeeded:    view.Succeeded,
-		Failed:       view.Failed,
-		CreatedAt:    view.CreatedAt.Unix(),
-		FinishedAt:   view.FinishedAt.Unix(),
+		Id:              view.ID,
+		RepositoryId:    view.RepositoryID,
+		Type:            view.Type,
+		Status:          view.Status,
+		Summary:         view.Summary,
+		Total:           view.Total,
+		Succeeded:       view.Succeeded,
+		Failed:          view.Failed,
+		CreatedAt:       view.CreatedAt.Unix(),
+		FinishedAt:      view.FinishedAt.Unix(),
 		StorageNodeId:   view.StorageNodeID,
 		StorageNodeName: view.StorageNodeName,
 		FailureSummary:  view.FailureSummary,
+		StartedAt:       startedAt,
+		Trigger:         view.Trigger,
 	}
 }
 
