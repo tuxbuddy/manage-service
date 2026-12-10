@@ -1559,8 +1559,10 @@ type RepositoryPackage struct {
 	Epoch        string `protobuf:"bytes,12,opt,name=epoch,proto3" form:"epoch" json:"epoch,omitempty"`
 	UpstreamUrl  string `protobuf:"bytes,13,opt,name=upstream_url,json=upstreamUrl,proto3" form:"upstream_url" json:"upstream_url,omitempty"`
 
-	// 控制台扩展字段（手工添加，不参与 protobuf 编解码）：包来源 sync / upload。
-	Origin string `form:"origin" json:"origin,omitempty"`
+	// 控制台扩展字段（手工添加，不参与 protobuf 编解码）：
+	// origin 是包来源 sync / upload；created_at 是入库时间（epoch 秒，0 表示历史数据未知）。
+	Origin    string `form:"origin" json:"origin,omitempty"`
+	CreatedAt int64  `form:"created_at" json:"created_at,omitempty"`
 }
 
 func (x *RepositoryPackage) Reset() {

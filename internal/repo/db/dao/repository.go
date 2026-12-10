@@ -2,6 +2,7 @@ package dao
 
 import (
 	"context"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -169,7 +170,19 @@ func NewPackageRepository() *PackageRepository {
 }
 
 // Replace 用一次同步结果整体替换某仓库的包索引（事务内删除后分批写入）。
+// stampPackageCreatedAt 统一写入库时间：同步、上传、导入、批量应用四条路径都会经过
+// Replace / Create，集中在这里避免以后新增入口漏写（零值才填，不覆盖已有时间）。
+func stampPackageCreatedAt(pkgs []*model.RepositoryPackage) {
+	now := time.Now().UTC()
+	for _, pkg := range pkgs {
+		if pkg != nil && pkg.CreatedAt.IsZero() {
+			pkg.CreatedAt = now
+		}
+	}
+}
+
 func (r *PackageRepository) Replace(ctx context.Context, repositoryID uint64, pkgs []*model.RepositoryPackage) error {
+	stampPackageCreatedAt(pkgs)
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 只替换同步来源；管理端上传/导入的包保留。
 		if err := tx.Where("repository_id = ? AND (origin = ? OR origin = '')", repositoryID, "sync").
@@ -184,6 +197,7 @@ func (r *PackageRepository) Replace(ctx context.Context, repositoryID uint64, pk
 }
 
 func (r *PackageRepository) Create(ctx context.Context, pkg *model.RepositoryPackage) error {
+	stampPackageCreatedAt([]*model.RepositoryPackage{pkg})
 	return r.db.WithContext(ctx).Create(pkg).Error
 }
 

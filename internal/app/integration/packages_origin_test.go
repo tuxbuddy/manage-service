@@ -42,6 +42,10 @@ func TestListPackagesExposesOrigin(t *testing.T) {
 	origins := map[string]string{}
 	for _, view := range views {
 		origins[view.Name] = view.Origin
+		// 入库时间由 dao 在 Create/Replace 时统一补写，读回必须非零。
+		if view.CreatedAt.IsZero() {
+			t.Fatalf("%s created_at not stamped", view.Name)
+		}
 	}
 	if origins["bash"] != "sync" || origins["vim"] != "upload" {
 		t.Fatalf("origins = %v, want bash=sync vim=upload", origins)

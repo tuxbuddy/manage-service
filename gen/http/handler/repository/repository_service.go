@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
@@ -375,7 +376,16 @@ func toPackagePB(view *apprepo.PackageView) *repositorymodel.RepositoryPackage {
 		Epoch:        view.Epoch,
 		UpstreamUrl:  view.UpstreamURL,
 		Origin:       view.Origin,
+		CreatedAt:    packageCreatedAtUnix(view.CreatedAt),
 	}
+}
+
+// packageCreatedAtUnix 把入库时间转成 epoch 秒；零值输出 0，前端显示 '-' 而不是 1970 年。
+func packageCreatedAtUnix(createdAt time.Time) int64 {
+	if createdAt.IsZero() {
+		return 0
+	}
+	return createdAt.Unix()
 }
 
 // TriggerSync .

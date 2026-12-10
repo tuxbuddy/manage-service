@@ -136,6 +136,9 @@ type RepositoryPackage struct {
 	Component        string `gorm:"size:64;index" json:"component"`
 	Quarantined      bool   `gorm:"not null;default:false;index" json:"quarantined"`
 	QuarantineReason string `gorm:"size:512" json:"quarantine_reason"`
+	// CreatedAt 入库时间（原版仓库详情的「入库时间」列）。
+	// 历史数据没有这个值，AutoMigrate 后为零值，界面显示 '-'，不伪造时间。
+	CreatedAt time.Time `json:"created_at"`
 }
 
 func (RepositoryPackage) TableName() string {

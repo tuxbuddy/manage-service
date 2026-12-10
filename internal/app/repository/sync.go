@@ -48,6 +48,8 @@ type PackageView struct {
 	Summary      string
 	// Origin 是包来源（sync / upload），原版仓库详情的「来源」列；此前只在模型里，没透出。
 	Origin string
+	// CreatedAt 入库时间；历史数据为零值，前端显示 '-'。
+	CreatedAt time.Time
 }
 
 type repomdDoc struct {
@@ -619,6 +621,7 @@ func toPackageView(pkg *model.RepositoryPackage) *PackageView {
 		Size:         pkg.Size,
 		Summary:      pkg.Summary,
 		Origin:       pkg.Origin,
+		CreatedAt:    pkg.CreatedAt,
 	}
 }
 
