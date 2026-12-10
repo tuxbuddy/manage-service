@@ -474,3 +474,129 @@ func copyTree(src, dst string) error {
 }
 
 // SyncRemote 让远程 repository-node 执行同步，并把返回的包索引写回控制面。
+
+// NodeRepoView 是分发到某个存储节点的仓库。
+type NodeRepoView struct {
+	RepositoryID  uint64    `json:"repository_id"`
+	Name          string    `json:"name"`
+	PackageFormat string    `json:"package_format"`
+	Arch          string    `json:"arch"`
+	Status        string    `json:"status"`
+	RevisionID    uint64    `json:"revision_id"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// NodePreflightView 是某个存储节点上的空间检查记录。
+type NodePreflightView struct {
+	ID             uint64    `json:"id"`
+	RepositoryID   uint64    `json:"repository_id"`
+	RepositoryName string    `json:"repository_name"`
+	Status         string    `json:"status"`
+	Detail         string    `json:"detail"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// NodeTaskRow 是某个存储节点上的远程任务（与 ClaimNodeTasks 的 NodeTaskView 区分：
+// 那个面向 worker 领取，这个面向控制台列表）。
+type NodeTaskRow struct {
+	ID             uint64     `json:"id"`
+	RepositoryID   uint64     `json:"repository_id"`
+	RepositoryName string     `json:"repository_name"`
+	Type           string     `json:"type"`
+	Status         string     `json:"status"`
+	Progress       int        `json:"progress"`
+	Message        string     `json:"message"`
+	CreatedAt      time.Time  `json:"created_at"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+}
+
+// NodeOverview 是仓库节点页展开一个节点时要看的全部内容。
+type NodeOverview struct {
+	NodeID       uint64               `json:"node_id"`
+	Repositories []*NodeRepoView      `json:"repositories"`
+	Preflights   []*NodePreflightView `json:"preflights"`
+	Tasks        []*NodeTaskRow       `json:"tasks"`
+}
+
+// NodeOverview 汇总某节点下的仓库分发、空间检查与最近任务。
+// 原版仓库节点页对每个节点展开这三张表，新版此前只有节点本身的信息。
+func (s *Service) NodeOverview(ctx context.Context, operator *model.User, projectID, nodeID uint64) (
+	*NodeOverview, error,
+) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	node, err := dao.NewStorageNodeRepository().Get(ctx, nodeID)
+	if err != nil {
+		return nil, apperrors.NotFound("storage node not found")
+	}
+	if node.ProjectID != projectID {
+		return nil, apperrors.NotFound("storage node not found")
+	}
+
+	// 仓库名：三条查询都只按节点过滤，最后统一按 project 校验并回填名字。
+	repoNames := map[uint64]*model.Repository{}
+	loadRepo := func(id uint64) *model.Repository {
+		if repo, ok := repoNames[id]; ok {
+			return repo
+		}
+		repo, err := dao.NewRepositoryRepository().GetByID(ctx, id)
+		if err != nil || repo == nil || repo.ProjectID != projectID {
+			repoNames[id] = nil
+			return nil
+		}
+		repoNames[id] = repo
+		return repo
+	}
+
+	overview := &NodeOverview{NodeID: nodeID, Repositories: []*NodeRepoView{},
+		Preflights: []*NodePreflightView{}, Tasks: []*NodeTaskRow{}}
+
+	distributions, err := dao.NewStorageDistributionRepository().ListByNode(ctx, nodeID)
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	for _, dist := range distributions {
+		repo := loadRepo(dist.RepositoryID)
+		if repo == nil {
+			continue
+		}
+		overview.Repositories = append(overview.Repositories, &NodeRepoView{
+			RepositoryID: repo.ID, Name: repo.Name, PackageFormat: repo.PackageFormat,
+			Arch: repo.Arch, Status: dist.Status, RevisionID: dist.RevisionID, UpdatedAt: dist.UpdatedAt,
+		})
+	}
+
+	preflights, err := dao.NewPreflightRepository().ListByNode(ctx, nodeID, 100)
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	for _, record := range preflights {
+		repo := loadRepo(record.RepositoryID)
+		if repo == nil {
+			continue
+		}
+		overview.Preflights = append(overview.Preflights, &NodePreflightView{
+			ID: record.ID, RepositoryID: repo.ID, RepositoryName: repo.Name,
+			Status: record.Status, Detail: record.Detail, CreatedAt: record.CreatedAt,
+		})
+	}
+
+	tasks, err := dao.NewNodeTaskRepository().ListByNode(ctx, nodeID, 50)
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	for _, task := range tasks {
+		repo := loadRepo(task.RepositoryID)
+		if repo == nil {
+			continue
+		}
+		overview.Tasks = append(overview.Tasks, &NodeTaskRow{
+			ID: task.ID, RepositoryID: repo.ID, RepositoryName: repo.Name, Type: task.Type,
+			Status: task.Status, Progress: task.Progress, Message: task.Message,
+			CreatedAt: task.CreatedAt, StartedAt: task.StartedAt, FinishedAt: task.FinishedAt,
+		})
+	}
+	return overview, nil
+}

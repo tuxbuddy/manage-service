@@ -33,6 +33,8 @@ func RegisterRepositoryExtras(h *server.Hertz) {
 	g.DELETE("/storage-nodes/:node_id", deleteStorageNode)
 	g.POST("/storage-nodes/:node_id/probe", probeStorageNode)
 	g.GET("/storage-nodes/:node_id", getStorageNode)
+	// 仓库节点页展开一个节点：仓库分发 / 空间检查 / 最近任务（对齐原版 nodes.vue 的三张子表）。
+	g.GET("/projects/:project_id/storage-nodes/:node_id/overview", getStorageNodeOverview)
 	g.GET("/repositories/:repository_id/preflight", listPreflight)
 	g.POST("/repositories/:repository_id/preflight", createPreflight)
 	g.GET("/repositories/:repository_id/enrollments", listEnrollments)
@@ -1826,4 +1828,27 @@ func deleteNodeArtifact(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"ok": true})
+}
+
+func getStorageNodeOverview(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	nodeID, err := pathID(c, "node_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	overview, err := repoApp.Default().NodeOverview(ctx, user, projectID, nodeID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, overview)
 }
