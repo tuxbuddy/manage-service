@@ -20,8 +20,8 @@ import (
 
 	"gitee.com/OpenCloudOS/ocmanager/tms/pkg/protocol"
 
-	"github.com/oekit/logx"
 	"github.com/oekit/concurrency/async"
+	"github.com/oekit/logx"
 
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	"github.com/tuxbuddy/manage-service/internal/conf"

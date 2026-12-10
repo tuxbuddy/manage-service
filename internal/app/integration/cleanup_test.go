@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	commandsvc "github.com/tuxbuddy/manage-service/internal/app/command"
 	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
-	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"

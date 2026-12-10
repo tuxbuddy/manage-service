@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
+	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
 	commandsvc "github.com/tuxbuddy/manage-service/internal/app/command"
 	instancesvc "github.com/tuxbuddy/manage-service/internal/app/instance"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
-	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
 	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"

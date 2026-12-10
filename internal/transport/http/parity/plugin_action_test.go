@@ -32,11 +32,11 @@ func TestNormalizePluginConfig(t *testing.T) {
 		t.Fatalf("config not trimmed: %q", got)
 	}
 	cases := map[string]string{
-		"":            "config (YAML) is required",
-		"   ":         "config (YAML) is required",
-		"a: [1":       "config (YAML) is invalid",
+		"":           "config (YAML) is required",
+		"   ":        "config (YAML) is required",
+		"a: [1":      "config (YAML) is invalid",
 		"- a\n- b\n": "config (YAML) must be a mapping",
-		"just-a-str":  "config (YAML) must be a mapping",
+		"just-a-str": "config (YAML) must be a mapping",
 	}
 	for raw, want := range cases {
 		_, err := normalizePluginConfig(raw)
