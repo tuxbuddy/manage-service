@@ -3211,7 +3211,7 @@ func handleInventoryExport(ctx context.Context, c *app.RequestContext, token str
 		})
 	}
 	document := map[string]any{
-		"schema_version":    "ocmanager.repository.inventory/v1",
+		"schema_version":    "manage.repository.inventory/v1",
 		"generated_at":      time.Now().UTC().Format(time.RFC3339),
 		"source_project_id": projectID, "repositories": definitions,
 		"summary": map[string]any{"repositories": len(definitions)},
@@ -3237,7 +3237,7 @@ func handleInventoryImportPreview(ctx context.Context, c *app.RequestContext, to
 		return
 	}
 	if document.SchemaVersion == "" {
-		document.SchemaVersion = "ocmanager.repository.inventory/v1"
+		document.SchemaVersion = "manage.repository.inventory/v1"
 	}
 	if len(document.Repositories) == 0 {
 		writeLegacyError(c, 400004, "inventory must contain at least one repository")

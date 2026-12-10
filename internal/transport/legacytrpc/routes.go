@@ -11,7 +11,7 @@ type route struct {
 	Sub     string // 同一 special 下的子类型
 }
 
-// repositoryRoutes 对应旧 /trpc.ocmanager.repository.RepositoryService/*。
+// repositoryRoutes 对应旧 /trpc.manage.repository.RepositoryService/*。
 var repositoryRoutes = map[string]route{
 	"CreateRepository":                          {Special: "create_repository"},
 	"UpdateRepository":                          {Special: "update_repository"},
@@ -88,7 +88,7 @@ var repositoryRoutes = map[string]route{
 	"ExportRepositoryDistributionResult":        {Method: "GET", Path: "/api/v1/repositories/{repository_id}/distributions/export", Special: "export"},
 }
 
-// footstoneRoutes 对应旧 /trpc.ocmanager.footstone.* 及 sysdiagnose/msg_etl。
+// footstoneRoutes 对应旧 /trpc.manage.footstone.* 及 sysdiagnose/msg_etl。
 var footstoneRoutes = map[string]route{
 	"IdentifyAccount":              {Special: "login"},
 	"GetCurrentUser":               {Special: "me"},

@@ -66,7 +66,7 @@ func TestRepositoryNodeHeartbeatUsesNodeToken(t *testing.T) {
 		_, _ = w.Write([]byte(`{"code":0,"data":{}}`))
 	})
 
-	out := callLegacy(t, "/trpc.ocmanager.repositorynode.RepositoryNodeInternalService/HeartbeatNode",
+	out := callLegacy(t, "/trpc.manage.repositorynode.RepositoryNodeInternalService/HeartbeatNode",
 		`{"storage_node_id":"9","worker_version":"v1.2.3","capacity_bytes":100}`,
 		ut.Header{Key: "X-Repository-Node-Token", Value: "node-secret"})
 	if numberValue(out["code"]) != 0 {
@@ -94,7 +94,7 @@ func TestRepositoryNodeClaimMapsOldTaskSpec(t *testing.T) {
 			`"payload":{"repository_id":33,"spec":{"repository_id":33,"arch":"x86_64"}}}]}}`))
 	})
 
-	out := callLegacy(t, "/trpc.ocmanager.repositorynode.RepositoryNodeInternalService/ClaimTask",
+	out := callLegacy(t, "/trpc.manage.repositorynode.RepositoryNodeInternalService/ClaimTask",
 		`{"storage_node_id":"4","worker_id":"worker-1","lease_seconds":30}`,
 		ut.Header{Key: "X-Repository-Node-Token", Value: "node-secret"})
 	data, _ := out["data"].(map[string]any)
@@ -115,7 +115,7 @@ func TestRepositoryNodeClaimEmptyReturnsNullTask(t *testing.T) {
 	useBackend(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"code":0,"data":{"list":[]}}`))
 	})
-	out := callLegacy(t, "/trpc.ocmanager.repositorynode.RepositoryNodeInternalService/ClaimTask",
+	out := callLegacy(t, "/trpc.manage.repositorynode.RepositoryNodeInternalService/ClaimTask",
 		`{"storage_node_id":"4","worker_id":"worker-1","lease_seconds":30}`,
 		ut.Header{Key: "X-Repository-Node-Token", Value: "node-secret"})
 	data, _ := out["data"].(map[string]any)
@@ -136,7 +136,7 @@ func TestRepositoryNodePrepareCommitCallsCommitEndpoint(t *testing.T) {
 		sawStatus = stringValue(body["status"])
 		_, _ = w.Write([]byte(`{"code":0,"data":{"task":{"id":12}}}`))
 	})
-	out := callLegacy(t, "/trpc.ocmanager.repositorynode.RepositoryNodeInternalService/PrepareTaskCommit",
+	out := callLegacy(t, "/trpc.manage.repositorynode.RepositoryNodeInternalService/PrepareTaskCommit",
 		`{"task_id":"71","worker_id":"worker-1","revision_id":"rev-9","storage_node_id":"4",`+
 			`"manifest_sha256":"abc","package_count":3,"completion_status":5}`,
 		ut.Header{Key: "X-Repository-Node-Token", Value: "node-secret"})
@@ -164,7 +164,7 @@ func TestRepositoryNodeBootstrapExchangesEnrollmentToken(t *testing.T) {
 		_, _ = w.Write([]byte(`{"code":0,"data":{"node_id":17,"node_token":"node-secret",` +
 			`"name":"repo-a","project_id":2}}`))
 	})
-	out := callLegacy(t, "/trpc.ocmanager.repositorynode.RepositoryNodeBootstrapService/BootstrapNode",
+	out := callLegacy(t, "/trpc.manage.repositorynode.RepositoryNodeBootstrapService/BootstrapNode",
 		`{"bootstrap_token":"bootstrap-token","architecture":"x86_64"}`)
 	data, _ := out["data"].(map[string]any)
 	if stringValue(data["storage_node_id"]) != "17" || stringValue(data["node_token"]) != "node-secret" {
@@ -173,7 +173,7 @@ func TestRepositoryNodeBootstrapExchangesEnrollmentToken(t *testing.T) {
 }
 
 func TestUnknownLegacyMethodReturnsErrorEnvelope(t *testing.T) {
-	out := callLegacy(t, "/trpc.ocmanager.repository.RepositoryService/NoSuchMethod", `{}`)
+	out := callLegacy(t, "/trpc.manage.repository.RepositoryService/NoSuchMethod", `{}`)
 	if out["success"] != false || numberValue(out["return_code"]) == 0 {
 		t.Fatalf("out = %v", out)
 	}
