@@ -59,10 +59,28 @@ func Register(h *server.Hertz) {
 	for _, item := range serviceRoutes {
 		prefix := item.prefix
 		routes := item.routes
-		h.POST(prefix+"/:method", func(ctx context.Context, c *app.RequestContext) {
+		handler := func(ctx context.Context, c *app.RequestContext) {
 			handle(ctx, c, routes, string(c.Param("method")))
-		})
+		}
+		h.POST(prefix+"/:method", handler)
+		// 旧契约前缀双收：ocmanager（旧调用方与二进制网关的契约原名）+
+		// manage（改名后的控制面/前端）。两个前缀走同一份 routes，无逻辑分叉。
+		if alt := alternatePrefix(prefix); alt != "" {
+			h.POST(alt+"/:method", handler)
+		}
 	}
+}
+
+// alternatePrefix 在 /trpc.manage. 与 /trpc.ocmanager. 两品牌前缀间互换；
+// 不带品牌前缀时返回空（不应发生——serviceRoutes 全部带前缀）。
+func alternatePrefix(prefix string) string {
+	if rest, ok := strings.CutPrefix(prefix, "/trpc.manage."); ok {
+		return "/trpc.ocmanager." + rest
+	}
+	if rest, ok := strings.CutPrefix(prefix, "/trpc.ocmanager."); ok {
+		return "/trpc.manage." + rest
+	}
+	return ""
 }
 
 func handle(ctx context.Context, c *app.RequestContext, routes map[string]route, method string) {

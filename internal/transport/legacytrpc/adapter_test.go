@@ -255,3 +255,18 @@ func TestLegacyRepositoryEnumMapping(t *testing.T) {
 		t.Errorf("legacySyncMode(2) = %q", got)
 	}
 }
+
+// TestAlternatePrefix：/trpc.manage.* 与 /trpc.ocmanager.* 双前缀互换
+// （兼容入口双收的品牌面判据）。
+func TestAlternatePrefix(t *testing.T) {
+	cases := map[string]string{
+		"/trpc.manage.common.NullService":              "/trpc.ocmanager.common.NullService",
+		"/trpc.ocmanager.repository.RepositoryService": "/trpc.manage.repository.RepositoryService",
+		"/trpc.unknown.Prefix":                         "",
+	}
+	for in, want := range cases {
+		if got := alternatePrefix(in); got != want {
+			t.Fatalf("alternatePrefix(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

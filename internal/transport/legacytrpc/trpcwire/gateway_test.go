@@ -212,3 +212,19 @@ func TestStreamingFrameRejected(t *testing.T) {
 		t.Fatalf("ret = %d", response.GetRet())
 	}
 }
+
+// TestResolveServiceManageAlias：品牌前缀归一——descriptors 契约名是
+// ocmanager，manage 前缀（控制面/前端改名）入站时落到同一份描述。
+func TestResolveServiceManageAlias(t *testing.T) {
+	g := newTestGateway(t, func(w http.ResponseWriter, r *http.Request) {})
+	svc, resolved, ok := g.resolveService("trpc.manage.common.NullService")
+	if !ok || svc == nil {
+		t.Fatal("manage prefix must resolve via alias to ocmanager descriptors")
+	}
+	if resolved != "trpc.manage.common.NullService" {
+		t.Fatalf("resolved name should stay the inbound name, got %q", resolved)
+	}
+	if _, _, ok := g.resolveService("trpc.manage.no.such.Service"); ok {
+		t.Fatal("unknown service must not resolve")
+	}
+}

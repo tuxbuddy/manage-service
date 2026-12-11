@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -49,6 +50,11 @@ func (c *Client) Call(ctx context.Context, serviceName, methodName string,
 	input map[string]any, token string,
 ) (map[string]any, error) {
 	service := c.services[serviceName]
+	if service == nil && strings.HasPrefix(serviceName, "trpc.manage.") {
+		// 品牌前缀归一：descriptors 的契约名以 ocmanager 为准，manage 前缀
+		// （控制面改名）回落查同一份描述——方法 IO 形状是同一套契约。
+		service = c.services["trpc.ocmanager."+strings.TrimPrefix(serviceName, "trpc.manage.")]
+	}
 	if service == nil {
 		return nil, fmt.Errorf("service %q not found", serviceName)
 	}
