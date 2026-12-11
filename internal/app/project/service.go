@@ -26,6 +26,9 @@ const (
 	maxPageSize     = 100
 	// GlobalRole 是超级管理员在项目视图中的角色标记。
 	GlobalRole = "global"
+	// maxProjectNameRunes 对齐旧控制面 footstone.projects 的列宽（varchar(256)）：
+	// 新版若按 128 截断，旧的 129–256 字部门名在迁移/改名时会被直接拒绝。
+	maxProjectNameRunes = 256
 )
 
 // Service 项目域服务。
@@ -73,8 +76,15 @@ func (s *Service) Create(ctx context.Context, operator *model.User, name, enName
 	if name == "" {
 		return nil, apperrors.BadRequest("project name is required")
 	}
-	if len([]rune(name)) > 128 {
+	if len([]rune(name)) > maxProjectNameRunes {
 		return nil, apperrors.BadRequest("project name is too long")
+	}
+	// 部门名称在旧控制面是库层唯一（Project.Name uniqueIndex），这里补回同样的约束：
+	// 名称重复会让「项目下拉」出现两个完全一样的条目，且无法通过标识区分。
+	if taken, err := s.projects.NameTaken(ctx, name, 0); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "check project name failed", err)
+	} else if taken {
+		return nil, apperrors.Conflict("project name already exists")
 	}
 	enName = strings.TrimSpace(enName)
 	// 部门「标识」在控制台是区分同名部门的唯一依据（项目下拉只显示名称），
@@ -92,6 +102,11 @@ func (s *Service) Create(ctx context.Context, operator *model.User, name, enName
 	}
 	member := &model.ProjectMember{UserID: operator.ID, Role: model.ProjectRoleAdmin}
 	if err := s.projects.CreateWithMember(ctx, project, member); err != nil {
+		// 并发双击时两个请求可能都通过了上面的判重，最终由唯一索引拦下；
+		// 这种情况对用户是"重名"，不能暴露成 500。
+		if isDuplicateKey(err) {
+			return nil, apperrors.Conflict("project name already exists")
+		}
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create project failed", err)
 	}
 	return &View{
@@ -209,15 +224,35 @@ func (s *Service) Update(ctx context.Context, operator *model.User, projectID ui
 	fields := map[string]any{"description": strings.TrimSpace(description)}
 	name = strings.TrimSpace(name)
 	if name != "" {
-		if len([]rune(name)) > 128 {
+		if len([]rune(name)) > maxProjectNameRunes {
 			return nil, apperrors.BadRequest("project name is too long")
+		}
+		if taken, err := s.projects.NameTaken(ctx, name, projectID); err != nil {
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "check project name failed", err)
+		} else if taken {
+			return nil, apperrors.Conflict("project name already exists")
 		}
 		fields["name"] = name
 	}
 	if err := s.projects.Update(ctx, projectID, fields); err != nil {
+		if isDuplicateKey(err) {
+			return nil, apperrors.Conflict("project name already exists")
+		}
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "update project failed", err)
 	}
 	return s.Get(ctx, operator, projectID)
+}
+
+// isDuplicateKey 识别 MySQL(1062)/SQLite 的唯一约束冲突，
+// 让并发写入撞到唯一索引时返回 409，而不是把竞态暴露成 500。
+func isDuplicateKey(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "Duplicate entry") ||
+		strings.Contains(msg, "UNIQUE constraint failed") ||
+		strings.Contains(msg, "duplicate key value")
 }
 
 // UpdateProfile 更新项目英文简称与所属组织（旧 ModifyProjectBasic 字段）。
@@ -235,7 +270,7 @@ func (s *Service) UpdateProfile(ctx context.Context, operator *model.User, proje
 	}
 	enName = strings.TrimSpace(enName)
 	organization = strings.TrimSpace(organization)
-	if len([]rune(enName)) > 128 || len([]rune(organization)) > 128 {
+	if len([]rune(enName)) > maxProjectNameRunes || len([]rune(organization)) > maxProjectNameRunes {
 		return nil, apperrors.BadRequest("en_name or organization is too long")
 	}
 	if taken, err := s.projects.EnNameTaken(ctx, enName, projectID); err != nil {

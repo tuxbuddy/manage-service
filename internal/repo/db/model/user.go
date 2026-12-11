@@ -35,9 +35,9 @@ func (User) TableName() string {
 // Project 项目：多租户隔离的最小单元，成员通过 ProjectMember 授权访问。
 type Project struct {
 	ID           uint64    `gorm:"primaryKey" json:"id"`
-	Name         string    `gorm:"size:128;not null" json:"name"`
-	EnName       string    `gorm:"size:128;index" json:"en_name"`
-	Organization string    `gorm:"size:128" json:"organization"`
+	Name         string    `gorm:"size:256;not null;uniqueIndex:uk_project_display_name" json:"name"`
+	EnName       string    `gorm:"size:256;index" json:"en_name"`
+	Organization string    `gorm:"size:256" json:"organization"`
 	Description  string    `gorm:"size:512" json:"description"`
 	OwnerID      uint64    `gorm:"not null;index" json:"owner_id"`
 	CreatedAt    time.Time `json:"created_at"`

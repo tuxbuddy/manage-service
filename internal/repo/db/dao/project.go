@@ -42,7 +42,26 @@ func (r *ProjectRepository) GetByID(ctx context.Context, id uint64) (*model.Proj
 	return &project, nil
 }
 
-// Update 更新可变字段（name / description）。
+// NameTaken 判断部门名称是否已被其他部门占用（大小写不敏感，excludeID 用于更新时排除自身）。
+// 对齐旧控制面 Project.Name 的 uniqueIndex 约束：原版在库层保证部门名唯一，
+// 新版若只在应用层不校验，双击/并发提交会产生多个同名部门（下拉里无法区分）。
+func (r *ProjectRepository) NameTaken(ctx context.Context, name string, excludeID uint64) (bool, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false, nil
+	}
+	query := r.db.WithContext(ctx).Model(&model.Project{}).
+		Where("LOWER(name) = ?", strings.ToLower(name))
+	if excludeID > 0 {
+		query = query.Where("id <> ?", excludeID)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return false, err
+	}
+	return total > 0, nil
+}
+
 // EnNameTaken 判断部门标识是否已被其他部门占用（大小写不敏感，excludeID 用于更新时排除自身）。
 func (r *ProjectRepository) EnNameTaken(ctx context.Context, enName string, excludeID uint64) (bool, error) {
 	enName = strings.TrimSpace(enName)
@@ -61,6 +80,7 @@ func (r *ProjectRepository) EnNameTaken(ctx context.Context, enName string, excl
 	return total > 0, nil
 }
 
+// Update 更新可变字段（name / description）。
 func (r *ProjectRepository) Update(ctx context.Context, id uint64, fields map[string]any) error {
 	return r.db.WithContext(ctx).Model(&model.Project{}).Where("id = ?", id).Updates(fields).Error
 }
