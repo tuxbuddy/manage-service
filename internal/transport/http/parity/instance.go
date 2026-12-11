@@ -436,9 +436,21 @@ func listProjectInstances(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	clusterID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("cluster_id")), 10, 64)
+	// 筛选维度彼此独立：status=准入状态，online_state=设备在线状态，
+	// server_sub_type=设备类型，asset_id=固资编号，keyword=IP/主机名/MAC。
+	// 统计卡点击（物理机/虚拟机/Agent 离线）就是靠后两个维度过滤的，
+	// 此前前端把它们塞进 keyword，后端按主机名模糊匹配 → 永远 0 条。
 	views, total, page, pageSize, err := S().Agent.ListProjectFor(ctx, user, projectID,
-		queryInt(c, "page", 1), queryInt(c, "page_size", 20), c.Query("status"), c.Query("keyword"), clusterID,
-		c.Query("os_name"), c.Query("os_kernel"))
+		queryInt(c, "page", 1), queryInt(c, "page_size", 20), agentsvc.ListFilter{
+			Status:        c.Query("status"),
+			Keyword:       c.Query("keyword"),
+			AssetID:       c.Query("asset_id"),
+			ServerSubType: c.Query("server_sub_type"),
+			OnlineState:   c.Query("online_state"),
+			ClusterID:     clusterID,
+			OSName:        c.Query("os_name"),
+			OSKernel:      c.Query("os_kernel"),
+		})
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

@@ -420,7 +420,8 @@ func (s *Service) ListFor(ctx context.Context, operator *model.User, page, pageS
 	if err != nil {
 		return nil, 0, page, pageSize, err
 	}
-	agents, total, err := s.repo.ListScoped(ctx, page, pageSize, status, strings.TrimSpace(keyword), projectIDs, all, 0, "", "")
+	agents, total, err := s.repo.ListScoped(ctx, page, pageSize,
+		dao.AgentFilter{Status: status, Keyword: strings.TrimSpace(keyword)}, projectIDs, all)
 	if err != nil {
 		return nil, 0, page, pageSize, wrapDBError(err)
 	}
@@ -1064,20 +1065,45 @@ func (s *Service) BatchDeleteFor(ctx context.Context, operator *model.User, agen
 	return len(agentIDs), nil
 }
 
+// ListFilter 是主机列表的查询条件（项目视角）。
+//
+// Status 是准入状态（allowed / blocked），OnlineState 是设备在线状态
+// （online / offline）；两者互相独立：blocked 的主机在线状态恒为 offline。
+type ListFilter struct {
+	Status        string
+	Keyword       string
+	AssetID       string
+	ServerSubType string
+	OnlineState   string
+	ClusterID     uint64
+	OSName        string
+	OSKernel      string
+}
+
 // ListProjectFor 查询指定项目下的节点（项目成员可见）。
 func (s *Service) ListProjectFor(ctx context.Context, operator *model.User, projectID uint64,
-	page, pageSize int, status, keyword string, clusterID uint64, osName, osKernel string,
+	page, pageSize int, filter ListFilter,
 ) ([]*View, int64, int, int, error) {
 	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
 		return nil, 0, 0, 0, err
 	}
 	page, pageSize = normalizePaging(page, pageSize)
-	status = strings.TrimSpace(status)
-	if status != "" && status != model.AgentStatusAllowed && status != model.AgentStatusBlocked {
+	filter.Status = strings.TrimSpace(filter.Status)
+	if filter.Status != "" && filter.Status != model.AgentStatusAllowed && filter.Status != model.AgentStatusBlocked {
 		return nil, 0, page, pageSize, apperrors.BadRequest("status must be allowed or blocked")
 	}
-	agents, total, err := s.repo.ListScoped(ctx, page, pageSize, status, strings.TrimSpace(keyword),
-		[]uint64{projectID}, false, clusterID, osName, osKernel)
+	filter.OnlineState = strings.TrimSpace(filter.OnlineState)
+	if filter.OnlineState != "" && filter.OnlineState != model.AgentOnline && filter.OnlineState != model.AgentOffline {
+		return nil, 0, page, pageSize, apperrors.BadRequest("online_state must be online or offline")
+	}
+	filter.ServerSubType = strings.TrimSpace(filter.ServerSubType)
+	switch filter.ServerSubType {
+	case "", "physical", "virtual", "unknown":
+	default:
+		return nil, 0, page, pageSize, apperrors.BadRequest("server_sub_type must be physical or virtual")
+	}
+	agents, total, err := s.repo.ListScoped(ctx, page, pageSize, s.toRepoFilter(filter),
+		[]uint64{projectID}, false)
 	if err != nil {
 		return nil, 0, page, pageSize, wrapDBError(err)
 	}
@@ -1086,6 +1112,23 @@ func (s *Service) ListProjectFor(ctx context.Context, operator *model.User, proj
 		views = append(views, s.toView(item))
 	}
 	return views, total, page, pageSize, nil
+}
+
+// toRepoFilter 把服务层查询条件翻译成仓储层条件。
+// 在线状态按「已装 agent + 准入 allowed + 心跳在离线窗口内」推导，
+// 与 onlineOf / Overview 的口径一致，避免列表与统计卡数字对不上。
+func (s *Service) toRepoFilter(filter ListFilter) dao.AgentFilter {
+	return dao.AgentFilter{
+		Status:        filter.Status,
+		Keyword:       strings.TrimSpace(filter.Keyword),
+		AssetID:       strings.TrimSpace(filter.AssetID),
+		ServerSubType: filter.ServerSubType,
+		OnlineState:   filter.OnlineState,
+		OnlineCutoff:  time.Now().Add(-s.offlineThreshold),
+		ClusterID:     filter.ClusterID,
+		OSName:        filter.OSName,
+		OSKernel:      filter.OSKernel,
+	}
 }
 
 // ListProjectAll 返回项目下全部节点（导出用）。

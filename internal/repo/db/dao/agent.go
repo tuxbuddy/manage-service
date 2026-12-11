@@ -183,15 +183,58 @@ func (r *AgentRepository) CountByCluster(ctx context.Context, projectID uint64) 
 	return out, nil
 }
 
+// AgentFilter 是主机列表的查询条件。
+//
+// OnlineState 与准入状态 Status 是两个维度：Status 是「是否准入」（allowed/blocked），
+// OnlineState 是「当前是否在线」（online/offline，按心跳新鲜度推导）。
+// 原版控制台的「Agent 状态」下拉给的就是在线状态，原先前端把它塞进 keyword，
+// 于是「设备在线」永远查不出数据。
+type AgentFilter struct {
+	// Status 是准入状态：allowed / blocked。
+	Status string
+	// Keyword 模糊匹配主机名 / IP / MAC / 固资编号 / SN。
+	Keyword string
+	// AssetID 是固资编号（独立条件，不与 Keyword 混用）。
+	AssetID string
+	// ServerSubType 是设备类型：physical / virtual / unknown。
+	ServerSubType string
+	// OnlineState 是在线状态：online / offline。
+	OnlineState string
+	// OnlineCutoff 是判定「在线」的心跳时间下界；OnlineState 非空时必填。
+	OnlineCutoff time.Time
+	// ClusterID 是归属环境；0 表示不限。
+	ClusterID uint64
+	// OSName / OSKernel 是发行版与内核版本的模糊匹配。
+	OSName   string
+	OSKernel string
+}
+
 // List 分页查询；status 精确过滤，keyword 模糊匹配主机名 / IP / MAC。
 func (r *AgentRepository) List(ctx context.Context, page, pageSize int, status, keyword string) ([]*model.Agent, int64, error) {
-	return r.ListScoped(ctx, page, pageSize, status, keyword, nil, true, 0, "", "")
+	return r.ListScoped(ctx, page, pageSize, AgentFilter{Status: status, Keyword: keyword}, nil, true)
+}
+
+// onlineCondition 返回「在线」判定条件与参数。
+//
+// SQLite 的时间列存的是原始文本，写入方不同格式也不同（gorm 写 'T' 分隔带时区，
+// 其它工具可能写空格分隔的 UTC 串），直接拿字符串比大小会把在线主机误判成离线。
+// 统一折算成 epoch 秒再比，跨格式、跨时区都成立；无法解析的时间按 0（远古）处理，
+// 即视为离线，与 Overview 的保守口径一致。
+func (r *AgentRepository) onlineCondition(cutoff time.Time) (string, []any) {
+	if r.db != nil && r.db.Dialector != nil && r.db.Dialector.Name() == "sqlite" {
+		return "(agent_installed = ? AND status = ? AND " +
+			"COALESCE(CAST(strftime('%s', last_seen_at) AS INTEGER), 0) >= ?)",
+			[]any{true, model.AgentStatusAllowed, cutoff.Unix()}
+	}
+	// MySQL 等按 DATETIME 存储的库：驱动写入与绑定都会按会话时区归一，直接比较即可。
+	return "(agent_installed = ? AND status = ? AND last_seen_at >= ?)",
+		[]any{true, model.AgentStatusAllowed, cutoff}
 }
 
 // ListScoped 按项目范围分页查询。
 // all=true 表示超级管理员视角；projectIDs 为空且 all=false 时返回空集。
-func (r *AgentRepository) ListScoped(ctx context.Context, page, pageSize int, status, keyword string,
-	projectIDs []uint64, all bool, clusterID uint64, osName, osKernel string,
+func (r *AgentRepository) ListScoped(ctx context.Context, page, pageSize int, filter AgentFilter,
+	projectIDs []uint64, all bool,
 ) ([]*model.Agent, int64, error) {
 	if !all && len(projectIDs) == 0 {
 		return []*model.Agent{}, 0, nil
@@ -200,22 +243,37 @@ func (r *AgentRepository) ListScoped(ctx context.Context, page, pageSize int, st
 	if !all {
 		query = query.Where("project_id IN ?", projectIDs)
 	}
-	if clusterID > 0 {
-		query = query.Where("cluster_id = ?", clusterID)
+	if filter.ClusterID > 0 {
+		query = query.Where("cluster_id = ?", filter.ClusterID)
 	}
-	if status != "" {
-		query = query.Where("status = ?", status)
+	if filter.Status != "" {
+		query = query.Where("status = ?", filter.Status)
 	}
-	if keyword != "" {
-		like := "%" + keyword + "%"
+	if filter.Keyword != "" {
+		like := "%" + filter.Keyword + "%"
 		query = query.Where("hostname LIKE ? OR ip LIKE ? OR mac LIKE ? OR asset_id LIKE ? OR sn LIKE ?",
 			like, like, like, like, like)
 	}
-	if osName = strings.TrimSpace(osName); osName != "" {
-		query = query.Where("os_name LIKE ?", "%"+osName+"%")
+	if filter.AssetID != "" {
+		query = query.Where("asset_id LIKE ?", "%"+filter.AssetID+"%")
 	}
-	if osKernel = strings.TrimSpace(osKernel); osKernel != "" {
-		query = query.Where("os_kernel LIKE ?", "%"+osKernel+"%")
+	if filter.ServerSubType != "" {
+		query = query.Where("server_sub_type = ?", filter.ServerSubType)
+	}
+	// 在线状态不落库，按「已装 agent + 准入 allowed + 心跳在窗口内」推导，
+	// 与 Service.onlineOf / Overview 的口径完全一致。
+	if filter.OnlineState == model.AgentOnline {
+		cond, args := r.onlineCondition(filter.OnlineCutoff)
+		query = query.Where(cond, args...)
+	} else if filter.OnlineState == model.AgentOffline {
+		cond, args := r.onlineCondition(filter.OnlineCutoff)
+		query = query.Where("NOT "+cond, args...)
+	}
+	if filter.OSName = strings.TrimSpace(filter.OSName); filter.OSName != "" {
+		query = query.Where("os_name LIKE ?", "%"+filter.OSName+"%")
+	}
+	if filter.OSKernel = strings.TrimSpace(filter.OSKernel); filter.OSKernel != "" {
+		query = query.Where("os_kernel LIKE ?", "%"+filter.OSKernel+"%")
 	}
 
 	var total int64
