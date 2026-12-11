@@ -267,6 +267,9 @@ func (g *Gateway) resolveService(name string) (protoreflect.ServiceDescriptor, s
 		return service, name, true
 	}
 	aliases := []string{
+		// 品牌前缀归一：descriptors 的契约名以 ocmanager 为准，manage 前缀
+		// （控制面/前端改名）入站时落到同一份描述查表。
+		strings.Replace(name, "trpc.manage.", "trpc.ocmanager.", 1),
 		strings.Replace(name, "trpc.ocmanager.footstone.repositorynode.",
 			"trpc.ocmanager.repositorynode.", 1),
 		strings.Replace(name, "trpc.ocmanager.repositorynode.",
