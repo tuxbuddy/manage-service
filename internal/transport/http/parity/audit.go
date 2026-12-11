@@ -47,10 +47,23 @@ func listAuditLogs(ctx context.Context, c *app.RequestContext) {
 		}
 		userID = value
 	}
+	// 时间范围：原版操作记录页有「时间」筛选，DAO/Service 本就支持 From/To，
+	// 但 HTTP 层一直没解析这两个参数，页面也传不上来，这里补齐。
+	from, err := parseTime(c.Query("from"))
+	if err != nil {
+		resp.BadRequest(c, "from must be unix seconds or RFC3339")
+		return
+	}
+	to, err := parseTime(c.Query("to"))
+	if err != nil {
+		resp.BadRequest(c, "to must be unix seconds or RFC3339")
+		return
+	}
 	page, pageSize := auditPaging(c)
 	svc := S().Audit
 	rows, total, err := svc.List(ctx, user, auditsvc.Filter{
 		UserID: userID, Action: c.Query("action"), Path: c.Query("path"), Keyword: c.Query("keyword"),
+		From: timePtr(from), To: timePtr(to),
 		Page: page, PageSize: pageSize,
 	})
 	if err != nil {
@@ -60,6 +73,14 @@ func listAuditLogs(ctx context.Context, c *app.RequestContext) {
 	// 回显归一后的分页参数：此前直接把请求值写回，page_size=500 时响应写 500
 	// 而实际只返回 20 条，前端分页器会把总页数算错。
 	resp.Page(c, rows, total, page, pageSize)
+}
+
+// timePtr 把零值时间转成 nil（DAO 用 nil 表示「不限」），非零值取地址。
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }
 
 // auditPaging 归一审计日志的分页参数，与 DAO 的裁剪口径保持一致。
