@@ -318,11 +318,11 @@ func (s *Service) MigrateRepository(ctx context.Context, operator *model.User, r
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := tryRepoLock(repositoryID)
+	lease, err := acquireRepoLease(ctx, repositoryID)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer lease.Release()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -337,6 +337,10 @@ func (s *Service) MigrateRepository(ctx context.Context, operator *model.User, r
 		files, err := s.BuildFileManifest(repositoryID)
 		if err != nil {
 			return nil, wrapDBError(err)
+		}
+		// 入队前 fencing 校验：远程迁移任务编排同样受租约保护。
+		if err := lease.VerifyFencing(ctx); err != nil {
+			return nil, err
 		}
 		return s.EnqueueNodeTask(ctx, operator, repositoryID, nodeID, "migrate",
 			NodeTaskPayload{RepositoryID: repositoryID, Files: files})
@@ -358,6 +362,13 @@ func (s *Service) MigrateRepository(ctx context.Context, operator *model.User, r
 		}
 	default:
 		migrateErr = fmt.Errorf("unsupported storage node kind %q", node.Kind)
+	}
+	// 复制完成后的 fencing 校验：租约过期被接管时，本次迁移不得标记成功
+	//（复制目标可能混入新持有者写入的内容）。
+	if migrateErr == nil {
+		if err := lease.VerifyFencing(ctx); err != nil {
+			migrateErr = err
+		}
 	}
 	status := model.TaskStatusSuccess
 	summary := "repository migrated to " + node.Name

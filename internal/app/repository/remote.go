@@ -23,11 +23,11 @@ func (s *Service) SyncRemote(ctx context.Context, operator *model.User, reposito
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := tryRepoLock(repositoryID)
+	lease, err := acquireRepoLease(ctx, repositoryID)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer lease.Release()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -63,11 +63,11 @@ func (s *Service) PublishRemote(ctx context.Context, operator *model.User, repos
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := tryRepoLock(repositoryID)
+	lease, err := acquireRepoLease(ctx, repositoryID)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer lease.Release()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -84,6 +84,10 @@ func (s *Service) PublishRemote(ctx context.Context, operator *model.User, repos
 	}
 	if len(pkgs) == 0 {
 		return nil, apperrors.BadRequest("no packages to publish")
+	}
+	// 入队前 fencing 校验：远程 publish/sync 的任务编排同样受租约保护。
+	if err := lease.VerifyFencing(ctx); err != nil {
+		return nil, err
 	}
 	spec := WorkerSpec{RepositoryID: repositoryID, PackageFormat: repo.PackageFormat, Arch: repo.Arch}
 	return s.EnqueueNodeTask(ctx, operator, repositoryID, nodeID, "publish", NodeTaskPayload{

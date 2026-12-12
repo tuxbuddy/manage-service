@@ -64,11 +64,11 @@ func (s *Service) Publish(ctx context.Context, operator *model.User, repositoryI
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := tryRepoLock(repositoryID)
+	lease, err := acquireRepoLease(ctx, repositoryID)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer lease.Release()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -150,6 +150,12 @@ func (s *Service) Publish(ctx context.Context, operator *model.User, repositoryI
 			fmt.Sprintf("commit revision: %v", err), nil)
 	}
 	published = true
+
+	// 关键写（revision 落库 + current 切换）前的 fencing 校验：租约过期被接管后，
+	// 旧持有者的发布目录已被 os.Rename 落盘，但不得再推进 current / revision。
+	if err := lease.VerifyFencing(ctx); err != nil {
+		return s.finishPublishTask(ctx, task, model.TaskStatusFailed, err.Error(), nil)
+	}
 
 	revision := &model.RepositoryRevision{
 		RepositoryID:   repositoryID,

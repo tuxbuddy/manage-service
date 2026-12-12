@@ -122,11 +122,11 @@ func (s *Service) triggerSync(ctx context.Context, operator *model.User, reposit
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := tryRepoLock(repositoryID)
+	lease, err := acquireRepoLease(ctx, repositoryID)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer lease.Release()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -170,6 +170,16 @@ func (s *Service) triggerSync(ctx context.Context, operator *model.User, reposit
 		return s.finishCanceledSync(ctx, task, repositoryID), nil
 	}
 	final := dedupePackages(collected)
+	// 关键写前的 fencing 校验：租约过期被接管后，旧持有者不得覆盖新持有者的包索引。
+	if err := lease.VerifyFencing(ctx); err != nil {
+		_ = s.tasks.Update(ctx, task.ID, map[string]any{
+			"status":      model.TaskStatusFailed,
+			"summary":     err.Error(),
+			"failed":      int32(1),
+			"finished_at": time.Now().UTC(),
+		})
+		return nil, err
+	}
 	if err := s.pkgs.Replace(ctx, repositoryID, flattenPackages(final)); err != nil {
 		if ctx.Err() != nil {
 			return s.finishCanceledSync(ctx, task, repositoryID), nil

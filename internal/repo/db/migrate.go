@@ -136,6 +136,7 @@ func autoMigrateTables() error {
 		&model.RepositoryInstallSource{},
 		&model.RepositoryRegistrationAllowlist{},
 		&model.RepositoryUpstreamProfile{},
+		&model.RepositoryLease{},
 		&model.BusinessHierarchy{},
 		&model.InstanceIPMapping{},
 		&model.Department{},
