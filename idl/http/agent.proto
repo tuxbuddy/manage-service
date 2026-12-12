@@ -173,6 +173,7 @@ message AgentRegisterToken {
     uint64 used_by_agent_id = 6 [(api.body) = "used_by_agent_id"];
     uint64 created_by = 7 [(api.body) = "created_by"];
     int64 created_at = 8 [(api.body) = "created_at"];
+    int64 revoked_at = 9 [(api.body) = "revoked_at"];
 }
 
 message CreateRegisterTokenReq {
@@ -197,6 +198,12 @@ message ListRegisterTokensResp {
     int32 page = 3 [(api.body) = "page"];
     int32 page_size = 4 [(api.body) = "page_size"];
 }
+
+message RevokeRegisterTokenReq {
+    string token_id = 1 [(api.path) = "token_id"];
+}
+
+message RevokeRegisterTokenResp {}
 
 // ==================== 服务定义 ====================
 
@@ -244,5 +251,10 @@ service AgentService {
     // 注册令牌列表（仅超级管理员）
     rpc ListRegisterTokens(ListRegisterTokensReq) returns (ListRegisterTokensResp) {
         option (api.get) = "/api/v1/agent-register-tokens";
+    }
+
+    // 吊销一次性注册令牌（仅超级管理员）
+    rpc RevokeRegisterToken(RevokeRegisterTokenReq) returns (RevokeRegisterTokenResp) {
+        option (api.post) = "/api/v1/agent-register-tokens/:token_id/revoke";
     }
 }

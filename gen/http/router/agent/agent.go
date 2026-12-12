@@ -22,6 +22,11 @@ func Register(r *server.Hertz) {
 		{
 			_v1 := _api.Group("/v1", _v1Mw()...)
 			_v1.GET("/agent-register-tokens", append(_listregistertokensMw(), agent.ListRegisterTokens)...)
+			_agent_register_tokens := _v1.Group("/agent-register-tokens", _agent_register_tokensMw()...)
+			{
+				_token_id := _agent_register_tokens.Group("/:token_id", _token_idMw()...)
+				_token_id.POST("/revoke", append(_revokeregistertokenMw(), agent.RevokeRegisterToken)...)
+			}
 			_v1.POST("/agent-register-tokens", append(_createregistertokenMw(), agent.CreateRegisterToken)...)
 			_v1.GET("/agents", append(_listagentsMw(), agent.ListAgents)...)
 			_agents := _v1.Group("/agents", _agentsMw()...)

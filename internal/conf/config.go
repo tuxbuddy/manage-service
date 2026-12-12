@@ -132,6 +132,10 @@ type AgentConfig struct {
 	OfflineThresholdSec int
 	// RegisterToken 非空时，agent 注册与心跳必须携带 X-Agent-Token；为空则放行并告警。
 	RegisterToken string
+	// AllowSharedRegister 控制共享注册令牌（RegisterToken）能否用于注册：
+	//   - debug 模式恒可用，方便开发联调；
+	//   - release 模式默认关闭（注册只接受一次性注册令牌），显式开启时放开并启动告警。
+	AllowSharedRegister bool
 	// HTTPListenAddr 非空时额外监听一个 agent 专用 HTTP(S) 端口（只暴露 agent 接入端点）。
 	HTTPListenAddr string
 	// TLSCertFile / TLSKeyFile 非空时 agent 监听器启用 TLS。
@@ -360,6 +364,7 @@ func Load() (*Config, error) {
 		Agent: AgentConfig{
 			OfflineThresholdSec: config.GetIntWithDefault("AGENT_OFFLINE_THRESHOLD_SEC", fileDefaults.agentOfflineThresholdSec),
 			RegisterToken:       config.GetStringWithDefault("AGENT_REGISTER_TOKEN", fileDefaults.agentRegisterToken),
+			AllowSharedRegister: parseBoolDefault("AGENT_ALLOW_SHARED_REGISTER", fileDefaults.agentAllowSharedRegister),
 			HTTPListenAddr:      config.GetStringWithDefault("AGENT_HTTP_LISTEN_ADDR", fileDefaults.agentHTTPListenAddr),
 			TLSCertFile:         config.GetStringWithDefault("AGENT_TLS_CERT_FILE", fileDefaults.agentTLSCertFile),
 			TLSKeyFile:          config.GetStringWithDefault("AGENT_TLS_KEY_FILE", fileDefaults.agentTLSKeyFile),
@@ -492,6 +497,15 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
+// IsReleaseMode 判断当前是否运行在 release（生产）模式。
+// SERVER_MODE 未配置或缺省 debug 时返回 false。
+func IsReleaseMode() bool {
+	if GlobalConfig == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(GlobalConfig.Server.Mode), "release")
+}
+
 // 生产模式（SERVER_MODE=release）拒绝开发默认值，避免“默认口令/开放注册”上线。
 func validateProduction(cfg *Config) error {
 	if !strings.EqualFold(strings.TrimSpace(cfg.Server.Mode), "release") {
@@ -542,6 +556,7 @@ type fileConfig struct {
 	Agent struct {
 		OfflineThresholdSec int    `yaml:"offline_threshold_sec"`
 		RegisterToken       string `yaml:"register_token"`
+		AllowSharedRegister bool   `yaml:"allow_shared_register"`
 		HTTPListenAddr      string `yaml:"http_listen_addr"`
 		TLSCertFile         string `yaml:"tls_cert_file"`
 		TLSKeyFile          string `yaml:"tls_key_file"`
@@ -610,6 +625,7 @@ var fileDefaults struct {
 	// agentOfflineThresholdSec 缺省 180 秒。
 	agentOfflineThresholdSec    int
 	agentRegisterToken          string
+	agentAllowSharedRegister    bool
 	agentHTTPListenAddr         string
 	agentTLSCertFile            string
 	agentTLSKeyFile             string
@@ -686,6 +702,7 @@ func applyFileDefaults(f *fileConfig) {
 		fileDefaults.agentOfflineThresholdSec = 180
 	}
 	fileDefaults.agentRegisterToken = f.Agent.RegisterToken
+	fileDefaults.agentAllowSharedRegister = f.Agent.AllowSharedRegister
 	fileDefaults.agentHTTPListenAddr = f.Agent.HTTPListenAddr
 	fileDefaults.agentTLSCertFile = f.Agent.TLSCertFile
 	fileDefaults.agentTLSKeyFile = f.Agent.TLSKeyFile

@@ -28,6 +28,9 @@ agent:
   offline_threshold_sec: 180
   # 非空时 agent 注册/心跳必须携带 X-Agent-Token；为空则放行并告警（仅建议开发环境）
   register_token: ""
+  # 共享注册令牌能否用于注册：debug 模式恒可用；release 模式默认关闭，
+  # 注册只接受一次性注册令牌（mrt_），显式置 true 放开并打印告警
+  allow_shared_register: false
 
 auth:
   # 生产必须设置；为空时使用开发密钥并打印告警

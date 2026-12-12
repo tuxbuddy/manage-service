@@ -34,6 +34,7 @@ type RegisterTokenView struct {
 	ExpiresAt     time.Time
 	UsedAt        *time.Time
 	UsedByAgentID uint64
+	RevokedAt     *time.Time
 	CreatedBy     uint64
 	CreatedAt     time.Time
 }
@@ -89,6 +90,31 @@ func (s *Service) ListRegisterTokens(ctx context.Context, operator *model.User, 
 	return views, total, page, pageSize, nil
 }
 
+// RevokeRegisterToken 吊销一次性注册令牌；仅超级管理员可用。
+// 吊销是即时生效的：即便令牌尚未过期、尚未使用，之后也不能再注册。
+func (s *Service) RevokeRegisterToken(ctx context.Context, operator *model.User, tokenID uint64) error {
+	if operator == nil || !operator.IsSuperAdmin {
+		return apperrors.Forbidden("super admin required")
+	}
+	if tokenID == 0 {
+		return apperrors.BadRequest("token_id must be a positive integer")
+	}
+	if _, err := s.tokens.GetByID(ctx, tokenID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return apperrors.NotFound("register token not found")
+		}
+		return wrapDBError(err)
+	}
+	revoked, err := s.tokens.Revoke(ctx, tokenID, time.Now().UTC())
+	if err != nil {
+		return wrapDBError(err)
+	}
+	if !revoked {
+		return apperrors.Conflict("register token already revoked")
+	}
+	return nil
+}
+
 // consumeRegisterToken 校验并原子占用一次性令牌；失败时返回可读错误。
 func (s *Service) consumeRegisterToken(ctx context.Context, plain string) (*model.AgentRegisterToken, error) {
 	plain = strings.TrimSpace(plain)
@@ -101,6 +127,9 @@ func (s *Service) consumeRegisterToken(ctx context.Context, plain string) (*mode
 			return nil, apperrors.Unauthorized("invalid register token")
 		}
 		return nil, wrapDBError(err)
+	}
+	if row.RevokedAt != nil {
+		return nil, apperrors.Unauthorized("register token revoked")
 	}
 	if row.UsedAt != nil {
 		return nil, apperrors.Conflict("register token already used")
@@ -181,6 +210,7 @@ func toRegisterTokenView(row *model.AgentRegisterToken) *RegisterTokenView {
 		ExpiresAt:     row.ExpiresAt,
 		UsedAt:        row.UsedAt,
 		UsedByAgentID: row.UsedByAgentID,
+		RevokedAt:     row.RevokedAt,
 		CreatedBy:     row.CreatedBy,
 		CreatedAt:     row.CreatedAt,
 	}

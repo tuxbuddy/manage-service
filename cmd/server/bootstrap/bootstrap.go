@@ -190,6 +190,14 @@ func Run() error {
 		if cfg.Agent.RegisterToken == "" {
 			logger.Warn("AGENT_REGISTER_TOKEN is not set; agent registration/heartbeat endpoints are unauthenticated")
 		}
+		// 注册凭据边界（issue #2）：release 模式默认只收一次性注册令牌。
+		// 显式放开共享令牌、或仍在用旧 TCP 兼容注册时，这里给出醒目提示。
+		if conf.IsReleaseMode() && cfg.Agent.AllowSharedRegister {
+			logger.Warn("AGENT_ALLOW_SHARED_REGISTER=true in release mode; shared register token registration is allowed (weaker boundary)")
+		}
+		if conf.IsReleaseMode() && !cfg.Agent.AllowSharedRegister && cfg.Agent.TCPListenAddr != "" {
+			logger.Warn("AGENT_TCP_LISTEN_ADDR is set in release mode; legacy TCP register sends no one-time token and will be rejected")
+		}
 		h.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken))
 		auditSvc = auditsvc.NewService()
 		h.Use(authmw.Audit(auditSvc))

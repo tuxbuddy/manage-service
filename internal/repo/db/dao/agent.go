@@ -223,7 +223,7 @@ func (r *AgentRepository) List(ctx context.Context, page, pageSize int, status, 
 func (r *AgentRepository) onlineCondition(cutoff time.Time) (string, []any) {
 	if r.db != nil && r.db.Dialector != nil && r.db.Dialector.Name() == "sqlite" {
 		return "(agent_installed = ? AND status = ? AND " +
-			"COALESCE(CAST(strftime('%s', last_seen_at) AS INTEGER), 0) >= ?)",
+				"COALESCE(CAST(strftime('%s', last_seen_at) AS INTEGER), 0) >= ?)",
 			[]any{true, model.AgentStatusAllowed, cutoff.Unix()}
 	}
 	// MySQL 等按 DATETIME 存储的库：驱动写入与绑定都会按会话时区归一，直接比较即可。
@@ -312,15 +312,36 @@ func (r *RegisterTokenRepository) GetByHash(ctx context.Context, hash string) (*
 	return &token, nil
 }
 
-// Consume 原子占用令牌：只有未使用过的令牌能成功一次。
+// Consume 原子占用令牌：只有未使用且未吊销的令牌能成功一次。
+// 条件更新（affected rows 判定）保证并发下只有一个调用方占用成功。
 func (r *RegisterTokenRepository) Consume(ctx context.Context, id uint64, usedAt time.Time) (bool, error) {
 	result := r.db.WithContext(ctx).Model(&model.AgentRegisterToken{}).
-		Where("id = ? AND used_at IS NULL", id).
+		Where("id = ? AND used_at IS NULL AND revoked_at IS NULL", id).
 		Update("used_at", usedAt)
 	if result.Error != nil {
 		return false, result.Error
 	}
 	return result.RowsAffected == 1, nil
+}
+
+// Revoke 吊销令牌：只有未吊销过的令牌能成功一次；已使用令牌仍可吊销（补审计）。
+func (r *RegisterTokenRepository) Revoke(ctx context.Context, id uint64, revokedAt time.Time) (bool, error) {
+	result := r.db.WithContext(ctx).Model(&model.AgentRegisterToken{}).
+		Where("id = ? AND revoked_at IS NULL", id).
+		Update("revoked_at", revokedAt)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
+// GetByID 按主键取令牌（吊销接口用于区分「不存在」与「已吊销」）。
+func (r *RegisterTokenRepository) GetByID(ctx context.Context, id uint64) (*model.AgentRegisterToken, error) {
+	var token model.AgentRegisterToken
+	if err := r.db.WithContext(ctx).First(&token, id).Error; err != nil {
+		return nil, err
+	}
+	return &token, nil
 }
 
 func (r *RegisterTokenRepository) BindAgent(ctx context.Context, id, agentID uint64) error {

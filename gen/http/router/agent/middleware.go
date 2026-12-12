@@ -95,3 +95,18 @@ func _createmanualagentMw() []app.HandlerFunc {
 	// your code...
 	return nil
 }
+
+func _agent_register_tokensMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _token_idMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}
+
+func _revokeregistertokenMw() []app.HandlerFunc {
+	// your code...
+	return nil
+}

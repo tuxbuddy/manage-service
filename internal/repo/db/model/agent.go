@@ -79,8 +79,10 @@ type AgentRegisterToken struct {
 	ExpiresAt     time.Time  `gorm:"not null;index" json:"expires_at"`
 	UsedAt        *time.Time `json:"used_at,omitempty"`
 	UsedByAgentID uint64     `json:"used_by_agent_id"`
-	CreatedBy     uint64     `json:"created_by"`
-	CreatedAt     time.Time  `json:"created_at"`
+	// RevokedAt 非空表示已吊销：吊销后即使未过期、未使用也不能再注册。
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	CreatedBy uint64     `json:"created_by"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 func (AgentRegisterToken) TableName() string {

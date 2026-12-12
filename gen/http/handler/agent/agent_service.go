@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,11 +72,8 @@ func RegisterAgent(ctx context.Context, c *app.RequestContext) {
 	if registerToken == "" {
 		registerToken = req.RegisterToken
 	}
-	// 兼容 agent 客户端：使用共享注册令牌时也会把同一个值放进 X-Register-Token。
-	// 此时不能把它当作一次性令牌去消费，否则共享令牌模式必然注册失败。
-	if appagent.IsConfiguredSharedToken(registerToken) {
-		registerToken = ""
-	}
+	// 共享注册令牌 / 一次性令牌 / 模式边界（release 拒绝共享令牌）统一在
+	// 业务层 gateRegisterCredential 处理，HTTP 层不再自行剥离共享令牌。
 	result, err := appagent.NewService().RegisterWithOptions(ctx, appagent.RegisterInput{
 		AgentUUID:     req.AgentUuid,
 		Hostname:      req.Hostname,
@@ -221,6 +219,10 @@ func toRegisterTokenPB(view *appagent.RegisterTokenView) *agentmodel.AgentRegist
 	if view.UsedAt != nil {
 		usedAt = view.UsedAt.Unix()
 	}
+	revokedAt := int64(0)
+	if view.RevokedAt != nil {
+		revokedAt = view.RevokedAt.Unix()
+	}
 	return &agentmodel.AgentRegisterToken{
 		Id:            view.ID,
 		TokenPrefix:   view.TokenPrefix,
@@ -228,6 +230,7 @@ func toRegisterTokenPB(view *appagent.RegisterTokenView) *agentmodel.AgentRegist
 		ExpiresAt:     view.ExpiresAt.Unix(),
 		UsedAt:        usedAt,
 		UsedByAgentId: view.UsedByAgentID,
+		RevokedAt:     revokedAt,
 		CreatedBy:     view.CreatedBy,
 		CreatedAt:     view.CreatedAt.Unix(),
 	}
@@ -282,6 +285,31 @@ func ListRegisterTokens(ctx context.Context, c *app.RequestContext) {
 		list = append(list, toRegisterTokenPB(view))
 	}
 	resp.Success(c, resp.PageData{List: list, Total: total, Page: page, PageSize: pageSize})
+}
+
+// RevokeRegisterToken .
+// @router /api/v1/agent-register-tokens/:token_id/revoke [POST]
+func RevokeRegisterToken(ctx context.Context, c *app.RequestContext) {
+	var req agentmodel.RevokeRegisterTokenReq
+	if err := c.BindAndValidate(&req); err != nil {
+		resp.BadRequest(c, err.Error())
+		return
+	}
+	user, ok := appauth.UserFrom(ctx)
+	if !ok {
+		resp.Fail(ctx, c, apperrors.Unauthorized("login required"))
+		return
+	}
+	tokenID, err := strconv.ParseUint(strings.TrimSpace(req.TokenId), 10, 64)
+	if err != nil || tokenID == 0 {
+		resp.Fail(ctx, c, apperrors.BadRequest("token_id must be a positive integer"))
+		return
+	}
+	if err := appagent.NewService().RevokeRegisterToken(ctx, user, tokenID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"revoked": true})
 }
 
 // AssignAgent .

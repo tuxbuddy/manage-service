@@ -154,6 +154,8 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*View, error)
 
 // RegisterWithOptions 注册或幂等更新节点，并签发/轮换 agent 接入令牌。
 // 使用一次性注册令牌时，令牌在写库前被原子占用，并绑定到最终 agent。
+// release 模式（默认）只接受一次性注册令牌；共享令牌注册仅 debug 模式
+// 或显式 AGENT_ALLOW_SHARED_REGISTER=true 时放行（gateRegisterCredential）。
 func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opts RegisterOptions) (*RegisterResult, error) {
 	in.AgentUUID = strings.TrimSpace(in.AgentUUID)
 	in.Hostname = strings.TrimSpace(in.Hostname)
@@ -168,6 +170,10 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 	}
 	if in.IP != "" && net.ParseIP(in.IP) == nil {
 		return nil, apperrors.BadRequest("ip is not a valid address")
+	}
+	opts, err := gateRegisterCredential(opts)
+	if err != nil {
+		return nil, err
 	}
 	if err := s.enforceAllowlist(ctx, in); err != nil {
 		return nil, err
@@ -859,6 +865,41 @@ func IsConfiguredSharedToken(token string) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(token), []byte(shared)) == 1
+}
+
+// oneTimeTokenOnly 判断注册是否只接受一次性注册令牌：
+// release 模式默认收紧（共享令牌边界，issue #2）；仅当显式配置
+// AGENT_ALLOW_SHARED_REGISTER=true 时才放开共享令牌注册。
+// debug 模式保留共享令牌注册，方便开发联调。
+func oneTimeTokenOnly() bool {
+	if !conf.IsReleaseMode() {
+		return false
+	}
+	return conf.GlobalConfig == nil || !conf.GlobalConfig.Agent.AllowSharedRegister
+}
+
+// gateRegisterCredential 是注册凭据的统一入口校验：
+//   - release 模式（默认）：必须携带一次性注册令牌，共享令牌/无令牌注册拒绝并给出可读错误；
+//   - debug 模式：共享令牌按兼容语义放行（不消费一次性令牌），无令牌也放行（配置项为空即开放注册）。
+//
+// 返回的 opts.RegisterToken 已剔除共享令牌（debug 兼容路径），只可能是真正的一次性令牌。
+func gateRegisterCredential(opts RegisterOptions) (RegisterOptions, error) {
+	if !IsConfiguredSharedToken(opts.RegisterToken) {
+		if oneTimeTokenOnly() && strings.TrimSpace(opts.RegisterToken) == "" {
+			return opts, apperrors.Unauthorized(
+				"one-time register token required in release mode (issue a token via POST /api/v1/agent-register-tokens)")
+		}
+		return opts, nil
+	}
+	// 提供的是共享注册令牌。
+	if oneTimeTokenOnly() {
+		return opts, apperrors.Unauthorized(
+			"shared register token is rejected in release mode; issue and use a one-time register token (mrt_) instead")
+	}
+	// debug 兼容：共享令牌模式下 agent 客户端会把同一个值放进 X-Register-Token，
+	// 此时不能把它当作一次性令牌去消费，否则共享令牌模式必然注册失败。
+	opts.RegisterToken = ""
+	return opts, nil
 }
 
 func (s *Service) toView(agent *model.Agent) *View {
