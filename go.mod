@@ -2,6 +2,8 @@ module github.com/tuxbuddy/manage-service
 
 go 1.27.0
 
+toolchain go1.27.5
+
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/cavaliergopher/rpm v1.3.0
