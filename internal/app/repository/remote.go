@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/oekit/concurrency/async"
 	"github.com/oekit/concurrency/breaker"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/upstream"
@@ -147,6 +146,9 @@ func (s *Service) failedRemoteTask(ctx context.Context, repo *model.Repository, 
 }
 
 // TriggerSyncAsync 后台执行同步；立即返回，任务列表可轮询。
+// 执行经本地执行池（issue #11）：仓库域独立限流，池满显式 429——本仓库
+// 仍由 API 进程执行（本地存储模式）；远程存储节点的同步走 SyncRemote 的
+// repository_node_tasks 队列，由 repository-node worker 进程执行。
 func (s *Service) TriggerSyncAsync(ctx context.Context, operator *model.User, repositoryID uint64) error {
 	repo, err := s.load(ctx, repositoryID)
 	if err != nil {
@@ -155,15 +157,21 @@ func (s *Service) TriggerSyncAsync(ctx context.Context, operator *model.User, re
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return err
 	}
-	async.GoSafeLabeled("repo-sync-async", func() {
+	if err := s.exec.Submit("repo-sync-async", func() {
 		if _, err := s.TriggerSync(context.Background(), operator, repositoryID); err != nil {
 			_, _ = s.failedRemoteTask(context.Background(), &model.Repository{ID: repositoryID}, "sync", err)
 		}
-	})
+	}); err != nil {
+		if errors.Is(err, ErrExecutorBusy) {
+			return apperrors.TooManyRequests(
+				"repository sync executor is busy; wait for running syncs to finish")
+		}
+		return err
+	}
 	return nil
 }
 
-// PublishAsync 后台执行发布；立即返回。
+// PublishAsync 后台执行发布；立即返回（限流语义同 TriggerSyncAsync）。
 func (s *Service) PublishAsync(ctx context.Context, operator *model.User, repositoryID uint64) error {
 	repo, err := s.load(ctx, repositoryID)
 	if err != nil {
@@ -172,10 +180,16 @@ func (s *Service) PublishAsync(ctx context.Context, operator *model.User, reposi
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return err
 	}
-	async.GoSafeLabeled("repo-publish-async", func() {
+	if err := s.exec.Submit("repo-publish-async", func() {
 		if _, err := s.Publish(context.Background(), operator, repositoryID); err != nil {
 			_, _ = s.failedRemoteTask(context.Background(), &model.Repository{ID: repositoryID}, "publish", err)
 		}
-	})
+	}); err != nil {
+		if errors.Is(err, ErrExecutorBusy) {
+			return apperrors.TooManyRequests(
+				"repository publish executor is busy; wait for running publishes to finish")
+		}
+		return err
+	}
 	return nil
 }

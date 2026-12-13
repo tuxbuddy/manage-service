@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/oekit/concurrency/async"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 	"gorm.io/gorm"
@@ -251,12 +250,17 @@ func (s *Service) RunScheduler(ctx context.Context, logger interface {
 				next := now.Add(time.Duration(schedule.IntervalSec) * time.Second)
 				_ = s.schedules.MarkRun(ctx, schedule.ID, now, next)
 				scheduledRepoID := schedule.RepositoryID
-				async.GoSafeLabeled("repo-schedule-sync", func() {
+				// 定时同步同样走本地执行池（issue #11 独立限流）：池满本轮
+				// 跳过并记日志（下一次调度周期自然重试），不无界堆积。
+				if err := s.exec.Submit("repo-schedule-sync", func() {
 					system := &model.User{ID: 0, Username: "scheduler", IsSuperAdmin: true}
 					if _, err := s.triggerSync(context.Background(), system, scheduledRepoID, model.TaskTriggerSchedule); err != nil {
 						logger.Error("scheduled repository sync failed", "repository_id", scheduledRepoID, "error", err)
 					}
-				})
+				}); err != nil {
+					logger.Error("scheduled repository sync rejected (executor busy)",
+						"repository_id", scheduledRepoID, "error", err)
+				}
 			}
 		}
 	}

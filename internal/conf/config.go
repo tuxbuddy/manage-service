@@ -273,6 +273,10 @@ type RepositoryConfig struct {
 	// LockMode 仓库控制面互斥实现：database（缺省，数据库租约 + fencing token，
 	// 多副本安全）或 standalone（进程内 KeyedMutex，单副本部署省一次 DB 写）。
 	LockMode string
+	// LocalWorkers 本地长任务执行池并发上限（issue #11）：本地存储仓库的
+	// sync/publish 在 API 进程内执行时的独立限流（与 DownloadWorkers 独立），
+	// 池满显式 429；缺省 2。
+	LocalWorkers int
 }
 
 // ArtifactConfig 控制运维物料 CAS 存储。
@@ -514,6 +518,7 @@ func Load() (*Config, error) {
 			NodeClientKeyFile:      config.GetStringWithDefault("REPOSITORY_NODE_CLIENT_KEY_FILE", fileDefaults.repoNodeClientKeyFile),
 			NodeInsecureSkipVerify: parseBoolDefault("REPOSITORY_NODE_INSECURE_SKIP_VERIFY", fileDefaults.repoNodeInsecureSkip),
 			LockMode:               config.GetStringWithDefault("REPOSITORY_LOCK_MODE", fileDefaults.repoLockMode),
+			LocalWorkers:           config.GetIntWithDefault("REPOSITORY_LOCAL_WORKERS", fileDefaults.repoLocalWorkers),
 		},
 		Artifact: ArtifactConfig{
 			Root:       config.GetStringWithDefault("ARTIFACT_ROOT", "./data/artifacts"),
@@ -740,6 +745,7 @@ type fileConfig struct {
 		NodeClientKeyFile      string `yaml:"node_client_key_file"`
 		NodeInsecureSkipVerify bool   `yaml:"node_insecure_skip_verify"`
 		LockMode               string `yaml:"lock_mode"`
+		LocalWorkers           int    `yaml:"local_workers"`
 	} `yaml:"repository"`
 	PluginData struct {
 		RetentionHours  int   `yaml:"retention_hours"`
@@ -815,6 +821,7 @@ var fileDefaults struct {
 	repoNodeClientKeyFile    string
 	repoNodeInsecureSkip     bool
 	repoLockMode             string
+	repoLocalWorkers         int
 	pluginDataRetentionHours int
 	metricRetentionHours     int
 	pluginDataMaxBytes       int64
@@ -949,6 +956,9 @@ func applyFileDefaults(f *fileConfig) {
 	fileDefaults.repoNodeClientKeyFile = f.Repository.NodeClientKeyFile
 	fileDefaults.repoNodeInsecureSkip = f.Repository.NodeInsecureSkipVerify
 	fileDefaults.repoLockMode = f.Repository.LockMode
+	if f.Repository.LocalWorkers > 0 {
+		fileDefaults.repoLocalWorkers = f.Repository.LocalWorkers
+	}
 	if f.PluginData.RetentionHours > 0 {
 		fileDefaults.pluginDataRetentionHours = f.PluginData.RetentionHours
 	}
@@ -989,6 +999,7 @@ func init() {
 	fileDefaults.repoSigningKeyName = "manage-service"
 	fileDefaults.repoMaxPackageBytes = 2 << 30
 	fileDefaults.repoDownloadWorkers = 4
+	fileDefaults.repoLocalWorkers = 2
 	fileDefaults.repoRevisionKeep = 10
 	fileDefaults.pluginDataRetentionHours = 168
 	fileDefaults.metricRetentionHours = 720

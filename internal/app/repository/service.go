@@ -58,6 +58,11 @@ type Service struct {
 
 	// cancelFuncs 进行中任务的取消注册表（进程内单源 internal/pkg/taskcancel）。
 	cancelFuncs *taskcancel.Registry[uint64]
+
+	// exec 本地长任务执行池（issue #11 执行层）：本地存储仓库的 sync/publish
+	// 独立限流 + panic 隔离；远程节点的长任务走 repository_node_tasks 队列，
+	// 不经过本池。
+	exec *LocalExecutor
 }
 
 func NewService() *Service {
@@ -90,6 +95,7 @@ func NewService() *Service {
 		gpgKeys:         dao.NewGPGKeyRepository(),
 		nodeTasks:       dao.NewNodeTaskRepository(),
 		cancelFuncs:     taskcancel.New[uint64](),
+		exec:            NewLocalExecutor(localWorkersFromConf()),
 		projects:        projectsvc.NewService(),
 		store:           NewStore(publishRoot, maxPackageBytes),
 		downloadWorkers: workers,
