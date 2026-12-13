@@ -202,7 +202,7 @@ func TestKernelEventIdempotentDedup(t *testing.T) {
 	// payload 内容不同（不同 observed_at）→ 新事件。
 	shifted := &plugindata.TypedPayload{
 		Plugin: "ebpf_sensor", DataType: plugindata.DataTypeBPFKernelEvent,
-		Items: []plugindata.TypedItem{kernelEventItem(t, rfc3339(time.Now().UTC().Add(-1 * time.Minute)))},
+		Items: []plugindata.TypedItem{kernelEventItem(t, rfc3339(time.Now().UTC().Add(-1*time.Minute)))},
 	}
 	if _, err := svc.IngestTyped(ctx, agentID, shifted); err != nil {
 		t.Fatalf("shifted ingest: %v", err)
@@ -226,7 +226,7 @@ func TestIngestTypedFutureSkewAndHistoryWindow(t *testing.T) {
 	}
 	tooOld := &plugindata.TypedPayload{
 		Plugin: "ebpf_sensor", DataType: plugindata.DataTypeBPFKernelEvent,
-		Items: []plugindata.TypedItem{kernelEventItem(t, rfc3339(time.Now().UTC().Add(-8 * 24 * time.Hour)))},
+		Items: []plugindata.TypedItem{kernelEventItem(t, rfc3339(time.Now().UTC().Add(-8*24*time.Hour)))},
 	}
 	if _, err := svc.IngestTyped(ctx, agentID, future); err != nil {
 		t.Fatalf("future ingest: %v", err)

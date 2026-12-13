@@ -3,12 +3,17 @@ package model
 import "time"
 
 // 命令动作状态。pending → running → success / failed / timeout。
+//
+// Unknown（issue #3）：已领取执行但控制面失去回执（执行超时收割）时落
+// unknown——节点可能已完成并产生副作用，迟到回传仍可收敛；
+// timeout 保留给「等待下发过久、从未被领取」的记录（无副作用风险）。
 const (
 	CommandActionPending = "pending"
 	CommandActionRunning = "running"
 	CommandActionSuccess = "success"
 	CommandActionFailed  = "failed"
 	CommandActionTimeout = "timeout"
+	CommandActionUnknown = "unknown"
 )
 
 // Command 是命令助手的一条命令模板。
@@ -43,19 +48,21 @@ func (Command) TableName() string {
 // 多节点下发共享同一个 batch_id，便于历史页按批次展示。
 // command_line 保存渲染后的命令快照，避免命令模板后续修改影响历史回溯。
 type CommandAction struct {
-	ID              uint64     `gorm:"primaryKey" json:"id"`
-	BatchID         string     `gorm:"size:32;not null;index" json:"batch_id"`
-	ProjectID       uint64     `gorm:"not null;index:idx_action_project_status,priority:1" json:"project_id"`
-	CommandID       uint64     `gorm:"not null;index" json:"command_id"`
-	CommandTitle    string     `gorm:"size:128;not null" json:"command_title"`
-	OperatorID      uint64     `gorm:"not null;default:0" json:"operator_id"`
-	OperatorName    string     `gorm:"size:64" json:"operator_name"`
-	AgentID         uint64     `gorm:"not null;index:idx_action_agent_status,priority:1" json:"agent_id"`
-	AgentHostname   string     `gorm:"size:128" json:"agent_hostname"`
-	AgentIP         string     `gorm:"size:64" json:"agent_ip"`
-	ParamsJSON      string     `gorm:"column:params;type:text" json:"-"`
-	CommandLine     string     `gorm:"type:text;not null" json:"command_line"`
-	Status          string     `gorm:"size:16;not null;index:idx_action_project_status,priority:2;index:idx_action_agent_status,priority:2;index:idx_action_status_created,priority:1;index:idx_action_status_leased,priority:1" json:"status"`
+	ID            uint64 `gorm:"primaryKey" json:"id"`
+	BatchID       string `gorm:"size:32;not null;index" json:"batch_id"`
+	ProjectID     uint64 `gorm:"not null;index:idx_action_project_status,priority:1" json:"project_id"`
+	CommandID     uint64 `gorm:"not null;index" json:"command_id"`
+	CommandTitle  string `gorm:"size:128;not null" json:"command_title"`
+	OperatorID    uint64 `gorm:"not null;default:0" json:"operator_id"`
+	OperatorName  string `gorm:"size:64" json:"operator_name"`
+	AgentID       uint64 `gorm:"not null;index:idx_action_agent_status,priority:1" json:"agent_id"`
+	AgentHostname string `gorm:"size:128" json:"agent_hostname"`
+	AgentIP       string `gorm:"size:64" json:"agent_ip"`
+	ParamsJSON    string `gorm:"column:params;type:text" json:"-"`
+	CommandLine   string `gorm:"type:text;not null" json:"command_line"`
+	Status        string `gorm:"size:16;not null;index:idx_action_project_status,priority:2;index:idx_action_agent_status,priority:2;index:idx_action_status_created,priority:1;index:idx_action_status_leased,priority:1" json:"status"`
+	// AttemptID 重试代次（同 batch 重跑时 +1），供节点侧幂等去重（issue #3）。
+	AttemptID       int        `gorm:"not null;default:1" json:"attempt_id"`
 	ExitCode        int        `gorm:"not null;default:0" json:"exit_code"`
 	Output          string     `gorm:"type:text" json:"-"`
 	OutputTruncated bool       `gorm:"not null;default:false" json:"output_truncated"`

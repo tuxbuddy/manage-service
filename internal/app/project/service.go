@@ -488,3 +488,20 @@ func (s *Service) Delete(ctx context.Context, operator *model.User, projectID ui
 	}
 	return nil
 }
+
+// ProjectIDsForUser 返回用户可见的项目 ID 集合；超级管理员返回 nil 哨兵
+// （调用方按「不过滤」处理）。统一任务查询面（internal/app/task）的
+// 数据范围过滤单源。
+func (s *Service) ProjectIDsForUser(ctx context.Context, operator *model.User) ([]uint64, error) {
+	if operator == nil {
+		return nil, apperrors.Unauthorized("login required")
+	}
+	if operator.IsSuperAdmin {
+		return nil, nil
+	}
+	ids, err := s.projects.ListProjectIDsForUser(ctx, operator.ID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	return ids, nil
+}

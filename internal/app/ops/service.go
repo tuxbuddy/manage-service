@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/app/task"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
@@ -54,7 +55,15 @@ type Service struct {
 	agents    *dao.AgentRepository
 	inventory *dao.InventoryRepository
 	projects  *projectsvc.Service
+
+	// NodeStateQuerier 是节点侧状态查询钩子（issue #3 对账框架 ops 域实现）。
+	// nil = 只读控制面库（迟到回执检查）；manage-agent#3 的节点结果 Outbox
+	// 落地后，services.Init 在此接入真实查询。测试注入 fake 实现对账收敛。
+	NodeStateQuerier NodeStateQuerier
 }
+
+// NodeStateQuerier 查询节点侧某运维目标的真实状态（已执行成功/失败/仍在执行）。
+type NodeStateQuerier func(ctx context.Context, agentID, taskID, targetID uint64) (task.NodeState, error)
 
 func NewService() *Service {
 	return &Service{
@@ -67,10 +76,12 @@ func NewService() *Service {
 
 // View 任务视图。
 type View struct {
-	ID          uint64          `json:"id"`
-	ProjectID   uint64          `json:"project_id"`
-	Action      string          `json:"action"`
-	Status      string          `json:"status"`
+	ID        uint64 `json:"id"`
+	ProjectID uint64 `json:"project_id"`
+	Action    string `json:"action"`
+	Status    string `json:"status"`
+	// AttemptID 重试代次（issue #3：task_id+attempt_id 供节点幂等去重）。
+	AttemptID   int             `json:"attempt_id,omitempty"`
 	Summary     string          `json:"summary"`
 	Payload     json.RawMessage `json:"payload"`
 	CreatorID   uint64          `json:"creator_id"`
@@ -96,10 +107,21 @@ type TargetView struct {
 	FinishedAt *time.Time      `json:"finished_at,omitempty"`
 }
 
-// Create 创建任务并扇出到目标节点。
+// Create 创建任务并扇出到目标节点（首次下发，attempt=1）。
 func (s *Service) Create(ctx context.Context, operator *model.User, projectID uint64,
 	action string, agentIDs []uint64, payload json.RawMessage,
 ) (*View, error) {
+	return s.CreateWithAttempt(ctx, operator, projectID, action, agentIDs, payload, 1)
+}
+
+// CreateWithAttempt 带重试代次的任务创建；attempt 供节点侧按
+// (task_id, attempt_id) 幂等去重（issue #3 / manage-agent#3）。
+func (s *Service) CreateWithAttempt(ctx context.Context, operator *model.User, projectID uint64,
+	action string, agentIDs []uint64, payload json.RawMessage, attempt int,
+) (*View, error) {
+	if attempt < 1 {
+		attempt = 1
+	}
 	if operator == nil {
 		return nil, apperrors.Unauthorized("login required")
 	}
@@ -144,6 +166,7 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 		PayloadJSON: string(payload),
 		CreatorID:   operator.ID,
 		CreatorName: operatorName(operator),
+		AttemptID:   attempt,
 		CreatedAt:   now,
 	}
 	// 一次 IN 查询取回全部节点做校验，替代逐个 GetByID（上限 500 次 PK 查询）。
@@ -164,7 +187,8 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 			return nil, apperrors.Forbidden(fmt.Sprintf("agent %d does not belong to this project", agentID))
 		}
 		targets = append(targets, &model.OpsTaskTarget{
-			AgentID: agentID, Status: model.OpsTargetPending, CreatedAt: now, UpdatedAt: now,
+			AgentID: agentID, Status: model.OpsTargetPending, AttemptID: attempt,
+			CreatedAt: now, UpdatedAt: now,
 		})
 	}
 	task.Summary = fmt.Sprintf("%s to %d agents", action, len(targets))
@@ -216,6 +240,8 @@ func firstFailureReason(message, status string) string {
 	switch status {
 	case model.OpsTargetTimeout:
 		return "节点未在超时内领取任务（可能离线或未开启相关开关）"
+	case model.OpsTargetUnknown:
+		return "执行结果未知：节点已领取但未收到回传（重试前必须先对账）"
 	case model.OpsTargetCanceled:
 		return "任务被取消，该节点未执行"
 	case model.OpsTargetFailed:
@@ -270,7 +296,7 @@ func (s *Service) Cancel(ctx context.Context, operator *model.User, taskID uint6
 		return nil, apperrors.Forbidden("project admin required")
 	}
 	if task.Status == model.OpsTaskSuccess || task.Status == model.OpsTaskFailed ||
-		task.Status == model.OpsTaskCanceled {
+		task.Status == model.OpsTaskCanceled || task.Status == model.OpsTaskUnknown {
 		return s.Get(ctx, operator, taskID)
 	}
 	if err := s.tasks.CancelTask(ctx, taskID, time.Now().UTC()); err != nil {
@@ -280,6 +306,10 @@ func (s *Service) Cancel(ctx context.Context, operator *model.User, taskID uint6
 }
 
 // Retry 把失败/超时的目标复制成一个新任务。
+//
+// 重试前强制对账（issue #3 验收第 3 条）：unknown 目标（节点可能已执行）
+// 先查节点侧真实状态——对账「已完成」的目标直接收敛 Succeeded 并从重试
+// 名单剔除，禁止盲目重放；只有确认未产生预期效果的目标才进入重试。
 func (s *Service) Retry(ctx context.Context, operator *model.User, taskID uint64) (*View, error) {
 	task, err := s.loadTask(ctx, taskID)
 	if err != nil {
@@ -290,17 +320,154 @@ func (s *Service) Retry(ctx context.Context, operator *model.User, taskID uint64
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list targets failed", err)
 	}
 	agentIDs := make([]uint64, 0)
+	converged := 0
 	for _, target := range targets {
-		if target.Status == model.OpsTargetFailed || target.Status == model.OpsTargetTimeout ||
-			target.Status == model.OpsTargetCanceled {
-			agentIDs = append(agentIDs, target.AgentID)
+		if target.Status != model.OpsTargetFailed && target.Status != model.OpsTargetTimeout &&
+			target.Status != model.OpsTargetUnknown && target.Status != model.OpsTargetCanceled {
+			continue
 		}
+		if target.Status == model.OpsTargetUnknown || target.Status == model.OpsTargetFailed {
+			// 先对账再决定是否重试；「已完成」就地收敛。
+			if state, summary := s.reconcileTarget(ctx, target); state == model.OpsTargetSuccess {
+				converged++
+				continue
+			} else if summary != "" {
+				_ = summary
+			}
+		}
+		agentIDs = append(agentIDs, target.AgentID)
+	}
+	if converged > 0 {
+		s.refreshTask(ctx, taskID)
 	}
 	if len(agentIDs) == 0 {
+		if converged > 0 {
+			// 全部目标对账已完成：无需要重放的对象，直接返回收敛后的视图。
+			return s.Get(ctx, operator, taskID)
+		}
 		return nil, apperrors.BadRequest("no failed targets to retry")
 	}
-	return s.Create(ctx, operator, task.ProjectID, task.Action, agentIDs,
-		json.RawMessage(task.PayloadJSON))
+	return s.CreateWithAttempt(ctx, operator, task.ProjectID, task.Action, agentIDs,
+		json.RawMessage(task.PayloadJSON), task.AttemptID+1)
+}
+
+// reconcileTarget 对单个 target 执行对账，返回收敛后的目标状态。
+// 节点侧查询走 NodeStateQuerier（未接入时读控制面库的迟到回执）；
+// 收敛结论写进 target.message，供审计追溯。
+func (s *Service) reconcileTarget(ctx context.Context, target *model.OpsTaskTarget) (string, string) {
+	// 迟到回执检查：target 行可能已被 late Report 收敛。
+	fresh, err := s.tasks.GetTarget(ctx, target.ID)
+	if err == nil {
+		target = fresh
+		if target.Status != model.OpsTargetUnknown && target.Status != model.OpsTargetFailed {
+			return target.Status, ""
+		}
+	}
+	node := task.NodeState{State: task.StateUnknown, Detail: "节点侧状态查询未接入；控制面无迟到回执"}
+	if s.NodeStateQuerier != nil {
+		if state, err := s.NodeStateQuerier(ctx, target.AgentID, target.TaskID, target.ID); err == nil {
+			node = state
+		}
+	}
+	// ConvergeState 返回统一状态；ops 域落库用域内原始值（success/…）。
+	converged := task.ConvergeState(node)
+	switch converged {
+	case task.StateSucceeded:
+		converged = model.OpsTargetSuccess
+	case task.StateFailed:
+		converged = model.OpsTargetFailed
+	case task.StateRunning:
+		converged = model.OpsTargetRunning
+	}
+	if converged == target.Status {
+		return target.Status, ""
+	}
+	now := time.Now().UTC()
+	fields := map[string]any{
+		"status": converged, "message": truncate(task.ReconcileSummary(
+			task.TaskItem{Domain: task.DomainOps, TaskID: target.TaskID}, node), 500),
+		"updated_at": now,
+	}
+	if converged == model.OpsTargetSuccess || converged == model.OpsTargetFailed {
+		fields["finished_at"] = now
+	} else {
+		fields["finished_at"] = nil
+	}
+	if err := s.tasks.MarkTarget(ctx, target.ID, fields); err != nil {
+		return target.Status, ""
+	}
+	return converged, task.ReconcileSummary(
+		task.TaskItem{Domain: task.DomainOps, TaskID: target.TaskID}, node)
+}
+
+// Reconcile 显式对账动作（issue #3）：对任务内全部 unknown/failed 目标
+// 查询节点侧真实状态并收敛——「已完成」收敛 Succeeded，禁止盲目重放。
+// 需要项目管理员或超级管理员。
+func (s *Service) Reconcile(ctx context.Context, operator *model.User, taskID uint64) (*View, error) {
+	if _, err := s.loadTask(ctx, taskID); err != nil {
+		return nil, err
+	}
+	if _, err := s.Get(ctx, operator, taskID); err != nil {
+		return nil, err
+	}
+	role, err := s.projects.AccessRole(ctx, operator, s.mustProjectID(ctx, taskID))
+	if err != nil {
+		return nil, err
+	}
+	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
+		return nil, apperrors.Forbidden("project admin required")
+	}
+	targets, err := s.tasks.ListTargets(ctx, taskID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "list targets failed", err)
+	}
+	for _, target := range targets {
+		if target.Status == model.OpsTargetUnknown || target.Status == model.OpsTargetFailed {
+			s.reconcileTarget(ctx, target)
+		}
+	}
+	s.refreshTask(ctx, taskID)
+	return s.Get(ctx, operator, taskID)
+}
+
+// mustProjectID 加载任务所属项目（Reconcile 的可见性校验用）。
+func (s *Service) mustProjectID(ctx context.Context, taskID uint64) uint64 {
+	if task, err := s.tasks.GetTask(ctx, taskID); err == nil {
+		return task.ProjectID
+	}
+	return 0
+}
+
+// QueryNodeState 实现 task.Reconciler（统一对账入口的 ops 域实现）：
+// 任务级对账 = 逐 target 对账后取聚合结论。
+func (s *Service) QueryNodeState(ctx context.Context, ref task.TaskItem) (task.NodeState, error) {
+	targets, err := s.tasks.ListTargets(ctx, ref.TaskID)
+	if err != nil {
+		return task.NodeState{}, err
+	}
+	unknownCount, successCount := 0, 0
+	for _, target := range targets {
+		switch target.Status {
+		case model.OpsTargetUnknown, model.OpsTargetFailed:
+			if state, _ := s.reconcileTarget(ctx, target); state == model.OpsTargetSuccess {
+				successCount++
+			} else {
+				unknownCount++
+			}
+		case model.OpsTargetSuccess:
+			successCount++
+		default:
+			unknownCount++
+		}
+	}
+	switch {
+	case unknownCount == 0 && successCount > 0:
+		return task.NodeState{State: task.StateSucceeded, Detail: "对账后全部目标已完成"}, nil
+	case successCount > 0:
+		return task.NodeState{State: task.StateUnknown, Detail: "对账后部分目标仍未确认"}, nil
+	default:
+		return task.NodeState{State: task.StateUnknown, Detail: "对账后无已完成目标"}, nil
+	}
 }
 
 // AgentTask 是下发给 agent 的单个目标。
@@ -310,6 +477,8 @@ type AgentTask struct {
 	Action     string          `json:"action"`
 	Payload    json.RawMessage `json:"payload"`
 	TimeoutSec int             `json:"timeout_sec"`
+	// AttemptID 重试代次：节点侧幂等去重键 (task_id, attempt_id)（issue #3）。
+	AttemptID int `json:"attempt_id,omitempty"`
 }
 
 // Pull 由 agent 领取待执行目标。
@@ -363,6 +532,7 @@ func (s *Service) Pull(ctx context.Context, agentID uint64, limit int) ([]*Agent
 		out = append(out, &AgentTask{
 			TargetID: target.ID, TaskID: task.ID, Action: task.Action,
 			Payload: json.RawMessage(task.PayloadJSON), TimeoutSec: int(timeout.Seconds()),
+			AttemptID: target.AttemptID,
 		})
 	}
 	return out, nil
@@ -504,11 +674,16 @@ func (s *Service) refreshTask(ctx context.Context, taskID uint64) {
 		return
 	}
 	total, terminal := int64(0), int64(0)
+	unknownCount := int64(0)
 	for status, count := range counts {
 		total += count
 		switch status {
-		case model.OpsTargetSuccess, model.OpsTargetFailed, model.OpsTargetTimeout, model.OpsTargetCanceled:
+		case model.OpsTargetSuccess, model.OpsTargetFailed, model.OpsTargetTimeout,
+			model.OpsTargetCanceled, model.OpsTargetUnknown:
 			terminal += count
+		}
+		if status == model.OpsTargetUnknown {
+			unknownCount = count
 		}
 	}
 	if total == 0 || terminal < total {
@@ -524,6 +699,10 @@ func (s *Service) refreshTask(ctx context.Context, taskID uint64) {
 	switch {
 	case success == total:
 		status = model.OpsTaskSuccess
+	case unknownCount > 0:
+		// 有目标结果未知：任务聚合状态同样落 unknown（控制面超时 ≠ 失败），
+		// 看板/审计据此呈现「待对账」而不是「失败」。
+		status = model.OpsTaskUnknown
 	case success == 0:
 		status = model.OpsTaskFailed
 	}
@@ -667,7 +846,8 @@ func (s *Service) loadTarget(ctx context.Context, targetID uint64) (*model.OpsTa
 func toView(task *model.OpsTask, targets []*model.OpsTaskTarget) *View {
 	view := &View{
 		ID: task.ID, ProjectID: task.ProjectID, Action: task.Action, Status: task.Status,
-		Summary: task.Summary, Payload: json.RawMessage(task.PayloadJSON),
+		AttemptID: task.AttemptID,
+		Summary:   task.Summary, Payload: json.RawMessage(task.PayloadJSON),
 		CreatorID: task.CreatorID, CreatorName: task.CreatorName,
 		CreatedAt: task.CreatedAt, FinishedAt: task.FinishedAt,
 	}

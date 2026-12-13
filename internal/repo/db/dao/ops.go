@@ -172,6 +172,7 @@ func (r *OpsTaskRepository) CancelTask(ctx context.Context, taskID uint64, now t
 // pending / running 保留——那是在途任务，删掉会让 agent 的回传落空。
 var TerminalTaskStatuses = []string{
 	model.OpsTaskSuccess, model.OpsTaskPartialSuccess, model.OpsTaskFailed, model.OpsTaskCanceled,
+	model.OpsTaskUnknown,
 }
 
 // TaskCleanupFilter 运维任务清理条件。
@@ -250,7 +251,7 @@ func (r *OpsTaskRepository) FailureTargets(ctx context.Context, taskIDs []uint64
 	if err := r.db.WithContext(ctx).
 		Select("id", "task_id", "status", "message").
 		Where("task_id IN ?", taskIDs).
-		Where("status IN ?", []string{model.OpsTargetFailed, model.OpsTargetTimeout, model.OpsTargetCanceled}).
+		Where("status IN ?", []string{model.OpsTargetFailed, model.OpsTargetTimeout, model.OpsTargetCanceled, model.OpsTargetUnknown}).
 		Order("task_id ASC, id ASC").
 		Find(&rows).Error; err != nil {
 		return nil, err
@@ -288,13 +289,25 @@ func (r *OpsTaskRepository) ListUnconvergedTasks(ctx context.Context, limit int)
 	return ids, nil
 }
 
-// ReapLeased 把租约超时仍未回传的 target 置为 timeout。
+// ReapLeased 把租约超时仍未回传的 target 置为 unknown（issue #3）。
+//
+// target 已下发/执行中，节点可能已经执行成功并产生副作用，控制面只是
+// 丢了回执——记 unknown（重试前必须先对账），不记 timeout（等价于断言
+// 失败）。迟到回传仍可经 Report 收敛为真实终态。
+// 未领取型超时（pending → timeout）走 ReapUnclaimed，语义不变。
 func (r *OpsTaskRepository) ReapLeased(ctx context.Context, cutoff time.Time, now time.Time) (int64, error) {
 	result := r.db.WithContext(ctx).Model(&model.OpsTaskTarget{}).
 		Where("status IN ? AND leased_at < ?", []string{model.OpsTargetSent, model.OpsTargetRunning}, cutoff).
-		Updates(map[string]any{"status": model.OpsTargetTimeout, "finished_at": now, "updated_at": now})
+		Updates(map[string]any{
+			"status":      model.OpsTargetUnknown,
+			"message":     OpsTargetUnknownMessage,
+			"finished_at": now, "updated_at": now,
+		})
 	return result.RowsAffected, result.Error
 }
+
+// OpsTargetUnknownMessage 写进 unknown target 的 message，说明结果未知与对账要求。
+const OpsTargetUnknownMessage = "控制面超时：节点已领取但未收到回传，执行结果未知（重试前必须先对账）"
 
 // ReapUnclaimedTimeoutMessage 写进 target.message，让控制台能说明超时原因。
 const ReapUnclaimedTimeoutMessage = "agent 未在超时内领取任务（可能离线，或未开启 control_plane.enable_ops）"

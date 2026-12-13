@@ -17,6 +17,10 @@ const (
 )
 
 // 任务/目标状态。Target 采用旧版收敛语义，Task 取聚合值。
+//
+// Unknown（issue #3）：租约/回执超时 ≠ 实际执行失败——节点可能已完成并
+// 产生副作用。只有「已下发/执行中」的 target 超时才落 unknown（重试前
+// 必须先对账）；「从未被领取」的 pending 超时不可能有副作用，仍落 timeout。
 const (
 	OpsTaskPending        = "pending"
 	OpsTaskRunning        = "running"
@@ -24,6 +28,7 @@ const (
 	OpsTaskPartialSuccess = "partial_success"
 	OpsTaskFailed         = "failed"
 	OpsTaskCanceled       = "canceled"
+	OpsTaskUnknown        = "unknown"
 )
 
 const (
@@ -34,32 +39,40 @@ const (
 	OpsTargetFailed   = "failed"
 	OpsTargetTimeout  = "timeout"
 	OpsTargetCanceled = "canceled"
+	// OpsTargetUnknown 已下发/执行中但控制面失去回执（租约超时）。
+	// 结果未知：可能已执行成功/失败，也可能没执行；重试前必须先对账。
+	OpsTargetUnknown = "unknown"
 )
 
 // OpsTask 一次运维意图；payload 是动作相关 JSON。
 type OpsTask struct {
-	ID          uint64     `gorm:"primaryKey" json:"id"`
-	ProjectID   uint64     `gorm:"not null;index" json:"project_id"`
-	Action      string     `gorm:"size:32;not null;index" json:"action"`
-	Status      string     `gorm:"size:24;not null;index" json:"status"`
-	PayloadJSON string     `gorm:"type:text" json:"-"`
-	Summary     string     `gorm:"size:255" json:"summary"`
-	CreatorID   uint64     `gorm:"not null;default:0" json:"creator_id"`
-	CreatorName string     `gorm:"size:64" json:"creator_name"`
-	CreatedAt   time.Time  `json:"created_at"`
-	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+	ID          uint64 `gorm:"primaryKey" json:"id"`
+	ProjectID   uint64 `gorm:"not null;index" json:"project_id"`
+	Action      string `gorm:"size:32;not null;index" json:"action"`
+	Status      string `gorm:"size:24;not null;index" json:"status"`
+	PayloadJSON string `gorm:"type:text" json:"-"`
+	Summary     string `gorm:"size:255" json:"summary"`
+	CreatorID   uint64 `gorm:"not null;default:0" json:"creator_id"`
+	CreatorName string `gorm:"size:64" json:"creator_name"`
+	// AttemptID 任务重试代次（1 = 首次下发；Retry 复制出的新任务 +1），
+	// 供节点侧按 (task_id, attempt_id) 幂等去重（issue #3 / manage-agent#3）。
+	AttemptID  int        `gorm:"not null;default:1" json:"attempt_id"`
+	CreatedAt  time.Time  `json:"created_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
 func (OpsTask) TableName() string { return "ops_tasks" }
 
 // OpsTaskTarget 单个节点上的执行目标。
 type OpsTaskTarget struct {
-	ID         uint64     `gorm:"primaryKey" json:"id"`
-	TaskID     uint64     `gorm:"not null;index:idx_ops_target_task" json:"task_id"`
-	AgentID    uint64     `gorm:"not null;index:idx_ops_target_agent_status" json:"agent_id"`
-	Status     string     `gorm:"size:24;not null;index:idx_ops_target_agent_status;index:idx_ops_target_status_leased,priority:1" json:"status"`
-	Message    string     `gorm:"size:512" json:"message"`
-	ResultJSON string     `gorm:"column:result;type:text" json:"-"`
+	ID         uint64 `gorm:"primaryKey" json:"id"`
+	TaskID     uint64 `gorm:"not null;index:idx_ops_target_task" json:"task_id"`
+	AgentID    uint64 `gorm:"not null;index:idx_ops_target_agent_status" json:"agent_id"`
+	Status     string `gorm:"size:24;not null;index:idx_ops_target_agent_status;index:idx_ops_target_status_leased,priority:1" json:"status"`
+	Message    string `gorm:"size:512" json:"message"`
+	ResultJSON string `gorm:"column:result;type:text" json:"-"`
+	// AttemptID 继承自所属任务的代次（下发给 agent 的 AgentTask.AttemptID）。
+	AttemptID  int        `gorm:"not null;default:1" json:"attempt_id"`
 	LeasedAt   *time.Time `gorm:"index:idx_ops_target_status_leased,priority:2" json:"leased_at,omitempty"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`

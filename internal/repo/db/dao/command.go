@@ -218,9 +218,11 @@ func (r *ActionRepository) Lease(ctx context.Context, agentID uint64, limit int,
 // MarkResult 写入执行结果；仅当记录仍属于该节点且未终结时生效。
 // 返回 false 表示记录已终结（重复回传），调用方应按幂等成功处理。
 func (r *ActionRepository) MarkResult(ctx context.Context, agentID, actionID uint64, fields map[string]any) (bool, error) {
+	// unknown 一并接受：控制面超时收割后节点的迟到回传（issue #3）——
+	// 节点实际已执行，回传结果把 unknown 收敛为真实终态，而不是被丢弃。
 	result := r.db.WithContext(ctx).Model(&model.CommandAction{}).
 		Where("id = ? AND agent_id = ? AND status IN ?", actionID, agentID,
-			[]string{model.CommandActionPending, model.CommandActionRunning}).
+			[]string{model.CommandActionPending, model.CommandActionRunning, model.CommandActionUnknown}).
 		Updates(fields)
 	if result.Error != nil {
 		return false, result.Error
@@ -229,9 +231,11 @@ func (r *ActionRepository) MarkResult(ctx context.Context, agentID, actionID uin
 }
 
 // TerminalActionStatuses 命令执行记录的终态集合：只有终态允许被清理。
-// pending / running 一律不删——那是在途状态，删掉会让 agent 的回传落空。
+// pending / running / unknown 一律不删——在途与待对账状态，删掉会让
+// agent 的迟到回传落空、对账失去载体。
 var TerminalActionStatuses = []string{
 	model.CommandActionSuccess, model.CommandActionFailed, model.CommandActionTimeout,
+	model.CommandActionUnknown,
 }
 
 // ActionCleanupFilter 执行记录清理条件。
@@ -277,8 +281,11 @@ func (r *ActionRepository) DeleteTerminal(ctx context.Context, f ActionCleanupFi
 // 上限兜底异常堆积时不至于一次拖回全表。
 const reapScanLimit = 500
 
-// ReapExpired 把等待下发过久与执行超时的记录置为 timeout。
-// pending 超过 pendingTTL，或 running 超过 leased_at + timeout + grace 视为超时。
+// ReapExpired 按语义拆分超时形态（issue #3：控制面超时 ≠ 实际执行失败）：
+//   - pending 超过 pendingTTL（从未被领取，不可能有副作用）→ timeout；
+//   - running 超过 leased_at + timeout + grace（节点已领取、可能已执行）→
+//     unknown，迟到回传经 MarkResult 收敛；重试前必须先对账。
+//
 // 依赖 (status, created_at) / (status, leased_at) 索引，避免全表扫描。
 func (r *ActionRepository) ReapExpired(ctx context.Context, now time.Time, pendingTTL, grace time.Duration) (int64, error) {
 	pendingCutoff := now.Add(-pendingTTL)
@@ -312,8 +319,8 @@ func (r *ActionRepository) ReapExpired(ctx context.Context, now time.Time, pendi
 		result := r.db.WithContext(ctx).Model(&model.CommandAction{}).
 			Where("id = ? AND status = ?", action.ID, model.CommandActionRunning).
 			Updates(map[string]any{
-				"status":      model.CommandActionTimeout,
-				"error":       "执行超时：节点已领取但未在超时内回传结果",
+				"status":      model.CommandActionUnknown,
+				"error":       "执行结果未知：节点已领取但控制面未在超时内收到回传（节点可能已执行成功；重试前必须先对账）",
 				"finished_at": now,
 				"updated_at":  now,
 			})

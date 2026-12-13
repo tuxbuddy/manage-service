@@ -230,6 +230,9 @@ func Run() error {
 		parityhttp.RegisterCommandExtras(h)
 		// bpf 遥测查询面（issue #8）：直方图分位数/桶分布与内核事件列表。
 		parityhttp.RegisterBPFTelemetry(h)
+		// 统一任务查询/对账面（issue #3）：命令/运维/仓库三类任务同接口
+		// 列出、检索与显式对账。
+		parityhttp.RegisterTasks(h)
 		legacytrpc.Register(h)
 
 		// 公开仓库文件服务：节点按 /repo/<id>/current 或 /repo/<id>/revisions/<rev> 拉取

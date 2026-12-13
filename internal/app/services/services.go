@@ -8,6 +8,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/app/agent"
 	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
+	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
 	commandsvc "github.com/tuxbuddy/manage-service/internal/app/command"
 	instancesvc "github.com/tuxbuddy/manage-service/internal/app/instance"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
@@ -15,7 +16,8 @@ import (
 	orgsvc "github.com/tuxbuddy/manage-service/internal/app/org"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
-	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
+	tasksvc "github.com/tuxbuddy/manage-service/internal/app/task"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 )
 
 // Services 持有两套传输共用的领域服务实例集合。
@@ -31,6 +33,7 @@ type Services struct {
 	Project    *projectsvc.Service
 	PluginData *plugindata.Service
 	BPF        *bpftelemetry.Service
+	Task       *tasksvc.Service
 }
 
 var loaded *Services
@@ -49,10 +52,20 @@ func Init() {
 		Project:    projectsvc.NewService(),
 		PluginData: plugindata.NewService(),
 		BPF:        bpftelemetry.NewService(),
+		Task:       tasksvc.NewService(),
 	}
 	// bpf 遥测委托（issue #8）：插件数据入口按 data_type 分流后，41/42
 	// 条目交给 BPF 服务入库。插件入口（HTTP + 旧 TCP 帧）共用同一委托。
 	plugindata.SetTypedHandler(loaded.BPF)
+
+	// 统一 Task Domain 对账器装配（issue #3）：ops 域由 ops.Service 直接
+	// 实现（可注入节点侧状态查询）；command/repository 域为库侧对账器
+	// （迟到回传收敛检查），节点结果 Outbox（manage-agent#3）落地后替换。
+	tasksvc.RegisterReconciler(tasksvc.DomainOps, loaded.Ops)
+	tasksvc.RegisterReconciler(tasksvc.DomainCommand,
+		tasksvc.CommandReconciler(dao.NewActionRepository()))
+	tasksvc.RegisterReconciler(tasksvc.DomainRepository,
+		tasksvc.RepositoryReconciler(dao.NewTaskRepository()))
 }
 
 // Get 返回已装载集合（未装载 panic 即编程错误——装配序缺失当场暴露）。
