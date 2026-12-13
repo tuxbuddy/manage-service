@@ -24,22 +24,16 @@ import (
 	"github.com/hertz-contrib/cors"
 	oekibootstrap "github.com/oekit/bootstrap"
 	oekithz "github.com/oekit/hertz"
-	"github.com/oekit/hertz/health"
 	"github.com/oekit/hertz/hertzotel"
-	hzmetrics "github.com/oekit/hertz/metrics"
 	"github.com/oekit/logx"
 	ekitmetrics "github.com/oekit/metrics"
 	mw "github.com/oekit/middleware"
 	"github.com/oekit/tracing"
 
 	async "github.com/oekit/concurrency/async"
-	alertapp "github.com/tuxbuddy/manage-service/internal/app/alert"
-	agenthandler "github.com/tuxbuddy/manage-service/gen/http/handler/agent"
-	commandhandler "github.com/tuxbuddy/manage-service/gen/http/handler/command"
-	repohandler "github.com/tuxbuddy/manage-service/gen/http/handler/repository"
-	hertzrouter "github.com/tuxbuddy/manage-service/gen/http/router"
 	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
 	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
+	alertapp "github.com/tuxbuddy/manage-service/internal/app/alert"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
@@ -52,11 +46,9 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/redis"
 	authmw "github.com/tuxbuddy/manage-service/internal/transport/http/middleware"
-	mirrorhttp "github.com/tuxbuddy/manage-service/internal/transport/http/mirror"
 	parityhttp "github.com/tuxbuddy/manage-service/internal/transport/http/parity"
 	"github.com/tuxbuddy/manage-service/internal/transport/legacymetrics"
 
-	legacytrpc "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc"
 	"github.com/tuxbuddy/manage-service/internal/transport/legacytrpc/trpcwire"
 	tcpgw "github.com/tuxbuddy/manage-service/internal/transport/tcp"
 )
@@ -216,55 +208,17 @@ func Run() error {
 		// 需要在这里按同一规则解析用户后写审计（issue #5 验收第 3 条）。
 		h.Use(authmw.Audit(auditSvc, authSvc))
 
-		// IDL 生成路由
-		hertzrouter.GeneratedRegister(h)
-		// 控制台会话补充面（issue #3 / manage-frontend#3）：POST /api/v1/auth/logout
-		// 吊销服务端会话并下发过期 Cookie（登录/会话恢复走 IDL 的 login/me）。
-		parityhttp.RegisterAuthSession(h)
-		// 原生化补充路由（实例/集群/清单、运维任务、物料、指标、审计等）
-		parityhttp.RegisterInstance(h)
-		parityhttp.RegisterOps(h)
-		parityhttp.RegisterArtifact(h)
-		parityhttp.RegisterMetric(h)
-		parityhttp.RegisterAudit(h)
-		parityhttp.RegisterRepositoryExtras(h)
-		parityhttp.RegisterAgentCA(h)
-		parityhttp.RegisterAI(h)
-		parityhttp.RegisterFavorite(h)
-		parityhttp.RegisterOrg(h)
-		parityhttp.RegisterConnection(h)
-		parityhttp.RegisterPluginData(h)
-		parityhttp.RegisterRepositoryNode(h)
-		parityhttp.RegisterConfig(h)
-		parityhttp.RegisterCommandExtras(h)
-		// bpf 遥测查询面（issue #8）：直方图分位数/桶分布与内核事件列表。
-		parityhttp.RegisterBPFTelemetry(h)
-		// 统一任务查询/对账面（issue #3）：命令/运维/仓库三类任务同接口
-		// 列出、检索与显式对账。
-		parityhttp.RegisterTasks(h)
-		// 远程内核诊断任务面（issue #9）：白名单模板/创建/取消/对账 +
-		// 业务工具目录（ai-service 可发现）。
-		parityhttp.RegisterDiagnosis(h)
-		// 统一资源解析面（issue #6）：稳定 resource_id → 资源对象。
-		parityhttp.RegisterResources(h)
-		// 内核异常告警面（issue #10）：规则 CRUD + 告警实例列表/确认/关闭。
-		parityhttp.RegisterAlerts(h)
-		legacytrpc.Register(h)
-
-		// 公开仓库文件服务：节点按 /repo/<id>/current 或 /repo/<id>/revisions/<rev> 拉取
-		mirrorhttp.NewHandler(apprepo.NewStore(cfg.Repository.PublishRoot,
-			cfg.Repository.MaxPackageBytes)).Register(h)
+		// 全量业务路由（IDL + parity + 旧 tRPC + 文件镜像 + 健康/指标）：
+		// 与路由清单采集共用 RegisterMainRoutes（issue #13），保证 docs/routes.json
+		// 与真实注册一致。
+		RegisterMainRoutes(h, MainRouteDeps{
+			PublishRoot:     cfg.Repository.PublishRoot,
+			MaxPackageBytes: cfg.Repository.MaxPackageBytes,
+			HealthDB:        sqlDB,
+		})
 		if strings.TrimSpace(cfg.Repository.SigningKeyFile) == "" {
 			logger.Warn("REPOSITORY_SIGNING_KEY_FILE is not set; published repository metadata will be unsigned")
 		}
-
-		// K8s / 运维探针 + 版本端点
-		health.RegisterHealthRoutes(h,
-			health.WithCheckers(health.NamedDBChecker("database", sqlDB)),
-		)
-
-		// Prometheus 抓取面
-		h.GET("/metrics", hzmetrics.MetricsHandler())
 
 		startBackgroundWorkers(app, cfg, logger, auditSvc, commandSvc)
 
@@ -469,25 +423,8 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 	ah.Use(authmw.RequireAgentCertMatch(cfg.Agent.RequireClientCert))
 	ah.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken, cfg.Agent.OnetimeTokenOnly))
 
-	ah.POST("/api/v1/agents/register", agenthandler.RegisterAgent)
-	ah.POST("/api/v1/agents/:agent_id/heartbeat", agenthandler.Heartbeat)
-	ah.GET("/api/v1/agents/:agent_id/repository-configs", repohandler.ListAgentRepositoryConfigs)
-	ah.POST("/api/v1/agents/:agent_id/repository-configs/:distribution_id/ack", repohandler.AckRepositoryConfig)
-	ah.GET("/api/v1/agents/:agent_id/command-tasks", commandhandler.PullAgentCommandTasks)
-	ah.POST("/api/v1/agents/:agent_id/command-tasks/:action_id/result", commandhandler.ReportAgentCommandTask)
-	ah.POST("/api/v1/agents/:agent_id/inventory", parityhttp.UploadInventory)
-	ah.GET("/api/v1/agents/:agent_id/ops-tasks", parityhttp.PullAgentOpsTasks)
-	ah.POST("/api/v1/agents/:agent_id/ops-tasks/:target_id/result", parityhttp.ReportAgentOpsTask)
-	// 远程内核诊断任务（issue #9）：拉取（领取 + 卸载指令）与回传
-	// （结果 / probe_unload 卸载确认），协议形态与 ops 域同构。
-	ah.GET("/api/v1/agents/:agent_id/diagnosis-tasks", parityhttp.PullAgentDiagnosisTasks)
-	ah.POST("/api/v1/agents/:agent_id/diagnosis-tasks/:task_id/result", parityhttp.ReportAgentDiagnosisTask)
-	ah.POST("/api/v1/agents/:agent_id/metrics", parityhttp.IngestMetrics)
-	ah.POST("/api/v1/agents/:agent_id/plugin-data", parityhttp.IngestPluginData)
-	ah.GET("/api/v1/agents/:agent_id/artifacts/:artifact_id/download", parityhttp.AgentDownloadArtifact)
-	ah.POST("/api/v1/agents/:agent_id/artifacts", parityhttp.UploadAgentArtifact)
-	ah.POST("/api/v1/agents/:agent_id/cert-renew", parityhttp.RenewAgentCertificate)
-	health.RegisterHealthRoutes(ah, health.WithCheckers(health.NamedDBChecker("database", sqlDB)))
+	// agent 接入端点路由：与路由清单采集共用 RegisterAgentRoutes（issue #13）。
+	RegisterAgentRoutes(ah, sqlDB)
 	return ah, nil
 }
 

@@ -1,0 +1,117 @@
+// routes.go 集中注册两个 HTTP 监听器的全部业务路由（issue #13）。
+//
+// 抽出的目的：路由清单（internal/transport/http/routeinv）必须与生产注册
+// 完全一致——清单采集与 Run()/newAgentServer() 调用同一份注册函数，
+// 任何新增/删除路由都会让清单漂移测试判红，不存在「注册了但清单没有」。
+//
+// 本文件只挂 handler，不装中间件（中间件仍留在 Run / newAgentServer，
+// 中间件不产生路由条目）；注册期不触达数据库与网络。
+package bootstrap
+
+import (
+	"database/sql"
+
+	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/oekit/hertz/health"
+	hzmetrics "github.com/oekit/hertz/metrics"
+
+	agenthandler "github.com/tuxbuddy/manage-service/gen/http/handler/agent"
+	commandhandler "github.com/tuxbuddy/manage-service/gen/http/handler/command"
+	repohandler "github.com/tuxbuddy/manage-service/gen/http/handler/repository"
+	hertzrouter "github.com/tuxbuddy/manage-service/gen/http/router"
+	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
+	mirrorhttp "github.com/tuxbuddy/manage-service/internal/transport/http/mirror"
+	parityhttp "github.com/tuxbuddy/manage-service/internal/transport/http/parity"
+	legacytrpc "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc"
+)
+
+// MainRouteDeps 主监听器路由注册所需的最小依赖（仅注册期闭包捕获，不执行）。
+type MainRouteDeps struct {
+	// PublishRoot / MaxPackageBytes：仓库文件镜像 /repo/* 的 Store 构造参数。
+	PublishRoot     string
+	MaxPackageBytes int64
+	// HealthDB：健康检查探针的数据库句柄（注册期只存引用不 Ping）。
+	HealthDB *sql.DB
+}
+
+// RegisterMainRoutes 注册主监听器（控制台 + agent 接入共用）的全部路由：
+// IDL 生成（gen/http/router）→ parity 手写补充面 → 旧 tRPC 兼容入口 →
+// 仓库文件镜像 → 健康检查 → Prometheus 抓取面。
+//
+// 注册顺序即 bootstrap 历史顺序，不要重排（分组路由的挂载顺序影响
+// 冲突诊断时的注册日志可读性）。
+func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
+	// IDL 生成路由（agent / auth / command / health / project / repository / common）
+	hertzrouter.GeneratedRegister(h)
+	// 控制台会话补充面（issue #3 / manage-frontend#3）：POST /api/v1/auth/logout
+	// 吊销服务端会话并下发过期 Cookie（登录/会话恢复走 IDL 的 login/me）。
+	parityhttp.RegisterAuthSession(h)
+	// 原生化补充路由（实例/集群/清单、运维任务、物料、指标、审计等）
+	parityhttp.RegisterInstance(h)
+	parityhttp.RegisterOps(h)
+	parityhttp.RegisterArtifact(h)
+	parityhttp.RegisterMetric(h)
+	parityhttp.RegisterAudit(h)
+	parityhttp.RegisterRepositoryExtras(h)
+	parityhttp.RegisterAgentCA(h)
+	parityhttp.RegisterAI(h)
+	parityhttp.RegisterFavorite(h)
+	parityhttp.RegisterOrg(h)
+	parityhttp.RegisterConnection(h)
+	parityhttp.RegisterPluginData(h)
+	parityhttp.RegisterRepositoryNode(h)
+	parityhttp.RegisterConfig(h)
+	parityhttp.RegisterCommandExtras(h)
+	// bpf 遥测查询面（issue #8）：直方图分位数/桶分布与内核事件列表。
+	parityhttp.RegisterBPFTelemetry(h)
+	// 统一任务查询/对账面（issue #3）：命令/运维/仓库三类任务同接口
+	// 列出、检索与显式对账。
+	parityhttp.RegisterTasks(h)
+	// 远程内核诊断任务面（issue #9）：白名单模板/创建/取消/对账 +
+	// 业务工具目录（ai-service 可发现）。
+	parityhttp.RegisterDiagnosis(h)
+	// 统一资源解析面（issue #6）：稳定 resource_id → 资源对象。
+	parityhttp.RegisterResources(h)
+	// 内核异常告警面（issue #10）：规则 CRUD + 告警实例列表/确认/关闭。
+	parityhttp.RegisterAlerts(h)
+	// 旧 tRPC 契约兼容入口（/trpc.manage.* 与 /trpc.ocmanager.* 双前缀）。
+	legacytrpc.Register(h)
+
+	// 公开仓库文件服务：节点按 /repo/<id>/current 或 /repo/<id>/revisions/<rev> 拉取
+	mirrorhttp.NewHandler(apprepo.NewStore(d.PublishRoot, d.MaxPackageBytes)).Register(h)
+
+	// K8s / 运维探针 + 版本端点
+	health.RegisterHealthRoutes(h,
+		health.WithCheckers(health.NamedDBChecker("database", d.HealthDB)),
+	)
+
+	// Prometheus 抓取面
+	h.GET("/metrics", hzmetrics.MetricsHandler())
+}
+
+// RegisterAgentRoutes 注册 agent 专用监听器（可选 TLS/mTLS，仅暴露 agent
+// 接入端点）的全部路由。同一路径多数在主监听器也有注册（console 与 agent
+// 双面），清单按 listeners 合并去重。
+func RegisterAgentRoutes(ah *server.Hertz, healthDB *sql.DB) {
+	ah.POST("/api/v1/agents/register", agenthandler.RegisterAgent)
+	ah.POST("/api/v1/agents/:agent_id/heartbeat", agenthandler.Heartbeat)
+	ah.GET("/api/v1/agents/:agent_id/repository-configs", repohandler.ListAgentRepositoryConfigs)
+	ah.POST("/api/v1/agents/:agent_id/repository-configs/:distribution_id/ack", repohandler.AckRepositoryConfig)
+	ah.GET("/api/v1/agents/:agent_id/command-tasks", commandhandler.PullAgentCommandTasks)
+	ah.POST("/api/v1/agents/:agent_id/command-tasks/:action_id/result", commandhandler.ReportAgentCommandTask)
+	ah.POST("/api/v1/agents/:agent_id/inventory", parityhttp.UploadInventory)
+	ah.GET("/api/v1/agents/:agent_id/ops-tasks", parityhttp.PullAgentOpsTasks)
+	ah.POST("/api/v1/agents/:agent_id/ops-tasks/:target_id/result", parityhttp.ReportAgentOpsTask)
+	// 远程内核诊断任务（issue #9）：拉取（领取 + 卸载指令）与回传
+	// （结果 / probe_unload 卸载确认），协议形态与 ops 域同构。
+	ah.GET("/api/v1/agents/:agent_id/diagnosis-tasks", parityhttp.PullAgentDiagnosisTasks)
+	ah.POST("/api/v1/agents/:agent_id/diagnosis-tasks/:task_id/result", parityhttp.ReportAgentDiagnosisTask)
+	ah.POST("/api/v1/agents/:agent_id/metrics", parityhttp.IngestMetrics)
+	ah.POST("/api/v1/agents/:agent_id/plugin-data", parityhttp.IngestPluginData)
+	ah.GET("/api/v1/agents/:agent_id/artifacts/:artifact_id/download", parityhttp.AgentDownloadArtifact)
+	ah.POST("/api/v1/agents/:agent_id/artifacts", parityhttp.UploadAgentArtifact)
+	ah.POST("/api/v1/agents/:agent_id/cert-renew", parityhttp.RenewAgentCertificate)
+	health.RegisterHealthRoutes(ah,
+		health.WithCheckers(health.NamedDBChecker("database", healthDB)),
+	)
+}

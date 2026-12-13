@@ -1,0 +1,4449 @@
+{
+  "summary": {
+    "total": 336,
+    "by_source": {
+      "idl": 52,
+      "infra": 4,
+      "legacy-mirror": 4,
+      "legacy-trpc": 42,
+      "parity": 234
+    },
+    "by_contract": {
+      "idl": 52,
+      "infra": 4,
+      "legacy-mirror": 46,
+      "manual": 234
+    },
+    "by_domain": {
+      "agent": 9,
+      "agentca": 4,
+      "ai": 20,
+      "alerts": 9,
+      "artifact": 12,
+      "audit": 15,
+      "auth": 7,
+      "bpf_telemetry": 3,
+      "cluster": 2,
+      "command": 10,
+      "command_extras": 3,
+      "common": 8,
+      "config": 1,
+      "connection": 3,
+      "diagnosis": 11,
+      "favorite": 6,
+      "health": 3,
+      "infra": 6,
+      "instance": 32,
+      "metric": 13,
+      "ops": 8,
+      "org": 10,
+      "permission": 2,
+      "plugin_data": 3,
+      "project": 11,
+      "repository": 100,
+      "repository_node": 14,
+      "resources": 3,
+      "storage_node_access": 3,
+      "task_query": 3,
+      "user": 2
+    },
+    "by_auth": {
+      "agent-token": 16,
+      "node-token": 6,
+      "public": 15,
+      "trpc-token": 42,
+      "user": 257
+    },
+    "by_risk": {
+      "admin": 16,
+      "read": 143,
+      "write": 177
+    }
+  },
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/",
+      "domain": "common",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/common.Index"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agent-ca/agents/:agent_id/cert-renew",
+      "domain": "agentca",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RenewAgentCertificate"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agent-ca/cert",
+      "domain": "agentca",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RegisterAgentCA.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agent-ca/crl",
+      "domain": "agentca",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RegisterAgentCA.func2"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agent-register-tokens",
+      "domain": "agent",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.ListRegisterTokens"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agent-register-tokens",
+      "domain": "agent",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.CreateRegisterToken"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents",
+      "domain": "agent",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.ListAgents"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/agents/:agent_id",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteAgent"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id",
+      "domain": "agent",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.GetAgent"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/artifacts",
+      "domain": "artifact",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.UploadAgentArtifact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/artifacts/:artifact_id/download",
+      "domain": "artifact",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "read",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.agentDownloadArtifact"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/agents/:agent_id/asset",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateAgentAsset"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/agents/:agent_id/assignment",
+      "domain": "agent",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.AssignAgent"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/cert-renew",
+      "domain": "agentca",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "admin",
+      "listeners": [
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RenewAgentCertificate"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/command-tasks",
+      "domain": "command",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "agent-token",
+      "risk": "read",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/command.PullAgentCommandTasks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/command-tasks/:action_id/result",
+      "domain": "command",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/command.ReportAgentCommandTask"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/connection",
+      "domain": "connection",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.agentConnection"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/diagnosis-tasks",
+      "domain": "diagnosis",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "read",
+      "listeners": [
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.PullAgentDiagnosisTasks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/diagnosis-tasks/:task_id/result",
+      "domain": "diagnosis",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ReportAgentDiagnosisTask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/heartbeat",
+      "domain": "agent",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.Heartbeat"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/inventory",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getInventory"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/inventory",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.UploadInventory"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/ips",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listInstanceIPs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/ips",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.addInstanceIP"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/agents/:agent_id/ips/:mapping_id",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteInstanceIP"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/kick",
+      "domain": "connection",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.kickAgent"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/metrics",
+      "domain": "metric",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ingestMetrics"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/metrics/latest",
+      "domain": "metric",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.latestMetrics"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/ops-tasks",
+      "domain": "ops",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "read",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.pullAgentOpsTasks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/ops-tasks/:target_id/result",
+      "domain": "ops",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.reportAgentOpsTask"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/packages",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAgentPackages"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/plugin-data",
+      "domain": "plugin_data",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listPluginData"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/plugin-data",
+      "domain": "plugin_data",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.IngestPluginData"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/plugin-groups",
+      "domain": "plugin_data",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listPluginGroups"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/plugins",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAgentPlugins"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/plugins/actions",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.pluginAction"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/repository-configs",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "agent-token",
+      "risk": "read",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.ListAgentRepositoryConfigs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/repository-configs/:distribution_id/ack",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.AckRepositoryConfig"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/agents/:agent_id/status",
+      "domain": "agent",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.UpdateAgentStatus"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/connections",
+      "domain": "connection",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listConnections"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/register",
+      "domain": "agent",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "agent-token",
+      "risk": "admin",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.RegisterAgent"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai-analyses/:analysis_id/feedback",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.feedbackRepositoryAnalysis"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/ai/attachments/:attachment_id",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/attachments/:attachment_id/download",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/chat",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/config",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.aiConfig"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/models",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/sessions",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/sessions",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/ai/sessions/:session_id",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/sessions/:session_id",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/sessions/:session_id/attachments",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/sessions/:session_id/attachments",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ai/sessions/:session_id/cancel",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/sessions/:session_id/summary",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/sessions/search",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ai/suggestions",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/alert-rules/:rule_id",
+      "domain": "alerts",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteAlertRule"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/alert-rules/:rule_id",
+      "domain": "alerts",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateAlertRule"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/alert-template-mappings",
+      "domain": "alerts",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlertTemplateMappings"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/alerts/:alert_id",
+      "domain": "alerts",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getAlert"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/alerts/:alert_id/ack",
+      "domain": "alerts",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ackAlert"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/alerts/:alert_id/resolve",
+      "domain": "alerts",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.resolveAlert"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/artifacts",
+      "domain": "artifact",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listArtifacts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/artifacts",
+      "domain": "artifact",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.uploadArtifact"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/artifacts/:artifact_id",
+      "domain": "artifact",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteArtifact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/artifacts/:artifact_id",
+      "domain": "artifact",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getArtifact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/artifacts/:artifact_id/download",
+      "domain": "artifact",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.downloadArtifact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/artifacts/uploads",
+      "domain": "artifact",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.beginArtifactUpload"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/artifacts/uploads/:upload_id",
+      "domain": "artifact",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.abortArtifactUpload"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/artifacts/uploads/:upload_id",
+      "domain": "artifact",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getArtifactUpload"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/artifacts/uploads/:upload_id/chunks/:index",
+      "domain": "artifact",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.putArtifactChunk"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/artifacts/uploads/:upload_id/complete",
+      "domain": "artifact",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.completeArtifactUpload"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/audit/browse",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.recordBrowse"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/audit/logs",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAuditLogs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/login",
+      "domain": "auth",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "public",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/auth.Login"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/logout",
+      "domain": "auth",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "public",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.AuthLogout"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/me",
+      "domain": "auth",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/auth.Me"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/password",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ChangePassword"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/biztools",
+      "domain": "diagnosis",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listBizTools"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/business-hierarchies/:id",
+      "domain": "org",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteBusiness"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/business-hierarchies/:id",
+      "domain": "org",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateBusiness"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/catalogs/kernel-releases",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listKernelReleases"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/catalogs/os-names",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listOSNames"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/clusters/:cluster_id",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteCluster"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/clusters/:cluster_id",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateCluster"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/command-actions/:action_id",
+      "domain": "command",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/command.GetCommandAction"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/commands/:command_id",
+      "domain": "command",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/command.DeleteCommand"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/commands/:command_id",
+      "domain": "command",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/command.GetCommand"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/commands/:command_id",
+      "domain": "command",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/command.UpdateCommand"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/commands/builtin",
+      "domain": "command_extras",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listBuiltinCommands"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/config/run-mode",
+      "domain": "config",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.runMode"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/departments",
+      "domain": "org",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listDepartments"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/departments",
+      "domain": "org",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createDepartment"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/departments/:id",
+      "domain": "org",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteDepartment"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/departments/:id",
+      "domain": "org",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateDepartment"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/diagnosis-tasks/:task_id",
+      "domain": "diagnosis",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getDiagnosisTask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/diagnosis-tasks/:task_id/cancel",
+      "domain": "diagnosis",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.cancelDiagnosisTask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/diagnosis-tasks/:task_id/reconcile",
+      "domain": "diagnosis",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.reconcileDiagnosisTask"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/diagnosis-templates",
+      "domain": "diagnosis",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listDiagnosisTemplates"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/favorites",
+      "domain": "favorite",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteFavorite"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/favorites",
+      "domain": "favorite",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listFavorites"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/favorites",
+      "domain": "favorite",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.upsertFavorite"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/favorites/all",
+      "domain": "favorite",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteAllFavorites"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/instances/quick-search",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.quickSearchInstances"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/metrics/meta",
+      "domain": "metric",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listMetricMeta"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/metrics/meta/:metric",
+      "domain": "metric",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.saveMetricMeta"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/metrics/tag-meta",
+      "domain": "metric",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listMetricTagMeta"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ops-tasks/:task_id",
+      "domain": "ops",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getOpsTask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ops-tasks/:task_id/cancel",
+      "domain": "ops",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.cancelOpsTask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/ops-tasks/:task_id/retry",
+      "domain": "ops",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.retryOpsTask"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/permissions/allow",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.allowPermissions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/permissions/check",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.checkPermission"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/permissions/menus",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listMenus"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/ping",
+      "domain": "common",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/common.Ping"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects",
+      "domain": "project",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/project.ListProjects"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects",
+      "domain": "project",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/project.CreateProject"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:project_id",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteProject"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id",
+      "domain": "project",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/project.GetProject"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/projects/:project_id",
+      "domain": "project",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/project.UpdateProject"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/agents",
+      "domain": "agent",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.CreateManualAgent"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/agents/batch-delete",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.batchDeleteAgents"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/agents/export",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.exportAgents"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/agents/import",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.importAgents"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/alert-rules",
+      "domain": "alerts",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlertRules"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/alert-rules",
+      "domain": "alerts",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createAlertRule"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/alerts",
+      "domain": "alerts",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlerts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/bpf/histograms",
+      "domain": "bpf_telemetry",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.queryBPFHistograms"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/bpf/kernel-events",
+      "domain": "bpf_telemetry",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.queryBPFKernelEvents"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/bpf/kinds",
+      "domain": "bpf_telemetry",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listBPFKinds"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/business-hierarchies",
+      "domain": "org",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listBusiness"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/business-hierarchies",
+      "domain": "org",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createBusiness"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/business-instance-counts",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.businessInstanceCounts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/cluster-instance-mappings",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listClusterInstanceMappings"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/cluster-instance-mappings",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.addClusterInstanceMapping"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/cluster-instance-mappings/import",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.importClusterInstanceMappings"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/cluster-kernel-stats",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.clusterKernelStats"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/clusters",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listClusters"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/clusters",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createCluster"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/command-actions",
+      "domain": "command",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/command.ListCommandActions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/command-actions/cleanup",
+      "domain": "command_extras",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.cleanupCommandActions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/command-types",
+      "domain": "command_extras",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listCommandTypes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/commands",
+      "domain": "command",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/command.ListCommands"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/commands",
+      "domain": "command",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/command.CreateCommand"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/commands/:command_id/preview",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.previewCommand"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/commands/:command_id/run",
+      "domain": "command",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/command.RunCommand"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/diagnosis-tasks",
+      "domain": "diagnosis",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listDiagnosisTasks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/diagnosis-tasks",
+      "domain": "diagnosis",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createDiagnosisTask"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/instances",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listProjectInstances"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/members",
+      "domain": "project",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/project.ListMembers"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/members",
+      "domain": "project",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/project.AddMember"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:project_id/members/:user_id",
+      "domain": "project",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/project.RemoveMember"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/metrics",
+      "domain": "metric",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.queryMetrics"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/metrics/names",
+      "domain": "metric",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.metricNames"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/metrics/series",
+      "domain": "metric",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.aggregateMetrics"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/metrics/tags",
+      "domain": "metric",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.metricTagValues"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/ops-tasks",
+      "domain": "ops",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listOpsTasks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/ops-tasks",
+      "domain": "ops",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createOpsTask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/ops-tasks/cleanup",
+      "domain": "ops",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.cleanupOpsTasks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/overview",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectOverview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/plugins",
+      "domain": "instance",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listProjectPlugins"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/profile",
+      "domain": "org",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getProjectProfile"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/projects/:project_id/profile",
+      "domain": "org",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateProjectProfile"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/registration-allowlist",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAllowlist"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/registration-allowlist",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createAllowlist"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:project_id/registration-allowlist/:id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteAllowlist"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/repositories",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.ListRepositories"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/repositories",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.CreateRepository"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/repositories/batch-apply",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.batchApplyRepositories"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/storage-nodes",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listStorageNodes"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/storage-nodes",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createStorageNode"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/storage-nodes/:node_id/overview",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getStorageNodeOverview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/upstream-profiles",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listUpstreamProfiles"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/upstream-profiles",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createUpstreamProfile"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/repositories/:repository_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteRepository"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.GetRepository"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/repositories/:repository_id",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.UpdateRepository"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/ai-analyses",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listRepositoryAnalyses"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/ai-analyses/:analysis_id",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getRepositoryAnalysis"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/ai-analysis",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RepositoryAIAnalysis"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/ai-context",
+      "domain": "ai",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RepositoryAIContext"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/checks",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.TriggerCheck"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/distribution-nodes",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listDistributionNodes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/distributions",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.ListDistributions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/distributions",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.CreateDistribution"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/distributions/:distribution_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getDistribution"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/distributions/export",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.exportDistributions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/enrollments",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listEnrollments"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/enrollments",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createEnrollment"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/repositories/:repository_id/filters",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.setRepositoryFilters"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/gpg-keys",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listRepositoryGPGKeys"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/gpg-keys",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createRepositoryGPGKey"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/repositories/:repository_id/gpg-keys/:key_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteRepositoryGPGKey"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/install-sources",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listInstallSources"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/install-sources",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createInstallSource"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/repositories/:repository_id/install-sources/:source_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteInstallSource"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/inventory/export",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.exportRepositoryInventory"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/inventory/import/confirm",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.confirmInventoryImport"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/inventory/import/preview",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.previewInventoryImport"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/migrate",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.migrateRepository"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/node-artifacts",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listNodeArtifacts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/node-artifacts",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.uploadNodeArtifact"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/repositories/:repository_id/node-artifacts/:artifact_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteNodeArtifact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/node-artifacts/:artifact_id/download",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.downloadNodeArtifact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/node-config",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.GetNodeConfig"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/node-tasks",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listRepositoryNodeTasks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/package-install",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.installRepositoryPackages"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/package-install/preview",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.previewPackageInstall"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/packages",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.ListPackages"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/repositories/:repository_id/packages/:package_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteRepositoryPackage"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/packages/:package_id/delete-preview",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.previewPackageDelete"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/packages/:package_id/quarantine",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.quarantinePackage"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/packages/:package_id/release",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.releasePackage"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/preflight",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listPreflight"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/preflight",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createPreflight"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/publish",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.PublishRepository"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/publish-async",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.asyncPublishRepository"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/publish-remote",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.publishRepositoryRemote"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/quarantine",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listRepositoryQuarantine"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/quarantine/history",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listRepositoryQuarantineHistory"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/revisions",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.ListRevisions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/revisions/gc",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.gcRevisions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/signing-keys",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listRepositorySigningKeys"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/sources",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.ListSources"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/sources",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.CreateSource"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/repositories/:repository_id/sources/:source_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteRepositorySource"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/repositories/:repository_id/sources/:source_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateRepositorySource"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/storage-distributions",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listStorageDistributions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/storage-distributions",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.distributeToStorageNode"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/sync",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.TriggerSync"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/sync-async",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.asyncSyncRepository"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/sync-remote",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.syncRepositoryRemote"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/sync-schedule",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getRepositorySchedule"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/repositories/:repository_id/sync-schedule",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.upsertRepositorySchedule"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/sync-schedule/pause",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.pauseRepositorySchedule"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/sync-schedule/resume",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.resumeRepositorySchedule"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/tasks",
+      "domain": "repository",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.ListTasks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/tasks/:task_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getRepositoryTask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/tasks/:task_id/cancel",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.cancelRepositoryTask"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/tasks/:task_id/diagnosis",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.taskDiagnosis"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/tasks/:task_id/logs",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listRepositoryTaskLogs"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/tasks/:task_id/logs/download",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.downloadTaskLogs"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/tasks/:task_id/retry",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.retryRepositoryTask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/uploads",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.beginPackageUpload"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/repositories/:repository_id/uploads/:upload_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.abortPackageUpload"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/uploads/:upload_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getPackageUpload"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/uploads/:upload_id/chunks",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listPackageUploadChunks"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/repositories/:repository_id/uploads/:upload_id/chunks/:index",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.putPackageChunk"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/uploads/:upload_id/complete",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.completePackageUpload"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/uploads/:upload_id/pause",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.pausePackageUpload"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repositories/:repository_id/uploads/:upload_id/resume",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.resumePackageUpload"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repositories/:repository_id/validation-report",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.exportRepositoryValidationReport"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repository-node/enroll",
+      "domain": "repository_node",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "node-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.nodeEnroll"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/repository-node/files",
+      "domain": "repository_node",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "node-token",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.nodeRepositoryFile"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repository-node/heartbeat",
+      "domain": "repository_node",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "node-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.nodeHeartbeat"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repository-node/tasks/:task_id/commit",
+      "domain": "repository_node",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "node-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.nodeCommitTask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repository-node/tasks/:task_id/heartbeat",
+      "domain": "repository_node",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "node-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.nodeTaskHeartbeat"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/repository-node/tasks/claim",
+      "domain": "repository_node",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "node-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.nodeClaimTasks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/resource-providers",
+      "domain": "resources",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listResourceProviders"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/resources",
+      "domain": "resources",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listResources"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/resources/:resource_id",
+      "domain": "resources",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getResource"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/storage-nodes/:node_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteStorageNode"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/storage-nodes/:node_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getStorageNode"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/storage-nodes/:node_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateStorageNode"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/storage-nodes/:node_id/install",
+      "domain": "storage_node_access",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.installStorageNode"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/storage-nodes/:node_id/probe",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.probeStorageNode"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/storage-nodes/:node_id/register",
+      "domain": "storage_node_access",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.registerStorageNode"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/storage-nodes/:node_id/upgrade",
+      "domain": "storage_node_access",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.upgradeStorageNode"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/tasks",
+      "domain": "task_query",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listTasks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/tasks/:domain/:task_id",
+      "domain": "task_query",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getTask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tasks/:domain/:task_id/reconcile",
+      "domain": "task_query",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.reconcileTask"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/upstream-profiles/:profile_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteUpstreamProfile"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/upstream-profiles/:profile_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getUpstreamProfile"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/upstream-profiles/:profile_id",
+      "domain": "repository",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateUpstreamProfile"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/users",
+      "domain": "auth",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/auth.ListUsers"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/users",
+      "domain": "auth",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/auth.CreateUser"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/users/:user_id",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.DeleteUser"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/users/:user_id",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.GetUser"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/users/:user_id",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.UpdateUser"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/users/:user_id/password",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ResetUserPassword"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/users/:user_id/permissions",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteUserPermission"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/users/:user_id/permissions",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listUserPermissions"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/users/:user_id/permissions",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.upsertUserPermission"
+    },
+    {
+      "method": "GET",
+      "path": "/buildVersion",
+      "domain": "infra",
+      "source": "infra",
+      "contract": "infra",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/oekit/hertz/versionh.Handler"
+    },
+    {
+      "method": "GET",
+      "path": "/health",
+      "domain": "infra",
+      "source": "infra",
+      "contract": "infra",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/oekit/hertz/health.NewHealthHandler.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/live",
+      "domain": "health",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/health.Liveness"
+    },
+    {
+      "method": "GET",
+      "path": "/metrics",
+      "domain": "infra",
+      "source": "infra",
+      "contract": "infra",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/oekit/hertz/metrics.MetricsHandlerFor.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/ping",
+      "domain": "infra",
+      "source": "infra",
+      "contract": "infra",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/oekit/hertz/health.PingHandler"
+    },
+    {
+      "method": "GET",
+      "path": "/ready",
+      "domain": "health",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/health.Readiness"
+    },
+    {
+      "method": "GET",
+      "path": "/repo/:repository_id/current/*filepath",
+      "domain": "repository",
+      "source": "legacy-mirror",
+      "contract": "legacy-mirror",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/mirror.(*Handler).serveCurrent-fm"
+    },
+    {
+      "method": "HEAD",
+      "path": "/repo/:repository_id/current/*filepath",
+      "domain": "repository",
+      "source": "legacy-mirror",
+      "contract": "legacy-mirror",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/mirror.(*Handler).serveCurrent-fm"
+    },
+    {
+      "method": "GET",
+      "path": "/repo/:repository_id/revisions/:revision_key/*filepath",
+      "domain": "repository",
+      "source": "legacy-mirror",
+      "contract": "legacy-mirror",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/mirror.(*Handler).serveRevision-fm"
+    },
+    {
+      "method": "HEAD",
+      "path": "/repo/:repository_id/revisions/:revision_key/*filepath",
+      "domain": "repository",
+      "source": "legacy-mirror",
+      "contract": "legacy-mirror",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/mirror.(*Handler).serveRevision-fm"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.common.Common/:method",
+      "domain": "common",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.common.NullService/:method",
+      "domain": "common",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.dependence.Authenticator/:method",
+      "domain": "auth",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.dependence.Dependence/:method",
+      "domain": "common",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.footstone.Audit/:method",
+      "domain": "audit",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.footstone.Cluster/:method",
+      "domain": "cluster",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.footstone.Footstone/:method",
+      "domain": "project",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.footstone.Infrastructure/:method",
+      "domain": "infra",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.footstone.Instance/:method",
+      "domain": "instance",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.footstone.MetricsMeta/:method",
+      "domain": "metric",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.footstone.Permission/:method",
+      "domain": "permission",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.footstone.Project/:method",
+      "domain": "project",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.footstone.User/:method",
+      "domain": "user",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.footstone.UserFavorite/:method",
+      "domain": "favorite",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.footstone.repositorynode.RepositoryNodeBootstrapService/:method",
+      "domain": "repository_node",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.footstone.repositorynode.RepositoryNodeInternalService/:method",
+      "domain": "repository_node",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.msg_etl.Metrics/:method",
+      "domain": "metric",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.repository.RepositoryService/:method",
+      "domain": "repository",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.repositorynode.RepositoryNodeBootstrapService/:method",
+      "domain": "repository_node",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.repositorynode.RepositoryNodeInternalService/:method",
+      "domain": "repository_node",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.manage.sysdiagnose.Project/:method",
+      "domain": "diagnosis",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.common.Common/:method",
+      "domain": "common",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.common.NullService/:method",
+      "domain": "common",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.dependence.Authenticator/:method",
+      "domain": "auth",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.dependence.Dependence/:method",
+      "domain": "common",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.footstone.Audit/:method",
+      "domain": "audit",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.footstone.Cluster/:method",
+      "domain": "cluster",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.footstone.Footstone/:method",
+      "domain": "project",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.footstone.Infrastructure/:method",
+      "domain": "infra",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.footstone.Instance/:method",
+      "domain": "instance",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.footstone.MetricsMeta/:method",
+      "domain": "metric",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.footstone.Permission/:method",
+      "domain": "permission",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.footstone.Project/:method",
+      "domain": "project",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.footstone.User/:method",
+      "domain": "user",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.footstone.UserFavorite/:method",
+      "domain": "favorite",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.footstone.repositorynode.RepositoryNodeBootstrapService/:method",
+      "domain": "repository_node",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.footstone.repositorynode.RepositoryNodeInternalService/:method",
+      "domain": "repository_node",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.msg_etl.Metrics/:method",
+      "domain": "metric",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.repository.RepositoryService/:method",
+      "domain": "repository",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.repositorynode.RepositoryNodeBootstrapService/:method",
+      "domain": "repository_node",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.repositorynode.RepositoryNodeInternalService/:method",
+      "domain": "repository_node",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/trpc.ocmanager.sysdiagnose.Project/:method",
+      "domain": "diagnosis",
+      "source": "legacy-trpc",
+      "contract": "legacy-mirror",
+      "auth": "trpc-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/version",
+      "domain": "health",
+      "source": "idl",
+      "contract": "idl",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/health.Version"
+    }
+  ]
+}

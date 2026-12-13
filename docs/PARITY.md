@@ -346,3 +346,80 @@
 - **指标**：`bpf_telemetry_items_total{type,result}`（accepted/duplicate/stale/rejected_invalid/
   dropped_over_limit）+ 未知 data_type 计数。
 - resource_id 已作为可选身份字段透传入库（对齐 #6 Resource Contract 的渐进迁移）。
+
+## 全量路由清单统计（issue #13）
+
+<!-- route-inventory:begin 以下内容由 go test ./internal/transport/http/routeinv -update 生成，勿手改 -->
+清单文件：[`routes.json`](routes.json)（机器可读，共 336 条；每条含 method/path/domain/source/contract/auth/risk/listeners/handler）。
+采集方式：构造不监听端口的 Hertz 实例，调用与生产相同的 `cmd/server/bootstrap.RegisterMainRoutes/RegisterAgentRoutes` 遍历路由树；
+校验：`go test ./internal/transport/http/routeinv -run TestRoutesInventory`（CI 全量 `go test ./...` 覆盖），清单与实际注册不一致即判红；重新生成加 `-update`。
+
+| 来源 source | 路由数 | 契约 contract | 说明 |
+|---|---:|---|---|
+| idl | 52 | idl | `idl/*.proto` 定义 + hz 生成（gen/http） |
+| parity | 234 | manual | parity 层手写，契约只在代码里——IDL 迁移缺口 |
+| legacy-mirror | 4 | legacy-mirror | `/repo/*` 仓库文件镜像（mirror 包） |
+| legacy-trpc | 42 | legacy-mirror | `/trpc.*` 旧契约兼容入口（legacytrpc 包） |
+| infra | 4 | infra | 探活 / 构建版本 / Prometheus 指标 |
+| **合计** | **336** | | |
+
+按域（domain = handler 所在源文件/包，未命中规则即判红）：
+
+| 域 domain | 路由数 | 契约分布 |
+|---|---:|---|
+| agent | 9 | idl=9 |
+| agentca | 4 | manual=4 |
+| ai | 20 | manual=20 |
+| alerts | 9 | manual=9 |
+| artifact | 12 | manual=12 |
+| audit | 15 | legacy-mirror=2 manual=13 |
+| auth | 7 | idl=4 legacy-mirror=2 manual=1 |
+| bpf_telemetry | 3 | manual=3 |
+| cluster | 2 | legacy-mirror=2 |
+| command | 10 | idl=10 |
+| command_extras | 3 | manual=3 |
+| common | 8 | idl=2 legacy-mirror=6 |
+| config | 1 | manual=1 |
+| connection | 3 | manual=3 |
+| diagnosis | 11 | legacy-mirror=2 manual=9 |
+| favorite | 6 | legacy-mirror=2 manual=4 |
+| health | 3 | idl=3 |
+| infra | 6 | infra=4 legacy-mirror=2 |
+| instance | 32 | legacy-mirror=2 manual=30 |
+| metric | 13 | legacy-mirror=4 manual=9 |
+| ops | 8 | manual=8 |
+| org | 10 | manual=10 |
+| permission | 2 | legacy-mirror=2 |
+| plugin_data | 3 | manual=3 |
+| project | 11 | idl=7 legacy-mirror=4 |
+| repository | 100 | idl=17 legacy-mirror=6 manual=77 |
+| repository_node | 14 | legacy-mirror=8 manual=6 |
+| resources | 3 | manual=3 |
+| storage_node_access | 3 | manual=3 |
+| task_query | 3 | manual=3 |
+| user | 2 | legacy-mirror=2 |
+
+鉴权分布：agent-token=16 node-token=6 public=15 trpc-token=42 user=257 
+
+风险分布：admin=16 read=143 write=177 
+
+<!-- route-inventory:end -->
+
+### IDL 迁移路径（issue #13，缺口逐域收敛）
+
+清单里 `contract=manual` 即 IDL 迁移缺口（当前 234 条）。三个优先域的现状与步骤：
+
+| 域 | 路由数 | 文件 | 迁移步骤 |
+|---|---:|---|---|
+| ai | 20 | `parity/ai.go` | 多数是转发 ai-service 的旧契约适配器：先按 `docs/AI_CONVERGENCE.md` 下线旧入口，存活路由再补 `idl/http/ai.proto`；hz 生成后把 `RegisterAI` 挂载点切到生成路由并删除手写实现 |
+| ops | 8 | `parity/ops.go` | 控制台任务 CRUD + agent 拉取/回传；agent 面与 `idl/http/command.proto` 同构，可复用其 service 定义扩展出 `ops.proto` |
+| metric | 13 | `parity/metric.go` | 摄取（agent `POST /agents/:id/metrics`，字段固定 samples[]）与查询（控制台 series/meta/tags）分两个 service，摄取面适合先行 |
+
+通用步骤：写 proto → `hz` 生成 → 手写实现替换为生成 handler → 路由 source 由
+`parity` 变 `idl`、contract 由 `manual` 变 `idl` → `-update` 重新生成清单
+（`by_contract.manual` 下降即缺口收敛）。其余 manual 域按
+`legacy_adapter_parity_http_requests_total` / `app_http_*` 指标的调用量排期。
+
+清单永远由扫描生成、不手改：`go test ./internal/transport/http/routeinv`（CI 全量
+`go test ./...` 覆盖）对「实际注册路由 vs `docs/routes.json`」逐字节比对，
+另检 parity 包存在但未接线的 `Register*`（死代码/漏注册）。
