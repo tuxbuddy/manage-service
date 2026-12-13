@@ -1,0 +1,106 @@
+# Release —— 可追溯发布面（manage-service#25）。
+#
+# 触发：
+#   - 推送语义化 tag v*.*.*（推荐：先跑发版预备，见 docs/RELEASE.md）
+#   - workflow_dispatch 手动输入 tag（补发/重跑）
+#
+# 门禁（任一失败即红，产物不发布）：
+#   1. scripts/check-version-consistency.sh —— tag ↔ VERSION ↔ CHANGELOG 三处一致
+#   2. scripts/gen-changelog.sh --check     —— CHANGELOG 与 git 历史同步
+# 产物：linux/amd64 + linux/arm64 二进制（make 目标 + verify-version 注入断言）
+#       + checksums.txt + build-manifest.json（commit/构建时间/go 版本/依赖摘要）
+#       + 从 CHANGELOG 抽出的 release notes。
+#
+# 溯源路线：manifest + 校验和（判据 4 的「等价」路线）。GitHub 原生
+# attest-build-provenance 需要 id-token 权限与仓库可见性配合，留作后续可选项，
+# 见 docs/RELEASE.md「可选：provenance attestation」。
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag（如 v0.1.0，须已存在）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # CHANGELOG --check 需要完整历史（按 tag 切段）
+          fetch-depth: 0
+          # 手动触发时按输入 tag 检出（tag 推送事件默认就是该 tag）
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve version
+        id: version
+        run: |
+          raw_tag="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          [ "${raw_tag:0:1}" = "v" ] || raw_tag="v${raw_tag}"
+          # tag 必须真实存在（手动触发可能输错）
+          git rev-parse -q --verify "refs/tags/${raw_tag}" >/dev/null || {
+            echo "✗ tag ${raw_tag} 不存在" >&2; exit 1; }
+          echo "tag=${raw_tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${raw_tag#v}" >> "$GITHUB_OUTPUT"
+
+      # 判据 2/3：tag ↔ VERSION ↔ CHANGELOG 三处一致 + CHANGELOG 与历史同步
+      - name: Version consistency gate
+        env:
+          EXPECT_VERSION: ${{ steps.version.outputs.tag }}
+        run: bash scripts/check-version-consistency.sh
+
+      - name: CHANGELOG sync gate
+        run: bash scripts/gen-changelog.sh --check
+
+      # 判据 1：交叉编译 linux 双架构，VERSION=tag 注入 /version，
+      # verify-version 断言产物里真的带上了本次 commit。
+      - name: Build linux binaries
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          make build-linux-amd64 OUT=dist/manage-service-linux-amd64 VERSION="${{ steps.version.outputs.tag }}"
+          make build-linux-arm64 OUT=dist/manage-service-linux-arm64 VERSION="${{ steps.version.outputs.tag }}"
+          make verify-version OUT=dist/manage-service-linux-amd64 VERSION="${{ steps.version.outputs.tag }}"
+          make verify-version OUT=dist/manage-service-linux-arm64 VERSION="${{ steps.version.outputs.tag }}"
+          (cd dist && shasum -a 256 manage-service-linux-* > checksums.txt)
+          bash scripts/gen-build-manifest.sh "${{ steps.version.outputs.tag }}" dist
+
+      - name: Generate release notes
+        run: bash scripts/release-notes.sh "${{ steps.version.outputs.tag }}"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: manage-service-${{ steps.version.outputs.tag }}
+          path: dist/
+          retention-days: 30
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: manage-service ${{ steps.version.outputs.tag }}
+          body_path: release-notes.md
+          files: |
+            dist/manage-service-linux-amd64
+            dist/manage-service-linux-arm64
+            dist/checksums.txt
+            dist/build-manifest.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
