@@ -6,8 +6,8 @@ package services
 
 import (
 	"github.com/tuxbuddy/manage-service/internal/app/agent"
-	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
 	alertapp "github.com/tuxbuddy/manage-service/internal/app/alert"
+	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
 	commandsvc "github.com/tuxbuddy/manage-service/internal/app/command"

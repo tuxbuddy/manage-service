@@ -17,6 +17,7 @@ package resource
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -24,6 +25,7 @@ import (
 
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -54,27 +56,33 @@ type Resource struct {
 	// ID 稳定资源标识（agent uuid）。
 	ID string `json:"id"`
 	// AgentID 数字主键（桥接用；IP 变更与重复 IP 场景下仍能唯一定位）。
-	AgentID uint64 `json:"agent_id,omitempty"`
+	AgentID   uint64 `json:"agent_id,omitempty"`
 	ProjectID uint64 `json:"project_id"`
 	ClusterID uint64 `json:"cluster_id"`
 	Hostname  string `json:"hostname,omitempty"`
 	// IP 是资源属性（可作为查询条件），不再承担主标识职责。
-	IP     string `json:"ip,omitempty"`
-	MAC    string `json:"mac,omitempty"`
-	Arch   string `json:"arch,omitempty"`
-	OS     string `json:"os,omitempty"`
-	Status string `json:"status,omitempty"`
+	IP     string            `json:"ip,omitempty"`
+	MAC    string            `json:"mac,omitempty"`
+	Arch   string            `json:"arch,omitempty"`
+	OS     string            `json:"os,omitempty"`
+	Status string            `json:"status,omitempty"`
 	Labels map[string]string `json:"labels,omitempty"`
+	// Source 资产来源标签（provider 溯源：inventory / 未来云与 K8s 源，
+	// issue #7）。
+	Source string `json:"source,omitempty"`
 }
 
-// Service 资源解析服务。
+// Service 资源解析服务（issue #6 解析 + issue #7 Provider 列举）。
 type Service struct {
 	agents   *dao.AgentRepository
 	projects *projectsvc.Service
+	// registry Provider 注册表（缺省进程单例；测试可注入独立实例）。
+	registry *Registry
 }
 
 func NewService() *Service {
-	return &Service{agents: dao.NewAgentRepository(), projects: projectsvc.NewService()}
+	return &Service{agents: dao.NewAgentRepository(), projects: projectsvc.NewService(),
+		registry: defaultRegistry}
 }
 
 // AgentRef 由 agent 行推导稳定引用（uuid 缺失的脏数据降级为数字桥接 id，
@@ -169,5 +177,89 @@ func toResource(agent *model.Agent) *Resource {
 		AgentID: agent.ID, ProjectID: agent.ProjectID, ClusterID: agent.ClusterID,
 		Hostname: agent.Hostname, IP: agent.IP, MAC: agent.MAC,
 		Arch: agent.Arch, OS: agent.OSKernel, Status: agent.Status, Labels: labels,
+		// Source 溯源：agent 资产清单维护的资产（issue #7 Provider 机制）。
+		Source: ProviderSourceInventory,
 	}
+}
+
+// ---- Provider 列举面（issue #7） ----
+
+// listPageSizeMax 项目可见性枚举的分页上限（与 project 服务同口径）。
+const listPageSizeMax = 100
+
+// ListResources 跨 Provider 的统一资源列表：按操作者可见性圈定项目集合，
+// 迭代注册表拉取各 Provider 归一化快照，跨源归并排序后内存分页。
+//
+// 过滤参数：kind（#6 kind 注册表取值）/ source（Provider 注册键）。
+func (s *Service) ListResources(ctx context.Context, operator *model.User,
+	page, pageSize int, kind, source string,
+) ([]*Resource, int64, int, int, error) {
+	if operator == nil {
+		return nil, 0, 0, 0, apperrors.Unauthorized("login required")
+	}
+	page, pageSize = paging.Normalize(page, pageSize, 50, 200)
+	projectIDs, err := s.visibleProjectIDs(ctx, operator)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	scope := Scope{Kind: strings.TrimSpace(kind), ProjectIDs: projectIDs}
+	providers := s.registry.All()
+	if wanted := strings.TrimSpace(source); wanted != "" {
+		p, ok := s.registry.Lookup(wanted)
+		if !ok {
+			return nil, 0, page, pageSize, apperrors.NotFound(
+				fmt.Sprintf("resource provider %q is not registered", wanted))
+		}
+		providers = []Provider{p}
+	}
+	merged := []*Resource{}
+	for _, provider := range providers {
+		rows, err := provider.List(ctx, scope)
+		if err != nil {
+			// 单 Provider 失败不拖垮整表：跳过并继续（控制台可见其余源）。
+			continue
+		}
+		merged = append(merged, rows...)
+	}
+	sortResources(merged)
+	total := int64(len(merged))
+	start := (page - 1) * pageSize
+	if start > len(merged) {
+		start = len(merged)
+	}
+	end := start + pageSize
+	if end > len(merged) {
+		end = len(merged)
+	}
+	return merged[start:end], total, page, pageSize, nil
+}
+
+// visibleProjectIDs 操作者可见的项目 id 集合（超管 = 全部；普通用户 =
+// 所属项目）。项目数超分页上限时逐页穷举（控制面项目量级远小于资产量级）。
+func (s *Service) visibleProjectIDs(ctx context.Context, operator *model.User) ([]uint64, error) {
+	ids := []uint64{}
+	for page := 1; page <= 100; page++ {
+		views, _, _, pageSize, err := s.projects.List(ctx, operator, page, listPageSizeMax, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, view := range views {
+			ids = append(ids, view.ID)
+		}
+		if len(views) < pageSize {
+			return ids, nil
+		}
+	}
+	return ids, nil
+}
+
+// Providers 返回注册表快照（控制台 Provider 目录：名字 / 来源 / kinds）。
+func (s *Service) Providers() []map[string]any {
+	out := []map[string]any{}
+	for _, p := range s.registry.All() {
+		out = append(out, map[string]any{
+			"name": p.Name(), "source": p.Source(), "kinds": p.Kinds(),
+		})
+	}
+	return out
 }
