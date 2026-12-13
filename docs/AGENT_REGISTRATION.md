@@ -63,6 +63,22 @@ YAML 等价写法见 `configs/config.yaml.example` 的 `agent:` 段。
 | 限流 | 接入端点按 agent 维度限流（平均 10 次/秒、突发 20，按路径 `agent_id` 计量；无 agent_id 的端点按来源 IP），超出返回 429——心跳 30s / 指标 15s 的正常节奏远在其下 |
 | 传输 | agent 专用监听器复用 `AGENT_TLS_CERT_FILE`/`AGENT_TLS_KEY_FILE`/`AGENT_CLIENT_CA_FILE`/`AGENT_REQUIRE_CLIENT_CERT`（release 模式未配 TLS 拒绝启动，debug 明文监听启动即告警）；未开专用监听器时 agent 端点走主监听器，release 下提示需网关 TLS 终结 |
 
+## 客户端证书（mTLS）吊销与续签（issue #30）
+
+配置 `AGENT_MTLS_CA_FILE`/`AGENT_MTLS_CA_KEY_FILE` 后，注册/续签为节点签发
+CN=`agent_id` 的客户端证书，序列号落 `agent_certificates` 表，TLS 握手层由
+CRL 校验准入。吊销动作的入口与语义：
+
+| 能力 | 行为 |
+| --- | --- |
+| 状态可查 | `GET /api/v1/agents/:agent_id/certificate`（项目可见性同详情）：CA 配置态、最近证书序列号/有效期/吊销态/`active` |
+| 吊销 API | `POST /api/v1/agents/:agent_id/revoke-certificate`（项目管理员，幂等）：未吊销证书写入 CRL 并返回吊销后状态；无活跃证书重复调用同样成功；动作经通用审计中间件落 `audit_logs`（path 即审计记录，含 jti） |
+| TLS 即时生效 | 吊销/封禁使 `CRLVerifier` 的 30 秒缓存按代际失效——**下一次 TLS 握手即重建 CRL 并拒绝该证书**，不等缓存窗口 |
+| blocked 语义 | `PATCH /agents/:id/status → blocked` **同时**自动吊销该节点全部未吊销证书（既有行为），叠加代际失效后 TLS 层即时拒绝；解除封禁不恢复已吊销证书，需重新注册或续签换发 |
+| 续签 | agent 面 `POST /api/v1/agents/:agent_id/cert-renew`（接入令牌 + mTLS 准入）；控制台面 `POST /api/v1/agent-ca/agents/:agent_id/cert-renew`（按项目可见性收紧）。节点仍 `allowed` 时吊销后可续签换发（恢复路径）；`blocked` 节点续签 403 |
+| 过期 | 证书 `NotAfter` 到期由 TLS 层自然拒绝（Go 校验证书有效期），不改写状态行——`active=false` 即此语义；CRL 只收录吊销、不收录过期 |
+| 删除节点 | 证书行随节点一并清除（CRL 不再列出）——删除后节点已无接入令牌（心跳 401）；需要证书级阻断的场景用 `blocked`（自动吊销 + CRL） |
+
 ## 迁移步骤（共享令牌 → 仅一次性令牌）
 
 1. **确认控制台可签发令牌**：超级管理员登录控制台，签发一枚一次性注册令牌
@@ -86,6 +102,8 @@ YAML 等价写法见 `configs/config.yaml.example` 的 `agent:` 段。
 - 注册鉴权中间件：`internal/transport/http/middleware/agent_token.go`（模式分支、注册按 IP 限流、接入端点按 agent 维度限流）
 - 一次性令牌签发/消费、接入令牌过期与吊销：`internal/app/agent/token.go`
 - 吊销 API：`internal/transport/http/parity/agent.go`（`POST /api/v1/agents/:agent_id/revoke-token`）
+- 证书签发/CRL/代际失效、证书状态与吊销 API：`internal/app/agent/{cert,crl,service}.go`、
+  `internal/transport/http/parity/agentca.go`（`GET .../certificate`、`POST .../revoke-certificate`）
 - agent 监听器 TLS 装配：`cmd/server/bootstrap/bootstrap.go`（`buildAgentTLS` / 明文告警）
 - 注册审计：`gen/http/handler/agent/agent_service.go`（`recordRegisterAudit`）
 - 仓库侧节点准入（enrollment）：`internal/app/repository/node_tasks.go`

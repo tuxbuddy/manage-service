@@ -36,6 +36,18 @@ func (r *AgentCertificateRepository) RevokeByAgent(ctx context.Context, agentID 
 		Update("revoked_at", time.Now().UTC()).Error
 }
 
+// GetLatestByAgent 返回节点最近一次签发的证书记录（issue #30 状态查询面）；
+// 从未签发过返回 gorm.ErrRecordNotFound。
+func (r *AgentCertificateRepository) GetLatestByAgent(ctx context.Context, agentID uint64) (*model.AgentCertificate, error) {
+	var row model.AgentCertificate
+	err := r.db.WithContext(ctx).Where("agent_id = ?", agentID).
+		Order("id DESC").Take(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
 func (r *AgentCertificateRepository) ListRevoked(ctx context.Context) ([]*model.AgentCertificate, error) {
 	var rows []*model.AgentCertificate
 	err := r.db.WithContext(ctx).Where("revoked_at IS NOT NULL").Order("id ASC").Find(&rows).Error

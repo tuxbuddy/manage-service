@@ -1,22 +1,22 @@
 {
   "summary": {
-    "total": 343,
+    "total": 345,
     "by_source": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 241
+      "parity": 243
     },
     "by_contract": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 46,
-      "manual": 241
+      "manual": 243
     },
     "by_domain": {
       "agent": 11,
-      "agentca": 4,
+      "agentca": 6,
       "ai": 20,
       "alerts": 9,
       "artifact": 12,
@@ -53,11 +53,11 @@
       "node-token": 6,
       "public": 15,
       "trpc-token": 42,
-      "user": 262
+      "user": 264
     },
     "by_risk": {
-      "admin": 18,
-      "read": 147,
+      "admin": 19,
+      "read": 148,
       "write": 178
     }
   },
@@ -272,6 +272,19 @@
         "agent"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RenewAgentCertificate"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/certificate",
+      "domain": "agentca",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.AgentCertificateStatus"
     },
     {
       "method": "GET",
@@ -594,6 +607,19 @@
         "agent"
       ],
       "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.AckRepositoryConfig"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/revoke-certificate",
+      "domain": "agentca",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RevokeAgentCertificate"
     },
     {
       "method": "POST",

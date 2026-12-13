@@ -20,6 +20,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -53,7 +54,17 @@ type Service struct {
 	// tokenTTL per-agent 接入令牌有效期（issue #34）；0 = 不过期（缺省）。
 	// NewService 时从 conf 固化，注册/轮换签发令牌时写入过期时间。
 	tokenTTL time.Duration
+	// certGen 证书吊销代际（issue #30）：任何「活跃证书变吊销」动作 +1，
+	// CRLVerifier 据此失效 30 秒缓存——blocked/吊销后下一次 TLS 握手即用
+	// 新 CRL 拒绝该证书，不等缓存自然过期。
+	certGen atomic.Uint64
 }
+
+// bumpCertGeneration 证书吊销代际 +1（见 certGen 注释）。
+func (s *Service) bumpCertGeneration() { s.certGen.Add(1) }
+
+// certGeneration 返回当前证书吊销代际（CRLVerifier 缓存比对用）。
+func (s *Service) certGeneration() uint64 { return s.certGen.Load() }
 
 // NewService 构造服务；离线阈值与令牌 TTL 来自 conf.GlobalConfig（缺省
 // 180 秒 / 不过期）。
@@ -332,6 +343,8 @@ func (s *Service) finishRegister(ctx context.Context, agentID uint64, view *View
 			NotBefore: issued.NotBefore, NotAfter: issued.NotAfter,
 			CreatedAt: time.Now().UTC(),
 		})
+		// 轮换会把上一枚活跃证书置为吊销：代际 +1 让 CRL 立即包含旧序列号。
+		s.bumpCertGeneration()
 	}
 	return result, nil
 }
@@ -443,6 +456,8 @@ func (s *Service) UpdateStatus(ctx context.Context, agentID uint64, status strin
 	}
 	if status == model.AgentStatusBlocked {
 		_ = s.certRepo.RevokeByAgent(ctx, agentID)
+		// 代际 +1：CRLVerifier 失效缓存，blocked 节点下一次 TLS 握手即被拒（issue #30）。
+		s.bumpCertGeneration()
 	}
 	return s.Get(ctx, agentID)
 }
@@ -520,6 +535,8 @@ func (s *Service) UpdateStatusFor(ctx context.Context, operator *model.User, age
 	}
 	if status == model.AgentStatusBlocked {
 		_ = s.certRepo.RevokeByAgent(ctx, agentID)
+		// 代际 +1：CRLVerifier 失效缓存，blocked 节点下一次 TLS 握手即被拒（issue #30）。
+		s.bumpCertGeneration()
 	}
 	return s.Get(ctx, agentID)
 }
@@ -1229,6 +1246,8 @@ func (s *Service) IssueCert(ctx context.Context, agentID uint64) (*IssuedCert, e
 		AgentID: agentID, SerialNumber: issued.Serial, NotBefore: issued.NotBefore,
 		NotAfter: issued.NotAfter, CreatedAt: time.Now().UTC(),
 	})
+	// 轮换会把上一枚活跃证书置为吊销：代际 +1 让 CRL 立即包含旧序列号。
+	s.bumpCertGeneration()
 	return issued, nil
 }
 
@@ -1264,6 +1283,70 @@ func (s *Service) CRL(ctx context.Context) ([]byte, error) {
 		})
 	}
 	return s.certs.SignCRL(entries, time.Now().UTC().Add(24*time.Hour))
+}
+
+// CertificateStatus 是节点客户端证书的可查询状态（issue #30）。
+type CertificateStatus struct {
+	// CAConfigured 报告控制面是否配置了签发 CA（false 时从未签发、无法出 CRL）。
+	CAConfigured bool `json:"ca_configured"`
+	// Serial 最近一次签发的证书序列号（hex；空 = 从未签发）。
+	Serial    string     `json:"serial,omitempty"`
+	NotBefore *time.Time `json:"not_before,omitempty"`
+	NotAfter  *time.Time `json:"not_after,omitempty"`
+	Revoked   bool       `json:"revoked"`
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	// Active = 未吊销且未过期。过期证书由 TLS 层自然拒绝（Go 校验证书
+	// 有效期），不改写状态行——「过期自动失效」即此语义。
+	Active bool `json:"active"`
+}
+
+// CertificateStatus 查询节点证书状态（issue #30 判据 3「可查」）：项目可见性
+// 与详情接口一致（visibleAgent）。
+func (s *Service) CertificateStatus(ctx context.Context, operator *model.User, agentID uint64) (*CertificateStatus, error) {
+	if _, err := s.visibleAgent(ctx, operator, agentID); err != nil {
+		return nil, err
+	}
+	status := &CertificateStatus{CAConfigured: s.certs != nil}
+	row, err := s.certRepo.GetLatestByAgent(ctx, agentID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return status, nil
+		}
+		return nil, wrapDBError(err)
+	}
+	notBefore, notAfter := row.NotBefore, row.NotAfter
+	status.Serial = row.SerialNumber
+	status.NotBefore = &notBefore
+	status.NotAfter = &notAfter
+	status.Revoked = row.RevokedAt != nil
+	if row.RevokedAt != nil {
+		revokedAt := *row.RevokedAt
+		status.RevokedAt = &revokedAt
+	}
+	status.Active = !status.Revoked && time.Now().UTC().Before(row.NotAfter)
+	return status, nil
+}
+
+// RevokeCertificate 吊销节点客户端证书（issue #30 判据 1，幂等）：把该节点
+// 全部未吊销证书写入 CRL 并使 CRLVerifier 缓存代际失效——下一次 TLS 握手
+// 即拒绝该证书（blocked 节点的自动吊销走同一代际路径）。无活跃证书时重复
+// 调用同样成功；返回吊销后的可查询状态。需要项目管理员（未分配节点仅超管）。
+func (s *Service) RevokeCertificate(ctx context.Context, operator *model.User, agentID uint64) (*CertificateStatus, error) {
+	agent, err := s.loadAgent(ctx, agentID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireAgentAdmin(ctx, operator, agent); err != nil {
+		return nil, err
+	}
+	if s.certs == nil {
+		return nil, apperrors.BadRequest("agent certificate authority is not configured")
+	}
+	if err := s.certRepo.RevokeByAgent(ctx, agentID); err != nil {
+		return nil, wrapDBError(err)
+	}
+	s.bumpCertGeneration()
+	return s.CertificateStatus(ctx, operator, agentID)
 }
 
 // enforceAllowlist 在存在注册 allowlist 时按 uuid/ip/mac 匹配；无 allowlist 不限制。
