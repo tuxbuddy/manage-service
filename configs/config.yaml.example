@@ -26,8 +26,12 @@ app:
 agent:
   # 超过该秒数没有心跳即视为离线
   offline_threshold_sec: 180
-  # 非空时 agent 注册/心跳必须携带 X-Agent-Token；为空则放行并告警（仅建议开发环境）
+  # 共享注册令牌（已废弃用于注册）：release 默认只接受一次性注册令牌（见
+  # onetime_token_only），此值仅在显式放开共享路径时用于注册；非空时仍可作为
+  # 存量 agent 心跳等接入端点的共享凭据（X-Agent-Token）
   register_token: ""
+  # 仅一次性注册令牌注册节点：release 缺省开启；显式关闭需同时配置 register_token
+  onetime_token_only: null
 
 auth:
   # 生产必须设置；为空时使用开发密钥并打印告警

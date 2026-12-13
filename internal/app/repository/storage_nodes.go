@@ -318,11 +318,11 @@ func (s *Service) MigrateRepository(ctx context.Context, operator *model.User, r
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := tryRepoLock(repositoryID)
+	lease, err := lockRepo(ctx, repositoryID)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer lease.Release()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -339,11 +339,11 @@ func (s *Service) MigrateRepository(ctx context.Context, operator *model.User, r
 			return nil, wrapDBError(err)
 		}
 		return s.EnqueueNodeTask(ctx, operator, repositoryID, nodeID, "migrate",
-			NodeTaskPayload{RepositoryID: repositoryID, Files: files})
+			lease.FencingToken, NodeTaskPayload{RepositoryID: repositoryID, Files: files})
 	}
 	now := time.Now().UTC()
 	task := &model.RepositoryTask{RepositoryID: repositoryID, Type: "repository_migrate",
-		Status: model.TaskStatusRunning, Total: 1, CreatedAt: now}
+		Status: model.TaskStatusRunning, Total: 1, CreatedAt: now, FencingToken: lease.FencingToken}
 	if err := s.tasks.Create(ctx, task); err != nil {
 		return nil, wrapDBError(err)
 	}
@@ -353,6 +353,10 @@ func (s *Service) MigrateRepository(ctx context.Context, operator *model.User, r
 		if strings.TrimSpace(node.RootPath) == "" {
 			migrateErr = errors.New("root_path is required for local storage node")
 		} else {
+			// fencing：迁移落盘收尾前校验租约仍归本持有者。
+			if err := lease.Validate(ctx); err != nil {
+				return nil, err
+			}
 			target := filepath.Join(node.RootPath, strconv.FormatUint(repositoryID, 10))
 			migrateErr = copyTree(s.store.RepoRoot(repositoryID), target)
 		}

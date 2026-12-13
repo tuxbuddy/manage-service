@@ -105,8 +105,11 @@ type RepositoryTask struct {
 	// 列名用 trigger_source：trigger 是 SQL 保留字（SQLite/PG 都会撞）。
 	StartedAt     *time.Time `json:"started_at,omitempty"`
 	TriggerSource string     `gorm:"size:16" json:"trigger,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	FinishedAt    time.Time  `json:"finished_at"`
+	// FencingToken 是执行时持有的仓库控制面租约 fencing token（0 = 未走租约）；
+	// 旧持有者租约被接管后，凭 token 可识别并拒绝其迟到写入。
+	FencingToken uint64    `gorm:"not null;default:0" json:"fencing_token,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	FinishedAt   time.Time `json:"finished_at"`
 }
 
 func (RepositoryTask) TableName() string {
@@ -154,18 +157,20 @@ const (
 
 // RepositoryRevision 是不可变的发布版本：一次 publish 生成一套 repomd / Release。
 type RepositoryRevision struct {
-	ID             uint64    `gorm:"primaryKey" json:"id"`
-	RepositoryID   uint64    `gorm:"not null;uniqueIndex:uk_repo_revision" json:"repository_id"`
-	RevisionKey    string    `gorm:"size:64;not null;uniqueIndex:uk_repo_revision" json:"revision_key"`
-	Status         string    `gorm:"size:16;not null;default:published" json:"status"`
-	PackageFormat  string    `gorm:"size:8;not null" json:"package_format"`
-	PackageCount   int32     `gorm:"not null;default:0" json:"package_count"`
-	Signed         bool      `gorm:"not null;default:false" json:"signed"`
-	SigningKeyID   string    `gorm:"size:64" json:"signing_key_id"`
-	SigningKeyName string    `gorm:"size:64" json:"signing_key_name"`
-	MetadataSHA256 string    `gorm:"size:64" json:"metadata_sha256"`
-	ManifestSHA256 string    `gorm:"size:64" json:"manifest_sha256"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID             uint64 `gorm:"primaryKey" json:"id"`
+	RepositoryID   uint64 `gorm:"not null;uniqueIndex:uk_repo_revision" json:"repository_id"`
+	RevisionKey    string `gorm:"size:64;not null;uniqueIndex:uk_repo_revision" json:"revision_key"`
+	Status         string `gorm:"size:16;not null;default:published" json:"status"`
+	PackageFormat  string `gorm:"size:8;not null" json:"package_format"`
+	PackageCount   int32  `gorm:"not null;default:0" json:"package_count"`
+	Signed         bool   `gorm:"not null;default:false" json:"signed"`
+	SigningKeyID   string `gorm:"size:64" json:"signing_key_id"`
+	SigningKeyName string `gorm:"size:64" json:"signing_key_name"`
+	MetadataSHA256 string `gorm:"size:64" json:"metadata_sha256"`
+	ManifestSHA256 string `gorm:"size:64" json:"manifest_sha256"`
+	// FencingToken 记录发布时持有的仓库租约 fencing token（0 = 未走租约）。
+	FencingToken uint64    `gorm:"not null;default:0" json:"fencing_token,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 func (RepositoryRevision) TableName() string {

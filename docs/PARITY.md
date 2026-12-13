@@ -45,8 +45,11 @@
 
 ## 安全默认值
 
-- `SERVER_MODE=release` 时强制要求 `AUTH_JWT_SECRET`、`ADMIN_INITIAL_PASSWORD`（非 admin123）、
-  `AGENT_REGISTER_TOKEN`；agent 监听器必须配置 TLS。
+- `SERVER_MODE=release` 时强制要求 `AUTH_JWT_SECRET`、`ADMIN_INITIAL_PASSWORD`（非 admin123）；
+  agent 监听器必须配置 TLS。注册默认只接受一次性注册令牌（`AGENT_ONETIME_TOKEN_ONLY`，
+  issue #2）：显式回退共享令牌路径时才要求配置 `AGENT_REGISTER_TOKEN`，且共享路径按
+  来源 IP 限流并记录注册审计（凭据类型 / 来源 IP / 节点 UUID）。
+  凭据适用场景与迁移步骤见 `docs/AGENT_REGISTRATION.md`。
 - 节点属于项目：普通用户只能查看/操作自己项目内的节点；未分配节点仅超管。
 - 命令执行：项目成员只能操作本项目节点；配置了主备负责人时仅负责人/项目管理员可执行。
 - blocked 节点不能心跳、拉取仓库配置/命令任务/运维任务、上报指标/清单。

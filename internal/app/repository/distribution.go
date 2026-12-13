@@ -50,7 +50,7 @@ func (s *Service) DistributeToNode(ctx context.Context, operator *model.User, re
 	}
 	if node.Kind == "remote" {
 		if _, err := s.EnqueueNodeTask(ctx, operator, repositoryID, nodeID, "distribute",
-			NodeTaskPayload{RepositoryID: repositoryID, Revision: revision.RevisionKey}); err != nil {
+			0, NodeTaskPayload{RepositoryID: repositoryID, Revision: revision.RevisionKey}); err != nil {
 			return nil, err
 		}
 		now := time.Now().UTC()

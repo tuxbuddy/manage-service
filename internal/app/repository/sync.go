@@ -122,11 +122,11 @@ func (s *Service) triggerSync(ctx context.Context, operator *model.User, reposit
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := tryRepoLock(repositoryID)
+	lease, err := lockRepo(ctx, repositoryID)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer lease.Release()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -153,6 +153,7 @@ func (s *Service) triggerSync(ctx context.Context, operator *model.User, reposit
 		CreatedAt:     startedAt,
 		StartedAt:     &startedAt,
 		TriggerSource: trigger,
+		FencingToken:  lease.FencingToken,
 	}
 	if err := s.tasks.Create(ctx, task); err != nil {
 		return nil, wrapDBError(err)
@@ -170,6 +171,10 @@ func (s *Service) triggerSync(ctx context.Context, operator *model.User, reposit
 		return s.finishCanceledSync(ctx, task, repositoryID), nil
 	}
 	final := dedupePackages(collected)
+	// fencing：包索引整体替换前校验租约仍归本持有者，旧持有者的迟到写入被拒绝。
+	if err := lease.Validate(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.pkgs.Replace(ctx, repositoryID, flattenPackages(final)); err != nil {
 		if ctx.Err() != nil {
 			return s.finishCanceledSync(ctx, task, repositoryID), nil

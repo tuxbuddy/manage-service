@@ -10,6 +10,7 @@
 ## 其余
 
 - [DATABASE.md](DATABASE.md) / [REDIS.md](REDIS.md) / [FEATURES.md](FEATURES.md)
+- [AGENT_REGISTRATION.md](AGENT_REGISTRATION.md) — agent 注册凭据（一次性令牌 / 共享令牌）适用场景与迁移
 - API / 架构 / 部署等可按需增补
 
 ## 目录结构建议

@@ -64,11 +64,11 @@ func (s *Service) Publish(ctx context.Context, operator *model.User, repositoryI
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := tryRepoLock(repositoryID)
+	lease, err := lockRepo(ctx, repositoryID)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer lease.Release()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -86,6 +86,7 @@ func (s *Service) Publish(ctx context.Context, operator *model.User, repositoryI
 		CreatedAt:     startedAt,
 		StartedAt:     &startedAt,
 		TriggerSource: model.TaskTriggerManual,
+		FencingToken:  lease.FencingToken,
 	}
 	if err := s.tasks.Create(ctx, task); err != nil {
 		return nil, wrapDBError(err)
@@ -141,6 +142,12 @@ func (s *Service) Publish(ctx context.Context, operator *model.User, repositoryI
 	}
 	manifestSHA := sha256Hex(manifestRaw)
 
+	// fencing：提交序列（rename / current 切换 / revision 落库）前校验租约
+	// 仍归本持有者，旧持有者的迟到发布被拒绝。
+	if err := lease.Validate(ctx); err != nil {
+		return s.finishPublishTask(ctx, task, model.TaskStatusFailed, err.Error(), nil)
+	}
+
 	final := filepath.Join(s.store.RepoRoot(repositoryID), "revisions", revisionKey)
 	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
 		return s.finishPublishTask(ctx, task, model.TaskStatusFailed, err.Error(), nil)
@@ -162,6 +169,7 @@ func (s *Service) Publish(ctx context.Context, operator *model.User, repositoryI
 		SigningKeyName: build.SigningKeyName,
 		MetadataSHA256: build.MetadataSHA256,
 		ManifestSHA256: manifestSHA,
+		FencingToken:   lease.FencingToken,
 		CreatedAt:      time.Now().UTC(),
 	}
 	if err := s.revisions.Create(ctx, revision); err != nil {

@@ -4,6 +4,8 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -11,9 +13,11 @@ import (
 
 	agentmodel "github.com/tuxbuddy/manage-service/gen/http/model/agent"
 	appagent "github.com/tuxbuddy/manage-service/internal/app/agent"
+	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	appauth "github.com/tuxbuddy/manage-service/internal/app/auth"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // toAgentPB 把应用层视图转换为接口模型；时间统一用 Unix 秒。
@@ -67,13 +71,24 @@ func RegisterAgent(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
+	sharedProvided := strings.TrimSpace(string(c.GetHeader("X-Agent-Token")))
 	registerToken := strings.TrimSpace(string(c.GetHeader("X-Register-Token")))
 	if registerToken == "" {
 		registerToken = req.RegisterToken
 	}
+	// 注册凭据类型（issue #2 审计字段）：one_time / shared / none。
+	credential := "none"
+	switch {
+	case registerToken != "" && !appagent.IsConfiguredSharedToken(registerToken):
+		credential = "one_time"
+	case appagent.IsConfiguredSharedToken(registerToken) || appagent.IsConfiguredSharedToken(sharedProvided):
+		credential = "shared"
+	}
 	// 兼容 agent 客户端：使用共享注册令牌时也会把同一个值放进 X-Register-Token。
-	// 此时不能把它当作一次性令牌去消费，否则共享令牌模式必然注册失败。
-	if appagent.IsConfiguredSharedToken(registerToken) {
+	// 共享令牌注册路径开启时不能把它当作一次性令牌去消费（否则共享令牌模式必然
+	// 注册失败）；仅一次性令牌模式（onetime_token_only）下保持原值透传给业务层，
+	// 由其返回明确的 invalid register token（中间件已优先拒绝共享令牌）。
+	if appagent.IsConfiguredSharedToken(registerToken) && !appagent.OnetimeTokenOnly() {
 		registerToken = ""
 	}
 	result, err := appagent.NewService().RegisterWithOptions(ctx, appagent.RegisterInput{
@@ -90,9 +105,11 @@ func RegisterAgent(ctx context.Context, c *app.RequestContext) {
 		AgentVersion:  req.AgentVersion,
 	}, appagent.RegisterOptions{RegisterToken: registerToken})
 	if err != nil {
+		recordRegisterAudit(c, credential, req.AgentUuid, 0, httpStatusOfError(err), err.Error())
 		resp.Fail(ctx, c, err)
 		return
 	}
+	recordRegisterAudit(c, credential, req.AgentUuid, result.Agent.ID, 200, "")
 	payload := map[string]any{
 		"agent":       toAgentPB(result.Agent),
 		"agent_token": result.AgentToken,
@@ -358,4 +375,42 @@ func CreateManualAgent(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"agent": toAgentPB(view)})
+}
+
+// httpStatusOfError 把业务错误映射为 HTTP 状态码（审计记录用）。
+func httpStatusOfError(err error) int {
+	var biz *apperrors.AppError
+	if errors.As(err, &biz) {
+		return biz.HTTPCode
+	}
+	return 500
+}
+
+// recordRegisterAudit 记录注册审计事件。注册走 agent 协议鉴权，不进通用审计
+// 中间件，这里显式落一条：凭据类型（shared / one_time / none）、来源 IP、
+// 节点 UUID 与结果（issue #2 的共享令牌路径可观测性）。尽力而为，不影响注册。
+func recordRegisterAudit(c *app.RequestContext, credential, agentUUID string,
+	agentID uint64, status int, message string,
+) {
+	detail, _ := json.Marshal(map[string]any{
+		"credential": credential,
+		"agent_uuid": agentUUID,
+		"agent_id":   agentID,
+		"message":    message,
+	})
+	// 与通用审计中间件一致：限时落库，避免 DB 变慢拖住注册响应。
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	auditsvc.NewService().Record(ctx, auditsvc.Entry{
+		Action:       model.AuditActionWrite,
+		Method:       "POST",
+		Path:         "/api/v1/agents/register",
+		ModuleID:     "agent",
+		ResourceType: "agent",
+		ResourceID:   agentUUID,
+		Status:       status,
+		IP:           c.ClientIP(),
+		UserAgent:    string(c.UserAgent()),
+		Detail:       string(detail),
+	})
 }

@@ -130,8 +130,14 @@ type AppConfig struct {
 type AgentConfig struct {
 	// OfflineThresholdSec 超过该秒数没有心跳即视为离线；缺省 180。
 	OfflineThresholdSec int
-	// RegisterToken 非空时，agent 注册与心跳必须携带 X-Agent-Token；为空则放行并告警。
+	// RegisterToken 共享注册令牌（Deprecated：注册场景请改用一次性注册令牌）。
+	// 非空时仍可用于存量 agent 的心跳等接入端点（X-Agent-Token）；注册路径是否
+	// 接受它由 OnetimeTokenOnly 决定（release 缺省拒绝，见下）。
 	RegisterToken string
+	// OnetimeTokenOnly 为 true 时注册端点只接受一次性注册令牌（mrt_ 前缀），
+	// 共享令牌注册路径关闭——长期共享凭据泄露后无法像一次性令牌那样自然收敛。
+	// release 模式缺省 true，debug 缺省 false；AGENT_ONETIME_TOKEN_ONLY 显式覆盖。
+	OnetimeTokenOnly bool
 	// HTTPListenAddr 非空时额外监听一个 agent 专用 HTTP(S) 端口（只暴露 agent 接入端点）。
 	HTTPListenAddr string
 	// TLSCertFile / TLSKeyFile 非空时 agent 监听器启用 TLS。
@@ -193,6 +199,9 @@ type RepositoryConfig struct {
 	NodeClientKeyFile  string
 	// NodeInsecureSkipVerify 跳过远程节点证书校验（仅测试/自签临时环境）。
 	NodeInsecureSkipVerify bool
+	// LockMode 仓库控制面互斥实现：database（缺省，数据库租约 + fencing token，
+	// 多副本安全）或 standalone（进程内 KeyedMutex，单副本部署省一次 DB 写）。
+	LockMode string
 }
 
 // ArtifactConfig 控制运维物料 CAS 存储。
@@ -392,6 +401,7 @@ func Load() (*Config, error) {
 			NodeClientCertFile:     config.GetStringWithDefault("REPOSITORY_NODE_CLIENT_CERT_FILE", fileDefaults.repoNodeClientCertFile),
 			NodeClientKeyFile:      config.GetStringWithDefault("REPOSITORY_NODE_CLIENT_KEY_FILE", fileDefaults.repoNodeClientKeyFile),
 			NodeInsecureSkipVerify: parseBoolDefault("REPOSITORY_NODE_INSECURE_SKIP_VERIFY", fileDefaults.repoNodeInsecureSkip),
+			LockMode:               config.GetStringWithDefault("REPOSITORY_LOCK_MODE", fileDefaults.repoLockMode),
 		},
 		Artifact: ArtifactConfig{
 			Root:       config.GetStringWithDefault("ARTIFACT_ROOT", "./data/artifacts"),
@@ -444,6 +454,17 @@ func Load() (*Config, error) {
 			User:     config.GetStringWithDefault("CLICKHOUSE_USER", "default"),
 			Password: config.Get("CLICKHOUSE_PASSWORD"),
 		},
+	}
+
+	// OnetimeTokenOnly：AGENT_ONETIME_TOKEN_ONLY 显式指定优先；其次 YAML；
+	// 都没有时 release 模式默认只接受一次性注册令牌（issue #2 收敛注册边界），
+	// debug 保持旧行为（共享令牌 / 开放注册，便于本地调试）。
+	if v, ok := config.GetBool("AGENT_ONETIME_TOKEN_ONLY"); ok {
+		cfg.Agent.OnetimeTokenOnly = v
+	} else if fileDefaults.agentOnetimeTokenOnly != nil {
+		cfg.Agent.OnetimeTokenOnly = *fileDefaults.agentOnetimeTokenOnly
+	} else {
+		cfg.Agent.OnetimeTokenOnly = strings.EqualFold(strings.TrimSpace(cfg.Server.Mode), "release")
 	}
 
 	redisAddr := config.Get("REDIS_ADDR")
@@ -503,8 +524,10 @@ func validateProduction(cfg *Config) error {
 	if cfg.Auth.AdminInitialPassword == "" || cfg.Auth.AdminInitialPassword == "admin123" {
 		return fmt.Errorf("config: release 模式必须显式设置 ADMIN_INITIAL_PASSWORD（不得使用 admin123）")
 	}
-	if strings.TrimSpace(cfg.Agent.RegisterToken) == "" {
-		return fmt.Errorf("config: release 模式必须设置 AGENT_REGISTER_TOKEN，禁止开放注册")
+	// 注册边界（issue #2）：release 默认只接受一次性注册令牌（AGENT_ONETIME_TOKEN_ONLY），
+	// 运维可不再持有长期共享凭据；显式回退到共享令牌注册路径时必须配置它，禁止开放注册。
+	if !cfg.Agent.OnetimeTokenOnly && strings.TrimSpace(cfg.Agent.RegisterToken) == "" {
+		return fmt.Errorf("config: release 模式必须设置 AGENT_REGISTER_TOKEN 或启用 AGENT_ONETIME_TOKEN_ONLY（仅一次性注册令牌）")
 	}
 	if strings.TrimSpace(cfg.Agent.HTTPListenAddr) != "" &&
 		(strings.TrimSpace(cfg.Agent.TLSCertFile) == "" || strings.TrimSpace(cfg.Agent.TLSKeyFile) == "") {
@@ -542,6 +565,7 @@ type fileConfig struct {
 	Agent struct {
 		OfflineThresholdSec int    `yaml:"offline_threshold_sec"`
 		RegisterToken       string `yaml:"register_token"`
+		OnetimeTokenOnly    *bool  `yaml:"onetime_token_only"`
 		HTTPListenAddr      string `yaml:"http_listen_addr"`
 		TLSCertFile         string `yaml:"tls_cert_file"`
 		TLSKeyFile          string `yaml:"tls_key_file"`
@@ -572,6 +596,7 @@ type fileConfig struct {
 		NodeClientCertFile     string `yaml:"node_client_cert_file"`
 		NodeClientKeyFile      string `yaml:"node_client_key_file"`
 		NodeInsecureSkipVerify bool   `yaml:"node_insecure_skip_verify"`
+		LockMode               string `yaml:"lock_mode"`
 	} `yaml:"repository"`
 	PluginData struct {
 		RetentionHours  int   `yaml:"retention_hours"`
@@ -608,8 +633,10 @@ var fileDefaults struct {
 	redisPort     int
 	redisPassword string
 	// agentOfflineThresholdSec 缺省 180 秒。
-	agentOfflineThresholdSec    int
-	agentRegisterToken          string
+	agentOfflineThresholdSec int
+	agentRegisterToken       string
+	// agentOnetimeTokenOnly 三态：nil = 未在 YAML 指定（按 SERVER_MODE 推导默认值）。
+	agentOnetimeTokenOnly       *bool
 	agentHTTPListenAddr         string
 	agentTLSCertFile            string
 	agentTLSKeyFile             string
@@ -636,6 +663,7 @@ var fileDefaults struct {
 	repoNodeClientCertFile      string
 	repoNodeClientKeyFile       string
 	repoNodeInsecureSkip        bool
+	repoLockMode                string
 	pluginDataRetentionHours    int
 	metricRetentionHours        int
 	pluginDataMaxBytes          int64
@@ -686,6 +714,9 @@ func applyFileDefaults(f *fileConfig) {
 		fileDefaults.agentOfflineThresholdSec = 180
 	}
 	fileDefaults.agentRegisterToken = f.Agent.RegisterToken
+	if f.Agent.OnetimeTokenOnly != nil {
+		fileDefaults.agentOnetimeTokenOnly = f.Agent.OnetimeTokenOnly
+	}
 	fileDefaults.agentHTTPListenAddr = f.Agent.HTTPListenAddr
 	fileDefaults.agentTLSCertFile = f.Agent.TLSCertFile
 	fileDefaults.agentTLSKeyFile = f.Agent.TLSKeyFile
@@ -743,6 +774,7 @@ func applyFileDefaults(f *fileConfig) {
 	fileDefaults.repoNodeClientCertFile = f.Repository.NodeClientCertFile
 	fileDefaults.repoNodeClientKeyFile = f.Repository.NodeClientKeyFile
 	fileDefaults.repoNodeInsecureSkip = f.Repository.NodeInsecureSkipVerify
+	fileDefaults.repoLockMode = f.Repository.LockMode
 	if f.PluginData.RetentionHours > 0 {
 		fileDefaults.pluginDataRetentionHours = f.PluginData.RetentionHours
 	}

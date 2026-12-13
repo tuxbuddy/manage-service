@@ -125,6 +125,7 @@ func autoMigrateTables() error {
 		&model.RepositoryTaskLog{},
 		&model.RepositoryQuarantineRecord{},
 		&model.RepositoryNodeTask{},
+		&model.RepositoryControlLease{},
 		&model.RepositorySyncSchedule{},
 		&model.RepositoryGPGKey{},
 		&model.RepositoryUpload{},

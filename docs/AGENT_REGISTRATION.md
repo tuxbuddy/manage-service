@@ -1,0 +1,73 @@
+# Agent 注册凭据：一次性令牌与共享令牌
+
+> 对应 issue：security(agent) 收紧共享注册令牌边界，release 模式支持仅用一次性注册令牌注册节点。
+
+manage-service 的节点注册（`POST /api/v1/agents/register`）支持两种凭据，二者的
+安全属性和适用场景不同，注册端点按 `AGENT_ONETIME_TOKEN_ONLY` 决定接受哪一种。
+
+## 两种凭据对比
+
+| | 一次性注册令牌（`mrt_`） | 共享注册令牌（`AGENT_REGISTER_TOKEN`） |
+| --- | --- | --- |
+| 签发 | 控制台由超级管理员签发（`CreateRegisterToken`） | 部署时静态配置 |
+| 有效期 | 有 TTL（默认 24h，最长 30 天） | 长期有效，无过期 |
+| 消耗 | 一次性：注册成功即被占用并与节点绑定 | 可无限次复用 |
+| 泄露影响 | 仅能用掉一次；过期后自然失效 | 可无限批量注册节点，且不能单独吊销 |
+| 审计 | 注册审计记录凭据类型 `one_time` | 注册审计记录凭据类型 `shared`，并按来源 IP 限流 |
+| 适用场景 | 生产环境、自动化装机流水线（每台机器发一枚） | 开发/演示环境；存量 agent 兼容路径（心跳等接入端点） |
+
+两种凭据都用 SHA-256 哈希落库，不存明文。
+
+## 注册端点行为（按模式）
+
+| 模式 | 注册接受 | 注册拒绝 | 心跳等接入端点 |
+| --- | --- | --- | --- |
+| release（默认） | 仅一次性令牌 | 共享令牌（403，含放进 `X-Register-Token` 的兼容写法）、无令牌（401） | 共享令牌仍可用（存量 agent 兼容），per-agent 令牌不变 |
+| release + `AGENT_ONETIME_TOKEN_ONLY=false` | 一次性令牌；共享令牌（按来源 IP 限流，超速 429） | 无令牌 | 同上 |
+| debug（默认） | 一次性令牌；共享令牌（限流）；未配置共享令牌时开放 | - | 与旧版一致 |
+
+无论哪种模式，注册成功/失败都会写入审计日志（`audit_logs`，path
+`/api/v1/agents/register`，detail 含 `credential` / `agent_uuid` / `agent_id` /
+`message` 与来源 IP）。注册端点不走通用审计中间件（agent 端点被显式跳过），
+由注册 handler 单独落审计。
+
+## 配置项
+
+```bash
+# 共享注册令牌（Deprecated，注册场景请迁移到一次性令牌）。
+# 仅在 AGENT_ONETIME_TOKEN_ONLY=false 时用于注册；非空时仍可作为
+# 存量 agent 心跳等接入端点的共享凭据。
+AGENT_REGISTER_TOKEN=
+
+# 仅一次性注册令牌注册节点（release 缺省 true，debug 缺省 false）。
+# 显式关闭时 release 模式必须同时配置 AGENT_REGISTER_TOKEN，否则拒绝启动。
+AGENT_ONETIME_TOKEN_ONLY=
+```
+
+YAML 等价写法见 `configs/config.yaml.example` 的 `agent:` 段。
+
+## 迁移步骤（共享令牌 → 仅一次性令牌）
+
+1. **确认控制台可签发令牌**：超级管理员登录控制台，签发一枚一次性注册令牌
+   （TTL 建议 ≤ 24h，装机流水线用完即弃）。
+2. **灰度放量**：给装机脚本/流水线接入「先取令牌、后注册」的流程
+   （控制台 API 签发 → 明文只出现一次 → 注册请求放进 `X-Register-Token`）。
+3. **切换模式**：设置 `AGENT_ONETIME_TOKEN_ONLY=true`（或直接删掉该变量，
+   release 模式默认开启）。存量 agent 不受影响——它们用的是 per-agent 令牌
+   （`mat_`）或共享令牌的心跳路径，注册端点的收紧不影响已注册节点。
+4. **清理共享凭据**：确认流水线不再依赖后，从配置与密钥管理中移除
+   `AGENT_REGISTER_TOKEN`；只要它非空，就仍然能用于存量 agent 的心跳等
+   接入端点（这是刻意的兼容路径，不会重新开放注册）。
+5. **回滚预案**：如需临时回退共享注册路径，设置
+   `AGENT_ONETIME_TOKEN_ONLY=false` + `AGENT_REGISTER_TOKEN=<值>` 并重启；
+   该路径有按来源 IP 的限流（平均 5 次/分钟、突发 5）与注册审计兜底，
+   建议只作为过渡措施。
+
+## 关联实现
+
+- 配置与启动校验：`internal/conf/config.go`（`AgentConfig.OnetimeTokenOnly`、`validateProduction`）
+- 注册鉴权中间件：`internal/transport/http/middleware/agent_token.go`（模式分支、按 IP 限流）
+- 一次性令牌签发/消费：`internal/app/agent/token.go`
+- 注册审计：`gen/http/handler/agent/agent_service.go`（`recordRegisterAudit`）
+- 仓库侧节点准入（enrollment）：`internal/app/repository/node_tasks.go`
+  （`ExchangeEnrollment`，仓库节点的一次性注册令牌，独立于本文的 agent 注册令牌）

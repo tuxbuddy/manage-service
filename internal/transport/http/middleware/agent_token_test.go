@@ -1,6 +1,13 @@
 package middleware
 
-import "testing"
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/common/ut"
+)
 
 func TestIsAgentEndpoint(t *testing.T) {
 	cases := []struct {
@@ -60,6 +67,92 @@ func TestAgentIDFromPath(t *testing.T) {
 		id, ok := AgentIDFromPath(path)
 		if id != want.id || ok != want.ok {
 			t.Fatalf("AgentIDFromPath(%q) = %d,%v want %d,%v", path, id, ok, want.id, want.ok)
+		}
+	}
+}
+
+// callRegister 构造一次注册请求并执行中间件，返回响应上下文（断言状态码/文案）。
+func callRegister(t *testing.T, handler app.HandlerFunc, headers map[string]string) *app.RequestContext {
+	t.Helper()
+	var hdrs []ut.Header
+	for k, v := range headers {
+		hdrs = append(hdrs, ut.Header{Key: k, Value: v})
+	}
+	rctx := ut.CreateUtRequestContext("POST", "/api/v1/agents/register", nil, hdrs...)
+	handler(context.Background(), rctx)
+	return rctx
+}
+
+func resetSharedRegisterLimiters() {
+	sharedRegisterLimiters.Range(func(key, _ any) bool {
+		sharedRegisterLimiters.Delete(key)
+		return true
+	})
+}
+
+// 注册边界（issue #2）：仅一次性令牌模式下，共享令牌（含放进 X-Register-Token
+// 的兼容写法）必须被拒绝；一次性令牌放行给业务层；无令牌拒绝。
+func TestRequireAgentAuthRegisterOnetimeOnly(t *testing.T) {
+	handler := RequireAgentAuth(nil, "shared-secret", true)
+
+	if r := callRegister(t, handler, map[string]string{AgentTokenHeader: "shared-secret"}); r.Response.StatusCode() != 403 {
+		t.Fatalf("shared token via X-Agent-Token: status = %d, want 403", r.Response.StatusCode())
+	} else if !strings.Contains(string(r.Response.Body()), "shared register token is disabled") {
+		t.Fatalf("unexpected message: %s", r.Response.Body())
+	}
+	if r := callRegister(t, handler, map[string]string{RegisterTokenHeader: "shared-secret"}); r.Response.StatusCode() != 403 {
+		t.Fatalf("shared token via X-Register-Token: status = %d, want 403", r.Response.StatusCode())
+	}
+	// 一次性令牌（mrt_ 前缀）由业务层校验，中间件放行。
+	if r := callRegister(t, handler, map[string]string{RegisterTokenHeader: "mrt_once-only-token"}); r.Response.StatusCode() != 200 {
+		t.Fatalf("one-time token: status = %d, want 200 (delegated)", r.Response.StatusCode())
+	}
+	if r := callRegister(t, handler, nil); r.Response.StatusCode() != 401 {
+		t.Fatalf("no token: status = %d, want 401", r.Response.StatusCode())
+	}
+}
+
+// 共享令牌路径显式放开时：仍接受共享令牌注册，但按来源 IP 限流（第 6 次起 429）。
+func TestRequireAgentAuthRegisterSharedPathRateLimited(t *testing.T) {
+	resetSharedRegisterLimiters()
+	handler := RequireAgentAuth(nil, "shared-secret", false)
+
+	for i := 0; i < sharedRegisterBurst; i++ {
+		if r := callRegister(t, handler, map[string]string{AgentTokenHeader: "shared-secret"}); r.Response.StatusCode() != 200 {
+			t.Fatalf("attempt %d: status = %d, want 200", i+1, r.Response.StatusCode())
+		}
+	}
+	if r := callRegister(t, handler, map[string]string{AgentTokenHeader: "shared-secret"}); r.Response.StatusCode() != 429 {
+		t.Fatalf("over-limit attempt: status = %d, want 429", r.Response.StatusCode())
+	}
+	// 一次性令牌路径不受共享路径限流影响。
+	if r := callRegister(t, handler, map[string]string{RegisterTokenHeader: "mrt_once-only-token"}); r.Response.StatusCode() != 200 {
+		t.Fatalf("one-time token after rate limit: status = %d, want 200", r.Response.StatusCode())
+	}
+	// 无令牌仍然拒绝。
+	if r := callRegister(t, handler, nil); r.Response.StatusCode() != 401 {
+		t.Fatalf("no token: status = %d, want 401", r.Response.StatusCode())
+	}
+}
+
+// 未配置共享令牌且未开启 onetimeOnly 的开发模式保持旧行为：开放注册。
+func TestRequireAgentAuthRegisterOpenModeUnchanged(t *testing.T) {
+	handler := RequireAgentAuth(nil, "", false)
+	if r := callRegister(t, handler, nil); r.Response.StatusCode() != 200 {
+		t.Fatalf("open mode no token: status = %d, want 200", r.Response.StatusCode())
+	}
+}
+
+// 存量 agent 兼容：心跳等非注册端点仍接受共享令牌（两种模式一致）。
+func TestRequireAgentAuthAgentEndpointsAcceptSharedToken(t *testing.T) {
+	for _, onetimeOnly := range []bool{true, false} {
+		handler := RequireAgentAuth(nil, "shared-secret", onetimeOnly)
+		rctx := ut.CreateUtRequestContext("POST", "/api/v1/agents/42/heartbeat", nil,
+			ut.Header{Key: AgentTokenHeader, Value: "shared-secret"})
+		handler(context.Background(), rctx)
+		if rctx.Response.StatusCode() != 200 {
+			t.Fatalf("onetimeOnly=%v heartbeat with shared token: status = %d, want 200",
+				onetimeOnly, rctx.Response.StatusCode())
 		}
 	}
 }

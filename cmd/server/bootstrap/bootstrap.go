@@ -186,11 +186,23 @@ func Run() error {
 			return authmw.IsAgentEndpoint(string(c.Method()), path)
 		}))
 
-		// agent 接入端点：注册令牌校验（未配置时放行并告警）
-		if cfg.Agent.RegisterToken == "" {
+		// agent 接入端点鉴权：注册用一次性令牌（release 缺省）或共享令牌（显式回退，
+		// 按来源 IP 限流）；心跳等接入端点仍接受存量共享令牌。
+		if cfg.Agent.OnetimeTokenOnly {
+			if cfg.Agent.RegisterToken != "" {
+				logger.Warn("AGENT_ONETIME_TOKEN_ONLY is enabled; AGENT_REGISTER_TOKEN no longer grants " +
+					"registration and only authenticates existing agent endpoints (heartbeat etc.)")
+			} else {
+				logger.Info("agent registration accepts one-time register tokens only (AGENT_ONETIME_TOKEN_ONLY)")
+			}
+		} else {
+			logger.Warn("AGENT_ONETIME_TOKEN_ONLY is disabled; the shared AGENT_REGISTER_TOKEN grants " +
+				"unlimited registrations (rate limited per source IP) - migrate to one-time register tokens")
+		}
+		if cfg.Agent.RegisterToken == "" && !cfg.Agent.OnetimeTokenOnly {
 			logger.Warn("AGENT_REGISTER_TOKEN is not set; agent registration/heartbeat endpoints are unauthenticated")
 		}
-		h.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken))
+		h.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken, cfg.Agent.OnetimeTokenOnly))
 		auditSvc = auditsvc.NewService()
 		h.Use(authmw.Audit(auditSvc))
 
@@ -325,6 +337,8 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	async.GoSafeLabeled("command-reaper", func() { commandSvc.RunReaper(app.Context()) })
 	async.GoSafeLabeled("ops-reaper", func() { opsapp.NewService().RunReaper(app.Context()) })
 	async.GoSafeLabeled("node-task-reaper", func() { apprepo.Default().RunNodeTaskReaper(app.Context(), logger) })
+	// 仓库控制面租约清理（持有者崩溃后的过期残留行）。
+	async.GoSafeLabeled("repo-lease-reaper", func() { apprepo.Default().RunLeaseReaper(app.Context(), logger) })
 	// 仓库定时同步调度器（随进程生命周期退出）。
 	async.GoSafeLabeled("repo-scheduler", func() { apprepo.Default().RunScheduler(app.Context(), logger) })
 }
@@ -415,7 +429,7 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 		DisableResponseWrap: true,
 	})...)
 	ah.Use(authmw.RequireAgentCertMatch(cfg.Agent.RequireClientCert))
-	ah.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken))
+	ah.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken, cfg.Agent.OnetimeTokenOnly))
 
 	ah.POST("/api/v1/agents/register", agenthandler.RegisterAgent)
 	ah.POST("/api/v1/agents/:agent_id/heartbeat", agenthandler.Heartbeat)

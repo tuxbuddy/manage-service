@@ -136,6 +136,13 @@ func Conflict(message string) *ektErrors.BizError {
 	return ektErrors.NewBizErrorWithStatus(CodeConflict, 409, message)
 }
 
+func TooManyRequests(message string) *ektErrors.BizError {
+	if message == "" {
+		message = GetMessage(CodeTooManyRequests)
+	}
+	return ektErrors.NewBizErrorWithStatus(CodeTooManyRequests, 429, message)
+}
+
 func InternalError(message string) *ektErrors.BizError {
 	if message == "" {
 		message = GetMessage(CodeInternalError)

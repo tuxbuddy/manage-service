@@ -6,8 +6,11 @@ import (
 	"crypto/tls"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
+	"golang.org/x/time/rate"
 
 	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -20,11 +23,31 @@ const AgentTokenHeader = "X-Agent-Token"
 // RegisterTokenHeader 是一次性注册令牌头（注册时使用）。
 const RegisterTokenHeader = "X-Register-Token"
 
+// 共享令牌注册路径的限流参数（按来源 IP）：长期凭据一旦泄露可被刷量批量注册，
+// 一次性令牌路径天然防重放、无需限流。平均 5 次/分钟、突发 5。
+const (
+	sharedRegisterInterval = 12 * time.Second
+	sharedRegisterBurst    = 5
+)
+
+// sharedRegisterLimiters 按来源 IP 保存共享令牌注册路径的限流器。
+var sharedRegisterLimiters sync.Map
+
+// allowSharedRegister 判断该来源 IP 是否允许走共享令牌注册（超出速率返回 false）。
+func allowSharedRegister(clientIP string) bool {
+	limiter, _ := sharedRegisterLimiters.LoadOrStore(clientIP,
+		rate.NewLimiter(rate.Every(sharedRegisterInterval), sharedRegisterBurst))
+	return limiter.(*rate.Limiter).Allow()
+}
+
 // RequireAgentAuth 保护 agent 接入端点：
-//   - 注册：共享 token 或一次性注册令牌（X-Register-Token，交给业务层校验）；
-//   - 心跳/仓库配置：共享 token，或与路径 agent_id 绑定的 per-agent token；
-//   - sharedToken 为空时保持开放模式（bootstrap 启动告警），但请求里带了令牌就必须有效。
-func RequireAgentAuth(svc *agentapp.Service, sharedToken string) app.HandlerFunc {
+//   - 注册：onetimeOnly 时只接受一次性注册令牌（X-Register-Token，交给业务层
+//     校验），共享令牌注册路径关闭（显式放开时按来源 IP 限流）；
+//   - 心跳/仓库配置：共享 token（存量 agent 兼容），或与路径 agent_id 绑定的
+//     per-agent token；
+//   - sharedToken 为空且未开启 onetimeOnly 时保持开放模式（bootstrap 启动告警），
+//     但请求里带了令牌就必须有效。
+func RequireAgentAuth(svc *agentapp.Service, sharedToken string, onetimeOnly bool) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		path := string(c.Path())
 		if !IsAgentEndpoint(string(c.Method()), path) {
@@ -34,7 +57,32 @@ func RequireAgentAuth(svc *agentapp.Service, sharedToken string) app.HandlerFunc
 		provided := strings.TrimSpace(string(c.GetHeader(AgentTokenHeader)))
 		if path == "/api/v1/agents/register" {
 			registerToken := strings.TrimSpace(string(c.GetHeader(RegisterTokenHeader)))
-			if sharedToken == "" || validAgentToken(sharedToken, provided) || registerToken != "" {
+			usingShared := sharedToken != "" &&
+				(validAgentToken(sharedToken, provided) || validAgentToken(sharedToken, registerToken))
+			if onetimeOnly {
+				// 仅一次性注册令牌：共享令牌注册路径关闭（含放进 X-Register-Token
+				// 的兼容写法），拒绝时给出明确语义而非误当一次性令牌消费。
+				if usingShared {
+					resp.Fail(ctx, c, apperrors.Forbidden(
+						"shared register token is disabled; use a one-time register token"))
+					c.Abort()
+					return
+				}
+				if registerToken == "" {
+					resp.Fail(ctx, c, apperrors.Unauthorized("agent register token required"))
+					c.Abort()
+					return
+				}
+				c.Next(ctx)
+				return
+			}
+			// 共享令牌注册路径：按来源 IP 限流（issue #2，防批量注册）。
+			if usingShared && !allowSharedRegister(c.ClientIP()) {
+				resp.Fail(ctx, c, apperrors.TooManyRequests("too many register attempts from this source; slow down"))
+				c.Abort()
+				return
+			}
+			if sharedToken == "" || usingShared || registerToken != "" {
 				c.Next(ctx)
 				return
 			}

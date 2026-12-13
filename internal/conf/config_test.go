@@ -160,3 +160,67 @@ func TestValidateProductionRejectsDefaults(t *testing.T) {
 		t.Fatalf("tls config rejected: %v", err)
 	}
 }
+
+// release + 仅一次性令牌（默认）：不再要求共享 AGENT_REGISTER_TOKEN（issue #2）；
+// 显式回退共享令牌注册路径时必须配置它，禁止开放注册。
+func TestValidateProductionOnetimeTokenOnly(t *testing.T) {
+	base := &Config{Server: ServerConfig{Mode: "release"},
+		Auth: AuthConfig{JWTSecret: "real-secret", AdminInitialPassword: "real-pass"}}
+	base.Agent.OnetimeTokenOnly = true
+	if err := validateProduction(base); err != nil {
+		t.Fatalf("release + onetime-only without shared token rejected: %v", err)
+	}
+	base.Agent.RegisterToken = "legacy-shared"
+	if err := validateProduction(base); err != nil {
+		t.Fatalf("release + onetime-only with shared token rejected: %v", err)
+	}
+	base.Agent.RegisterToken = ""
+	base.Agent.OnetimeTokenOnly = false
+	if err := validateProduction(base); err == nil {
+		t.Fatal("release + shared path without AGENT_REGISTER_TOKEN accepted")
+	}
+}
+
+// OnetimeTokenOnly 默认值：release 开、debug 关；AGENT_ONETIME_TOKEN_ONLY 显式覆盖。
+func TestLoadOnetimeTokenOnlyDefaultByMode(t *testing.T) {
+	os.Unsetenv("AGENT_ONETIME_TOKEN_ONLY")
+	os.Unsetenv("AGENT_REGISTER_TOKEN")
+	t.Setenv("SERVER_MODE", "release")
+	t.Setenv("AUTH_JWT_SECRET", "test-release-secret")
+	t.Setenv("ADMIN_INITIAL_PASSWORD", "test-release-pass")
+	if err := Init(); err != nil {
+		t.Fatalf("release init: %v", err)
+	}
+	if !GlobalConfig.Agent.OnetimeTokenOnly {
+		t.Fatal("release mode should default to one-time-token-only registration")
+	}
+	t.Setenv("SERVER_MODE", "debug")
+	if err := Init(); err != nil {
+		t.Fatalf("debug init: %v", err)
+	}
+	if GlobalConfig.Agent.OnetimeTokenOnly {
+		t.Fatal("debug mode should keep shared/open registration default")
+	}
+	// 显式关闭：release 下回退共享令牌路径，但未配置共享令牌必须拒绝启动。
+	t.Setenv("SERVER_MODE", "release")
+	t.Setenv("AGENT_ONETIME_TOKEN_ONLY", "false")
+	if err := Init(); err == nil {
+		t.Fatal("release + shared path without AGENT_REGISTER_TOKEN should fail to start")
+	}
+	t.Setenv("AGENT_REGISTER_TOKEN", "legacy-shared")
+	if err := Init(); err != nil {
+		t.Fatalf("release + shared path with token: %v", err)
+	}
+	if GlobalConfig.Agent.OnetimeTokenOnly {
+		t.Fatal("AGENT_ONETIME_TOKEN_ONLY=false must override the release default")
+	}
+	// 显式开启：release 下共享令牌可选（仅存量 agent 端点）。
+	t.Setenv("AGENT_ONETIME_TOKEN_ONLY", "true")
+	t.Setenv("AGENT_REGISTER_TOKEN", "")
+	if err := Init(); err != nil {
+		t.Fatalf("release + onetime-only with empty shared token: %v", err)
+	}
+	if !GlobalConfig.Agent.OnetimeTokenOnly {
+		t.Fatal("AGENT_ONETIME_TOKEN_ONLY=true must be honored")
+	}
+}

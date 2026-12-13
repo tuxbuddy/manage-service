@@ -846,6 +846,12 @@ func ParseID(raw string) (uint64, error) {
 	return id, nil
 }
 
+// OnetimeTokenOnly 注册端点是否只接受一次性注册令牌（release 模式缺省开启，
+// AGENT_ONETIME_TOKEN_ONLY 显式覆盖）。开启时共享令牌注册路径关闭。
+func OnetimeTokenOnly() bool {
+	return conf.GlobalConfig != nil && conf.GlobalConfig.Agent.OnetimeTokenOnly
+}
+
 // IsConfiguredSharedToken 判断 token 是否等于配置的共享注册令牌。
 // 共享令牌模式下 agent 客户端会把它同时放进 X-Register-Token，
 // 调用方据此避免把共享令牌误当成一次性注册令牌消费。

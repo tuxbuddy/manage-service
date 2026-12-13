@@ -59,9 +59,10 @@ type NodeTaskResult struct {
 	OK             bool                       `json:"ok,omitempty"`
 }
 
-// EnqueueNodeTask 为远程节点创建异步任务。
+// EnqueueNodeTask 为远程节点创建异步任务。fencingToken 是触发方持有的仓库
+// 控制面租约 fencing token（未走租约传 0），随任务行落库以便追溯写入归属。
 func (s *Service) EnqueueNodeTask(ctx context.Context, operator *model.User, repositoryID, nodeID uint64,
-	kind string, payload NodeTaskPayload,
+	kind string, fencingToken uint64, payload NodeTaskPayload,
 ) (*TaskView, error) {
 	repo, err := s.load(ctx, repositoryID)
 	if err != nil {
@@ -94,7 +95,7 @@ func (s *Service) EnqueueNodeTask(ctx context.Context, operator *model.User, rep
 	// pending：真正开始时间等节点领取时再写 started_at
 	task := &model.RepositoryTask{RepositoryID: repositoryID, Type: taskType,
 		Status: model.TaskStatusPending, Total: 1, Summary: "queued on node " + node.Name,
-		CreatedAt: now, TriggerSource: model.TaskTriggerManual}
+		CreatedAt: now, TriggerSource: model.TaskTriggerManual, FencingToken: fencingToken}
 	if err := s.tasks.Create(ctx, task); err != nil {
 		return nil, wrapDBError(err)
 	}

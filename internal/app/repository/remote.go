@@ -23,11 +23,11 @@ func (s *Service) SyncRemote(ctx context.Context, operator *model.User, reposito
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := tryRepoLock(repositoryID)
+	lease, err := lockRepo(ctx, repositoryID)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer lease.Release()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -54,7 +54,7 @@ func (s *Service) SyncRemote(ctx context.Context, operator *model.User, reposito
 	spec := WorkerSpec{RepositoryID: repositoryID, PackageFormat: repo.PackageFormat,
 		Arch: repo.Arch, Sources: urls}
 	return s.EnqueueNodeTask(ctx, operator, repositoryID, nodeID, "sync",
-		NodeTaskPayload{Spec: spec})
+		lease.FencingToken, NodeTaskPayload{Spec: spec})
 }
 
 // PublishRemote 让远程节点生成 repodata/Release；控制面记录 revision。
@@ -63,11 +63,11 @@ func (s *Service) PublishRemote(ctx context.Context, operator *model.User, repos
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := tryRepoLock(repositoryID)
+	lease, err := lockRepo(ctx, repositoryID)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer lease.Release()
 	if err := s.requireProjectAdmin(ctx, operator, repo.ProjectID); err != nil {
 		return nil, err
 	}
@@ -86,9 +86,10 @@ func (s *Service) PublishRemote(ctx context.Context, operator *model.User, repos
 		return nil, apperrors.BadRequest("no packages to publish")
 	}
 	spec := WorkerSpec{RepositoryID: repositoryID, PackageFormat: repo.PackageFormat, Arch: repo.Arch}
-	return s.EnqueueNodeTask(ctx, operator, repositoryID, nodeID, "publish", NodeTaskPayload{
-		Spec: spec, Name: repo.Name, Description: repo.Description, Packages: pkgs,
-	})
+	return s.EnqueueNodeTask(ctx, operator, repositoryID, nodeID, "publish", lease.FencingToken,
+		NodeTaskPayload{
+			Spec: spec, Name: repo.Name, Description: repo.Description, Packages: pkgs,
+		})
 }
 
 // repositoryNodeBreaker 熔断对远程 repository-node 的调用：节点掉线时快速
