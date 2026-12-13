@@ -125,6 +125,10 @@ func RegisterAgent(ctx context.Context, c *app.RequestContext) {
 // Heartbeat .
 // @router /api/v1/agents/:agent_id/heartbeat [POST]
 func Heartbeat(ctx context.Context, c *app.RequestContext) {
+	// 心跳体除 agent_version 外还携带 #42/#43 运行时观测块（persistence_stats /
+	// edge）。绑定只认已知字段（未知 JSON 向前兼容），原始体另行解析两块：
+	// 缺块（老 agent）或块形状不合法都不影响心跳本体——心跳是存活路径。
+	rawBody := c.GetRawData()
 	var req agentmodel.HeartbeatReq
 	if err := c.BindAndValidate(&req); err != nil {
 		resp.BadRequest(c, err.Error())
@@ -136,7 +140,8 @@ func Heartbeat(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	view, err := appagent.NewService().Heartbeat(ctx, agentID, req.AgentVersion)
+	blocks := appagent.ParseHeartbeatBlocks(rawBody)
+	view, err := appagent.NewService().Heartbeat(ctx, agentID, req.AgentVersion, blocks)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -168,7 +173,16 @@ func GetAgent(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	resp.Success(c, map[string]any{"agent": toAgentPB(view)})
+	// 详情响应在 agent 视图旁附带最近一次心跳的两个运行时观测块
+	//（manage-agent#42/#43）：原样 JSON 直出，从未上报过则省略。
+	payload := map[string]any{"agent": toAgentPB(view)}
+	if len(view.PersistenceStats) > 0 {
+		payload["persistence_stats"] = view.PersistenceStats
+	}
+	if len(view.Edge) > 0 {
+		payload["edge"] = view.Edge
+	}
+	resp.Success(c, payload)
 }
 
 // ListAgents .

@@ -78,9 +78,18 @@ func (r *AgentRepository) UpdateRegistration(ctx context.Context, id uint64, fie
 	return r.db.WithContext(ctx).Model(&model.Agent{}).Where("id = ?", id).Updates(fields).Error
 }
 
-// Touch 刷新最后心跳时间与 agent 版本。
-func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time, agentVersion string) error {
-	fields := map[string]any{"last_seen_at": seenAt}
+// Touch 刷新最后心跳时间、agent 版本与最近一次心跳的运行时观测块快照。
+// persistenceJSON / edgeJSON 为原样 JSON 文本：空串即清空该块（最新快照里
+// 没有它），非空即整体覆盖——每次心跳一行 UPDATE，不做节流（30s 心跳、
+// 千级节点量级下单行更新代价可忽略）。
+func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time,
+	agentVersion, persistenceJSON, edgeJSON string,
+) error {
+	fields := map[string]any{
+		"last_seen_at":           seenAt,
+		"persistence_stats_json": persistenceJSON,
+		"edge_status_json":       edgeJSON,
+	}
 	if agentVersion != "" {
 		fields["agent_version"] = agentVersion
 	}
@@ -223,7 +232,7 @@ func (r *AgentRepository) List(ctx context.Context, page, pageSize int, status, 
 func (r *AgentRepository) onlineCondition(cutoff time.Time) (string, []any) {
 	if r.db != nil && r.db.Dialector != nil && r.db.Dialector.Name() == "sqlite" {
 		return "(agent_installed = ? AND status = ? AND " +
-			"COALESCE(CAST(strftime('%s', last_seen_at) AS INTEGER), 0) >= ?)",
+				"COALESCE(CAST(strftime('%s', last_seen_at) AS INTEGER), 0) >= ?)",
 			[]any{true, model.AgentStatusAllowed, cutoff.Unix()}
 	}
 	// MySQL 等按 DATETIME 存储的库：驱动写入与绑定都会按会话时区归一，直接比较即可。

@@ -60,9 +60,17 @@ type Agent struct {
 	AuthTokenPrefix string    `gorm:"size:16" json:"auth_token_prefix"`
 	Status          string    `gorm:"size:16;not null;default:allowed;index" json:"status"`
 	RegisteredAt    time.Time `gorm:"not null" json:"registered_at"`
-	LastSeenAt      time.Time `gorm:"not null;index" json:"last_seen_at"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	// LastSeenAt 即最近一次心跳时间（freshness 口径），每次心跳刷新。
+	LastSeenAt time.Time `gorm:"not null;index" json:"last_seen_at"`
+	// 最近一次心跳上报的运行时观测块原样 JSON（manage-agent#42/#43 配套）：
+	// PersistenceStatsJSON 存 persistence_stats 数组（丢弃/驱逐/降级/水位），
+	// EdgeStatusJSON 存 edge 对象（离线窗口起止/本地计划/补发计数）。
+	// 每次心跳整体覆盖——块缺席即「最新快照里没有它」，不保留旧值；
+	// 字段名以 manage-agent 线上形态为准，控制面原样透传不裁剪。
+	PersistenceStatsJSON string    `gorm:"column:persistence_stats_json;type:text" json:"-"`
+	EdgeStatusJSON       string    `gorm:"column:edge_status_json;type:text" json:"-"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
 }
 
 // TableName 固定表名，避免 GORM 复数化规则变化。

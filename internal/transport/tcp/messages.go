@@ -30,6 +30,18 @@ func decodeHeartbeatRequest(payload []byte) (agentID uint64, agentVersion string
 	return
 }
 
+// decodeHeartbeatSystemInfo 提取心跳帧的 system_info 字段（HeartbeatRequest
+// field 5，不透明 JSON 载荷）。新 agent 在其中携带 #42/#43 观测块
+// （persistence_stats / edge，与 HTTP 心跳体同形）；老 agent 没有该字段或
+// 装的是别的 JSON——缺失/解析失败都按「本次心跳无块」处理，不影响心跳。
+func decodeHeartbeatSystemInfo(payload []byte) []byte {
+	raw, err := firstBytes(payload, 5)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
 func decodeRenewRequest(payload []byte) uint64 {
 	return fieldVarint(payload, 1)
 }

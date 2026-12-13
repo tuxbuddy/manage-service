@@ -122,7 +122,7 @@ func TestMySQLControlPlaneIntegration(t *testing.T) {
 		t.Fatalf("task = %+v err %v", got, err)
 	}
 	// 资产注册/心跳在 MySQL 上同样可用。
-	if _, err := agentsvc.NewService().Heartbeat(ctx, agent.ID, "mysql-it"); err != nil {
+	if _, err := agentsvc.NewService().Heartbeat(ctx, agent.ID, "mysql-it", nil); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
 }

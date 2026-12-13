@@ -147,7 +147,7 @@ func TestHeartbeatUpdatesLastSeenAndOnlineState(t *testing.T) {
 		t.Fatalf("online = %q, want offline after threshold", got.Online)
 	}
 
-	beat, err := svc.Heartbeat(ctx, view.ID, "0.1.1")
+	beat, err := svc.Heartbeat(ctx, view.ID, "0.1.1", nil)
 	if err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestHeartbeatUpdatesLastSeenAndOnlineState(t *testing.T) {
 	}
 
 	// 不存在的节点
-	_, err = svc.Heartbeat(ctx, 99999, "")
+	_, err = svc.Heartbeat(ctx, 99999, "", nil)
 	assertBizError(t, err, apperrors.CodeNotFound)
 }
 
@@ -179,7 +179,7 @@ func TestBlockedAgentRejectsRegistrationAndHeartbeat(t *testing.T) {
 		t.Fatalf("blocked view = %+v, want status blocked and online offline", blocked)
 	}
 
-	_, err = svc.Heartbeat(ctx, view.ID, "")
+	_, err = svc.Heartbeat(ctx, view.ID, "", nil)
 	assertBizError(t, err, apperrors.CodeForbidden)
 
 	_, err = svc.Register(ctx, sampleInput())
@@ -189,7 +189,7 @@ func TestBlockedAgentRejectsRegistrationAndHeartbeat(t *testing.T) {
 	if _, err := svc.UpdateStatus(ctx, view.ID, model.AgentStatusAllowed); err != nil {
 		t.Fatalf("unblock: %v", err)
 	}
-	if _, err := svc.Heartbeat(ctx, view.ID, ""); err != nil {
+	if _, err := svc.Heartbeat(ctx, view.ID, "", nil); err != nil {
 		t.Fatalf("heartbeat after unblock: %v", err)
 	}
 

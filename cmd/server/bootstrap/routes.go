@@ -54,6 +54,9 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	parityhttp.RegisterAudit(h)
 	parityhttp.RegisterRepositoryExtras(h)
 	parityhttp.RegisterAgentCA(h)
+	// 节点运行时状态查询（manage-agent#42/#43）：心跳新鲜度 + 最近一次
+	// 心跳上报的 persistence_stats / edge 观测块（控制台查询端点）。
+	parityhttp.RegisterAgentRuntime(h)
 	parityhttp.RegisterAI(h)
 	parityhttp.RegisterFavorite(h)
 	parityhttp.RegisterOrg(h)

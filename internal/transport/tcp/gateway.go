@@ -207,7 +207,10 @@ func handleHeartbeat(ctx context.Context, conn net.Conn, svc *agentsvc.Service,
 		_ = writeFrame(conn, frame.SeqID, protocol.TypeError, []byte("unauthenticated heartbeat"))
 		return
 	}
-	if _, err := svc.Heartbeat(ctx, agentID, agentVersion); err != nil {
+	// system_info 里的 #42/#43 观测块：缺字段/坏 JSON 都容忍（老 agent），
+	// 解析结果随心跳整体落库（见 Service.Heartbeat 的块覆盖语义）。
+	blocks := agentsvc.ParseHeartbeatBlocks(decodeHeartbeatSystemInfo(frame.Payload))
+	if _, err := svc.Heartbeat(ctx, agentID, agentVersion, blocks); err != nil {
 		_ = writeFrame(conn, frame.SeqID, protocol.TypeError, []byte(err.Error()))
 		return
 	}

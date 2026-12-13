@@ -12,6 +12,7 @@ import (
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -123,9 +124,16 @@ type View struct {
 	Status           string    `json:"status"`
 	Online           string    `json:"online"`
 	RegisteredAt     time.Time `json:"registered_at"`
-	LastSeenAt       time.Time `json:"last_seen_at"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	// LastSeenAt 即最近一次心跳时间（freshness 口径）。
+	LastSeenAt time.Time `json:"last_seen_at"`
+	// PersistenceStats / Edge 是最近一次心跳上报的运行时观测块原样 JSON
+	//（manage-agent#42/#43，字段契约见 HeartbeatBlocks）；从未上报过则为
+	// nil（omitempty 省略）。经详情接口透传，供控制台查询丢弃/驱逐/降级与
+	// 离线窗口/补发计数。
+	PersistenceStats json.RawMessage `json:"persistence_stats,omitempty"`
+	Edge             json.RawMessage `json:"edge,omitempty"`
+	CreatedAt        time.Time       `json:"created_at"`
+	UpdatedAt        time.Time       `json:"updated_at"`
 }
 
 // RegisterOptions 注册可选项：一次性注册令牌。
@@ -329,11 +337,18 @@ func tokenID(row *model.AgentRegisterToken) uint64 {
 	return row.ID
 }
 
-// Heartbeat 刷新节点心跳。
+// Heartbeat 刷新节点心跳，并落库本次携带的运行时观测块快照（可为 nil）。
 // 心跳是全节点最高频的请求，校验直接复用已加载的行、回包用本地补丁的
 // last_seen_at/agent_version 构造视图：3 次查询（GetByID+Touch+Get 重读）
 // 收敛为 1 次写。
-func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion string) (*View, error) {
+//
+// blocks 语义（manage-agent#42/#43）：每次心跳整体覆盖两个观测块列——
+// 携带即写原样 JSON，缺席（老 agent / 块未注册）写空串清空旧快照，
+// 保证「控制面看到的就是最近一次心跳上报的」。心跳 30s 一次、1000 节点
+// 量级下单行 UPDATE 代价可忽略，不做节流（简单更新优先）。
+func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion string,
+	blocks *HeartbeatBlocks,
+) (*View, error) {
 	current, err := s.repo.GetByID(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -346,13 +361,20 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 	}
 	now := time.Now().UTC()
 	version := strings.TrimSpace(agentVersion)
-	if err := s.repo.Touch(ctx, agentID, now, version); err != nil {
+	var persistenceJSON, edgeJSON string
+	if blocks != nil {
+		persistenceJSON = string(blocks.PersistenceStats)
+		edgeJSON = string(blocks.Edge)
+	}
+	if err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON); err != nil {
 		return nil, wrapDBError(err)
 	}
 	if version != "" {
 		current.AgentVersion = version
 	}
 	current.LastSeenAt = now
+	current.PersistenceStatsJSON = persistenceJSON
+	current.EdgeStatusJSON = edgeJSON
 	return s.toView(current), nil
 }
 
@@ -434,6 +456,18 @@ func (s *Service) ListFor(ctx context.Context, operator *model.User, page, pageS
 
 // GetFor 按操作者数据范围查询单个节点。
 func (s *Service) GetFor(ctx context.Context, operator *model.User, agentID uint64) (*View, error) {
+	agent, err := s.visibleAgent(ctx, operator, agentID)
+	if err != nil {
+		return nil, err
+	}
+	return s.toView(agent), nil
+}
+
+// visibleAgent 加载节点并按操作者数据范围校验可见性：超管全量；普通用户
+// 只能看自己项目内已分配的节点（未分配节点仅超管可见）。GetFor 与
+// RuntimeStatusFor 共用，保证详情与运行时状态两个读端点的项目可见性规则
+// 逐字一致。
+func (s *Service) visibleAgent(ctx context.Context, operator *model.User, agentID uint64) (*model.Agent, error) {
 	agent, err := s.loadAgent(ctx, agentID)
 	if err != nil {
 		return nil, err
@@ -445,7 +479,7 @@ func (s *Service) GetFor(ctx context.Context, operator *model.User, agentID uint
 	if !all && (agent.ProjectID == 0 || !containsID(projectIDs, agent.ProjectID)) {
 		return nil, apperrors.Forbidden("no permission for this agent")
 	}
-	return s.toView(agent), nil
+	return agent, nil
 }
 
 // UpdateStatusFor 修改节点准入状态：需要节点所属项目的管理员；未分配节点仅超管可操作。
@@ -900,6 +934,8 @@ func (s *Service) toView(agent *model.Agent) *View {
 		Online:           s.onlineOf(agent),
 		RegisteredAt:     agent.RegisteredAt,
 		LastSeenAt:       agent.LastSeenAt,
+		PersistenceStats: rawJSON(agent.PersistenceStatsJSON),
+		Edge:             rawJSON(agent.EdgeStatusJSON),
 		CreatedAt:        agent.CreatedAt,
 		UpdatedAt:        agent.UpdatedAt,
 	}
