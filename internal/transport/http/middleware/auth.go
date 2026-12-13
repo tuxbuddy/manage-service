@@ -32,7 +32,9 @@ func RequireAuth(auth *authsvc.Service, skip func(c *app.RequestContext) bool) a
 			c.Abort()
 			return
 		}
-		c.Next(authsvc.WithUser(ctx, user))
+		// 原始 JWT 一并放入 ctx（issue #4）：AI 兼容层向 ai-service 透传
+		// 用户凭据（共用同一 HS256 密钥），业务 handler 不接触令牌本身。
+		c.Next(authsvc.WithToken(authsvc.WithUser(ctx, user), token))
 	}
 }
 

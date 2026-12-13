@@ -1,51 +1,46 @@
+// Package ai 是 issue #4（AI 收敛到 ai-service）之后 manage-service 保留的
+// AI 边界：
+//
+//   - 业务工具提供者：仓库 AI 分析的上下文组装与历史/反馈（纯业务数据，
+//     LLM 调用转发 ai-service）；业务工具目录见 internal/app/biztools。
+//   - 迁移期兼容：/api/v1/ai 旧入口由 parity 层转发 ai-service，本包提供
+//     转发方法与本地只读存量（迁移前创建的会话/消息仍可查、可删）；
+//   - 会话附件本地兼容存储：存量附件文件不迁移、不删除（读/删/清扫保留），
+//     新对话附件走 ai-service /api/v2/ai/attachments。
+//
+// 自建 LLM 会话/模型调用主链路（stream/once 上游调用、取消注册表、
+// 限流、熔断、本地会话写入）已移除；会话 id 由 ai-service 签发（字符串），
+// 审计/历史与 ai-service 会话的关联方式见 docs/AI_CONVERGENCE.md。
 package ai
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"github.com/oekit/concurrency/breaker"
-	"github.com/oekit/concurrency/ratelimit"
-	"github.com/oekit/pkg/stringx"
-	"github.com/tuxbuddy/manage-service/internal/conf"
-	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
-	"github.com/tuxbuddy/manage-service/internal/pkg/taskcancel"
-	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
-	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
-	"golang.org/x/time/rate"
-	"gorm.io/gorm"
-	"io"
-	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/tuxbuddy/manage-service/internal/app/aisvc"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+
+	"github.com/oekit/pkg/stringx"
 )
 
-// service.go — AI 会话核心：会话/消息/流式对话与上游调用（附件、仓库分析拆独立文件）。
-
+// Service AI 兼容与转发服务（进程级共享实例）。
 type Service struct {
-	repo       *dao.AIRepository
-	analyses   *dao.RepositoryAIRepository
-	baseURL    string
-	apiKey     string
-	model      string
-	system     string
-	httpClient *http.Client
-	timeout    time.Duration
-	// cancels 进行中流式回答的取消注册表（进程内单源 internal/pkg/taskcancel）。
-	cancels *taskcancel.Registry[uint64]
-
-	// rate 按用户令牌桶限流（保护上游 LLM 预算）；nil = 不限流。
-	rate *ratelimit.KeyedLimiter
-	// upstream 熔断上游模型调用：连续失败/错误率超阈值后快速拒绝，
-	// 冷却期后半开探测，避免上游故障时每个请求都等满 timeout。
-	upstream breaker.Breaker
+	repo     *dao.AIRepository
+	analyses *dao.RepositoryAIRepository
+	upstream *aisvc.Client
 
 	attachmentDir     string
 	maxAttachmentSize int64
@@ -54,10 +49,8 @@ type Service struct {
 	attachmentTTL     time.Duration
 }
 
-// Default 返回进程级共享实例。取消注册表（cancels map）只有在同一实例上
-// 才能跨请求命中——此前 parity 层每请求 NewService()，取消端点永远找不到
-// 流式会话注册的 cancel，被"取消"的流会一直跑到超时。构造是纯配置读取，
-// 共享单例没有可变状态问题。
+// Default 返回进程级共享实例（附件上传/下载在多请求间共享同一配置；
+// 构造是纯配置读取，共享单例没有可变状态问题）。
 func Default() *Service {
 	defaultOnce.Do(func() {
 		defaultService = NewService()
@@ -74,10 +67,6 @@ func NewService() *Service {
 	cfg := conf.AIConfig{}
 	if conf.GlobalConfig != nil {
 		cfg = conf.GlobalConfig.AI
-	}
-	timeout := time.Duration(cfg.TimeoutSec) * time.Second
-	if timeout <= 0 {
-		timeout = 120 * time.Second
 	}
 	attachmentDir := cfg.AttachmentDir
 	if attachmentDir == "" {
@@ -99,49 +88,23 @@ func NewService() *Service {
 	if ttlHours <= 0 {
 		ttlHours = 24
 	}
-	// 按用户限流缺省 1 QPS / burst 10；显式配置 0 以下不启用。
-	var limiter *ratelimit.KeyedLimiter
-	if cfg.RateLimitQPS > 0 {
-		burst := cfg.RateLimitBurst
-		if burst <= 0 {
-			burst = 10
-		}
-		qps := rate.Limit(cfg.RateLimitQPS)
-		limiter = ratelimit.NewKeyedLimiter(func() ratelimit.Limiter {
-			return ratelimit.NewTokenBucket(qps, burst)
-		}, 30*time.Minute)
-	}
 	return &Service{
-		repo: dao.NewAIRepository(), analyses: dao.NewRepositoryAIRepository(),
-		baseURL: strings.TrimRight(cfg.BaseURL, "/"),
-		apiKey:  cfg.APIKey, model: cfg.Model, system: cfg.SystemPrompt,
-		httpClient: &http.Client{}, timeout: timeout, cancels: taskcancel.New[uint64](),
-		rate: limiter,
-		// 上游 LLM 是典型长尾依赖：冷却期与探测时限分开配——冷却给上游
-		// 恢复留窗口（30s），单次探测上界 15s（略小于缺省请求超时）。
-		upstream: breaker.NewBreaker("ai-upstream",
-			breaker.WithCooldown(30*time.Second),
-			breaker.WithProbeTimeout(15*time.Second)),
+		repo:     dao.NewAIRepository(),
+		analyses: dao.NewRepositoryAIRepository(),
+		upstream: aisvc.Default(),
 		attachmentDir: attachmentDir, maxAttachmentSize: maxAttachmentSize,
 		maxAttachments: maxAttachments, attachmentText: attachmentText,
 		attachmentTTL: time.Duration(ttlHours) * time.Hour,
 	}
 }
 
-func (s *Service) Configured() bool { return s.baseURL != "" }
-func (s *Service) Model() string    { return s.model }
+// Configured 是否已接入 ai-service（AI_SERVICE_BASE_URL）。
+func (s *Service) Configured() bool { return s.upstream.Configured() }
 
-// allowUser 按用户令牌桶限流（保护上游 LLM 预算）；未启用时恒放行。
-func (s *Service) allowUser(user *model.User) error {
-	if s.rate == nil || user == nil {
-		return nil
-	}
-	if !s.rate.Allow(strconv.FormatUint(user.ID, 10)) {
-		return apperrors.New(apperrors.CodeTooManyRequests,
-			"AI requests too frequent; slow down a little")
-	}
-	return nil
-}
+// Model 展示用模型名（透传 AI_SERVICE_MODEL）。
+func (s *Service) Model() string { return s.upstream.Model() }
+
+// ---- 视图（兼容旧契约形态）----
 
 type SessionView struct {
 	ID        uint64    `json:"id"`
@@ -164,11 +127,13 @@ type AIAnalysisView struct {
 	ID           uint64    `json:"id"`
 	RepositoryID uint64    `json:"repository_id"`
 	SessionID    uint64    `json:"session_id"`
-	Question     string    `json:"question"`
-	Answer       string    `json:"answer"`
-	Feedback     string    `json:"feedback"`
-	Rating       int       `json:"rating"`
-	CreatedAt    time.Time `json:"created_at"`
+	// ExternalSessionID 是 ai-service 侧会话 id（字符串）；迁移前记录为空。
+	ExternalSessionID string    `json:"external_session_id,omitempty"`
+	Question          string    `json:"question"`
+	Answer            string    `json:"answer"`
+	Feedback          string    `json:"feedback"`
+	Rating            int       `json:"rating"`
+	CreatedAt         time.Time `json:"created_at"`
 }
 
 // AttachmentView 是会话附件的对外视图（不含落盘路径）。
@@ -183,54 +148,27 @@ type AttachmentView struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func (s *Service) CreateSession(ctx context.Context, user *model.User, projectID uint64, title string) (*SessionView, error) {
-	title = strings.TrimSpace(title)
-	if title == "" {
-		title = "新会话"
-	}
-	session := &model.AISession{UserID: user.ID, ProjectID: projectID, Title: title,
-		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
-	if err := s.repo.CreateSession(ctx, session); err != nil {
-		return nil, apperrors.Wrap(apperrors.CodeDBError, "create session failed", err)
-	}
-	return toSessionView(session), nil
-}
+// ---- 本地只读存量（迁移前会话；不新增本地会话/消息写入）----
 
-// SearchSessions 按标题搜索当前用户会话。
-func (s *Service) SearchSessions(ctx context.Context, user *model.User, keyword string) ([]*SessionView, error) {
-	rows, err := s.repo.SearchSessions(ctx, user.ID, strings.TrimSpace(keyword))
+func (s *Service) loadSession(ctx context.Context, user *model.User, sessionID uint64) (*model.AISession, error) {
+	if user == nil {
+		return nil, apperrors.Unauthorized("login required")
+	}
+	session, err := s.repo.GetSession(ctx, sessionID)
 	if err != nil {
-		return nil, apperrors.Wrap(apperrors.CodeDBError, "search sessions failed", err)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("session not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
-	out := make([]*SessionView, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, toSessionView(row))
+	if session.UserID != user.ID && !user.IsSuperAdmin {
+		return nil, apperrors.Forbidden("no permission for this session")
 	}
-	return out, nil
+	return session, nil
 }
 
-// Cancel 取消正在进行的流式回答。
-func (s *Service) Cancel(user *model.User, sessionID uint64) bool {
-	return s.cancels.Cancel(sessionID)
-}
-
-// SessionSummary 返回会话轻量摘要。
-func (s *Service) SessionSummary(ctx context.Context, user *model.User, sessionID uint64) (map[string]any, error) {
-	if err := s.allowUser(user); err != nil {
-		return nil, err
-	}
-	session, messages, err := s.GetSession(ctx, user, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	last := ""
-	if len(messages) > 0 {
-		last = messages[len(messages)-1].Content
-	}
-	return map[string]any{"session": session, "message_count": len(messages), "last_message": last}, nil
-}
-
-func (s *Service) ListSessions(ctx context.Context, user *model.User) ([]*SessionView, error) {
+// ListSessionsLocal 列出本地只读存量会话（迁移前数据）。
+func (s *Service) ListSessionsLocal(ctx context.Context, user *model.User) ([]*SessionView, error) {
 	rows, err := s.repo.ListSessions(ctx, user.ID)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list sessions failed", err)
@@ -242,7 +180,21 @@ func (s *Service) ListSessions(ctx context.Context, user *model.User) ([]*Sessio
 	return out, nil
 }
 
-func (s *Service) GetSession(ctx context.Context, user *model.User, sessionID uint64) (*SessionView, []*MessageView, error) {
+// SearchSessionsLocal 按标题搜索本地存量会话。
+func (s *Service) SearchSessionsLocal(ctx context.Context, user *model.User, keyword string) ([]*SessionView, error) {
+	rows, err := s.repo.SearchSessions(ctx, user.ID, strings.TrimSpace(keyword))
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "search sessions failed", err)
+	}
+	out := make([]*SessionView, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, toSessionView(row))
+	}
+	return out, nil
+}
+
+// GetSessionLocal 取本地存量会话与消息（只读）。
+func (s *Service) GetSessionLocal(ctx context.Context, user *model.User, sessionID uint64) (*SessionView, []*MessageView, error) {
 	session, err := s.loadSession(ctx, user, sessionID)
 	if err != nil {
 		return nil, nil, err
@@ -271,7 +223,9 @@ func (s *Service) GetSession(ctx context.Context, user *model.User, sessionID ui
 	return toSessionView(session), messages, nil
 }
 
-func (s *Service) DeleteSession(ctx context.Context, user *model.User, sessionID uint64) error {
+// DeleteSessionLocal 删除本地存量会话与附件文件（迁移前行为保持：
+// 本地会话仍按原语义删除；ai-service 会话由转发路径删除）。
+func (s *Service) DeleteSessionLocal(ctx context.Context, user *model.User, sessionID uint64) error {
 	if _, err := s.loadSession(ctx, user, sessionID); err != nil {
 		return err
 	}
@@ -285,284 +239,216 @@ func (s *Service) DeleteSession(ctx context.Context, user *model.User, sessionID
 	for _, row := range attachments {
 		_ = os.Remove(row.StoragePath)
 	}
-	_ = os.Remove(filepath.Join(s.attachmentDir, fmt.Sprintf("%d", sessionID)))
+	_ = os.RemoveAll(filepath.Join(s.attachmentDir, strconv.FormatUint(sessionID, 10)))
 	return nil
 }
 
-// ListAttachments 列出会话已上传的附件（含尚未发送的）。
-
-func (s *Service) StreamChat(ctx context.Context, user *model.User, sessionID uint64,
-	message string, attachmentIDs []uint64, emit func(string) error,
-) error {
-	if !s.Configured() {
-		return apperrors.New(apperrors.CodeServiceUnavailable, "AI is not configured (set AI_BASE_URL)")
+// SummaryLocal 本地存量会话摘要（迁移前行为保持）。
+func (s *Service) SummaryLocal(ctx context.Context, user *model.User, sessionID uint64) (map[string]any, error) {
+	session, messages, err := s.GetSessionLocal(ctx, user, sessionID)
+	if err != nil {
+		return nil, err
 	}
-	if err := s.allowUser(user); err != nil {
+	last := ""
+	if len(messages) > 0 {
+		last = messages[len(messages)-1].Content
+	}
+	return map[string]any{"session": session, "message_count": len(messages), "last_message": last}, nil
+}
+
+// ---- ai-service 转发（parity 兼容层调用；信封已由 aisvc 解包）----
+
+func (s *Service) requireUpstream(jwt string) error {
+	if !s.upstream.Configured() {
+		return apperrors.New(apperrors.CodeServiceUnavailable,
+			"ai-service is not configured (set AI_SERVICE_BASE_URL)")
+	}
+	return nil
+}
+
+// ForwardListSessions 转发会话列表（v2 GET /sessions）。
+func (s *Service) ForwardListSessions(ctx context.Context, jwt string, limit, offset int,
+) (json.RawMessage, error) {
+	if err := s.requireUpstream(jwt); err != nil {
+		return nil, err
+	}
+	query := url.Values{}
+	query.Set("limit", strconv.Itoa(limit))
+	query.Set("offset", strconv.Itoa(offset))
+	data, _, err := s.upstream.Get(ctx, jwt, "/api/v2/ai/sessions", query)
+	return data, err
+}
+
+// ForwardSearchSessions 转发会话搜索（v2 GET /sessions/search）。
+func (s *Service) ForwardSearchSessions(ctx context.Context, jwt, keyword string, limit int,
+) (json.RawMessage, error) {
+	if err := s.requireUpstream(jwt); err != nil {
+		return nil, err
+	}
+	query := url.Values{}
+	query.Set("keyword", keyword)
+	query.Set("limit", strconv.Itoa(limit))
+	data, _, err := s.upstream.Get(ctx, jwt, "/api/v2/ai/sessions/search", query)
+	return data, err
+}
+
+// ForwardGetSession 转发会话详情（v2 GET /sessions/detail）。
+func (s *Service) ForwardGetSession(ctx context.Context, jwt, sessionID string) (json.RawMessage, error) {
+	if err := s.requireUpstream(jwt); err != nil {
+		return nil, err
+	}
+	query := url.Values{}
+	query.Set("session_id", sessionID)
+	data, _, err := s.upstream.Get(ctx, jwt, "/api/v2/ai/sessions/detail", query)
+	return data, err
+}
+
+// ForwardSessionSummary 转发会话摘要（v2 GET /sessions/summary）。
+func (s *Service) ForwardSessionSummary(ctx context.Context, jwt, sessionID string) (json.RawMessage, error) {
+	if err := s.requireUpstream(jwt); err != nil {
+		return nil, err
+	}
+	query := url.Values{}
+	query.Set("session_id", sessionID)
+	data, _, err := s.upstream.Get(ctx, jwt, "/api/v2/ai/sessions/summary", query)
+	return data, err
+}
+
+// ForwardDeleteSession 转发会话删除（v2 POST /sessions/delete）。
+func (s *Service) ForwardDeleteSession(ctx context.Context, jwt, sessionID string) error {
+	if err := s.requireUpstream(jwt); err != nil {
 		return err
 	}
-	message = strings.TrimSpace(message)
+	_, _, err := s.upstream.Post(ctx, jwt, "/api/v2/ai/sessions/delete",
+		map[string]string{"session_id": sessionID})
+	return err
+}
+
+// ForwardCancelChat 转发对话取消（v2 POST /chat/cancel）。
+func (s *Service) ForwardCancelChat(ctx context.Context, jwt, sessionID string,
+) (json.RawMessage, error) {
+	if err := s.requireUpstream(jwt); err != nil {
+		return nil, err
+	}
+	data, _, err := s.upstream.Post(ctx, jwt, "/api/v2/ai/chat/cancel",
+		map[string]string{"session_id": sessionID})
+	return data, err
+}
+
+// ForwardModels 转发模型目录（v2 GET /models）。
+func (s *Service) ForwardModels(ctx context.Context, jwt string) (json.RawMessage, error) {
+	if err := s.requireUpstream(jwt); err != nil {
+		return nil, err
+	}
+	data, _, err := s.upstream.Get(ctx, jwt, "/api/v2/ai/models", nil)
+	return data, err
+}
+
+// ForwardSuggestions 转发建议问题（v2 GET /suggested-questions）。
+func (s *Service) ForwardSuggestions(ctx context.Context, jwt string) (json.RawMessage, error) {
+	if err := s.requireUpstream(jwt); err != nil {
+		return nil, err
+	}
+	data, _, err := s.upstream.Get(ctx, jwt, "/api/v2/ai/suggested-questions", nil)
+	return data, err
+}
+
+// ChatInput 是旧 /api/v1/ai/chat 的入参（字段与迁移前一致）。
+type ChatInput struct {
+	SessionID     uint64   `json:"session_id"`
+	ProjectID     uint64   `json:"project_id"`
+	Title         string   `json:"title"`
+	Message       string   `json:"message"`
+	AttachmentIDs []uint64 `json:"attachment_ids"`
+}
+
+// ProxyChat 旧 chat 入口的转发实现：
+//   - 迁移前会话（本地数字 id）：读本地历史与附件文本（只读）拼装上下文，
+//     以全新上游会话续聊（无本地写入）；附件随发送标记为已绑定，避免被
+//     TTL 清扫误删（用户数据不丢）；
+//   - 新会话（session_id=0）：单条用户消息直达 ai-service，会话 id 由
+//     上游首个 data 事件返回。
+//
+// emit 收到的是已翻译为旧契约的 SSE 事件：
+//
+//	session → {"session_id": "<ai-service 会话 id>"}
+//	message（默认事件）→ {"delta": "..."}
+//	error   → {"error": "..."}
+func (s *Service) ProxyChat(ctx context.Context, jwt string, user *model.User,
+	in ChatInput, emit func(event string, payload any) error,
+) error {
+	if err := s.requireUpstream(jwt); err != nil {
+		return err
+	}
+	message := strings.TrimSpace(in.Message)
 	if message == "" {
 		return apperrors.BadRequest("message is required")
 	}
-	if _, err := s.loadSession(ctx, user, sessionID); err != nil {
-		return err
+	messages := make([]map[string]string, 0, 8)
+	// 本地历史回放：迁移期旧客户端的多轮上下文不丢（只读）。
+	if in.SessionID > 0 {
+		if _, history, err := s.GetSessionLocal(ctx, user, in.SessionID); err == nil {
+			for _, item := range history {
+				messages = append(messages, map[string]string{"role": item.Role, "content": item.Content})
+			}
+		}
 	}
-	current, err := s.attachmentsForChat(ctx, sessionID, attachmentIDs)
+	current, err := s.attachmentsForChat(ctx, in.SessionID, in.AttachmentIDs)
 	if err != nil {
 		return err
-	}
-	history, err := s.repo.ListMessages(ctx, sessionID)
-	if err != nil {
-		return apperrors.Wrap(apperrors.CodeDBError, "load history failed", err)
-	}
-	historyIDs := make([]uint64, 0, len(history))
-	for _, item := range history {
-		historyIDs = append(historyIDs, item.ID)
-	}
-	historyAttachments, err := s.repo.ListAttachmentsByMessage(ctx, sessionID, historyIDs)
-	if err != nil {
-		return apperrors.Wrap(apperrors.CodeDBError, "load history attachments failed", err)
-	}
-	attachmentsByMessage := make(map[uint64][]*model.AIAttachment)
-	for _, row := range historyAttachments {
-		attachmentsByMessage[row.MessageID] = append(attachmentsByMessage[row.MessageID], row)
-	}
-	userMessage := &model.AIMessage{SessionID: sessionID, Role: "user", Content: message,
-		CreatedAt: time.Now().UTC()}
-	if err := s.repo.AppendMessage(ctx, userMessage); err != nil {
-		return apperrors.Wrap(apperrors.CodeDBError, "save message failed", err)
-	}
-	if len(current) > 0 {
-		ids := make([]uint64, 0, len(current))
-		for _, row := range current {
-			ids = append(ids, row.ID)
-		}
-		if _, err := s.repo.BindAttachments(ctx, sessionID, userMessage.ID, ids); err != nil {
-			return apperrors.Wrap(apperrors.CodeDBError, "bind attachments failed", err)
-		}
-	}
-	payloadMessages := make([]map[string]string, 0, len(history)+2)
-	if s.system != "" {
-		payloadMessages = append(payloadMessages, map[string]string{"role": "system", "content": s.system})
-	}
-	for _, item := range history {
-		content := item.Content
-		for _, row := range attachmentsByMessage[item.ID] {
-			content += s.attachmentContext(row)
-		}
-		payloadMessages = append(payloadMessages, map[string]string{"role": item.Role, "content": content})
 	}
 	userContent := message
 	for _, row := range current {
 		userContent += s.attachmentContext(row)
 	}
-	payloadMessages = append(payloadMessages, map[string]string{"role": "user", "content": userContent})
+	messages = append(messages, map[string]string{"role": "user", "content": userContent})
 
-	runCtx, cancel := context.WithCancel(ctx)
-	s.cancels.Register(sessionID, cancel)
-	defer func() {
-		s.cancels.Unregister(sessionID)
-		cancel()
-	}()
-	assistant, err := s.callStream(runCtx, payloadMessages, emit)
+	body := map[string]any{"messages": messages, "stream": true}
+	// 事件翻译：v2 SSE → 旧契约（session/message/error）。
+	_, err = s.upstream.ChatStream(ctx, jwt, body, func(event string, data []byte) error {
+		switch event {
+		case "data":
+			var prelude struct {
+				SessionID string `json:"session_id"`
+			}
+			if jsonErr := json.Unmarshal(data, &prelude); jsonErr == nil && prelude.SessionID != "" {
+				return emit("session", map[string]string{"session_id": prelude.SessionID})
+			}
+			return nil
+		case "text":
+			var chunk struct {
+				Delta string `json:"delta"`
+			}
+			if jsonErr := json.Unmarshal(data, &chunk); jsonErr != nil || chunk.Delta == "" {
+				return nil
+			}
+			return emit("", map[string]string{"delta": chunk.Delta})
+		case "error":
+			var payload struct {
+				Message string `json:"message"`
+			}
+			msg := string(data)
+			if jsonErr := json.Unmarshal(data, &payload); jsonErr == nil && payload.Message != "" {
+				msg = payload.Message
+			}
+			return emit("error", map[string]string{"error": msg})
+		default:
+			return nil // thinking/tool_call/done 等旧契约不感知的事件直接丢弃
+		}
+	})
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(assistant) == "" {
-		assistant = "（模型未返回内容）"
+	// 已发送附件标记绑定（message_id 用会话 id 哨兵），TTL 清扫不再回收；
+	// 本地不再新增消息行，绑定只为保护文件。
+	if len(current) > 0 && in.SessionID > 0 {
+		ids := make([]uint64, 0, len(current))
+		for _, row := range current {
+			ids = append(ids, row.ID)
+		}
+		_, _ = s.repo.BindAttachments(ctx, in.SessionID, in.SessionID, ids)
 	}
-	_ = s.repo.AppendMessage(ctx, &model.AIMessage{SessionID: sessionID, Role: "assistant",
-		Content: assistant, CreatedAt: time.Now().UTC()})
-	_ = s.repo.TouchSession(ctx, sessionID)
 	return nil
-}
-
-// RepositoryContext 返回仓库诊断上下文（旧 BuildRepositoryAIContext 的等价能力）。
-
-func (s *Service) loadSession(ctx context.Context, user *model.User, sessionID uint64) (*model.AISession, error) {
-	if user == nil {
-		return nil, apperrors.Unauthorized("login required")
-	}
-	session, err := s.repo.GetSession(ctx, sessionID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, apperrors.NotFound("session not found")
-		}
-		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
-	}
-	if session.UserID != user.ID && !user.IsSuperAdmin {
-		return nil, apperrors.Forbidden("no permission for this session")
-	}
-	return session, nil
-}
-
-func (s *Service) callStream(ctx context.Context, messages []map[string]string,
-	emit func(string) error,
-) (string, error) {
-	body, err := s.request(ctx, messages, true)
-	if err != nil {
-		return "", err
-	}
-	defer body.Close()
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 64<<10), 1<<20)
-	var builder strings.Builder
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" {
-			continue
-		}
-		if data == "[DONE]" {
-			break
-		}
-		chunk, err := parseChunk([]byte(data))
-		if err != nil {
-			continue
-		}
-		if chunk != "" {
-			builder.WriteString(chunk)
-			if emit != nil {
-				if err := emit(chunk); err != nil {
-					return builder.String(), err
-				}
-			}
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return builder.String(), apperrors.Wrap(apperrors.CodeInternalError, "read upstream stream failed", err)
-	}
-	return builder.String(), nil
-}
-
-func (s *Service) callOnce(ctx context.Context, messages []map[string]string) (string, error) {
-	body, err := s.request(ctx, messages, false)
-	if err != nil {
-		return "", err
-	}
-	defer body.Close()
-	raw, err := io.ReadAll(io.LimitReader(body, 4<<20))
-	if err != nil {
-		return "", apperrors.Wrap(apperrors.CodeInternalError, "read upstream response failed", err)
-	}
-	var payload struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-			Text string `json:"text"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil || len(payload.Choices) == 0 {
-		return "", apperrors.New(apperrors.CodeInternalError, "unexpected upstream response")
-	}
-	if payload.Choices[0].Message.Content != "" {
-		return payload.Choices[0].Message.Content, nil
-	}
-	return payload.Choices[0].Text, nil
-}
-
-// request 是 AI 上游调用的唯一入口，包一层熔断：连接失败/5xx 记入熔断窗口，
-// 上游故障时快速拒绝（ErrCircuitOpen）而不是每个请求都等满超时；
-// 4xx（密钥/模型配置错误）不算上游可用性失败，不推进熔断。
-func (s *Service) request(ctx context.Context, messages []map[string]string, stream bool) (io.ReadCloser, error) {
-	payload, _ := json.Marshal(map[string]any{
-		"model": s.model, "messages": messages, "stream": stream,
-	})
-	reqCtx, cancel := context.WithTimeout(ctx, s.timeout)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, s.baseURL+"/v1/chat/completions",
-		bytes.NewReader(payload))
-	if err != nil {
-		cancel()
-		return nil, apperrors.Wrap(apperrors.CodeInternalError, "create upstream request failed", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if s.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+s.apiKey)
-	}
-	var resp *http.Response
-	callErr := s.upstream.DoWithAcceptable(reqCtx, func() error {
-		var doErr error
-		resp, doErr = s.httpClient.Do(req)
-		if doErr != nil {
-			return apperrors.Wrap(apperrors.CodeServiceUnavailable, "call AI upstream failed", doErr)
-		}
-		if resp.StatusCode >= 500 {
-			statusCode := resp.StatusCode
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			_ = resp.Body.Close()
-			resp = nil
-			return apperrors.New(apperrors.CodeServiceUnavailable,
-				fmt.Sprintf("AI upstream HTTP %d: %s", statusCode, truncate(string(raw), 200)))
-		}
-		return nil
-	}, func(err error) bool {
-		var biz *apperrors.AppError
-		if errors.As(err, &biz) {
-			return biz.BizCode != apperrors.CodeServiceUnavailable
-		}
-		return false
-	})
-	if callErr != nil {
-		cancel()
-		if errors.Is(callErr, breaker.ErrCircuitOpen) {
-			return nil, apperrors.New(apperrors.CodeServiceUnavailable,
-				"AI upstream is temporarily unavailable (circuit open); retry shortly")
-		}
-		return nil, callErr
-	}
-	if resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		status := "unknown"
-		if resp != nil {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			_ = resp.Body.Close()
-			status = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
-		}
-		cancel()
-		return nil, apperrors.New(apperrors.CodeServiceUnavailable, "AI upstream "+status)
-	}
-	return &cancelReader{ReadCloser: resp.Body, cancel: cancel}, nil
-}
-
-type cancelReader struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (r *cancelReader) Close() error {
-	err := r.ReadCloser.Close()
-	r.cancel()
-	return err
-}
-
-func parseChunk(raw []byte) (string, error) {
-	var payload struct {
-		Choices []struct {
-			Delta struct {
-				Content string `json:"content"`
-			} `json:"delta"`
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-			Text string `json:"text"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return "", err
-	}
-	if len(payload.Choices) == 0 {
-		return "", nil
-	}
-	if payload.Choices[0].Delta.Content != "" {
-		return payload.Choices[0].Delta.Content, nil
-	}
-	if payload.Choices[0].Message.Content != "" {
-		return payload.Choices[0].Message.Content, nil
-	}
-	return payload.Choices[0].Text, nil
 }
 
 func toSessionView(session *model.AISession) *SessionView {
@@ -570,7 +456,50 @@ func toSessionView(session *model.AISession) *SessionView {
 		CreatedAt: session.CreatedAt, UpdatedAt: session.UpdatedAt}
 }
 
-// truncate 收敛 oekit stringx 单源（字节预算：反馈列宽 / 错误体留痕）。
+// MapRemoteSessions 把 ai-service 会话列表映射为旧契约形态
+// （{id, title, project_id, created_at, updated_at}；id 无法数值化时为 0，
+// 原始字符串 id 保留在 session_id 字段）。
+func MapRemoteSessions(data json.RawMessage) []map[string]any {
+	var payload struct {
+		Sessions []map[string]any `json:"sessions"`
+	}
+	_ = json.Unmarshal(data, &payload)
+	out := make([]map[string]any, 0, len(payload.Sessions))
+	for _, session := range payload.Sessions {
+		out = append(out, MapRemoteSession(session))
+	}
+	return out
+}
+
+// MapRemoteSession 单条映射（见 MapRemoteSessions）。
+func MapRemoteSession(session map[string]any) map[string]any {
+	remoteID, _ := session["session_id"].(string)
+	if remoteID == "" {
+		remoteID, _ = session["id"].(string)
+	}
+	id := uint64(0)
+	if parsed, err := strconv.ParseUint(remoteID, 10, 64); err == nil {
+		id = parsed
+	}
+	title, _ := session["title"].(string)
+	if title == "" {
+		title, _ = session["summary"].(string)
+	}
+	out := map[string]any{
+		"id":         id,
+		"session_id": remoteID,
+		"title":      title,
+		"project_id": uint64(0),
+	}
+	for _, key := range []string{"created_at", "updated_at", "status", "user_id"} {
+		if v, ok := session[key]; ok {
+			out[key] = v
+		}
+	}
+	return out
+}
+
+// truncate 收敛 oekit stringx 单源（字节预算：反馈列宽等）。
 func truncate(text string, limit int) string {
 	out, _ := stringx.TruncBytes(text, limit)
 	return out

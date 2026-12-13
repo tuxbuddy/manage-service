@@ -8,12 +8,17 @@ type RepositoryAIAnalysis struct {
 	RepositoryID uint64    `gorm:"not null;index" json:"repository_id"`
 	ProjectID    uint64    `gorm:"not null;index" json:"project_id"`
 	UserID       uint64    `gorm:"not null;index" json:"user_id"`
-	SessionID    uint64    `gorm:"not null;default:0;index" json:"session_id"`
-	Question     string    `gorm:"type:text" json:"question"`
-	Answer       string    `gorm:"type:text" json:"answer"`
-	Feedback     string    `gorm:"size:1024" json:"feedback"`
-	Rating       int       `gorm:"not null;default:0" json:"rating"`
-	CreatedAt    time.Time `json:"created_at"`
+	// SessionID 是迁移前本地 ai_sessions 的数字 id（只读存量）；#4 收敛后
+	// 新分析固定 0，改用 ExternalSessionID 关联 ai-service 会话。
+	SessionID uint64 `gorm:"not null;default:0;index" json:"session_id"`
+	// ExternalSessionID 是 ai-service 侧会话 id（字符串，见
+	// docs/AI_CONVERGENCE.md 的会话/审计关联说明）。
+	ExternalSessionID string    `gorm:"size:64;index" json:"external_session_id"`
+	Question          string    `gorm:"type:text" json:"question"`
+	Answer            string    `gorm:"type:text" json:"answer"`
+	Feedback          string    `gorm:"size:1024" json:"feedback"`
+	Rating            int       `gorm:"not null;default:0" json:"rating"`
+	CreatedAt         time.Time `json:"created_at"`
 }
 
 func (RepositoryAIAnalysis) TableName() string { return "repository_ai_analyses" }

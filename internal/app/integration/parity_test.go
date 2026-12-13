@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -316,60 +313,74 @@ func TestRepositoryPackageChunkedUploadAndPublish(t *testing.T) {
 	}
 }
 
-func TestAIStreamChatWithFakeUpstream(t *testing.T) {
+func TestLegacyChatProxiesToAIService(t *testing.T) {
 	e := setup(t)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/chat/completions" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hello \"}}]}\n\n")
-		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"world\"}}]}\n\n")
-		_, _ = io.WriteString(w, "data: [DONE]\n\n")
-	}))
-	defer upstream.Close()
-	old := conf.GlobalConfig.AI
-	conf.GlobalConfig.AI = conf.AIConfig{BaseURL: upstream.URL, Model: "test", TimeoutSec: 10}
-	t.Cleanup(func() { conf.GlobalConfig.AI = old })
+	// issue #4：旧 /api/v1/ai/chat 转发 ai-service——本地历史（只读）+ 附件
+	// 文本拼装 messages，SSE 事件翻译回旧契约（session/message/error）。
+	upstream, body := startFakeAIService(t, "hello world")
+	useAIService(t, upstream.URL)
 
 	svc := aiapp.NewService()
 	ctx := context.Background()
-	session, err := svc.CreateSession(ctx, e.admin, e.project.ID, "test")
-	if err != nil {
-		t.Fatalf("create session: %v", err)
+	// 迁移前本地会话 + 历史（只读存量）。
+	session := &model.AISession{UserID: e.admin.ID, ProjectID: e.project.ID, Title: "test",
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	if err := dao.NewAIRepository().CreateSession(ctx, session); err != nil {
+		t.Fatalf("seed legacy session: %v", err)
 	}
-	var answer strings.Builder
-	if err := svc.StreamChat(ctx, e.admin, session.ID, "hi", nil, func(chunk string) error {
-		answer.WriteString(chunk)
+	if err := dao.NewAIRepository().AppendMessage(ctx, &model.AIMessage{
+		SessionID: session.ID, Role: "user", Content: "earlier question",
+		CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatalf("seed message: %v", err)
+	}
+
+	type sseEvent struct {
+		event string
+		data  map[string]string
+	}
+	var events []sseEvent
+	if err := svc.ProxyChat(ctx, "", e.admin, aiapp.ChatInput{
+		SessionID: session.ID, Message: "hi",
+	}, func(event string, payload any) error {
+		data, _ := payload.(map[string]string)
+		events = append(events, sseEvent{event: event, data: data})
 		return nil
 	}); err != nil {
 		t.Fatalf("chat: %v", err)
 	}
-	if answer.String() != "hello world" {
-		t.Fatalf("answer = %q", answer.String())
+	if len(events) < 2 {
+		t.Fatalf("events = %+v", events)
 	}
-	_, messages, err := svc.GetSession(ctx, e.admin, session.ID)
-	if err != nil || len(messages) != 2 || messages[1].Content != "hello world" {
-		t.Fatalf("messages = %+v err %v", messages, err)
+	if events[0].event != "session" || events[0].data["session_id"] != fakeAISessionID {
+		t.Fatalf("first event = %+v", events[0])
+	}
+	deltas := ""
+	for _, ev := range events[1:] {
+		deltas += ev.data["delta"]
+	}
+	if deltas != "hello world" {
+		t.Fatalf("deltas = %q", deltas)
+	}
+	// 本地历史只读：本地消息不因转发而新增。
+	_, messages, err := svc.GetSessionLocal(ctx, e.admin, session.ID)
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("local messages should stay read-only: %+v err %v", messages, err)
+	}
+	// 上下文带上了本地历史。
+	if !strings.Contains(*body, "earlier question") || !strings.Contains(*body, "\"hi\"") {
+		t.Fatalf("history not forwarded: %s", *body)
 	}
 }
 
 func TestAIAttachments(t *testing.T) {
 	e := setup(t)
-	var upstreamBody string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		upstreamBody = string(raw)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
-		_, _ = io.WriteString(w, "data: [DONE]\n\n")
-	}))
-	defer upstream.Close()
-	old := conf.GlobalConfig.AI
+	// issue #4：附件本地兼容存储保留（用户数据不迁移不删除）；
+	// 转发对话时附件文本注入 messages（与迁移前注入上游 payload 等效）。
+	upstream, body := startFakeAIService(t, "ok")
+	useAIService(t, upstream.URL)
 	attachmentDir := t.TempDir()
+	old := conf.GlobalConfig.AI
 	conf.GlobalConfig.AI = conf.AIConfig{
-		BaseURL: upstream.URL, Model: "test", TimeoutSec: 10,
 		AttachmentDir: attachmentDir, MaxAttachmentBytes: 1024, MaxAttachmentsPerMessage: 2,
 		AttachmentTextBytes: 512,
 	}
@@ -377,9 +388,10 @@ func TestAIAttachments(t *testing.T) {
 
 	svc := aiapp.NewService()
 	ctx := context.Background()
-	session, err := svc.CreateSession(ctx, e.admin, e.project.ID, "attach")
-	if err != nil {
-		t.Fatalf("create session: %v", err)
+	session := &model.AISession{UserID: e.admin.ID, ProjectID: e.project.ID, Title: "attach",
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	if err := dao.NewAIRepository().CreateSession(ctx, session); err != nil {
+		t.Fatalf("seed legacy session: %v", err)
 	}
 	attachment, err := svc.UploadAttachment(ctx, e.admin, session.ID, "/var/log/app.log",
 		"text/plain", int64(len("nginx upstream timeout\n")), strings.NewReader("nginx upstream timeout\n"))
@@ -400,16 +412,13 @@ func TestAIAttachments(t *testing.T) {
 		strings.NewReader(strings.Repeat("x", 2048))); err == nil {
 		t.Fatal("oversized attachment accepted")
 	}
-	if err := svc.StreamChat(ctx, e.admin, session.ID, "analyze", []uint64{attachment.ID},
-		func(string) error { return nil }); err != nil {
+	if err := svc.ProxyChat(ctx, "", e.admin, aiapp.ChatInput{
+		SessionID: session.ID, Message: "analyze", AttachmentIDs: []uint64{attachment.ID},
+	}, func(string, any) error { return nil }); err != nil {
 		t.Fatalf("chat with attachment: %v", err)
 	}
-	if !strings.Contains(upstreamBody, "nginx upstream timeout") || !strings.Contains(upstreamBody, "app.log") {
-		t.Fatalf("attachment content not injected: %s", upstreamBody)
-	}
-	_, messages, err := svc.GetSession(ctx, e.admin, session.ID)
-	if err != nil || len(messages) != 2 || len(messages[0].Attachments) != 1 {
-		t.Fatalf("messages = %+v err %v", messages, err)
+	if !strings.Contains(*body, "nginx upstream timeout") || !strings.Contains(*body, "app.log") {
+		t.Fatalf("attachment content not injected: %s", *body)
 	}
 	if err := svc.DeleteAttachment(ctx, e.admin, attachment.ID); err != nil {
 		t.Fatalf("delete attachment: %v", err)

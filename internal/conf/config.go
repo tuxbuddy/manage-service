@@ -33,33 +33,43 @@ type Config struct {
 	Tracing TracingConfig
 	// ClickHouse 可选指标存储；URL 为空时使用关系库。
 	ClickHouse ClickHouseConfig
-	// AI 原生智能助手；BaseURL 为空时仅保留 legacy 代理能力。
+	// AI 会话附件本地兼容存储（issue #4 收敛后 manage-service 不再维护
+	// LLM 会话主链路，只保留存量附件的兼容读写与清扫）。
 	AI AIConfig
+	// AIService 上游 ai-service 地址与凭据（issue #4：AI 能力收敛）。
+	AIService AIServiceConfig
 	// Diagnosis 远程内核诊断任务执行约束（issue #9）。
 	Diagnosis DiagnosisConfig
 }
 
-// AIConfig 是 OpenAI 兼容的推理服务配置。
+// AIConfig 是会话附件的本地兼容存储配置（LLM/会话字段已随 #4 移除，
+// 迁移映射见 docs/AI_CONVERGENCE.md）。
 type AIConfig struct {
-	BaseURL      string
-	APIKey       string
-	Model        string
-	SystemPrompt string
-	TimeoutSec   int
 	// AttachmentDir 会话附件落盘目录；缺省 ./data/ai-attachments。
 	AttachmentDir string
 	// MaxAttachmentBytes 单个附件上限；缺省 20 MiB。
 	MaxAttachmentBytes int64
 	// MaxAttachmentsPerMessage 单条消息最多附件数；缺省 5。
 	MaxAttachmentsPerMessage int
-	// AttachmentTextBytes 单个附件注入模型的最大字符数；缺省 64 KiB。
+	// AttachmentTextBytes 单个附件注入对话上下文的最大字符数；缺省 64 KiB。
 	AttachmentTextBytes int64
 	// AttachmentTTLHours 未发送附件的保留小时数；缺省 24。
 	AttachmentTTLHours int
-	// RateLimitQPS 每用户向 LLM 发起请求的限流（次/秒）；<=0 关闭限流，缺省 1。
-	RateLimitQPS int
-	// RateLimitBurst 每用户令牌桶容量；缺省 10。
-	RateLimitBurst int
+}
+
+// AIServiceConfig 是上游 ai-service 的接入配置（issue #4）。
+type AIServiceConfig struct {
+	// BaseURL ai-service 地址（AI_SERVICE_BASE_URL）；空 = AI 能力未接入，
+	// 旧 /api/v1/ai 入口按「未配置」语义拒绝（与迁移前 AI_BASE_URL 空
+	// 的行为一致）。
+	BaseURL string
+	// Token 服务级令牌（AI_SERVICE_TOKEN，内部信任面）；空 = 透传控制台
+	// 用户 JWT（ai-service 与 manage-service 共用同一 HS256 密钥）。
+	Token string
+	// TimeoutSec 单次请求/SSE 流超时；缺省 300（多轮工具编排耗时长）。
+	TimeoutSec int
+	// Model 展示用模型名（GET /api/v1/ai/config、/models 兼容视图）。
+	Model string
 }
 
 // ClickHouseConfig 是指标写入/查询的 ClickHouse HTTP 配置。
@@ -474,18 +484,17 @@ func Load() (*Config, error) {
 			SampleRate: parseFloatDefault("TRACING_SAMPLE_RATE", 1.0),
 		},
 		AI: AIConfig{
-			BaseURL:                  strings.TrimRight(config.Get("AI_BASE_URL"), "/"),
-			APIKey:                   config.Get("AI_API_KEY"),
-			Model:                    config.GetStringWithDefault("AI_MODEL", "gpt-4o-mini"),
-			SystemPrompt:             config.GetStringWithDefault("AI_SYSTEM_PROMPT", "你是 OpenCloudOS 运维助手。回答要简洁、可执行，涉及命令时说明风险。"),
-			TimeoutSec:               config.GetIntWithDefault("AI_TIMEOUT_SEC", 120),
 			AttachmentDir:            config.GetStringWithDefault("AI_ATTACHMENT_DIR", "./data/ai-attachments"),
 			MaxAttachmentBytes:       parseInt64Default("AI_MAX_ATTACHMENT_BYTES", 20<<20),
 			MaxAttachmentsPerMessage: config.GetIntWithDefault("AI_MAX_ATTACHMENTS", 5),
 			AttachmentTextBytes:      parseInt64Default("AI_ATTACHMENT_TEXT_BYTES", 64<<10),
 			AttachmentTTLHours:       config.GetIntWithDefault("AI_ATTACHMENT_TTL_HOURS", 24),
-			RateLimitQPS:             config.GetIntWithDefault("AI_RATE_QPS", 1),
-			RateLimitBurst:           config.GetIntWithDefault("AI_RATE_BURST", 10),
+		},
+		AIService: AIServiceConfig{
+			BaseURL:    strings.TrimRight(config.Get("AI_SERVICE_BASE_URL"), "/"),
+			Token:      config.Get("AI_SERVICE_TOKEN"),
+			TimeoutSec: config.GetIntWithDefault("AI_SERVICE_TIMEOUT_SEC", 300),
+			Model:      config.GetStringWithDefault("AI_SERVICE_MODEL", ""),
 		},
 		Diagnosis: DiagnosisConfig{
 			DefaultDurationSec: config.GetIntWithDefault("DIAGNOSIS_DEFAULT_DURATION_SEC", 60),

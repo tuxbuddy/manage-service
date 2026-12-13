@@ -56,7 +56,7 @@ func register() {
 	registerOnce.Do(func() {
 		// Registry 是 oekit metrics 的唯一抓取面；撞名说明进程内被重复
 		// 注册（如测试双开），panic 暴露而不是静默吞掉。
-		ekitmetrics.Registry.MustRegister(TCPFrames, TRPCRequests, ParityHTTP)
+		ekitmetrics.Registry.MustRegister(TCPFrames, TRPCRequests, ParityHTTP, LegacyAI)
 	})
 }
 
@@ -90,6 +90,21 @@ func CountTRPC(service, method, transport string) {
 func CountParity(route string, statusCode int) {
 	register()
 	ParityHTTP.WithLabelValues(strings.TrimSpace(route), strconv.Itoa(statusCode)).Inc()
+}
+
+// LegacyAI 旧 /api/v1/ai 兼容入口（issue #4）：按路由标签与结果计数，
+// 用于判断旧 AI 接口还有多少调用、何时可以下线。route 来自静态路由
+// 标签集合（ai_chat / ai_sessions_list / …），result 只有
+// ok / error / upstream_error 三种，序列有界。
+var LegacyAI = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "legacy_adapter_ai_requests_total",
+	Help: "Legacy /api/v1/ai compatibility calls by route and result",
+}, []string{"route", "result"})
+
+// CountLegacyAI 统计旧 AI 兼容入口的一次调用。
+func CountLegacyAI(route, result string) {
+	register()
+	LegacyAI.WithLabelValues(strings.TrimSpace(route), result).Inc()
 }
 
 // ParityMiddleware 是 parity HTTP 入口的 Hertz 中间件：按路由模板

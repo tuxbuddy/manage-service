@@ -393,15 +393,30 @@ func toView(user *model.User) *View {
 // ctxKey 是请求级用户上下文的键。
 type ctxKey struct{}
 
+// tokenKey 是请求级原始 JWT 的键（issue #4：/api/v1/ai 兼容层向
+// ai-service 透传用户凭据时取用；不落日志、不写响应）。
+type tokenKey struct{}
+
 // WithUser 把已认证用户放入 context。
 func WithUser(ctx context.Context, user *model.User) context.Context {
 	return context.WithValue(ctx, ctxKey{}, user)
+}
+
+// WithToken 把已认证请求的原始 JWT 放入 context。
+func WithToken(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, tokenKey{}, token)
 }
 
 // UserFrom 取出已认证用户。
 func UserFrom(ctx context.Context) (*model.User, bool) {
 	user, ok := ctx.Value(ctxKey{}).(*model.User)
 	return user, ok
+}
+
+// TokenFrom 取出请求原始 JWT（未认证/内部调用时为空）。
+func TokenFrom(ctx context.Context) string {
+	token, _ := ctx.Value(tokenKey{}).(string)
+	return token
 }
 
 // ChangePassword 修改当前用户密码；旧 SHA-512 密码同样兼容。

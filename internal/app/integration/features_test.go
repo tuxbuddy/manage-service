@@ -4,9 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -19,6 +16,7 @@ import (
 	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
@@ -116,14 +114,9 @@ func TestClusterKernelAndBusinessStats(t *testing.T) {
 
 func TestRepositoryAIHistoryAndFeedback(t *testing.T) {
 	e := setup(t)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"repo looks healthy"}}]}`)
-	}))
-	defer upstream.Close()
-	old := conf.GlobalConfig.AI
-	conf.GlobalConfig.AI = conf.AIConfig{BaseURL: upstream.URL, Model: "test", TimeoutSec: 10}
-	t.Cleanup(func() { conf.GlobalConfig.AI = old })
+	// issue #4：仓库分析的 LLM 调用转发 ai-service（v2 SSE 聚合）。
+	upstream, _ := startFakeAIService(t, "repo looks healthy")
+	useAIService(t, upstream.URL)
 
 	ctx := context.Background()
 	repo, err := repoapp.NewService().Create(ctx, e.admin, e.project.ID, repoapp.CreateInput{
@@ -134,13 +127,20 @@ func TestRepositoryAIHistoryAndFeedback(t *testing.T) {
 		t.Fatalf("create repo: %v", err)
 	}
 	svc := aiapp.NewService()
-	session, answer, analysis, err := svc.AnalyzeRepository(ctx, e.admin, repo.ID)
-	if err != nil || session == nil || answer == "" || analysis == nil {
+	session, answer, analysis, err := svc.AnalyzeRepository(ctx, e.admin, "", repo.ID)
+	if err != nil || session == nil || answer != "repo looks healthy" || analysis == nil {
 		t.Fatalf("analyze: session=%+v answer=%q analysis=%+v err %v", session, answer, analysis, err)
 	}
 	rows, err := svc.ListRepositoryAnalyses(ctx, e.admin, repo.ID)
 	if err != nil || len(rows) != 1 || rows[0].Answer != answer {
 		t.Fatalf("analyses = %+v err %v", rows, err)
+	}
+	// 会话/审计关联：ai-service 会话 id 落在 external_session_id。
+	if rows[0].ExternalSessionID != fakeAISessionID {
+		t.Fatalf("external_session_id = %q want %q", rows[0].ExternalSessionID, fakeAISessionID)
+	}
+	if rows[0].SessionID != 0 {
+		t.Fatalf("local session_id should be 0 after convergence, got %d", rows[0].SessionID)
 	}
 	updated, err := svc.FeedbackRepositoryAnalysis(ctx, e.admin, analysis.ID, "helpful", 5)
 	if err != nil || updated.Feedback != "helpful" || updated.Rating != 5 {
@@ -154,27 +154,22 @@ func TestRepositoryAIHistoryAndFeedback(t *testing.T) {
 
 func TestAIAttachmentDocxAndSweeper(t *testing.T) {
 	e := setup(t)
-	var upstreamBody string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		upstreamBody = string(raw)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"ok"}}]}`+"\n\n")
-		_, _ = io.WriteString(w, "data: [DONE]\n\n")
-	}))
-	defer upstream.Close()
+	// issue #4：附件文本注入随转发路径走（docx 抽文本后拼进 messages）。
+	upstream, body := startFakeAIService(t, "ok")
+	useAIService(t, upstream.URL)
 	old := conf.GlobalConfig.AI
 	conf.GlobalConfig.AI = conf.AIConfig{
-		BaseURL: upstream.URL, Model: "test", TimeoutSec: 10,
 		AttachmentDir: t.TempDir(), MaxAttachmentBytes: 1 << 20, MaxAttachmentsPerMessage: 5,
 		AttachmentTextBytes: 64 << 10, AttachmentTTLHours: 24,
 	}
 	t.Cleanup(func() { conf.GlobalConfig.AI = old })
 	svc := aiapp.NewService()
 	ctx := context.Background()
-	session, err := svc.CreateSession(ctx, e.admin, e.project.ID, "docx")
-	if err != nil {
-		t.Fatalf("create session: %v", err)
+	// 迁移前本地会话（只读存量）：dao 直插，模拟升级前创建的数据。
+	session := &model.AISession{UserID: e.admin.ID, ProjectID: e.project.ID, Title: "docx",
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	if err := dao.NewAIRepository().CreateSession(ctx, session); err != nil {
+		t.Fatalf("seed legacy session: %v", err)
 	}
 	var buffer bytes.Buffer
 	archive := zip.NewWriter(&buffer)
@@ -187,12 +182,18 @@ func TestAIAttachmentDocxAndSweeper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upload docx: %v", err)
 	}
-	if err := svc.StreamChat(ctx, e.admin, session.ID, "analyze", []uint64{attachment.ID},
-		func(string) error { return nil }); err != nil {
+	if err := svc.ProxyChat(ctx, "", e.admin, aiapp.ChatInput{
+		SessionID: session.ID, Message: "analyze", AttachmentIDs: []uint64{attachment.ID},
+	}, func(string, any) error { return nil }); err != nil {
 		t.Fatalf("chat: %v", err)
 	}
-	if !strings.Contains(upstreamBody, "nginx upstream timeout") {
-		t.Fatalf("docx text not injected: %s", upstreamBody)
+	if !strings.Contains(*body, "nginx upstream timeout") {
+		t.Fatalf("docx text not injected: %s", *body)
+	}
+	// 已发送附件被标记绑定，清扫不会误删用户文件。
+	bound, err := svc.GetAttachment(ctx, e.admin, attachment.ID)
+	if err != nil || bound.MessageID == 0 {
+		t.Fatalf("sent attachment should be bound: %+v err %v", bound, err)
 	}
 
 	orphan, err := svc.UploadAttachment(ctx, e.admin, session.ID, "orphan.log", "text/plain",

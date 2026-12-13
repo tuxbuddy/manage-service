@@ -4,16 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
 	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
-	"gorm.io/gorm"
-	"strings"
-	"time"
 )
 
-// analysis.go — 仓库 AI 分析：上下文组装、分析/清单/反馈。
+// analysis.go — 仓库 AI 分析：上下文组装（纯业务）+ LLM 调用转发
+// ai-service（issue #4）+ 分析历史/反馈（本地业务数据，保留）。
+//
+// 分析历史不再绑定本地 ai_sessions（主链路已移除）：SessionID 固定 0，
+// ai-service 会话 id 记录在 ExternalSessionID，审计/溯源按该字段关联。
 
+// RepositoryContext 返回拼装好的仓库诊断上下文（不含 LLM 调用，供旧入口
+// 与业务工具复用）。
 func (s *Service) RepositoryContext(ctx context.Context, user *model.User,
 	repositoryID uint64,
 ) (string, error) {
@@ -51,41 +59,41 @@ func (s *Service) buildRepositoryPrompt(ctx context.Context, user *model.User,
 	return repo, prompt, nil
 }
 
-// AnalyzeRepository 生成仓库诊断分析（非流式），并持久化分析历史。
-func (s *Service) AnalyzeRepository(ctx context.Context, user *model.User,
+// AnalyzeRepository 生成仓库诊断分析：上下文本地组装，LLM 调用转发
+// ai-service（非流式消费：聚合 text 增量），历史落 repository_ai_analyses。
+//
+// userJWT 用于向 ai-service 透传用户凭据（配置 AI_SERVICE_TOKEN 后可空）。
+// 返回的 SessionView 是兼容旧契约的占位视图（ID=0，不再产生本地会话）。
+func (s *Service) AnalyzeRepository(ctx context.Context, user *model.User, userJWT string,
 	repositoryID uint64,
 ) (*SessionView, string, *AIAnalysisView, error) {
 	if !s.Configured() {
-		return nil, "", nil, apperrors.New(apperrors.CodeServiceUnavailable, "AI is not configured (set AI_BASE_URL)")
-	}
-	if err := s.allowUser(user); err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, apperrors.New(apperrors.CodeServiceUnavailable,
+			"AI is not configured (set AI_SERVICE_BASE_URL)")
 	}
 	repo, prompt, err := s.buildRepositoryPrompt(ctx, user, repositoryID)
 	if err != nil {
 		return nil, "", nil, err
 	}
-	session, err := s.CreateSession(ctx, user, repo.ProjectID, "仓库分析 · "+repo.Name)
+	sessionID, answer, err := s.upstream.ChatCollect(ctx, userJWT, map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": prompt}},
+		"stream":   true,
+	})
 	if err != nil {
 		return nil, "", nil, err
 	}
-	_ = s.repo.AppendMessage(ctx, &model.AIMessage{SessionID: session.ID, Role: "user", Content: prompt,
-		CreatedAt: time.Now().UTC()})
-	answer, err := s.callOnce(ctx, []map[string]string{
-		{"role": "system", "content": s.system},
-		{"role": "user", "content": prompt},
-	})
-	if err != nil {
-		return session, "", nil, err
+	if strings.TrimSpace(answer) == "" {
+		answer = "（模型未返回内容）"
 	}
-	_ = s.repo.AppendMessage(ctx, &model.AIMessage{SessionID: session.ID, Role: "assistant", Content: answer,
-		CreatedAt: time.Now().UTC()})
-	_ = s.repo.TouchSession(ctx, session.ID)
+	session := &SessionView{Title: "仓库分析 · " + repo.Name, ProjectID: repo.ProjectID,
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
 	record := &model.RepositoryAIAnalysis{
 		RepositoryID: repositoryID, ProjectID: repo.ProjectID, UserID: user.ID,
-		SessionID: session.ID, Question: prompt, Answer: answer, CreatedAt: time.Now().UTC(),
+		SessionID: 0, ExternalSessionID: sessionID,
+		Question: prompt, Answer: answer, CreatedAt: time.Now().UTC(),
 	}
 	if err := s.analyses.Create(ctx, record); err != nil {
+		// 历史落库失败不阻断回答返回（与迁移前容错语义一致）。
 		return session, answer, nil, nil
 	}
 	return session, answer, toAIAnalysisView(record), nil
@@ -136,7 +144,8 @@ func (s *Service) FeedbackRepositoryAnalysis(ctx context.Context, user *model.Us
 func toAIAnalysisView(row *model.RepositoryAIAnalysis) *AIAnalysisView {
 	return &AIAnalysisView{
 		ID: row.ID, RepositoryID: row.RepositoryID, SessionID: row.SessionID,
-		Question: row.Question, Answer: row.Answer, Feedback: row.Feedback,
+		ExternalSessionID: row.ExternalSessionID,
+		Question:          row.Question, Answer: row.Answer, Feedback: row.Feedback,
 		Rating: row.Rating, CreatedAt: row.CreatedAt,
 	}
 }

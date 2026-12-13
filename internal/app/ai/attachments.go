@@ -207,9 +207,6 @@ func (s *Service) attachmentsForChat(ctx context.Context, sessionID uint64,
 	return out, nil
 }
 
-// StreamChat 把用户消息发给上游并逐块回调；完成后落库助手消息。
-// attachmentIDs 是本次消息携带的会话附件，内容会以文本块注入模型上下文。
-
 func toAttachmentView(row *model.AIAttachment) *AttachmentView {
 	return &AttachmentView{ID: row.ID, SessionID: row.SessionID, MessageID: row.MessageID,
 		Filename: row.Filename, MIME: row.MIME, Size: row.Size, SHA256: row.SHA256,
