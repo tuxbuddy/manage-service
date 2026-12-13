@@ -100,6 +100,8 @@ func autoMigrateTables() error {
 		&model.BPFHistogramSample{},
 		&model.BPFHistogramBucket{},
 		&model.BPFKernelEvent{},
+		&model.AlertRule{},
+		&model.AlertInstance{},
 		&model.OpsTask{},
 		&model.OpsTaskTarget{},
 		&model.DiagnosisTask{},

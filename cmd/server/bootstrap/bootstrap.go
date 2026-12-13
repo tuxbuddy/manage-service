@@ -33,6 +33,7 @@ import (
 	"github.com/oekit/tracing"
 
 	async "github.com/oekit/concurrency/async"
+	alertapp "github.com/tuxbuddy/manage-service/internal/app/alert"
 	agenthandler "github.com/tuxbuddy/manage-service/gen/http/handler/agent"
 	commandhandler "github.com/tuxbuddy/manage-service/gen/http/handler/command"
 	repohandler "github.com/tuxbuddy/manage-service/gen/http/handler/repository"
@@ -246,6 +247,8 @@ func Run() error {
 		parityhttp.RegisterDiagnosis(h)
 		// 统一资源解析面（issue #6）：稳定 resource_id → 资源对象。
 		parityhttp.RegisterResources(h)
+		// 内核异常告警面（issue #10）：规则 CRUD + 告警实例列表/确认/关闭。
+		parityhttp.RegisterAlerts(h)
 		legacytrpc.Register(h)
 
 		// 公开仓库文件服务：节点按 /repo/<id>/current 或 /repo/<id>/revisions/<rev> 拉取
@@ -365,6 +368,9 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	async.GoSafeLabeled("diagnosis-reaper", func() {
 		parityhttp.DiagnosisReaper(app.Context())
 	})
+	// 告警评估引擎（issue #10）：周期评估规则（去重/冷却防风暴）、L1→L2
+	// 联动任务的完成回写与终态告警保留期清理。
+	async.GoSafeLabeled("alert-evaluator", func() { alertapp.NewService().RunEvaluator(app.Context(), logger) })
 	async.GoSafeLabeled("node-task-reaper", func() { apprepo.Default().RunNodeTaskReaper(app.Context(), logger) })
 	// 仓库控制面租约清理（持有者崩溃后的过期残留行）。
 	async.GoSafeLabeled("repo-lease-reaper", func() { apprepo.Default().RunLeaseReaper(app.Context(), logger) })

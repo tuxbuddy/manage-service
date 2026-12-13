@@ -22,8 +22,8 @@ import (
 
 	"gorm.io/gorm"
 
-	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/app/task"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -149,9 +149,9 @@ type View struct {
 	// AttemptID 重试代次（节点按 task_id+attempt_id 幂等去重）。
 	AttemptID int `json:"attempt_id,omitempty"`
 	// RiskLevel / RequiredCapability 风险级别与所需节点能力。
-	RiskLevel          string `json:"risk_level,omitempty"`
-	RequiredCapability string `json:"required_capability,omitempty"`
-	DurationSec        int    `json:"duration_sec"`
+	RiskLevel          string          `json:"risk_level,omitempty"`
+	RequiredCapability string          `json:"required_capability,omitempty"`
+	DurationSec        int             `json:"duration_sec"`
 	Params             json.RawMessage `json:"params,omitempty"`
 	Summary            string          `json:"summary"`
 	Message            string          `json:"message,omitempty"`
@@ -159,16 +159,16 @@ type View struct {
 	Evidence json.RawMessage `json:"evidence,omitempty"`
 	// Artifact 制品引用（火焰图/profile）：下载走既有 artifact 通道，
 	// TTL 内保证可下载；不占命令 stdout 任何预算。
-	Artifact         *ArtifactRef `json:"artifact,omitempty"`
-	ActualRuntimeMs  int64        `json:"actual_runtime_ms"`
-	UnloadConfirmed  bool         `json:"unload_confirmed"`
-	UnloadedAt       *time.Time   `json:"unloaded_at,omitempty"`
-	OperatorName     string       `json:"operator_name,omitempty"`
-	ApprovedByName   string       `json:"approved_by_name,omitempty"`
-	LeasedAt         *time.Time   `json:"leased_at,omitempty"`
-	StartedAt        *time.Time   `json:"started_at,omitempty"`
-	FinishedAt       *time.Time   `json:"finished_at,omitempty"`
-	CreatedAt        time.Time    `json:"created_at"`
+	Artifact        *ArtifactRef `json:"artifact,omitempty"`
+	ActualRuntimeMs int64        `json:"actual_runtime_ms"`
+	UnloadConfirmed bool         `json:"unload_confirmed"`
+	UnloadedAt      *time.Time   `json:"unloaded_at,omitempty"`
+	OperatorName    string       `json:"operator_name,omitempty"`
+	ApprovedByName  string       `json:"approved_by_name,omitempty"`
+	LeasedAt        *time.Time   `json:"leased_at,omitempty"`
+	StartedAt       *time.Time   `json:"started_at,omitempty"`
+	FinishedAt      *time.Time   `json:"finished_at,omitempty"`
+	CreatedAt       time.Time    `json:"created_at"`
 }
 
 // ArtifactRef 诊断制品引用。
@@ -196,11 +196,11 @@ type CreateInput struct {
 
 // AgentTask 下发给节点的诊断任务。
 type AgentTask struct {
-	TaskID     uint64          `json:"task_id"`
-	AttemptID  int             `json:"attempt_id"`
-	Template   string          `json:"template"`
-	Params     json.RawMessage `json:"params"`
-	DurationSec int            `json:"duration_sec"`
+	TaskID      uint64          `json:"task_id"`
+	AttemptID   int             `json:"attempt_id"`
+	Template    string          `json:"template"`
+	Params      json.RawMessage `json:"params"`
+	DurationSec int             `json:"duration_sec"`
 	// RiskLevel / RequiredCapability 透传给节点本地策略与能力把关。
 	RiskLevel          string `json:"risk_level"`
 	RequiredCapability string `json:"required_capability"`
@@ -216,8 +216,8 @@ type UnloadDirective struct {
 
 // PullResult 节点拉取结果：新任务 + 待确认卸载的旧任务。
 type PullResult struct {
-	List     []*AgentTask       `json:"list"`
-	Unloads  []*UnloadDirective `json:"unload_directives"`
+	List    []*AgentTask       `json:"list"`
+	Unloads []*UnloadDirective `json:"unload_directives"`
 }
 
 // Create 创建一次诊断任务。
@@ -230,9 +230,6 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 	if operator == nil {
 		return nil, apperrors.Unauthorized("login required")
 	}
-	in.Template = strings.ToLower(strings.TrimSpace(in.Template))
-	in.Params = bytes.TrimSpace(in.Params)
-	tpl, valid := templates[in.Template]
 
 	// 审计详情：操作者/目标/模板/参数/时长/结果 全程留痕。
 	auditDetail := func(result string) auditsvc.Entry {
@@ -249,9 +246,9 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 	if roleErr != nil {
 		return reject(roleErr)
 	}
-	if !valid {
-		return reject(apperrors.BadRequest(fmt.Sprintf(
-			"template %q is not in the diagnosis whitelist", in.Template)))
+	tpl, agent, duration, verr := s.validateTarget(ctx, projectID, in)
+	if verr != nil {
+		return reject(verr)
 	}
 	if !in.Approved {
 		return reject(apperrors.BadRequest(
@@ -263,6 +260,49 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 	}
 	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
 		return reject(apperrors.Forbidden("project admin required"))
+	}
+	if !operator.IsSuperAdmin && agent.ProjectID != projectID {
+		return reject(apperrors.Forbidden(
+			fmt.Sprintf("agent %d does not belong to this project", in.AgentID)))
+	}
+
+	now := time.Now().UTC()
+	row := &model.DiagnosisTask{
+		ProjectID: projectID, AgentID: in.AgentID,
+		ResourceID: agent.AgentUUID, Template: in.Template,
+		Status:      model.DiagnosisTaskPending,
+		ParamsJSON:  string(in.Params),
+		DurationSec: duration, AttemptID: 1,
+		RiskLevel:          tpl.RiskLevel,
+		RequiredCapability: tpl.RequiredCapability,
+		ApprovedByID:       operator.ID, ApprovedByName: operatorName(operator),
+		OperatorID: operator.ID, OperatorName: operatorName(operator),
+		Summary:   fmt.Sprintf("%s on agent %d for %ds", in.Template, in.AgentID, duration),
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := s.tasks.Create(ctx, row); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "create diagnosis task failed", err)
+	}
+	entry := auditDetail("accepted")
+	entry.ResourceID = fmt.Sprintf("%d", row.ID)
+	entry.Status = 200
+	s.audit.Record(ctx, entry)
+	return s.toView(ctx, row)
+}
+
+// validateTarget 白名单模板、时长上限、参数形态与目标节点的基础校验
+// （人工入口 Create 与自动化入口 CreateSystem 共用；返回解析后的模板、
+// 节点行与封顶后的时长）。目标节点归属校验在调用方完成（人工路径允许
+// 超管跨项目，自动化路径已在共用校验内强校验同项目）。
+func (s *Service) validateTarget(ctx context.Context, projectID uint64, in CreateInput,
+) (*Template, *model.Agent, int, error) {
+	in.Template = strings.ToLower(strings.TrimSpace(in.Template))
+	in.Params = bytes.TrimSpace(in.Params)
+	tplValue, valid := templates[in.Template]
+	tpl := &tplValue
+	if !valid {
+		return nil, nil, 0, apperrors.BadRequest(fmt.Sprintf(
+			"template %q is not in the diagnosis whitelist", in.Template))
 	}
 	duration := in.DurationSec
 	if duration <= 0 {
@@ -279,49 +319,85 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 		maxDuration = 600
 	}
 	if duration > maxDuration {
-		return reject(apperrors.BadRequest(fmt.Sprintf(
-			"duration_sec %d exceeds template max %d", duration, maxDuration)))
+		return nil, nil, 0, apperrors.BadRequest(fmt.Sprintf(
+			"duration_sec %d exceeds template max %d", duration, maxDuration))
 	}
 	if len(in.Params) == 0 {
 		in.Params = json.RawMessage(`{}`)
 	}
 	if !isJSONObject(in.Params) {
-		return reject(apperrors.BadRequest("params must be a JSON object"))
+		return nil, nil, 0, apperrors.BadRequest("params must be a JSON object")
 	}
 	if !json.Valid(in.Params) {
-		return reject(apperrors.BadRequest("params must be valid JSON"))
+		return nil, nil, 0, apperrors.BadRequest("params must be valid JSON")
 	}
 	agent, err := s.agents.GetByID(ctx, in.AgentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return reject(apperrors.NotFound(fmt.Sprintf("agent %d not found", in.AgentID)))
+			return nil, nil, 0, apperrors.NotFound(fmt.Sprintf("agent %d not found", in.AgentID))
 		}
-		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+		return nil, nil, 0, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
 	if agent.Status != model.AgentStatusAllowed {
-		return reject(apperrors.BadRequest(fmt.Sprintf("agent %d is blocked", in.AgentID)))
+		return nil, nil, 0, apperrors.BadRequest(fmt.Sprintf("agent %d is blocked", in.AgentID))
 	}
 	if !agent.AgentInstalled {
-		return reject(apperrors.BadRequest(
-			fmt.Sprintf("agent %d has no agent installed", in.AgentID)))
+		return nil, nil, 0, apperrors.BadRequest(
+			fmt.Sprintf("agent %d has no agent installed", in.AgentID))
 	}
-	if !operator.IsSuperAdmin && agent.ProjectID != projectID {
-		return reject(apperrors.Forbidden(
-			fmt.Sprintf("agent %d does not belong to this project", in.AgentID)))
+	if agent.ProjectID != projectID {
+		return nil, nil, 0, apperrors.Forbidden(
+			fmt.Sprintf("agent %d does not belong to this project", in.AgentID))
 	}
+	return tpl, agent, duration, nil
+}
 
+// CreateSystem 控制面自动化入口（告警 L1→L2 联动，issue #10）：
+//
+//   - 白名单模板、时长封顶、参数形态与目标节点校验与 Create 完全一致；
+//   - 审批语义不同：调用方（告警引擎）必须已完成自身门控（规则显式
+//     AutoDiagnose + 全局 ALERT_AUTODIAG_ENABLED），此处不再要求人工审批；
+//   - 高危模板一律拒绝自动下发（net_path 等 touch 网络栈的探针必须
+//     人工确认），拒绝留痕；
+//   - 以系统身份（actor，如 "alert:rule-3"）写审计，projectID 强校验
+//     （自动化不存在超管跨项目豁免）。
+func (s *Service) CreateSystem(ctx context.Context, projectID uint64, in CreateInput,
+	actor string,
+) (*View, error) {
+	auditDetail := func(result string) auditsvc.Entry {
+		entry := s.auditEntry(&model.User{ID: 0, Username: actor}, projectID, in, result, 0)
+		entry.Path = "/api/v1/alerts/auto-diagnosis"
+		return entry
+	}
+	reject := func(err error) (*View, error) {
+		entry := auditDetail("rejected: " + err.Error())
+		entry.Status = 403
+		s.audit.Record(ctx, entry)
+		return nil, err
+	}
+	tpl, agent, duration, verr := s.validateTarget(ctx, projectID, in)
+	if verr != nil {
+		return reject(verr)
+	}
+	if tpl.RiskLevel == model.DiagnosisRiskHigh {
+		return reject(apperrors.Forbidden(
+			"high-risk diagnosis template cannot be dispatched automatically; manual approval required"))
+	}
+	if actor == "" {
+		actor = "system"
+	}
 	now := time.Now().UTC()
 	row := &model.DiagnosisTask{
 		ProjectID: projectID, AgentID: in.AgentID,
 		ResourceID: agent.AgentUUID, Template: in.Template,
-		Status:             model.DiagnosisTaskPending,
-		ParamsJSON:         string(in.Params),
-		DurationSec:        duration, AttemptID: 1,
+		Status:      model.DiagnosisTaskPending,
+		ParamsJSON:  string(in.Params),
+		DurationSec: duration, AttemptID: 1,
 		RiskLevel:          tpl.RiskLevel,
 		RequiredCapability: tpl.RequiredCapability,
-		ApprovedByID:       operator.ID, ApprovedByName: operatorName(operator),
-		OperatorID: operator.ID, OperatorName: operatorName(operator),
-		Summary: fmt.Sprintf("%s on agent %d for %ds", in.Template, in.AgentID, duration),
+		ApprovedByID:       0, ApprovedByName: actor,
+		OperatorID: 0, OperatorName: actor,
+		Summary:   fmt.Sprintf("%s on agent %d for %ds (auto)", in.Template, in.AgentID, duration),
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.tasks.Create(ctx, row); err != nil {
@@ -332,6 +408,40 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 	entry.Status = 200
 	s.audit.Record(ctx, entry)
 	return s.toView(ctx, row)
+}
+
+// CancelSystem 控制面自动化入口的取消（告警人工 resolve 时联动取消在途
+// 诊断任务，issue #10）：语义与 Cancel 一致——先停后结案，探针卸载由
+// 节点下次拉取的卸载指令 + probe_unload 回传确认；以系统身份写审计。
+func (s *Service) CancelSystem(ctx context.Context, taskID uint64, actor, reason string) error {
+	row, err := s.loadTask(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if task.IsTerminal(NormalizeState(row.Status)) {
+		return nil // 已终态：幂等吸收
+	}
+	if actor == "" {
+		actor = "system"
+	}
+	now := time.Now().UTC()
+	message := truncateMessage(reason)
+	if message == "" {
+		message = "关联告警被人工关闭：等待节点下次拉取确认探针卸载"
+	}
+	if err := s.tasks.CancelTask(ctx, taskID, message, now); err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "cancel diagnosis task failed", err)
+	}
+	detail, _ := json.Marshal(map[string]any{
+		"task_id": taskID, "actor": actor, "reason": reason, "result": "canceled_by_alert_resolve",
+	})
+	s.audit.Record(ctx, auditsvc.Entry{
+		UserID: 0, Username: actor, Action: model.AuditActionWrite,
+		Method: "POST", Path: "/api/v1/alerts/auto-diagnosis/cancel",
+		ModuleID: "diagnosis", ResourceType: "diagnosis_task",
+		ResourceID: fmt.Sprintf("%d", taskID), Status: 200, Detail: string(detail),
+	})
+	return nil
 }
 
 // requireProjectRole 项目可见性与操作角色校验（诊断任务下发是写操作）。
@@ -506,7 +616,7 @@ func (s *Service) Pull(ctx context.Context, agentID uint64, limit int) (*PullRes
 // ReportInput 节点回传入参。
 type ReportInput struct {
 	// Status ∈ succeeded/failed/canceled/probe_unload。
-	Status string
+	Status  string
 	Message string
 	// ActualRuntimeMs 节点侧实际采样时长。
 	ActualRuntimeMs int64
@@ -848,7 +958,7 @@ func (s *Service) toView(ctx context.Context, row *model.DiagnosisTask) (*View, 
 		}
 		view.Artifact = &ArtifactRef{
 			ArtifactID: row.ArtifactID, SHA256: sha, Bytes: size,
-			TTLHours: row.ArtifactTTLHours,
+			TTLHours:     row.ArtifactTTLHours,
 			DownloadPath: fmt.Sprintf("/api/v1/artifacts/%d/download", row.ArtifactID),
 		}
 	}

@@ -1,0 +1,117 @@
+package model
+
+import "time"
+
+// 内核异常告警与 L1→L2 自动诊断联动（issue #10）：
+//
+//   - AlertRule 描述「什么算异常」：触发源（内核事件 / eBPF 直方图分位数）、
+//     阈值、持续窗口、严重级与 kind 过滤，以及命中后的联动动作；
+//   - AlertInstance 是一次真实触发的告警记录（状态机：firing → diagnosing
+//     → resolved / failed），同一规则 + 同一节点在告警存续期内只保留一条
+//     开口记录（去重），冷却期由评估引擎把关。
+//
+// 自动联动（L1 → L2）的安全边界：规则只能引用诊断白名单模板
+// （diagnosis_tasks 的模板注册表），高危模板一律不允许自动下发；
+// 全局开关 ALERT_AUTODIAG_ENABLED 缺省关闭，规则显式 AutoDiagnose=true
+// 且全局开关打开时才会自动创建限时诊断任务。
+
+// 告警规则触发源。
+const (
+	// AlertSourceEvent 内核事件（bpf_kernel_events，如 memory.oom）。
+	AlertSourceEvent = "event"
+	// AlertSourceHistogram eBPF 直方图分位数（bpf_histogram_buckets，如 sched.runqlat）。
+	AlertSourceHistogram = "histogram"
+)
+
+// 告警实例状态（对齐 issue #10 状态机；notified 不是独立状态，
+// 通知结果记录在 NotifiedAt / NotifyError 字段上）。
+const (
+	AlertStateFiring     = "firing"     // 命中，未联动或联动未发起
+	AlertStateDiagnosing = "diagnosing" // 已自动下发限时诊断任务
+	AlertStateResolved   = "resolved"   // 人工或诊断成功收敛
+	AlertStateFailed     = "failed"     // 联动诊断失败/取消，或任务丢失
+)
+
+// AlertRule 一条内核异常告警规则（项目维度管理，评估按项目内 agent 圈定）。
+type AlertRule struct {
+	ID        uint64 `gorm:"primaryKey" json:"id"`
+	ProjectID uint64 `gorm:"not null;index" json:"project_id"`
+	Name      string `gorm:"size:128;not null" json:"name"`
+	// Source 触发源：event（内核事件）| histogram（直方图分位数）。
+	Source string `gorm:"size:16;not null" json:"source"`
+	// Kind 触发对象：事件 kind（memory.oom / net.skb_drop）或直方图 kind
+	// （sched.runqlat / blockio.latency），与 bpf-event/v1 遥测 kind 一致。
+	Kind string `gorm:"size:64;not null;index" json:"kind"`
+	// Severity 事件源最低严重级（info < warning < critical；空 = 不过滤）。
+	Severity string `gorm:"size:16" json:"severity,omitempty"`
+	// Quantile 直方图源参与比较的分位数（p50/p95/p99；空 = p99）。
+	Quantile string `gorm:"size:8" json:"quantile,omitempty"`
+	// Threshold 阈值：直方图 = 分位数阈值（单位与遥测 kind 一致）；
+	// 事件 = 聚合窗口内的事件计数下限（缺省 1，即「出现即触发」）。
+	Threshold float64 `gorm:"not null;default:1" json:"threshold"`
+	// DurationSec 持续窗口（秒）：直方图 = 阈值需在该窗口内持续成立；
+	// 事件 = 计数聚合窗口。0 = 缺省 300。
+	DurationSec int `gorm:"not null;default:0" json:"duration_sec"`
+	// AutoDiagnose 命中后自动创建限时诊断任务（L1→L2 联动）。仍受全局
+	// ALERT_AUTODIAG_ENABLED 门控（缺省 false）；高危模板在规则创建时即拒绝。
+	AutoDiagnose bool `gorm:"not null;default:false" json:"auto_diagnose"`
+	// Template 联动诊断模板（白名单校验；空 = 按异常类别缺省映射）。
+	Template string `gorm:"size:32" json:"template,omitempty"`
+	// DiagnosisDurationSec 联动诊断任务的采样时长上限（0 = 60；
+	// 诊断域按模板/全局上限二次封顶）。
+	DiagnosisDurationSec int `gorm:"not null;default:0" json:"diagnosis_duration_sec"`
+	// CooldownSec 同一节点的冷却窗口（秒）；0 = 取全局缺省（1800）。
+	// 冷却期内同一规则 + 节点重复异常不重复创建告警 / 不重复下发诊断。
+	CooldownSec   int       `gorm:"not null;default:0" json:"cooldown_sec"`
+	Enabled       bool      `gorm:"not null;default:true;index" json:"enabled"`
+	CreatedByID   uint64    `gorm:"not null;default:0" json:"created_by_id"`
+	CreatedByName string    `gorm:"size:64" json:"created_by_name"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+func (AlertRule) TableName() string { return "alert_rules" }
+
+// AlertInstance 一次真实触发的告警（去重粒度：规则 + 节点）。
+type AlertInstance struct {
+	ID        uint64 `gorm:"primaryKey" json:"id"`
+	RuleID    uint64 `gorm:"not null;index:idx_alert_dedup,priority:1" json:"rule_id"`
+	RuleName  string `gorm:"size:128" json:"rule_name"`
+	ProjectID uint64 `gorm:"not null;index" json:"project_id"`
+	AgentID   uint64 `gorm:"not null;index:idx_alert_dedup,priority:2" json:"agent_id"`
+	// ResourceID 稳定资源标识（agent uuid，issue #6 桥接点）。
+	ResourceID string `gorm:"size:64;index" json:"resource_id"`
+	Kind       string `gorm:"size:64;not null" json:"kind"`
+	Source     string `gorm:"size:16;not null" json:"source"`
+	Severity   string `gorm:"size:16" json:"severity,omitempty"`
+	// Value 触发时的观测值（事件计数 / 分位数，单位同遥测）。
+	Value     float64 `json:"value"`
+	Threshold float64 `json:"threshold"`
+	// State firing | diagnosing | resolved | failed。
+	// 去重查询按 (rule_id, agent_id, state) 命中 idx_alert_dedup。
+	State string `gorm:"size:16;not null;index:idx_alert_dedup,priority:3;index" json:"state"`
+	// DiagnosisTaskID 联动诊断任务（0 = 未联动；人工告警不关联任务）。
+	DiagnosisTaskID uint64 `gorm:"index" json:"diagnosis_task_id"`
+	// SuppressedReason 命中后未自动下发诊断的原因
+	// （auto_diagnosis_disabled / high_risk_requires_manual /
+	// node_concurrency_limit / global_concurrency_limit /
+	// agent_not_dispatchable / diagnosis_create_failed 等）。
+	SuppressedReason string `gorm:"size:128" json:"suppressed_reason,omitempty"`
+	Summary          string `gorm:"size:255" json:"summary"`
+	// DetailJSON 触发证据快照（分位数时间片 / 事件样本 id），有界存储。
+	DetailJSON string `gorm:"type:text" json:"-"`
+	// NotifiedAt / NotifyError Webhook 通知结果（通知失败不吞告警，
+	// 错误留痕供排查；控制台告警列表始终可见）。
+	NotifiedAt  *time.Time `json:"notified_at,omitempty"`
+	NotifyError string     `gorm:"size:255" json:"notify_error,omitempty"`
+	AckedByID   uint64     `gorm:"not null;default:0" json:"acked_by_id"`
+	AckedByName string     `gorm:"size:64" json:"acked_by_name,omitempty"`
+	AckedAt     *time.Time `json:"acked_at,omitempty"`
+	// FiredAt 触发时间（冷却窗口与去重的时间基准）。
+	FiredAt    time.Time  `gorm:"not null;index" json:"fired_at"`
+	ResolvedAt *time.Time `json:"resolved_at,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+func (AlertInstance) TableName() string { return "alert_instances" }

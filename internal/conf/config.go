@@ -40,6 +40,33 @@ type Config struct {
 	AIService AIServiceConfig
 	// Diagnosis 远程内核诊断任务执行约束（issue #9）。
 	Diagnosis DiagnosisConfig
+	// Alert 内核异常告警规则与 L1→L2 自动诊断联动（issue #10）。
+	Alert AlertConfig
+}
+
+// AlertConfig 控制内核异常告警的评估节奏与自动诊断联动门控（issue #10）。
+type AlertConfig struct {
+	// EvalIntervalSec 评估周期（秒）；缺省 60。评估是纯关系库查询 +
+	// 有界内存归并，开销与规则数、项目内节点数线性相关。
+	EvalIntervalSec int
+	// AutoDiagEnabled 自动诊断联动总开关（ALERT_AUTODIAG_ENABLED，缺省
+	// false）：关闭时规则命中只产生告警记录与建议，绝不自动下发诊断任务；
+	// 打开后仍要求规则显式 AutoDiagnose=true（双门控），高危模板始终拒绝。
+	AutoDiagEnabled bool
+	// CooldownSec 同一规则 + 节点的缺省冷却窗口（秒）；缺省 1800。
+	// 规则级 CooldownSec > 0 时覆盖该值。
+	CooldownSec int
+	// NodeConcurrency 单节点并发诊断上限；缺省 1。在途任务达到上限时
+	// 新触发只记告警与抑制原因，不排队不下发。
+	NodeConcurrency int
+	// GlobalConcurrency 全局并发诊断上限；缺省 10（诊断风暴保护）。
+	GlobalConcurrency int
+	// WebhookURL 通用 Webhook 通知地址；空 = 仅控制台告警列表。
+	WebhookURL string
+	// WebhookTimeoutSec 单次 Webhook 超时（秒）；缺省 10。
+	WebhookTimeoutSec int
+	// RetentionDays 终态告警记录保留天数；0 表示不自动清理，缺省 180。
+	RetentionDays int
 }
 
 // AIConfig 是会话附件的本地兼容存储配置（LLM/会话字段已随 #4 移除，
@@ -543,6 +570,16 @@ func Load() (*Config, error) {
 			ResultTTLHours:     config.GetIntWithDefault("DIAGNOSIS_RESULT_TTL_HOURS", 72),
 			LeaseGraceSec:      config.GetIntWithDefault("DIAGNOSIS_LEASE_GRACE_SEC", 120),
 			PendingTTLMinutes:  config.GetIntWithDefault("DIAGNOSIS_PENDING_TTL_MINUTES", 60),
+		},
+		Alert: AlertConfig{
+			EvalIntervalSec:   config.GetIntWithDefault("ALERT_EVAL_INTERVAL_SEC", 60),
+			AutoDiagEnabled:   parseBoolDefault("ALERT_AUTODIAG_ENABLED", false),
+			CooldownSec:       config.GetIntWithDefault("ALERT_COOLDOWN_SEC", 1800),
+			NodeConcurrency:   config.GetIntWithDefault("ALERT_NODE_CONCURRENCY", 1),
+			GlobalConcurrency: config.GetIntWithDefault("ALERT_GLOBAL_CONCURRENCY", 10),
+			WebhookURL:        strings.TrimRight(config.Get("ALERT_WEBHOOK_URL"), " "),
+			WebhookTimeoutSec: config.GetIntWithDefault("ALERT_WEBHOOK_TIMEOUT_SEC", 10),
+			RetentionDays:     config.GetIntWithDefault("ALERT_RETENTION_DAYS", 180),
 		},
 		ClickHouse: ClickHouseConfig{
 			URL:      strings.TrimRight(config.Get("CLICKHOUSE_URL"), "/"),

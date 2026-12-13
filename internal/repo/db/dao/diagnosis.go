@@ -154,3 +154,26 @@ func (r *DiagnosisRepository) ReapUnclaimed(ctx context.Context, cutoff time.Tim
 		})
 	return result.RowsAffected, result.Error
 }
+
+// CountInFlightByAgent 统计节点在途（pending/leased/running）诊断任务数
+// （告警联动「单节点并发诊断数上限」防风暴用，issue #10）。
+func (r *DiagnosisRepository) CountInFlightByAgent(ctx context.Context, agentID uint64,
+) (int64, error) {
+	var total int64
+	err := r.db.WithContext(ctx).Model(&model.DiagnosisTask{}).
+		Where("agent_id = ? AND status IN ?", agentID,
+			[]string{model.DiagnosisTaskPending, model.DiagnosisTaskLeased, model.DiagnosisTaskRunning}).
+		Count(&total).Error
+	return total, err
+}
+
+// CountInFlightGlobal 统计控制面全部在途诊断任务数（「全局并发上限」：
+// 大面积故障时避免向全节点同时下发高开销探针形成诊断风暴，issue #10）。
+func (r *DiagnosisRepository) CountInFlightGlobal(ctx context.Context) (int64, error) {
+	var total int64
+	err := r.db.WithContext(ctx).Model(&model.DiagnosisTask{}).
+		Where("status IN ?",
+			[]string{model.DiagnosisTaskPending, model.DiagnosisTaskLeased, model.DiagnosisTaskRunning}).
+		Count(&total).Error
+	return total, err
+}

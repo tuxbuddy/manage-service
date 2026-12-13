@@ -1,0 +1,542 @@
+// Package alert 实现内核异常告警规则与 L1→L2 自动限时诊断联动（issue #10）：
+//
+//   - 规则模型：两类触发源——内核事件（bpf_kernel_events，如 memory.oom
+//     出现即触发）与 eBPF 直方图分位数（bpf_histogram_buckets 归并，如
+//     sched.runqlat P99 > 阈值持续 N 分钟）；
+//   - 评估引擎：周期评估（ALERT_EVAL_INTERVAL_SEC），按项目内 agent 圈定，
+//     同一规则 + 节点开口告警去重、终态后冷却窗口防风暴；
+//   - 联动：命中 → 自动创建限时诊断任务（diagnosis.CreateSystem，白名单
+//     模板 + 高危拒绝 + 单节点/全局并发上限），任务完成回写告警状态；
+//   - 安全边界：自动联动必须「全局开关（ALERT_AUTODIAG_ENABLED，缺省关）+
+//     规则显式 AutoDiagnose」双门控；只允许诊断白名单模板；高危模板
+//     （net_path）一律不允许自动下发。
+//
+// 审计：规则 CRUD、告警命中、联动决策（下发/抑制）与人工处置全留痕。
+package alert
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
+	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
+	diagnosisapp "github.com/tuxbuddy/manage-service/internal/app/diagnosis"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+
+	"github.com/oekit/pkg/stringx"
+)
+
+// 缺省值（conf.Alert 未配置时的兜底，与 config.go 缺省一致）。
+const (
+	defaultDurationSec   = 300
+	defaultQuantile      = "p99"
+	defaultCooldownSec   = 1800
+	defaultNodeConcurr   = 1
+	defaultGlobalConcurr = 10
+	defaultAutoDiagSec   = 60
+	// maxSummaryBytes 摘要列宽（ops/diagnosis 域同源约束）。
+	maxSummaryBytes = 500
+	// maxDetailBytes 触发证据快照的存储上限。
+	maxDetailBytes = 8 << 10
+)
+
+// Service 告警规则与实例的领域服务（CRUD + 评估引擎 + 人工处置）。
+type Service struct {
+	rules    *dao.AlertRepository
+	diag     *dao.DiagnosisRepository
+	agents   *dao.AgentRepository
+	projects *projectsvc.Service
+	audit    *auditsvc.Service
+	bpf      *bpfQuerier
+	link     DiagnosisLinker
+	notify   Notifier
+	// now 时钟注入点（测试固定时间；缺省 UTC 真实时钟）。
+	now func() time.Time
+}
+
+// NewService 构造真实依赖集合（后台评估与 HTTP 面共用一个实例集合，
+// 经 app/services 装载）。
+func NewService() *Service {
+	return newService(diagnosisLink{svc: diagnosisapp.NewService()}, webhookNotifier())
+}
+
+func newService(link DiagnosisLinker, notify Notifier) *Service {
+	return &Service{
+		rules:    dao.NewAlertRepository(),
+		diag:     dao.NewDiagnosisRepository(),
+		agents:   dao.NewAgentRepository(),
+		projects: projectsvc.NewService(),
+		audit:    auditsvc.NewService(),
+		bpf:      &bpfQuerier{svc: bpftelemetry.NewService()},
+		link:     link,
+		notify:   notify,
+		now:      func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// ---- 规则 CRUD ----
+
+// RuleInput 规则创建 / 更新入参。
+type RuleInput struct {
+	Name                 string
+	Source               string
+	Kind                 string
+	Severity             string
+	Quantile             string
+	Threshold            float64
+	DurationSec          int
+	AutoDiagnose         bool
+	Template             string
+	DiagnosisDurationSec int
+	CooldownSec          int
+	Enabled              *bool
+}
+
+// validateRule 规则字段校验 + 缺省回填（创建与更新共用）。返回规范化副本。
+func (s *Service) validateRule(in RuleInput) (RuleInput, error) {
+	out := in
+	out.Name = strings.TrimSpace(in.Name)
+	if out.Name == "" {
+		return out, apperrors.BadRequest("rule name is required")
+	}
+	out.Source = strings.ToLower(strings.TrimSpace(in.Source))
+	switch out.Source {
+	case model.AlertSourceEvent, model.AlertSourceHistogram:
+	default:
+		return out, apperrors.BadRequest("source must be event or histogram")
+	}
+	out.Kind = strings.TrimSpace(in.Kind)
+	if out.Kind == "" {
+		return out, apperrors.BadRequest("kind is required")
+	}
+	if out.Severity != "" {
+		out.Severity = strings.ToLower(strings.TrimSpace(in.Severity))
+		if severityRank(out.Severity) < 0 {
+			return out, apperrors.BadRequest("severity must be info, warning or critical")
+		}
+		if out.Source != model.AlertSourceEvent {
+			return out, apperrors.BadRequest("severity filter only applies to event rules")
+		}
+	}
+	if out.Quantile != "" {
+		out.Quantile = strings.ToLower(strings.TrimSpace(in.Quantile))
+		if !isSupportedQuantile(out.Quantile) {
+			return out, apperrors.BadRequest("quantile must be p50, p95 or p99")
+		}
+		if out.Source != model.AlertSourceHistogram {
+			return out, apperrors.BadRequest("quantile only applies to histogram rules")
+		}
+	}
+	if out.Threshold <= 0 {
+		if out.Source == model.AlertSourceHistogram {
+			return out, apperrors.BadRequest("histogram rule requires a positive threshold")
+		}
+		out.Threshold = 1 // 事件规则缺省「出现即触发」
+	}
+	if out.DurationSec < 0 {
+		return out, apperrors.BadRequest("duration_sec must be non-negative")
+	}
+	if out.DurationSec == 0 {
+		out.DurationSec = defaultDurationSec
+	}
+	// 联动模板：必须落在诊断白名单内；自动联动 + 高危模板在创建期即拒绝
+	//（安全边界：规则里出现高危模板比运行期拒绝更早暴露问题）。
+	out.Template = strings.ToLower(strings.TrimSpace(in.Template))
+	if out.Template != "" {
+		tpl := findTemplate(out.Template)
+		if tpl == nil {
+			return out, apperrors.BadRequest(fmt.Sprintf(
+				"template %q is not in the diagnosis whitelist", out.Template))
+		}
+		if out.AutoDiagnose && tpl.RiskLevel == model.DiagnosisRiskHigh {
+			return out, apperrors.Forbidden(
+				"high-risk diagnosis template cannot be auto-dispatched; configure manual diagnosis only")
+		}
+	}
+	if out.DiagnosisDurationSec < 0 {
+		return out, apperrors.BadRequest("diagnosis_duration_sec must be non-negative")
+	}
+	if out.DiagnosisDurationSec == 0 {
+		out.DiagnosisDurationSec = defaultAutoDiagSec
+	}
+	if out.CooldownSec < 0 {
+		return out, apperrors.BadRequest("cooldown_sec must be non-negative")
+	}
+	return out, nil
+}
+
+// CreateRule 创建规则（项目管理员）。
+func (s *Service) CreateRule(ctx context.Context, operator *model.User, projectID uint64,
+	in RuleInput,
+) (*model.AlertRule, error) {
+	if operator == nil {
+		return nil, apperrors.Unauthorized("login required")
+	}
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	role, err := s.projects.AccessRole(ctx, operator, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
+		return nil, apperrors.Forbidden("project admin required")
+	}
+	norm, verr := s.validateRule(in)
+	if verr != nil {
+		return nil, verr
+	}
+	enabled := true
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	now := s.now()
+	row := &model.AlertRule{
+		ProjectID: projectID, Name: norm.Name, Source: norm.Source, Kind: norm.Kind,
+		Severity: norm.Severity, Quantile: norm.Quantile, Threshold: norm.Threshold,
+		DurationSec: norm.DurationSec, AutoDiagnose: norm.AutoDiagnose,
+		Template: norm.Template, DiagnosisDurationSec: norm.DiagnosisDurationSec,
+		CooldownSec: norm.CooldownSec, Enabled: enabled,
+		CreatedByID: operator.ID, CreatedByName: operatorDisplayName(operator),
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := s.rules.CreateRule(ctx, row); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "create alert rule failed", err)
+	}
+	s.auditRule(ctx, operator, "create", row, 200)
+	return row, nil
+}
+
+// UpdateRule 更新规则（全量字段语义，便于控制台表单直传）。
+func (s *Service) UpdateRule(ctx context.Context, operator *model.User, ruleID uint64,
+	in RuleInput,
+) (*model.AlertRule, error) {
+	row, err := s.loadRule(ctx, ruleID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireRuleAdmin(ctx, operator, row.ProjectID); err != nil {
+		return nil, err
+	}
+	norm, verr := s.validateRule(in)
+	if verr != nil {
+		return nil, verr
+	}
+	enabled := row.Enabled
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	fields := map[string]any{
+		"name": norm.Name, "source": norm.Source, "kind": norm.Kind,
+		"severity": norm.Severity, "quantile": norm.Quantile,
+		"threshold": norm.Threshold, "duration_sec": norm.DurationSec,
+		"auto_diagnose": norm.AutoDiagnose, "template": norm.Template,
+		"diagnosis_duration_sec": norm.DiagnosisDurationSec,
+		"cooldown_sec":           norm.CooldownSec, "enabled": enabled,
+		"updated_at": s.now(),
+	}
+	if err := s.rules.UpdateRule(ctx, ruleID, fields); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "update alert rule failed", err)
+	}
+	fresh, err := s.loadRule(ctx, ruleID)
+	if err != nil {
+		return nil, err
+	}
+	s.auditRule(ctx, operator, "update", fresh, 200)
+	return fresh, nil
+}
+
+// DeleteRule 删除规则（开口告警保留为历史记录，不再联动）。
+func (s *Service) DeleteRule(ctx context.Context, operator *model.User, ruleID uint64) error {
+	row, err := s.loadRule(ctx, ruleID)
+	if err != nil {
+		return err
+	}
+	if err := s.requireRuleAdmin(ctx, operator, row.ProjectID); err != nil {
+		return err
+	}
+	if err := s.rules.DeleteRule(ctx, ruleID); err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "delete alert rule failed", err)
+	}
+	s.auditRule(ctx, operator, "delete", row, 200)
+	return nil
+}
+
+// ListRules 项目维度规则列表。
+func (s *Service) ListRules(ctx context.Context, operator *model.User, projectID uint64,
+	page, pageSize int,
+) ([]*model.AlertRule, int64, int, int, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, 0, 0, 0, err
+	}
+	page, pageSize = paging.Normalize(page, pageSize, 20, 100)
+	rows, total, err := s.rules.ListRules(ctx, projectID, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return nil, 0, page, pageSize, apperrors.Wrap(apperrors.CodeDBError,
+			"list alert rules failed", err)
+	}
+	return rows, total, page, pageSize, nil
+}
+
+// ---- 告警实例 ----
+
+// ListAlerts 项目维度告警实例列表（状态 / 节点过滤可选）。
+func (s *Service) ListAlerts(ctx context.Context, operator *model.User, projectID uint64,
+	page, pageSize int, state string, agentID uint64,
+) ([]*model.AlertInstance, int64, int, int, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, 0, 0, 0, err
+	}
+	page, pageSize = paging.Normalize(page, pageSize, 20, 100)
+	rows, total, err := s.rules.ListInstances(ctx, projectID,
+		strings.ToLower(strings.TrimSpace(state)), agentID, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return nil, 0, page, pageSize, apperrors.Wrap(apperrors.CodeDBError,
+			"list alerts failed", err)
+	}
+	return rows, total, page, pageSize, nil
+}
+
+// GetAlert 告警详情（项目可见性）。
+func (s *Service) GetAlert(ctx context.Context, operator *model.User, alertID uint64,
+) (*model.AlertInstance, error) {
+	row, err := s.loadAlert(ctx, alertID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.projects.Get(ctx, operator, row.ProjectID); err != nil {
+		return nil, err
+	}
+	return row, nil
+}
+
+// AckAlert 确认告警（项目成员即可）：记录处置人，不改变状态机。
+func (s *Service) AckAlert(ctx context.Context, operator *model.User, alertID uint64,
+) (*model.AlertInstance, error) {
+	row, err := s.loadAlert(ctx, alertID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.projects.Get(ctx, operator, row.ProjectID); err != nil {
+		return nil, err
+	}
+	if row.AckedAt != nil {
+		return row, nil // 幂等：重复确认直接返回
+	}
+	now := s.now()
+	if err := s.rules.UpdateInstance(ctx, alertID, map[string]any{
+		"acked_by_id": operator.ID, "acked_by_name": operatorDisplayName(operator),
+		"acked_at": now, "updated_at": now,
+	}); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "ack alert failed", err)
+	}
+	s.auditAlert(ctx, operator, "ack", row, 200)
+	return s.GetAlert(ctx, operator, alertID)
+}
+
+// ResolveAlert 人工关闭告警（项目成员）：开口 → resolved；若仍在联动
+// 诊断中，同步取消在途任务（探针卸载闭环由诊断域的取消语义保证）。
+func (s *Service) ResolveAlert(ctx context.Context, operator *model.User, alertID uint64,
+) (*model.AlertInstance, error) {
+	row, err := s.loadAlert(ctx, alertID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.projects.Get(ctx, operator, row.ProjectID); err != nil {
+		return nil, err
+	}
+	if row.State == model.AlertStateResolved || row.State == model.AlertStateFailed {
+		return row, nil // 终态幂等
+	}
+	if row.State == model.AlertStateDiagnosing && row.DiagnosisTaskID > 0 {
+		if err := s.link.CancelTask(ctx, row.DiagnosisTaskID,
+			fmt.Sprintf("user:%d", operator.ID),
+			fmt.Sprintf("告警 #%d 被人工关闭，联动诊断取消", alertID)); err != nil {
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "cancel linked diagnosis failed", err)
+		}
+	}
+	now := s.now()
+	if err := s.rules.UpdateInstance(ctx, alertID, map[string]any{
+		"state": model.AlertStateResolved, "resolved_at": now, "updated_at": now,
+	}); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "resolve alert failed", err)
+	}
+	s.auditAlert(ctx, operator, "resolve", row, 200)
+	return s.GetAlert(ctx, operator, alertID)
+}
+
+// ---- 内部装载 ----
+
+func (s *Service) loadRule(ctx context.Context, ruleID uint64) (*model.AlertRule, error) {
+	row, err := s.rules.GetRule(ctx, ruleID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("alert rule not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	return row, nil
+}
+
+func (s *Service) loadAlert(ctx context.Context, alertID uint64) (*model.AlertInstance, error) {
+	row, err := s.rules.GetInstance(ctx, alertID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("alert not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	return row, nil
+}
+
+func (s *Service) requireRuleAdmin(ctx context.Context, operator *model.User, projectID uint64) error {
+	if operator == nil {
+		return apperrors.Unauthorized("login required")
+	}
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return err
+	}
+	role, err := s.projects.AccessRole(ctx, operator, projectID)
+	if err != nil {
+		return err
+	}
+	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
+		return apperrors.Forbidden("project admin required")
+	}
+	return nil
+}
+
+// ---- 审计 ----
+
+func (s *Service) auditRule(ctx context.Context, operator *model.User, action string,
+	row *model.AlertRule, status int,
+) {
+	detail, _ := json.Marshal(map[string]any{
+		"rule_id": row.ID, "project_id": row.ProjectID, "name": row.Name,
+		"source": row.Source, "kind": row.Kind, "threshold": row.Threshold,
+		"duration_sec": row.DurationSec, "auto_diagnose": row.AutoDiagnose,
+		"template": row.Template,
+	})
+	s.audit.Record(ctx, auditsvc.Entry{
+		UserID: userIDOrZero(operator), Username: operatorDisplayName(operator),
+		Action: model.AuditActionWrite, Method: "POST",
+		Path: "/api/v1/alert-rules/" + action, ModuleID: "alert",
+		ResourceType: "alert_rule", ResourceID: fmt.Sprintf("%d", row.ID),
+		Status: status, Detail: string(detail),
+	})
+}
+
+// auditAlert 告警处置与联动决策的审计（联动决策由引擎以系统身份调用）。
+func (s *Service) auditAlert(ctx context.Context, operator *model.User, action string,
+	row *model.AlertInstance, status int,
+) {
+	detail, _ := json.Marshal(map[string]any{
+		"alert_id": row.ID, "rule_id": row.RuleID, "agent_id": row.AgentID,
+		"resource_id": row.ResourceID, "kind": row.Kind, "state": row.State,
+		"diagnosis_task_id": row.DiagnosisTaskID, "suppressed_reason": row.SuppressedReason,
+	})
+	s.audit.Record(ctx, auditsvc.Entry{
+		UserID: userIDOrZero(operator), Username: operatorDisplayName(operator),
+		Action: model.AuditActionWrite, Method: "POST",
+		Path: "/api/v1/alerts/" + action, ModuleID: "alert",
+		ResourceType: "alert_instance", ResourceID: fmt.Sprintf("%d", row.ID),
+		Status: status, Detail: string(detail),
+	})
+}
+
+// ---- 配置读取（测试注入 conf.GlobalConfig 前构造也安全） ----
+
+func (s *Service) cfg() conf.AlertConfig {
+	if conf.GlobalConfig == nil {
+		return conf.AlertConfig{}
+	}
+	return conf.GlobalConfig.Alert
+}
+
+func (s *Service) cooldownFor(rule *model.AlertRule) time.Duration {
+	sec := rule.CooldownSec
+	if sec <= 0 {
+		sec = s.cfg().CooldownSec
+	}
+	if sec <= 0 {
+		sec = defaultCooldownSec
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func (s *Service) nodeConcurrency() int {
+	if v := s.cfg().NodeConcurrency; v > 0 {
+		return v
+	}
+	return defaultNodeConcurr
+}
+
+func (s *Service) globalConcurrency() int {
+	if v := s.cfg().GlobalConcurrency; v > 0 {
+		return v
+	}
+	return defaultGlobalConcurr
+}
+
+// ---- 小工具 ----
+
+func operatorDisplayName(user *model.User) string {
+	if user == nil {
+		return ""
+	}
+	if user.DisplayName != "" {
+		return user.DisplayName
+	}
+	return user.Username
+}
+
+func userIDOrZero(user *model.User) uint64 {
+	if user == nil {
+		return 0
+	}
+	return user.ID
+}
+
+func isSupportedQuantile(q string) bool {
+	return q == "p50" || q == "p95" || q == "p99"
+}
+
+// severityRank 最低严重级过滤的序（unknown/空 = -1，不匹配任何过滤）。
+func severityRank(severity string) int {
+	switch severity {
+	case "info":
+		return 0
+	case "warning":
+		return 1
+	case "critical":
+		return 2
+	default:
+		return -1
+	}
+}
+
+// truncateSummary 摘要列宽。
+func truncateSummary(text string) string {
+	out, _ := stringx.TruncBytes(strings.TrimSpace(text), maxSummaryBytes)
+	return out
+}
+
+// truncateDetail 证据快照字节上限（超限截断，保留前缀仍可审计）。
+func truncateDetail(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	out, _ := stringx.TruncBytes(string(raw), maxDetailBytes)
+	return out
+}

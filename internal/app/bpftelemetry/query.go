@@ -282,6 +282,127 @@ func (s *Service) Kinds(ctx context.Context, operator *model.User, projectID uin
 	return s.repo.HistogramKinds(ctx, agentIDs, from, to)
 }
 
+// ---- 控制面内部组件查询面（免用户可见性；仅供后台任务使用） ----
+//
+// 告警评估引擎（issue #10）是控制面后台任务：agent 集合由其按规则所属
+// 项目圈定，不需要也不应该要求登录用户上下文。以下方法不得暴露到任何
+// HTTP/RPC 查询 API。
+
+// maxEvalSlices 单次评估的时间片上限（持续窗口按该值切分，控制单轮开销）。
+const maxEvalSlices = 10
+
+// AgentQuantileSlice 单个节点在单个时间片上的分位数快照。
+type AgentQuantileSlice struct {
+	// Slice 时间片序号（0 = 最早一片）。
+	Slice int     `json:"slice"`
+	P50   float64 `json:"p50"`
+	P95   float64 `json:"p95"`
+	P99   float64 `json:"p99"`
+	// TotalCount 片内桶累计计数（分位数的分母口径）。
+	TotalCount uint64 `json:"total_count"`
+	// SampleCount 片内去重样本批次数（=0 表示该片无遥测数据）。
+	SampleCount int `json:"sample_count"`
+}
+
+// AgentQuantileSeries 单个节点在窗口内全部时间片的分位数序列。
+type AgentQuantileSeries struct {
+	AgentID uint64               `json:"agent_id"`
+	Slices  []AgentQuantileSlice `json:"slices"`
+}
+
+// AgentQuantileSeries 把 [from, to) 均分为 slices 个时间片，返回每个节点
+// 每片的桶归并分位数（告警持续窗口判定用）。slices 会被收敛到 [1, 10]。
+// 无数据的节点/时间片返回 SampleCount=0，由调用方判定证据充分性。
+func (s *Service) AgentQuantileSeries(ctx context.Context, agentIDs []uint64, kind string,
+	from, to time.Time, slices int,
+) ([]AgentQuantileSeries, error) {
+	if slices < 1 {
+		slices = 1
+	}
+	if slices > maxEvalSlices {
+		slices = maxEvalSlices
+	}
+	if len(agentIDs) == 0 || !from.Before(to) {
+		return []AgentQuantileSeries{}, nil
+	}
+	buckets, err := s.repo.ListHistogramBuckets(ctx, dao.HistogramBucketsFilter{
+		AgentIDs: agentIDs, Kind: kind, From: from, To: to, Limit: 20000,
+	})
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "query agent quantile series failed", err)
+	}
+	span := to.Sub(from) / time.Duration(slices)
+	type groupKey struct {
+		agent uint64
+		slice int
+	}
+	// merged[group][le] = 累计计数；samples[group] = 去重样本批次 id 集合。
+	merged := map[groupKey]map[float64]uint64{}
+	samples := map[groupKey]map[uint64]bool{}
+	agents := map[uint64]bool{}
+	for _, bucket := range buckets {
+		idx := int(bucket.ObservedAt.Sub(from) / span)
+		if idx >= slices {
+			idx = slices - 1
+		}
+		if idx < 0 {
+			idx = 0
+		}
+		key := groupKey{bucket.AgentID, idx}
+		if merged[key] == nil {
+			merged[key] = map[float64]uint64{}
+			samples[key] = map[uint64]bool{}
+		}
+		merged[key][bucket.LE] += bucket.Count
+		samples[key][bucket.SampleID] = true
+		agents[bucket.AgentID] = true
+	}
+	out := make([]AgentQuantileSeries, 0, len(agents))
+	for agentID := range agents {
+		series := AgentQuantileSeries{AgentID: agentID,
+			Slices: make([]AgentQuantileSlice, 0, slices)}
+		for i := 0; i < slices; i++ {
+			slice := AgentQuantileSlice{Slice: i}
+			if counts, ok := merged[groupKey{agentID, i}]; ok {
+				points := make([]BucketPoint, 0, len(counts))
+				total := uint64(0)
+				for le, count := range counts {
+					points = append(points, BucketPoint{LE: le, Count: count})
+					total += count
+				}
+				sort.Slice(points, func(a, b int) bool { return points[a].LE < points[b].LE })
+				slice.P50, slice.P95, slice.P99 = quantiles(points, total)
+				slice.TotalCount = total
+				slice.SampleCount = len(samples[groupKey{agentID, i}])
+			}
+			series.Slices = append(series.Slices, slice)
+		}
+		out = append(out, series)
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].AgentID < out[b].AgentID })
+	return out, nil
+}
+
+// KernelEventsForAgents 内核事件查询（告警评估引擎用）：agent 集合由调用
+// 方圈定，severity 最低级别过滤在调用方内存完成（dao 只支持精确匹配）。
+func (s *Service) KernelEventsForAgents(ctx context.Context, agentIDs []uint64, kind string,
+	from, to time.Time, limit int,
+) ([]*model.BPFKernelEvent, error) {
+	if len(agentIDs) == 0 {
+		return []*model.BPFKernelEvent{}, nil
+	}
+	if limit <= 0 || limit > 2000 {
+		limit = 1000
+	}
+	rows, err := s.repo.ListKernelEvents(ctx, dao.EventFilter{
+		AgentIDs: agentIDs, Kind: kind, From: from, To: to, Limit: limit,
+	})
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "query kernel events failed", err)
+	}
+	return rows, nil
+}
+
 // RunRetention 周期清理过期直方图 / 事件行；RetentionHours <= 0 时禁用。
 func (s *Service) RunRetention(ctx context.Context, logger interface {
 	Info(msg string, args ...any)
