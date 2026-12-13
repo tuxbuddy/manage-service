@@ -250,7 +250,7 @@ func TestReportValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := svc.Report(ctx, agent.ID, view.ID, ReportInput{
-		Status: model.DiagnosisReportSucceeded,
+		Status:   model.DiagnosisReportSucceeded,
 		Artifact: ArtifactRef{ArtifactID: artifact.ID, SHA256: "forged"},
 	}); err == nil {
 		t.Fatal("sha mismatch accepted")

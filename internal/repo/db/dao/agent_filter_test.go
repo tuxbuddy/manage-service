@@ -45,8 +45,8 @@ func TestListScopedOnlineStateAcrossTimeFormats(t *testing.T) {
 		hostname string
 		lastSeen string
 	}{
-		{"uuid-raw-online", "raw-online", now.Add(-5 * time.Second).UTC().Format("2006-01-02 15:04:05") + "+00:00"},
-		{"uuid-raw-offline", "raw-offline", now.Add(-30 * time.Minute).UTC().Format("2006-01-02 15:04:05") + "+00:00"},
+		{"uuid-raw-online", "raw-online", now.Add(-5*time.Second).UTC().Format("2006-01-02 15:04:05") + "+00:00"},
+		{"uuid-raw-offline", "raw-offline", now.Add(-30*time.Minute).UTC().Format("2006-01-02 15:04:05") + "+00:00"},
 	}
 	for _, seed := range rawSeeds {
 		if err := gormDB.Exec(

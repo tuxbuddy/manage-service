@@ -40,9 +40,9 @@ const (
 
 // 节点回传状态（Report 入参；probe_unload 是取消/超时对账的卸载确认）。
 const (
-	DiagnosisReportSucceeded  = "succeeded"
-	DiagnosisReportFailed     = "failed"
-	DiagnosisReportCanceled   = "canceled"
+	DiagnosisReportSucceeded   = "succeeded"
+	DiagnosisReportFailed      = "failed"
+	DiagnosisReportCanceled    = "canceled"
 	DiagnosisReportProbeUnload = "probe_unload"
 )
 

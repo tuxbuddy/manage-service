@@ -1,0 +1,10 @@
+# 依赖漏洞存量豁免清单（manage-service#24 首次扫描基线）
+#
+# 基线：2026-12-14，govulncheck v1.11.0（go1.27.5），全仓 ./... 实测。
+# 机制：scripts/ci/govulncheck.sh 对比「本次扫描发现的 GO-ID」与本清单：
+#   - 出现清单外的新 GO-ID → CI 红（判据 3：失败即红）；
+#   - 只有清单内条目 → 绿，但会在 job 日志中列出，保持可见。
+# 新增豁免必须走 PR 评审，格式：GO-YYYY-NNNN<空格>豁免理由（理由须含上游修复状态）。
+#
+# 存量条目：
+GO-2026-5932 golang.org/x/crypto/openpgp 已废弃（unmaintained, unsafe by design），上游 Fixed in: N/A 无修复版本；唯一引入路径是 cavaliergopher/rpm（RPM 签名校验），仅 cmd/migrate-legacy 这个一次性迁移工具可达，服务进程（cmd/server）不链接该路径。跟进：迁移工具改用 ProtonMail/go-crypto 后本条目移除。

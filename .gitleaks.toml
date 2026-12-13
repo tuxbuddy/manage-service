@@ -1,0 +1,19 @@
+# gitleaks 配置（manage-service#24 secret 扫描门禁）
+#
+# ===== 首次扫描基线（2026-12-14，gitleaks v8.30.1，全仓含 git 历史 114 commits）=====
+#   2 个命中，均为误报，豁免如下：
+#   - scripts/e2e/loadtest.sh:41   curl -H "Authorization: Bearer $token" ——
+#     shell 变量占位，非真实凭据（运行时从 login 响应取）；
+#   - scripts/e2e/legacy-trpc.sh:85 同类，X-Register-Token 为 e2e 固定测试令牌。
+#   豁免按路径（paths）而非按规则全局关闭：只放过 e2e 脚本目录，
+#   仓内其它位置命中照常红。新增 e2e 脚本如再触发，走 PR 评审追加路径。
+title = "manage-service gitleaks"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "e2e 脚本中的 curl shell 变量占位与固定测试令牌（见文件头基线说明）"
+paths = [
+    '''scripts/e2e/.*''',
+]

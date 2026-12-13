@@ -1,0 +1,22 @@
+# golangci-lint v2 配置（manage-service#24）
+#
+# ===== 存量基线（2026-12-14，golangci-lint v2.16.0，default linters 全仓实测）=====
+#   75 个存量问题：errcheck 40 / staticcheck 15 / unused 18 / ineffassign 2，
+#   分布在 42 个文件（cmd/*、internal/transport/*、internal/app/repository/* 等）。
+#   决策：不回溯批量修存量（避免与并行改动冲突、也避免一次 PR 淹没真实评审）；
+#   CI 的 lint job 用 --new-from-rev 只拦「本次改动引入」的问题，存量清理另立专项。
+#   本地 `make lint` 保持全仓跑，随时可看完整清单。
+#
+# ===== 覆盖率 / 格式门禁（#24 判据 2、5）=====
+#   gofmt：仓内已一次性格式化，CI 用 `gofmt -l`（只读）持续拦回归；
+#   覆盖率下限见 scripts/ci/check-coverage.sh（基线 21.7%，下限 20.0%）。
+version: "2"
+
+linters:
+  # standard = errcheck / govet / ineffassign / staticcheck / unused。
+  # 与存量基线同集：只对新增代码生效，不引入新的规则噪音。
+  default: standard
+
+formatters:
+  enable:
+    - gofmt

@@ -12,8 +12,8 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
-	diagnosisapp "github.com/tuxbuddy/manage-service/internal/app/diagnosis"
 	"github.com/tuxbuddy/manage-service/internal/app/biztools"
+	diagnosisapp "github.com/tuxbuddy/manage-service/internal/app/diagnosis"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
@@ -192,12 +192,12 @@ func reportAgentDiagnosisTask(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	var req struct {
-		Status          string                     `json:"status"`
-		Message         string                     `json:"message"`
-		ActualRuntimeMs int64                      `json:"actual_runtime_ms"`
-		UnloadConfirmed bool                       `json:"unload_confirmed"`
-		Evidence        json.RawMessage            `json:"evidence"`
-		Artifact        diagnosisapp.ArtifactRef   `json:"artifact"`
+		Status          string                   `json:"status"`
+		Message         string                   `json:"message"`
+		ActualRuntimeMs int64                    `json:"actual_runtime_ms"`
+		UnloadConfirmed bool                     `json:"unload_confirmed"`
+		Evidence        json.RawMessage          `json:"evidence"`
+		Artifact        diagnosisapp.ArtifactRef `json:"artifact"`
 	}
 	if err := bindJSON(c, &req); err != nil {
 		resp.Fail(ctx, c, err)

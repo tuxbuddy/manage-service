@@ -89,9 +89,9 @@ func NewService() *Service {
 		ttlHours = 24
 	}
 	return &Service{
-		repo:     dao.NewAIRepository(),
-		analyses: dao.NewRepositoryAIRepository(),
-		upstream: aisvc.Default(),
+		repo:          dao.NewAIRepository(),
+		analyses:      dao.NewRepositoryAIRepository(),
+		upstream:      aisvc.Default(),
 		attachmentDir: attachmentDir, maxAttachmentSize: maxAttachmentSize,
 		maxAttachments: maxAttachments, attachmentText: attachmentText,
 		attachmentTTL: time.Duration(ttlHours) * time.Hour,
@@ -124,9 +124,9 @@ type MessageView struct {
 
 // AIAnalysisView 是仓库诊断分析历史视图。
 type AIAnalysisView struct {
-	ID           uint64    `json:"id"`
-	RepositoryID uint64    `json:"repository_id"`
-	SessionID    uint64    `json:"session_id"`
+	ID           uint64 `json:"id"`
+	RepositoryID uint64 `json:"repository_id"`
+	SessionID    uint64 `json:"session_id"`
 	// ExternalSessionID 是 ai-service 侧会话 id（字符串）；迁移前记录为空。
 	ExternalSessionID string    `json:"external_session_id,omitempty"`
 	Question          string    `json:"question"`

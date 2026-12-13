@@ -99,16 +99,16 @@ type View struct {
 
 // ActionView 执行记录视图；列表不返回 output，详情才返回。
 type ActionView struct {
-	ID              uint64
-	BatchID         string
-	ProjectID       uint64
-	CommandID       uint64
-	CommandTitle    string
-	OperatorID      uint64
-	OperatorName    string
-	AgentID         uint64
-	AgentHostname   string
-	AgentIP         string
+	ID            uint64
+	BatchID       string
+	ProjectID     uint64
+	CommandID     uint64
+	CommandTitle  string
+	OperatorID    uint64
+	OperatorName  string
+	AgentID       uint64
+	AgentHostname string
+	AgentIP       string
 	// AgentResourceID 稳定资源标识（agent uuid 快照，issue #6）。
 	AgentResourceID string
 	Params          map[string]string
@@ -440,12 +440,12 @@ func (s *Service) Run(ctx context.Context, operator *model.User, projectID, comm
 			AgentIP:       agent.IP,
 			// 稳定资源标识快照（issue #6）：任务/证据随 uuid 引用，不随 IP 漂移。
 			AgentResourceID: agent.AgentUUID,
-			ParamsJSON:    string(paramsJSON),
-			CommandLine:   commandLine,
-			Status:        model.CommandActionPending,
-			TimeoutSec:    command.TimeoutSec,
-			CreatedAt:     now,
-			UpdatedAt:     now,
+			ParamsJSON:      string(paramsJSON),
+			CommandLine:     commandLine,
+			Status:          model.CommandActionPending,
+			TimeoutSec:      command.TimeoutSec,
+			CreatedAt:       now,
+			UpdatedAt:       now,
 		})
 	}
 	if err := s.actions.CreateBatch(ctx, actions); err != nil {

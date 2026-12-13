@@ -62,9 +62,9 @@ type CommandAction struct {
 	// IP 变更不影响历史命令与证据的引用；旧数据为空（桥接见
 	// internal/app/resource）。
 	AgentResourceID string `gorm:"size:64;index" json:"agent_resource_id"`
-	ParamsJSON    string `gorm:"column:params;type:text" json:"-"`
-	CommandLine   string `gorm:"type:text;not null" json:"command_line"`
-	Status        string `gorm:"size:16;not null;index:idx_action_project_status,priority:2;index:idx_action_agent_status,priority:2;index:idx_action_status_created,priority:1;index:idx_action_status_leased,priority:1" json:"status"`
+	ParamsJSON      string `gorm:"column:params;type:text" json:"-"`
+	CommandLine     string `gorm:"type:text;not null" json:"command_line"`
+	Status          string `gorm:"size:16;not null;index:idx_action_project_status,priority:2;index:idx_action_agent_status,priority:2;index:idx_action_status_created,priority:1;index:idx_action_status_leased,priority:1" json:"status"`
 	// AttemptID 重试代次（同 batch 重跑时 +1），供节点侧幂等去重（issue #3）。
 	AttemptID       int        `gorm:"not null;default:1" json:"attempt_id"`
 	ExitCode        int        `gorm:"not null;default:0" json:"exit_code"`

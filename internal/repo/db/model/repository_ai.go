@@ -4,10 +4,10 @@ import "time"
 
 // RepositoryAIAnalysis 是一次仓库 AI 诊断分析的历史记录。
 type RepositoryAIAnalysis struct {
-	ID           uint64    `gorm:"primaryKey" json:"id"`
-	RepositoryID uint64    `gorm:"not null;index" json:"repository_id"`
-	ProjectID    uint64    `gorm:"not null;index" json:"project_id"`
-	UserID       uint64    `gorm:"not null;index" json:"user_id"`
+	ID           uint64 `gorm:"primaryKey" json:"id"`
+	RepositoryID uint64 `gorm:"not null;index" json:"repository_id"`
+	ProjectID    uint64 `gorm:"not null;index" json:"project_id"`
+	UserID       uint64 `gorm:"not null;index" json:"user_id"`
 	// SessionID 是迁移前本地 ai_sessions 的数字 id（只读存量）；#4 收敛后
 	// 新分析固定 0，改用 ExternalSessionID 关联 ai-service 会话。
 	SessionID uint64 `gorm:"not null;default:0;index" json:"session_id"`
