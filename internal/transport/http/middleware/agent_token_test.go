@@ -33,6 +33,13 @@ func TestIsAgentEndpoint(t *testing.T) {
 		{"PATCH", "/api/v1/agents/42/status", false},
 		{"POST", "/api/v1/agents/register/extra", false},
 		{"GET", "/api/v1/projects/1/repositories", false},
+		// 自助升级（manage-agent#38 M4）：清单与事件上报属 agent 面，
+		// 控制台查询（GET 事件 / 状态）不属。
+		{"GET", "/api/v1/agent-releases/manifest", true},
+		{"POST", "/api/v1/agent-releases/manifest", true},
+		{"POST", "/api/v1/agents/42/self-update-events", true},
+		{"GET", "/api/v1/agents/42/self-update-events", false},
+		{"GET", "/api/v1/agent-releases/status", false},
 	}
 	for _, tc := range cases {
 		if got := IsAgentEndpoint(tc.method, tc.path); got != tc.want {

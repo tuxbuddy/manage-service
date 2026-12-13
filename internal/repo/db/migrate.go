@@ -67,6 +67,7 @@ func cleanOrphanAgentAssets() error {
 		"DELETE FROM instance_system_args WHERE agent_id NOT IN (SELECT id FROM agents)",
 		"DELETE FROM instance_plugin_data WHERE agent_id NOT IN (SELECT id FROM agents)",
 		"DELETE FROM agent_certificates WHERE agent_id NOT IN (SELECT id FROM agents)",
+		"DELETE FROM agent_selfupdate_events WHERE agent_id NOT IN (SELECT id FROM agents)",
 	}
 	for _, stmt := range statements {
 		if err := DB.Exec(stmt).Error; err != nil {
@@ -87,6 +88,7 @@ func autoMigrateTables() error {
 		&model.Agent{},
 		&model.AgentRegisterToken{},
 		&model.AgentCertificate{},
+		&model.AgentSelfUpdateEvent{},
 		&model.Cluster{},
 		&model.InstancePackage{},
 		&model.InstancePatch{},

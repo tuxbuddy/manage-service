@@ -167,6 +167,9 @@ curl -s -X PATCH http://127.0.0.1:18080/api/v1/agents/1/status -H 'Content-Type:
 | `agent.mtls_ca_file` | `AGENT_MTLS_CA_FILE` | 空 | 签发 agent 客户端证书的 CA 证书 |
 | `agent.mtls_ca_key_file` | `AGENT_MTLS_CA_KEY_FILE` | 空 | 签发 CA 私钥 |
 | `agent.mtls_cert_ttl_hours` | `AGENT_MTLS_CERT_TTL_HOURS` | `8760` | 签发客户端证书有效期 |
+| `agent_release.manifest_path` | `AGENT_RELEASE_MANIFEST_PATH` | 空 | 静态预签名清单文件（与 `AGENT_RELEASE_MANIFEST_URL` 二选一），`GET /api/v1/agent-releases/manifest` 校验结构后原样转发（manage-agent#38 M4） |
+| `agent_release.manifest_url` | `AGENT_RELEASE_MANIFEST_URL` | 空 | 上游发布存储 URL；控制面只校验结构并转发，不重签、不改写 |
+| `agent_release.cache_ttl_sec` | `AGENT_RELEASE_CACHE_TTL_SEC` | `60` | 清单源缓存秒数（0=每次回源）；上游断开时降级用陈旧缓存并标 `stale` |
 | `auth.jwt_secret` | `AUTH_JWT_SECRET` | 空（开发密钥 + 告警） | JWT 签名密钥，生产必须设置 |
 | `auth.token_ttl_hours` | `AUTH_TOKEN_TTL_HOURS` | `24` | 令牌有效期 |
 | `auth.admin_initial_password` | `ADMIN_INITIAL_PASSWORD` | 空（admin123 + 告警） | 首次启动创建 admin 的密码 |

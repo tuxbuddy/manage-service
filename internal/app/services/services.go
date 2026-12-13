@@ -19,6 +19,7 @@ import (
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	resourcesvc "github.com/tuxbuddy/manage-service/internal/app/resource"
+	selfupdatesvc "github.com/tuxbuddy/manage-service/internal/app/selfupdate"
 	tasksvc "github.com/tuxbuddy/manage-service/internal/app/task"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 )
@@ -40,6 +41,8 @@ type Services struct {
 	Task       *tasksvc.Service
 	Resource   *resourcesvc.Service
 	Alert      *alertapp.Service
+	// SelfUpdate 自助升级控制面（manage-agent#38 M4）：清单发布 + 事件入账。
+	SelfUpdate *selfupdatesvc.Service
 }
 
 var loaded *Services
@@ -62,6 +65,7 @@ func Init() {
 		Task:       tasksvc.NewService(),
 		Resource:   resourcesvc.NewService(),
 		Alert:      alertapp.NewService(),
+		SelfUpdate: selfupdatesvc.NewService(),
 	}
 	// bpf 遥测委托（issue #8）：插件数据入口按 data_type 分流后，41/42
 	// 条目交给 BPF 服务入库。插件入口（HTTP + 旧 TCP 帧）共用同一委托。

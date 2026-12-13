@@ -42,6 +42,21 @@ type Config struct {
 	Diagnosis DiagnosisConfig
 	// Alert 内核异常告警规则与 L1→L2 自动诊断联动（issue #10）。
 	Alert AlertConfig
+	// AgentRelease agent 自助升级清单发布面（manage-agent#38 M4）。
+	AgentRelease AgentReleaseConfig
+}
+
+// AgentReleaseConfig 控制面侧 self-update 清单发布源（manage-agent#38 M4）。
+//
+// 清单由发布流水线离线 ed25519 签名后落到静态文件或发布存储，
+// 控制面只做结构校验与转发，不重签、不改写。
+type AgentReleaseConfig struct {
+	// ManifestPath 静态预签名清单文件路径（与 ManifestURL 二选一）。
+	ManifestPath string
+	// ManifestURL 上游发布存储 URL（按 CacheTTLSec 缓存回源）。
+	ManifestURL string
+	// CacheTTLSec 清单源缓存秒数；缺省 60，0 = 每次请求回源。
+	CacheTTLSec int
 }
 
 // AlertConfig 控制内核异常告警的评估节奏与自动诊断联动门控（issue #10）。
@@ -592,6 +607,11 @@ func Load() (*Config, error) {
 			Table:    config.GetStringWithDefault("CLICKHOUSE_TABLE", "manage_metrics"),
 			User:     config.GetStringWithDefault("CLICKHOUSE_USER", "default"),
 			Password: config.Get("CLICKHOUSE_PASSWORD"),
+		},
+		AgentRelease: AgentReleaseConfig{
+			ManifestPath: strings.TrimSpace(config.Get("AGENT_RELEASE_MANIFEST_PATH")),
+			ManifestURL:  strings.TrimSpace(config.Get("AGENT_RELEASE_MANIFEST_URL")),
+			CacheTTLSec:  config.GetIntWithDefault("AGENT_RELEASE_CACHE_TTL_SEC", 60),
 		},
 	}
 

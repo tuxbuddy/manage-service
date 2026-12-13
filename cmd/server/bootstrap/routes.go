@@ -74,6 +74,8 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	parityhttp.RegisterResources(h)
 	// 内核异常告警面（issue #10）：规则 CRUD + 告警实例列表/确认/关闭。
 	parityhttp.RegisterAlerts(h)
+	// 自助升级控制面（manage-agent#38 M4）：清单发布 + 事件上报 + 状态查询。
+	parityhttp.RegisterSelfUpdate(h)
 	// 旧 tRPC 契约兼容入口（/trpc.manage.* 与 /trpc.ocmanager.* 双前缀）。
 	legacytrpc.Register(h)
 
@@ -111,6 +113,8 @@ func RegisterAgentRoutes(ah *server.Hertz, healthDB *sql.DB) {
 	ah.GET("/api/v1/agents/:agent_id/artifacts/:artifact_id/download", parityhttp.AgentDownloadArtifact)
 	ah.POST("/api/v1/agents/:agent_id/artifacts", parityhttp.UploadAgentArtifact)
 	ah.POST("/api/v1/agents/:agent_id/cert-renew", parityhttp.RenewAgentCertificate)
+	// 自助升级（manage-agent#38 M4）：agent 拉清单 + 补报事件（控制台查询端点不上此监听器）。
+	parityhttp.RegisterSelfUpdateAgent(ah)
 	health.RegisterHealthRoutes(ah,
 		health.WithCheckers(health.NamedDBChecker("database", healthDB)),
 	)

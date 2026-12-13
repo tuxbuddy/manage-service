@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 336,
+    "total": 340,
     "by_source": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 234
+      "parity": 238
     },
     "by_contract": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 46,
-      "manual": 234
+      "manual": 238
     },
     "by_domain": {
       "agent": 9,
@@ -43,21 +43,22 @@
       "repository": 100,
       "repository_node": 14,
       "resources": 3,
+      "selfupdate": 4,
       "storage_node_access": 3,
       "task_query": 3,
       "user": 2
     },
     "by_auth": {
-      "agent-token": 16,
+      "agent-token": 18,
       "node-token": 6,
       "public": 15,
       "trpc-token": 42,
-      "user": 257
+      "user": 259
     },
     "by_risk": {
       "admin": 16,
-      "read": 143,
-      "write": 177
+      "read": 146,
+      "write": 178
     }
   },
   "routes": [
@@ -138,6 +139,33 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.CreateRegisterToken"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agent-releases/manifest",
+      "domain": "selfupdate",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "read",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.serveReleaseManifest"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agent-releases/status",
+      "domain": "selfupdate",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.selfUpdateStatus"
     },
     {
       "method": "GET",
@@ -566,6 +594,33 @@
         "agent"
       ],
       "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.AckRepositoryConfig"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/self-update-events",
+      "domain": "selfupdate",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listSelfUpdateEvents"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/self-update-events",
+      "domain": "selfupdate",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.reportSelfUpdateEvents"
     },
     {
       "method": "PATCH",

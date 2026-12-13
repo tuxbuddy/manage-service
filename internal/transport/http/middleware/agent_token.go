@@ -106,6 +106,12 @@ func RequireAgentAuth(svc *agentapp.Service, sharedToken string, onetimeOnly boo
 			c.Next(ctx)
 			return
 		}
+		// 开放模式（未配共享令牌）下的清单拉取：该端点不带 agent_id，没有
+		// per-agent 凭据可校验，平面开放即放行（与 register 的开放语义一致）。
+		if sharedToken == "" && path == releaseManifestPath {
+			c.Next(ctx)
+			return
+		}
 		resp.Fail(ctx, c, apperrors.Unauthorized("invalid agent token"))
 		c.Abort()
 	}
@@ -145,18 +151,30 @@ func RequireAgentCertMatch(require bool) app.HandlerFunc {
 	}
 }
 
+// releaseManifestPath 自助升级清单拉取端点（manage-agent#38 M4）。
+const releaseManifestPath = "/api/v1/agent-releases/manifest"
+
 // IsAgentEndpoint 判断是否为 agent 接入端点（注册 / 心跳 / 仓库配置 / 命令任务 /
-// 运维任务 / 内核诊断任务 / 清单与指标上报 / 物料下载）。
+// 运维任务 / 内核诊断任务 / 清单与指标上报 / 物料下载 / 自助升级清单与事件上报）。
 //
-// 同一路径可能同时有控制台 GET（如 /agents/:id/inventory、/metrics/latest），
-// 因此必须带 method 判断：清单与指标只有 POST 属于 agent，GET 走控制台 JWT。
+// 同一路径可能同时有控制台 GET（如 /agents/:id/inventory、/metrics/latest、
+// /agents/:id/self-update-events），因此必须带 method 判断：清单与指标只有
+// POST 属于 agent，GET 走控制台 JWT。
 func IsAgentEndpoint(method, path string) bool {
 	method = strings.ToUpper(strings.TrimSpace(method))
 	if path == "/api/v1/agents/register" {
 		return true
 	}
+	// 自助升级清单（无 agent_id，agent 可选携带 X-Agent-Token）。
+	if path == releaseManifestPath {
+		return true
+	}
 	if !strings.HasPrefix(path, "/api/v1/agents/") {
 		return false
+	}
+	// 自助升级事件上报：只有 POST 是 agent 面，GET 是控制台查询。
+	if method == "POST" && strings.Contains(path, "/self-update-events") {
+		return true
 	}
 	if strings.HasSuffix(path, "/heartbeat") {
 		return true
