@@ -3,6 +3,8 @@
 旧系统 重构后的控制面服务。基于 **CloudWeGo Hertz + oekit 生产基线**（bootstrap 生命周期、middleware 标准栈、logx、core/config、metrics/tracing、gormx），API 由 IDL 生成。
 
 > 这是 `tuxmanger` 三件套中的后端：`manage-service`（控制面）+ `manage-agent`（受管节点 agent）+ `manage-frontend`（管理台）。
+>
+> **产品定位**：**分布式系统观测与健康管理服务**（TuxBuddy Manage 产品线控制面）——Linux 系统观测/诊断/健康管理的统一控制面，Kubernetes 只读观测接入。组织定位见 [TuxBuddy#8](https://github.com/TuxBuddy/TuxBuddy/issues/8)。
 
 ## 当前进度
 
