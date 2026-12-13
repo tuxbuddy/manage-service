@@ -1,4 +1,4 @@
-.PHONY: build build-linux-arm64 build-linux-amd64 verify-version run dev test test-race test-cover clean docker-build docker-run lint gen-http-new gen-http-update gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get check-oekit-drift version-check changelog changelog-check e2e e2e-legacy-tcp e2e-legacy-trpc e2e-real loadtest perf1000
+.PHONY: build build-linux-arm64 build-linux-amd64 verify-version run dev test test-race test-cover clean docker-build docker-run lint gen-http-new gen-http-update gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get check-oekit-drift version-check changelog changelog-check migrate e2e e2e-legacy-tcp e2e-legacy-trpc e2e-real loadtest perf1000
 
 APP_NAME=manage-service
 MODULE_NAME=github.com/tuxbuddy/manage-service
@@ -70,6 +70,14 @@ tidy:
 # oekit/oagentkit 钉版矩阵漂移检查（#27）；CI 的 deps-drift job 调同一脚本。
 check-oekit-drift:
 	bash scripts/check-oekit-drift.sh
+
+# ===== 迁移（#26） =====
+
+# 显式执行一次迁移（schema 阶段 + 数据修复阶段，带跨副本锁）。
+# 生产默认 SERVER_MODE=release ⇒ 启动期不迁移（MIGRATION_MODE=skip），
+# 由运维在变更窗口单独执行本 target；启动期只读校验 schema。
+migrate:
+	go run ./cmd/migrate
 
 # ===== 发布（#25，流程见 docs/RELEASE.md） =====
 

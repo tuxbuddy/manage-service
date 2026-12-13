@@ -287,8 +287,8 @@ func initDataLayer(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
 		logger.Error("init database failed", logx.ErrKey, err)
 		return nil, svcDeps{}, err
 	}
-	if err := db.AutoMigrate(); err != nil {
-		logger.Error("auto migrate failed", logx.ErrKey, err)
+	if err := db.StartupMigrate(cfg.Server.Mode); err != nil {
+		logger.Error("startup migration failed", logx.ErrKey, err)
 		return nil, svcDeps{}, err
 	}
 	// 认证服务依赖全局 DB，必须在 db.Init 之后构造

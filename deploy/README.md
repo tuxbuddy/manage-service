@@ -63,14 +63,19 @@ health：`GET /ping`；指标：`GET /metrics`。
 ## 2. 数据库
 
 - **SQLite**：默认，零依赖；单实例部署。备份直接复制 `DB_NAME`（先停服务或使用 `sqlite3 .backup`）。
-- **MySQL/PostgreSQL**：多副本或已有 DBA 体系时使用。启动时 AutoMigrate 会自动建表/加列；升级前先做数据库快照。
+- **MySQL/PostgreSQL**：多副本或已有 DBA 体系时使用。升级前先做数据库快照。
+- **迁移**（issue #26）：dev（`SERVER_MODE` 非 release）启动期自动迁移；
+  生产（`SERVER_MODE=release`）默认**不**跑启动期迁移，启动时只读校验 schema
+  （缺表/缺列拒绝启动），由运维在变更窗口显式执行 `make migrate`
+  （跨副本迁移锁保证单点执行；也可用 `MIGRATION_MODE=auto|skip` 覆盖默认）。
 - **ClickHouse**：配置 `CLICKHOUSE_URL` 后指标走 ClickHouse；未配置时回落关系库。
 
 ## 3. 升级
 
 1. 备份 `DB_NAME`、`REPOSITORY_PUBLISH_ROOT`、`ARTIFACT_ROOT`、`AI_ATTACHMENT_DIR`。
 2. 替换 `/usr/local/bin/manage-service`。
-3. `systemctl restart manage-service`（AutoMigrate 在启动阶段执行，失败会拒绝启动）。
+3. 生产：执行 `make migrate`（或 `MIGRATION_MODE=auto` 临时打开启动期迁移）；
+   然后 `systemctl restart manage-service`（迁移失败 / schema 校验不过会拒绝启动）。
 4. 检查 `/ping`、`/api/v1/repositories`、`/metrics`。
 
 发布不可变：`repos/<id>/current` 是软链；回滚二进制不会破坏已发布 revision。
