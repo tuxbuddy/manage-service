@@ -1,4 +1,4 @@
-.PHONY: build build-linux-arm64 build-linux-amd64 verify-version run dev test test-race test-cover clean docker-build docker-run lint gen-http-new gen-http-update gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get e2e e2e-legacy-tcp e2e-legacy-trpc e2e-real loadtest
+.PHONY: build build-linux-arm64 build-linux-amd64 verify-version run dev test test-race test-cover clean docker-build docker-run lint gen-http-new gen-http-update gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get e2e e2e-legacy-tcp e2e-legacy-trpc e2e-real loadtest perf1000
 
 APP_NAME=manage-service
 MODULE_NAME=github.com/tuxbuddy/manage-service
@@ -88,6 +88,9 @@ e2e-real:
 
 loadtest:
 	bash scripts/e2e/loadtest.sh $(ARGS)
+# 1000 节点规模压测（报告见 docs/PERF_1000.md）；参数：make perf1000 ARGS="-json-out /tmp/p.json"
+perf1000:
+	bash scripts/e2e/perf1000.sh $(ARGS)
 
 # ===== Docker =====
 

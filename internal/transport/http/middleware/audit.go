@@ -11,6 +11,8 @@ import (
 
 	"github.com/oekit/concurrency/async"
 	"github.com/oekit/logx"
+	ekitmetrics "github.com/oekit/metrics"
+	"github.com/prometheus/client_golang/prometheus"
 
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
@@ -31,6 +33,8 @@ var (
 	auditQueue     chan auditsvc.Entry
 	auditQueueOnce sync.Once
 	auditDropped   atomic.Int64
+	// auditQueueMetricsOnce 保证 Prometheus 水位指标每进程只注册一次。
+	auditQueueMetricsOnce sync.Once
 	// auditService 是 worker 落库用的服务句柄。Audit 可能被多次调用
 	// （测试多开 Hertz 实例；生产只调一次），worker 从这里取当前实例，
 	// 而不是闭包里绑死第一次的 svc。
@@ -41,6 +45,7 @@ func startAuditWorkers(svc *auditsvc.Service) {
 	auditService.Store(svc)
 	auditQueueOnce.Do(func() {
 		auditQueue = make(chan auditsvc.Entry, auditQueueDepth)
+		registerAuditQueueMetrics()
 		for i := 0; i < auditWorkers; i++ {
 			async.GoSafeLabeled("audit-writer", func() {
 				for entry := range auditQueue {
@@ -52,6 +57,29 @@ func startAuditWorkers(svc *auditsvc.Service) {
 				}
 			})
 		}
+	})
+}
+
+// registerAuditQueueMetrics 暴露审计异步队列水位（manage-service#15：
+// 积压可观测）。scrape 时实时读 channel 深度与累计丢弃数，平时零开销；
+// 深度持续顶到 1024 即写入侧积压、dropped 增长即已开始丢审计。
+func registerAuditQueueMetrics() {
+	auditQueueMetricsOnce.Do(func() {
+		ekitmetrics.Registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "app_audit_queue_depth",
+			Help: "Current depth of the bounded async audit write queue (capacity 1024).",
+		}, func() float64 {
+			if auditQueue == nil {
+				return 0
+			}
+			return float64(len(auditQueue))
+		}))
+		ekitmetrics.Registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "app_audit_queue_dropped_total",
+			Help: "Audit entries dropped since process start because the queue was full.",
+		}, func() float64 {
+			return float64(auditDropped.Load())
+		}))
 	})
 }
 

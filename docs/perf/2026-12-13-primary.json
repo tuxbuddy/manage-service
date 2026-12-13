@@ -1,0 +1,248 @@
+{
+  "classes": [
+    {
+      "class": "ingest/heartbeat",
+      "requests": 2000,
+      "errors": 0,
+      "qps": 33.32997992072856,
+      "p50_ns": 1440208,
+      "p95_ns": 7609833,
+      "p99_ns": 16689459,
+      "max_ns": 30467667,
+      "p99_under_500ms": false
+    },
+    {
+      "class": "ingest/metrics",
+      "requests": 4001,
+      "errors": 0,
+      "qps": 66.67662483141748,
+      "p50_ns": 685625,
+      "p95_ns": 6788125,
+      "p99_ns": 14974792,
+      "max_ns": 28937000,
+      "p99_under_500ms": false
+    },
+    {
+      "class": "ingest/telemetry",
+      "requests": 2001,
+      "errors": 0,
+      "qps": 33.34664491068892,
+      "p50_ns": 1865041,
+      "p95_ns": 10068708,
+      "p99_ns": 19238083,
+      "max_ns": 35118666,
+      "p99_under_500ms": false
+    },
+    {
+      "class": "dispatch/pull",
+      "requests": 2000,
+      "errors": 0,
+      "qps": 33.32997992072856,
+      "p50_ns": 319583,
+      "p95_ns": 4008125,
+      "p99_ns": 10959500,
+      "max_ns": 23274625,
+      "p99_under_500ms": true
+    },
+    {
+      "class": "dispatch/create",
+      "requests": 30,
+      "errors": 0,
+      "qps": 0.4999496988109284,
+      "p50_ns": 1687125,
+      "p95_ns": 5186125,
+      "p99_ns": 15708583,
+      "max_ns": 20017000,
+      "p99_under_500ms": true
+    },
+    {
+      "class": "query/instances",
+      "requests": 4208,
+      "errors": 0,
+      "qps": 70.12627775321289,
+      "p50_ns": 1713959,
+      "p95_ns": 6002708,
+      "p99_ns": 11269792,
+      "max_ns": 19205125,
+      "p99_under_500ms": true
+    },
+    {
+      "class": "query/overview",
+      "requests": 4193,
+      "errors": 0,
+      "qps": 69.87630290380743,
+      "p50_ns": 21681750,
+      "p95_ns": 34960125,
+      "p99_ns": 41605833,
+      "max_ns": 48610167,
+      "p99_under_500ms": true
+    },
+    {
+      "class": "asset/inventory",
+      "requests": 4192,
+      "errors": 0,
+      "qps": 69.85963791384707,
+      "p50_ns": 449625,
+      "p95_ns": 7644042,
+      "p99_ns": 12119292,
+      "max_ns": 23948167,
+      "p99_under_500ms": true
+    },
+    {
+      "class": "asset/packages",
+      "requests": 4192,
+      "errors": 0,
+      "qps": 69.85963791384707,
+      "p50_ns": 364083,
+      "p95_ns": 1521541,
+      "p99_ns": 2607583,
+      "max_ns": 7177792,
+      "p99_under_500ms": true
+    }
+  ],
+  "curve": [
+    {
+      "bucket": 0,
+      "seconds": 0,
+      "requests": 4441,
+      "qps": 444.1,
+      "p99_ns": {
+        "asset/inventory": 11118708,
+        "asset/packages": 2795209,
+        "dispatch/create": 2251458,
+        "dispatch/pull": 10442333,
+        "ingest/heartbeat": 18819167,
+        "ingest/metrics": 20321334,
+        "ingest/telemetry": 19473833,
+        "query/instances": 6593291,
+        "query/overview": 44208417
+      }
+    },
+    {
+      "bucket": 1,
+      "seconds": 10,
+      "requests": 4489,
+      "qps": 448.9,
+      "p99_ns": {
+        "asset/inventory": 10139625,
+        "asset/packages": 2324792,
+        "dispatch/create": 3639375,
+        "dispatch/pull": 8074792,
+        "ingest/heartbeat": 12491708,
+        "ingest/metrics": 13106125,
+        "ingest/telemetry": 16334583,
+        "query/instances": 9273917,
+        "query/overview": 39626458
+      }
+    },
+    {
+      "bucket": 2,
+      "seconds": 20,
+      "requests": 4500,
+      "qps": 450,
+      "p99_ns": {
+        "asset/inventory": 11300667,
+        "asset/packages": 2087042,
+        "dispatch/create": 1924000,
+        "dispatch/pull": 10803417,
+        "ingest/heartbeat": 12404625,
+        "ingest/metrics": 11114417,
+        "ingest/telemetry": 15947250,
+        "query/instances": 10712458,
+        "query/overview": 38031500
+      }
+    },
+    {
+      "bucket": 3,
+      "seconds": 30,
+      "requests": 4454,
+      "qps": 445.4,
+      "p99_ns": {
+        "asset/inventory": 11007000,
+        "asset/packages": 1849208,
+        "dispatch/create": 2825083,
+        "dispatch/pull": 12416500,
+        "ingest/heartbeat": 13904833,
+        "ingest/metrics": 15073417,
+        "ingest/telemetry": 16954917,
+        "query/instances": 11955083,
+        "query/overview": 38708666
+      }
+    },
+    {
+      "bucket": 4,
+      "seconds": 40,
+      "requests": 4461,
+      "qps": 446.1,
+      "p99_ns": {
+        "asset/inventory": 13735042,
+        "asset/packages": 5926667,
+        "dispatch/create": 3525667,
+        "dispatch/pull": 6560375,
+        "ingest/heartbeat": 14071584,
+        "ingest/metrics": 14732333,
+        "ingest/telemetry": 16508333,
+        "query/instances": 15260000,
+        "query/overview": 32421750
+      }
+    },
+    {
+      "bucket": 5,
+      "seconds": 50,
+      "requests": 4469,
+      "qps": 446.9,
+      "p99_ns": {
+        "asset/inventory": 9951542,
+        "asset/packages": 2306666,
+        "dispatch/create": 953834,
+        "dispatch/pull": 10959500,
+        "ingest/heartbeat": 20422542,
+        "ingest/metrics": 15757250,
+        "ingest/telemetry": 24516000,
+        "query/instances": 7111834,
+        "query/overview": 41555333
+      }
+    },
+    {
+      "bucket": 6,
+      "seconds": 60,
+      "requests": 3,
+      "qps": 0.3,
+      "p99_ns": {
+        "dispatch/create": 3031458,
+        "ingest/metrics": 507834,
+        "ingest/telemetry": 950000
+      }
+    }
+  ],
+  "env": {
+    "agents": 1000,
+    "base": "http://127.0.0.1:18083",
+    "console_every": "50ms",
+    "console_workers": 16,
+    "duration": "1m0s",
+    "heartbeat_every": "30s",
+    "metrics_every": "15s",
+    "task_every": "2s",
+    "telemetry_every": "30s"
+  },
+  "freshness": {
+    "agents": 1000,
+    "p50_age_ns": 15000000000,
+    "p99_age_ns": 30000000000,
+    "max_age_ns": 30000000000,
+    "last_seen_over_180s": 0
+  },
+  "queue": {
+    "samples": 14,
+    "audit_queue_depth_max": 0,
+    "audit_dropped_delta": 0,
+    "audit_dropped_before_window": 127,
+    "go_goroutines_max": 58,
+    "process_resident_memory_bytes_max": 134021120,
+    "bpf_telemetry_items_delta": 2001,
+    "audit_dropped_total_final": 127
+  },
+  "setup_ns": 712149041,
+  "wall_ns": 60006036750
+}
