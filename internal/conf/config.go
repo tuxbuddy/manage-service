@@ -27,7 +27,9 @@ type Config struct {
 	BPFTelemetry    BPFTelemetryConfig
 	Audit           AuditConfig
 	ShutdownTimeout time.Duration
-	// CORSAllowOrigins 生产建议显式白名单；空 = ["*"]（仅开发）。
+	// CORSAllowOrigins 显式 Origin 白名单（issue #28）：空 = 不装配 CORS
+	// 中间件，跨域请求被浏览器明确拒绝；非空 = 按列表渲染
+	// Access-Control-Allow-Origin。不再有「空 = ["*"]」的静默通配缺省。
 	CORSAllowOrigins []string
 	// Tracing OTLP 导出；Endpoint 空 = 只装本地 provider。
 	Tracing TracingConfig

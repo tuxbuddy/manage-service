@@ -21,7 +21,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	hertzconfig "github.com/cloudwego/hertz/pkg/common/config"
 	"github.com/cloudwego/hertz/pkg/common/hlog"
-	"github.com/hertz-contrib/cors"
 	oekibootstrap "github.com/oekit/bootstrap"
 	oekithz "github.com/oekit/hertz"
 	"github.com/oekit/hertz/hertzotel"
@@ -143,21 +142,25 @@ func Run() error {
 			Registry:    ekitmetrics.Registry,
 		}).Middleware())
 
-		// CORS：oekit middleware 官方边界 = hertz-contrib
-		allowOrigins := cfg.CORSAllowOrigins
-		if len(allowOrigins) == 0 {
-			allowOrigins = []string{"*"}
+		// CORS（issue #28）：CORS_ALLOW_ORIGINS 显式白名单才装配中间件（装配
+		// 逻辑在 authmw.NewCORS，oekit middleware 官方边界 = hertz-contrib）；
+		// 空 = 不装配，跨域请求拿不到任何 Access-Control-Allow-* 头、浏览器侧
+		// 明确拒绝——不再静默回落 "*"。生产模式对「空白单」与「通配 *」打
+		// 显式启动告警（issue #28 判据 3）。
+		corsHandler, corsReport, err := authmw.NewCORS(authmw.CORSConfig{
+			AllowOrigins: cfg.CORSAllowOrigins,
+			Release:      strings.EqualFold(strings.TrimSpace(cfg.Server.Mode), "release"),
+		})
+		if err != nil {
+			logger.Error("invalid CORS_ALLOW_ORIGINS", logx.ErrKey, err)
+			return err
 		}
-		h.Use(cors.New(cors.Config{
-			AllowOrigins: allowOrigins,
-			AllowMethods: []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"},
-			// X-CSRF-Token：cookie 模式（issue #3）跨域访问时预检需放行双提交头；
-			// 同源（BFF）部署不经过 CORS，该放行无副作用。
-			AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "X-Requested-With", "X-CSRF-Token"},
-			ExposeHeaders:    []string{"Content-Length", "Content-Type"},
-			AllowCredentials: false,
-			MaxAge:           24 * time.Hour,
-		}))
+		for _, warning := range corsReport.Warnings {
+			logger.Warn(warning)
+		}
+		if corsHandler != nil {
+			h.Use(corsHandler)
+		}
 
 		// 认证：登录 / 健康检查 / agent 接入端点之外的请求都要求 Bearer token
 		// 或 Cookie 会话（AUTH_COOKIE_ENABLED，见 RequireAuth）。
