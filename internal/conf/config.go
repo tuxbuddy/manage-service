@@ -212,6 +212,11 @@ type AgentConfig struct {
 	MTLSCAFile       string
 	MTLSCAKeyFile    string
 	MTLSCertTTLHours int
+	// TokenTTLHours per-agent 接入令牌（X-Agent-Token）有效期（小时）；
+	// 0 = 不过期（缺省，存量行为）。>0 时新注册/轮换的令牌写入过期时间，
+	// 到期后心跳等接入请求 401，节点需重新注册轮换——agent 侧自动轮换
+	// 未上线前缺省关闭，避免存量节点在 TTL 到点集体断连（issue #34）。
+	TokenTTLHours int
 }
 
 // AuthConfig 控制台登录与令牌。
@@ -503,6 +508,7 @@ func Load() (*Config, error) {
 			MTLSCAFile:          config.GetStringWithDefault("AGENT_MTLS_CA_FILE", fileDefaults.agentMTLSCAFile),
 			MTLSCAKeyFile:       config.GetStringWithDefault("AGENT_MTLS_CA_KEY_FILE", fileDefaults.agentMTLSCAKeyFile),
 			MTLSCertTTLHours:    config.GetIntWithDefault("AGENT_MTLS_CERT_TTL_HOURS", fileDefaults.agentMTLSCertTTLHours),
+			TokenTTLHours:       config.GetIntWithDefault("AGENT_TOKEN_TTL_HOURS", fileDefaults.agentTokenTTLHours),
 		},
 		Auth: AuthConfig{
 			JWTSecret:                   config.GetStringWithDefault("AUTH_JWT_SECRET", fileDefaults.authJWTSecret),
@@ -735,6 +741,7 @@ type fileConfig struct {
 		MTLSCAFile          string `yaml:"mtls_ca_file"`
 		MTLSCAKeyFile       string `yaml:"mtls_ca_key_file"`
 		MTLSCertTTLHours    int    `yaml:"mtls_cert_ttl_hours"`
+		TokenTTLHours       int    `yaml:"token_ttl_hours"`
 	} `yaml:"agent"`
 	Auth struct {
 		JWTSecret                   string `yaml:"jwt_secret"`
@@ -816,6 +823,7 @@ var fileDefaults struct {
 	agentMTLSCAFile             string
 	agentMTLSCAKeyFile          string
 	agentMTLSCertTTLHours       int
+	agentTokenTTLHours          int
 	authJWTSecret               string
 	authTokenTTLHours           int
 	authLoginLockoutThreshold   int
@@ -906,6 +914,9 @@ func applyFileDefaults(f *fileConfig) {
 	fileDefaults.agentMTLSCAKeyFile = f.Agent.MTLSCAKeyFile
 	if f.Agent.MTLSCertTTLHours > 0 {
 		fileDefaults.agentMTLSCertTTLHours = f.Agent.MTLSCertTTLHours
+	}
+	if f.Agent.TokenTTLHours > 0 {
+		fileDefaults.agentTokenTTLHours = f.Agent.TokenTTLHours
 	}
 	fileDefaults.authJWTSecret = f.Auth.JWTSecret
 	fileDefaults.authAdminInitialPassword = f.Auth.AdminInitialPassword

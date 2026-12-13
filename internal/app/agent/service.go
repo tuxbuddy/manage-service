@@ -50,13 +50,21 @@ type Service struct {
 	certs            *CertIssuer
 	certErr          error
 	offlineThreshold time.Duration
+	// tokenTTL per-agent 接入令牌有效期（issue #34）；0 = 不过期（缺省）。
+	// NewService 时从 conf 固化，注册/轮换签发令牌时写入过期时间。
+	tokenTTL time.Duration
 }
 
-// NewService 构造服务；离线阈值来自 conf.GlobalConfig（缺省 180 秒）。
+// NewService 构造服务；离线阈值与令牌 TTL 来自 conf.GlobalConfig（缺省
+// 180 秒 / 不过期）。
 func NewService() *Service {
 	threshold := DefaultOfflineThreshold
 	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.OfflineThresholdSec > 0 {
 		threshold = time.Duration(conf.GlobalConfig.Agent.OfflineThresholdSec) * time.Second
+	}
+	var tokenTTL time.Duration
+	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.TokenTTLHours > 0 {
+		tokenTTL = time.Duration(conf.GlobalConfig.Agent.TokenTTLHours) * time.Hour
 	}
 	svc := &Service{
 		repo:             dao.NewAgentRepository(),
@@ -66,6 +74,7 @@ func NewService() *Service {
 		projectRepo:      dao.NewProjectRepository(),
 		projects:         projectsvc.NewService(),
 		offlineThreshold: threshold,
+		tokenTTL:         tokenTTL,
 	}
 	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.MTLSCAFile != "" {
 		ttl := time.Duration(conf.GlobalConfig.Agent.MTLSCertTTLHours) * time.Hour
@@ -126,6 +135,11 @@ type View struct {
 	RegisteredAt     time.Time `json:"registered_at"`
 	// LastSeenAt 即最近一次心跳时间（freshness 口径）。
 	LastSeenAt time.Time `json:"last_seen_at"`
+	// TokenRevoked / AuthTokenExpiresAt 是接入令牌状态（issue #34）：
+	// token_revoked=true 表示令牌已被吊销（节点须重新注册轮换）；过期时间
+	// 仅在配置 AGENT_TOKEN_TTL_HOURS 时非空（NULL = 不过期）。
+	TokenRevoked       bool       `json:"token_revoked"`
+	AuthTokenExpiresAt *time.Time `json:"auth_token_expires_at,omitempty"`
 	// PersistenceStats / Edge 是最近一次心跳上报的运行时观测块原样 JSON
 	//（manage-agent#42/#43，字段契约见 HeartbeatBlocks）；从未上报过则为
 	// nil（omitempty 省略）。经详情接口透传，供控制台查询丢弃/驱逐/降级与
@@ -217,6 +231,8 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 			"agent_installed":   true,
 			"auth_token_hash":   authHash,
 			"auth_token_prefix": authPrefix,
+			// 轮换令牌同时刷新过期时间（issue #34）；TTL 未配置时写 NULL。
+			"auth_token_expires_at": s.authTokenExpiry(now),
 		}
 		applyHardwareFields(fields, in)
 		if err := s.repo.UpdateRegistration(ctx, existing.ID, fields); err != nil {
@@ -244,18 +260,19 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 			return nil, apperrors.Forbidden("agent is blocked")
 		}
 		fields := map[string]any{
-			"agent_uuid":        in.AgentUUID,
-			"hostname":          in.Hostname,
-			"ip":                in.IP,
-			"os_name":           in.OSName,
-			"os_family":         in.OSFamily,
-			"os_version_id":     in.OSVersionID,
-			"arch":              in.Arch,
-			"agent_version":     in.AgentVersion,
-			"agent_installed":   true,
-			"last_seen_at":      now,
-			"auth_token_hash":   authHash,
-			"auth_token_prefix": authPrefix,
+			"agent_uuid":            in.AgentUUID,
+			"hostname":              in.Hostname,
+			"ip":                    in.IP,
+			"os_name":               in.OSName,
+			"os_family":             in.OSFamily,
+			"os_version_id":         in.OSVersionID,
+			"arch":                  in.Arch,
+			"agent_version":         in.AgentVersion,
+			"agent_installed":       true,
+			"last_seen_at":          now,
+			"auth_token_hash":       authHash,
+			"auth_token_prefix":     authPrefix,
+			"auth_token_expires_at": s.authTokenExpiry(now),
 		}
 		applyHardwareFields(fields, in)
 		if err := s.repo.UpdateRegistration(ctx, byMAC.ID, fields); err != nil {
@@ -270,23 +287,24 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 	}
 
 	agent := &model.Agent{
-		AgentUUID:       in.AgentUUID,
-		Hostname:        in.Hostname,
-		IP:              in.IP,
-		MAC:             in.MAC,
-		OSName:          in.OSName,
-		OSFamily:        in.OSFamily,
-		OSVersionID:     in.OSVersionID,
-		OSKernel:        in.OSKernel,
-		ServerSubType:   in.ServerSubType,
-		Arch:            in.Arch,
-		AgentVersion:    in.AgentVersion,
-		AgentInstalled:  true,
-		AuthTokenHash:   authHash,
-		AuthTokenPrefix: authPrefix,
-		Status:          model.AgentStatusAllowed,
-		RegisteredAt:    now,
-		LastSeenAt:      now,
+		AgentUUID:          in.AgentUUID,
+		Hostname:           in.Hostname,
+		IP:                 in.IP,
+		MAC:                in.MAC,
+		OSName:             in.OSName,
+		OSFamily:           in.OSFamily,
+		OSVersionID:        in.OSVersionID,
+		OSKernel:           in.OSKernel,
+		ServerSubType:      in.ServerSubType,
+		Arch:               in.Arch,
+		AgentVersion:       in.AgentVersion,
+		AgentInstalled:     true,
+		AuthTokenHash:      authHash,
+		AuthTokenPrefix:    authPrefix,
+		AuthTokenExpiresAt: s.authTokenExpiry(now),
+		Status:             model.AgentStatusAllowed,
+		RegisteredAt:       now,
+		LastSeenAt:         now,
 	}
 	if err := s.repo.Create(ctx, agent); err != nil {
 		return nil, wrapDBError(err)
@@ -903,41 +921,43 @@ func IsConfiguredSharedToken(token string) bool {
 
 func (s *Service) toView(agent *model.Agent) *View {
 	return &View{
-		ID:               agent.ID,
-		AgentUUID:        agent.AgentUUID,
-		ProjectID:        agent.ProjectID,
-		ClusterID:        agent.ClusterID,
-		AssetID:          agent.AssetID,
-		SN:               agent.SN,
-		Hostname:         agent.Hostname,
-		IP:               agent.IP,
-		MAC:              agent.MAC,
-		OSName:           agent.OSName,
-		OSFamily:         agent.OSFamily,
-		OSVersionID:      agent.OSVersionID,
-		OSKernel:         agent.OSKernel,
-		Arch:             agent.Arch,
-		ServerSubType:    agent.ServerSubType,
-		AgentInstalled:   agent.AgentInstalled,
-		Maintainer:       agent.Maintainer,
-		MaintainerBak:    agent.MaintainerBak,
-		CPUCount:         agent.CPUCount,
-		MemoryKB:         agent.MemoryKB,
-		DiskKB:           agent.DiskKB,
-		BusinessLevel1:   agent.BusinessLevel1,
-		BusinessLevel2:   agent.BusinessLevel2,
-		BusinessLevel3:   agent.BusinessLevel3,
-		Department:       agent.Department,
-		OperationProduct: agent.OperationProduct,
-		AgentVersion:     agent.AgentVersion,
-		Status:           agent.Status,
-		Online:           s.onlineOf(agent),
-		RegisteredAt:     agent.RegisteredAt,
-		LastSeenAt:       agent.LastSeenAt,
-		PersistenceStats: rawJSON(agent.PersistenceStatsJSON),
-		Edge:             rawJSON(agent.EdgeStatusJSON),
-		CreatedAt:        agent.CreatedAt,
-		UpdatedAt:        agent.UpdatedAt,
+		ID:                 agent.ID,
+		AgentUUID:          agent.AgentUUID,
+		ProjectID:          agent.ProjectID,
+		ClusterID:          agent.ClusterID,
+		AssetID:            agent.AssetID,
+		SN:                 agent.SN,
+		Hostname:           agent.Hostname,
+		IP:                 agent.IP,
+		MAC:                agent.MAC,
+		OSName:             agent.OSName,
+		OSFamily:           agent.OSFamily,
+		OSVersionID:        agent.OSVersionID,
+		OSKernel:           agent.OSKernel,
+		Arch:               agent.Arch,
+		ServerSubType:      agent.ServerSubType,
+		AgentInstalled:     agent.AgentInstalled,
+		Maintainer:         agent.Maintainer,
+		MaintainerBak:      agent.MaintainerBak,
+		CPUCount:           agent.CPUCount,
+		MemoryKB:           agent.MemoryKB,
+		DiskKB:             agent.DiskKB,
+		BusinessLevel1:     agent.BusinessLevel1,
+		BusinessLevel2:     agent.BusinessLevel2,
+		BusinessLevel3:     agent.BusinessLevel3,
+		Department:         agent.Department,
+		OperationProduct:   agent.OperationProduct,
+		AgentVersion:       agent.AgentVersion,
+		Status:             agent.Status,
+		Online:             s.onlineOf(agent),
+		RegisteredAt:       agent.RegisteredAt,
+		LastSeenAt:         agent.LastSeenAt,
+		TokenRevoked:       agent.AuthTokenHash == "",
+		AuthTokenExpiresAt: agent.AuthTokenExpiresAt,
+		PersistenceStats:   rawJSON(agent.PersistenceStatsJSON),
+		Edge:               rawJSON(agent.EdgeStatusJSON),
+		CreatedAt:          agent.CreatedAt,
+		UpdatedAt:          agent.UpdatedAt,
 	}
 }
 

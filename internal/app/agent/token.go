@@ -144,12 +144,52 @@ func (s *Service) Authenticate(ctx context.Context, agentID uint64, provided str
 	if agent.AuthTokenHash == "" {
 		return nil, apperrors.Unauthorized("invalid agent token")
 	}
+	// 令牌过期（issue #34）：过期时间只在配置 AGENT_TOKEN_TTL_HOURS 时写入，
+	// 存量 NULL 令牌不受影响；到期即拒，节点带一次性注册令牌重新注册轮换。
+	if agent.AuthTokenExpiresAt != nil && time.Now().UTC().After(*agent.AuthTokenExpiresAt) {
+		return nil, apperrors.Unauthorized("agent token expired; re-register to rotate it")
+	}
 	expected := []byte(agent.AuthTokenHash)
 	actual := []byte(hashToken(provided))
 	if subtle.ConstantTimeCompare(expected, actual) != 1 {
 		return nil, apperrors.Unauthorized("invalid agent token")
 	}
 	return agent, nil
+}
+
+// authTokenExpiry 返回新签发接入令牌的过期时间（issue #34）；TTL 未配置
+// 返回 nil = 不过期（缺省与存量行为——agent 侧自动轮换未上线前不强制）。
+func (s *Service) authTokenExpiry(now time.Time) *time.Time {
+	if s.tokenTTL <= 0 {
+		return nil
+	}
+	expiry := now.Add(s.tokenTTL)
+	return &expiry
+}
+
+// RevokeAgentToken 吊销节点接入令牌（issue #34，超管生命周期操作，与 kick
+// 同级）：清空 auth_token_hash / prefix / 过期时间 → 下一次心跳等接入请求
+// 401（invalid agent token），节点须带一次性注册令牌重新注册轮换新令牌
+// （register 按 uuid 幂等）。幂等：已吊销节点重复吊销仍成功。
+func (s *Service) RevokeAgentToken(ctx context.Context, operator *model.User, agentID uint64) error {
+	if operator == nil {
+		return apperrors.Unauthorized("login required")
+	}
+	if !operator.IsSuperAdmin {
+		return apperrors.Forbidden("super admin required")
+	}
+	if _, err := s.loadAgent(ctx, agentID); err != nil {
+		return err
+	}
+	fields := map[string]any{
+		"auth_token_hash":       "",
+		"auth_token_prefix":     "",
+		"auth_token_expires_at": nil,
+	}
+	if err := s.repo.UpdateRegistration(ctx, agentID, fields); err != nil {
+		return wrapDBError(err)
+	}
+	return nil
 }
 
 // newOpaqueToken 生成带前缀的随机令牌，返回明文、sha256 与短前缀。

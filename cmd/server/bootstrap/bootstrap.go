@@ -232,6 +232,19 @@ func Run() error {
 		}))
 
 		// agent 专用监听器：可选 TLS / mTLS，只暴露 agent 接入端点。
+		// 传输安全告警（issue #34 判据 1）：release 模式「开了监听器但没配
+		// TLS」已被 conf.validateProduction 拒绝（启动失败），这里覆盖的是
+		// debug/dev 明文监听；未开专用监听器时 agent 端点走主监听器明文面，
+		// release 下显式提示需网关侧 TLS 终结。
+		if strings.TrimSpace(cfg.Agent.HTTPListenAddr) != "" {
+			if strings.TrimSpace(cfg.Agent.TLSCertFile) == "" {
+				logger.Warn("agent listener serves plaintext HTTP (AGENT_TLS_CERT_FILE/AGENT_TLS_KEY_FILE unset): " +
+					"X-Agent-Token travels in clear text — configure agent TLS before exposing this port beyond localhost")
+			}
+		} else if strings.EqualFold(strings.TrimSpace(cfg.Server.Mode), "release") {
+			logger.Warn("AGENT_HTTP_LISTEN_ADDR is empty; agent endpoints are served on the main " +
+				"listener — X-Agent-Token is unencrypted unless a TLS-terminating gateway fronts it")
+		}
 		if strings.TrimSpace(cfg.Agent.HTTPListenAddr) != "" {
 			agentServer, err := newAgentServer(cfg, agentSvc, sqlDB)
 			if err != nil {
@@ -240,6 +253,7 @@ func Run() error {
 			}
 			oekithz.RunServer(app, "hertz-agent", agentServer, oekithz.WithOnReady(func(ctx context.Context) {
 				logger.Info("agent server ready", "addr", cfg.Agent.HTTPListenAddr,
+					"tls", strings.TrimSpace(cfg.Agent.TLSCertFile) != "",
 					"mtls", cfg.Agent.RequireClientCert)
 			}))
 		} else if cfg.Agent.TLSCertFile != "" || cfg.Agent.ClientCAFile != "" {

@@ -42,9 +42,26 @@ AGENT_REGISTER_TOKEN=
 # 仅一次性注册令牌注册节点（release 缺省 true，debug 缺省 false）。
 # 显式关闭时 release 模式必须同时配置 AGENT_REGISTER_TOKEN，否则拒绝启动。
 AGENT_ONETIME_TOKEN_ONLY=
+
+# per-agent 接入令牌（mat_）有效期（小时）；0 = 不过期（缺省，存量行为）。
+# >0 时新注册/轮换的令牌写入过期时间，到期后心跳等接入请求 401，
+# 节点需带一次性注册令牌重新注册轮换——agent 侧自动轮换未上线前请保持 0。
+AGENT_TOKEN_TTL_HOURS=0
 ```
 
 YAML 等价写法见 `configs/config.yaml.example` 的 `agent:` 段。
+
+## 接入令牌生命周期与限流（issue #34）
+
+注册成功签发的 per-agent 令牌（`mat_`，明文只返回一次）除哈希外还记录
+前缀与（可选的）过期时间，配套三个安全面：
+
+| 能力 | 行为 |
+| --- | --- |
+| 有效期 | `AGENT_TOKEN_TTL_HOURS > 0` 时新签发/轮换的令牌带过期时间，到期接入请求 401（`agent token expired`）；缺省 0 不过期（`agents.auth_token_expires_at` 为 NULL） |
+| 吊销 | `POST /api/v1/agents/:agent_id/revoke-token`（超管，幂等）清空令牌 → 下一次心跳等接入请求 401 → 节点带一次性注册令牌重新注册轮换新令牌（register 按 uuid 幂等）；详情接口 `token_revoked=true` 可查 |
+| 限流 | 接入端点按 agent 维度限流（平均 10 次/秒、突发 20，按路径 `agent_id` 计量；无 agent_id 的端点按来源 IP），超出返回 429——心跳 30s / 指标 15s 的正常节奏远在其下 |
+| 传输 | agent 专用监听器复用 `AGENT_TLS_CERT_FILE`/`AGENT_TLS_KEY_FILE`/`AGENT_CLIENT_CA_FILE`/`AGENT_REQUIRE_CLIENT_CERT`（release 模式未配 TLS 拒绝启动，debug 明文监听启动即告警）；未开专用监听器时 agent 端点走主监听器，release 下提示需网关 TLS 终结 |
 
 ## 迁移步骤（共享令牌 → 仅一次性令牌）
 
@@ -65,9 +82,11 @@ YAML 等价写法见 `configs/config.yaml.example` 的 `agent:` 段。
 
 ## 关联实现
 
-- 配置与启动校验：`internal/conf/config.go`（`AgentConfig.OnetimeTokenOnly`、`validateProduction`）
-- 注册鉴权中间件：`internal/transport/http/middleware/agent_token.go`（模式分支、按 IP 限流）
-- 一次性令牌签发/消费：`internal/app/agent/token.go`
+- 配置与启动校验：`internal/conf/config.go`（`AgentConfig.OnetimeTokenOnly`、`AgentConfig.TokenTTLHours`、`validateProduction`）
+- 注册鉴权中间件：`internal/transport/http/middleware/agent_token.go`（模式分支、注册按 IP 限流、接入端点按 agent 维度限流）
+- 一次性令牌签发/消费、接入令牌过期与吊销：`internal/app/agent/token.go`
+- 吊销 API：`internal/transport/http/parity/agent.go`（`POST /api/v1/agents/:agent_id/revoke-token`）
+- agent 监听器 TLS 装配：`cmd/server/bootstrap/bootstrap.go`（`buildAgentTLS` / 明文告警）
 - 注册审计：`gen/http/handler/agent/agent_service.go`（`recordRegisterAudit`）
 - 仓库侧节点准入（enrollment）：`internal/app/repository/node_tasks.go`
   （`ExchangeEnrollment`，仓库节点的一次性注册令牌，独立于本文的 agent 注册令牌）

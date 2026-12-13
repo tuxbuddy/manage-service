@@ -1,21 +1,21 @@
 {
   "summary": {
-    "total": 342,
+    "total": 343,
     "by_source": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 240
+      "parity": 241
     },
     "by_contract": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 46,
-      "manual": 240
+      "manual": 241
     },
     "by_domain": {
-      "agent": 10,
+      "agent": 11,
       "agentca": 4,
       "ai": 20,
       "alerts": 9,
@@ -53,10 +53,10 @@
       "node-token": 6,
       "public": 15,
       "trpc-token": 42,
-      "user": 261
+      "user": 262
     },
     "by_risk": {
-      "admin": 17,
+      "admin": 18,
       "read": 147,
       "write": 178
     }
@@ -594,6 +594,19 @@
         "agent"
       ],
       "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.AckRepositoryConfig"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/revoke-token",
+      "domain": "agent",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.revokeAgentToken"
     },
     {
       "method": "GET",

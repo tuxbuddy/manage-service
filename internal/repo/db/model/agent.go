@@ -56,10 +56,14 @@ type Agent struct {
 	OperationProduct string `gorm:"size:128" json:"operation_product"`
 	AgentVersion     string `gorm:"size:64" json:"agent_version"`
 	// AuthTokenHash 是注册后签发给 agent 的接入令牌（sha256）；Prefix 便于审计识别。
-	AuthTokenHash   string    `gorm:"size:64;index" json:"-"`
-	AuthTokenPrefix string    `gorm:"size:16" json:"auth_token_prefix"`
-	Status          string    `gorm:"size:16;not null;default:allowed;index" json:"status"`
-	RegisteredAt    time.Time `gorm:"not null" json:"registered_at"`
+	AuthTokenHash   string `gorm:"size:64;index" json:"-"`
+	AuthTokenPrefix string `gorm:"size:16" json:"auth_token_prefix"`
+	// AuthTokenExpiresAt 是接入令牌过期时间（issue #34）：AGENT_TOKEN_TTL_HOURS
+	// >0 时新签发/轮换的令牌写入，到期后接入请求 401、需重新注册轮换新令牌；
+	// NULL = 不过期（缺省与存量令牌——agent 侧自动轮换未上线前的宽限）。
+	AuthTokenExpiresAt *time.Time `gorm:"column:auth_token_expires_at" json:"auth_token_expires_at,omitempty"`
+	Status             string     `gorm:"size:16;not null;default:allowed;index" json:"status"`
+	RegisteredAt       time.Time  `gorm:"not null" json:"registered_at"`
 	// LastSeenAt 即最近一次心跳时间（freshness 口径），每次心跳刷新。
 	LastSeenAt time.Time `gorm:"not null;index" json:"last_seen_at"`
 	// 最近一次心跳上报的运行时观测块原样 JSON（manage-agent#42/#43 配套）：

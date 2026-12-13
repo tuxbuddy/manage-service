@@ -294,3 +294,35 @@ auth:
 		t.Fatalf("env csrf exempt = %v, want login+logout", cookie.CSRFExemptPaths)
 	}
 }
+
+// AGENT_TOKEN_TTL_HOURS（issue #34）：YAML 缺省接线、env 覆盖、显式 0 = 关闭。
+func TestLoadAgentTokenTTLHours(t *testing.T) {
+	os.Unsetenv("AGENT_TOKEN_TTL_HOURS")
+	path := writeConfig(t, `
+agent:
+  token_ttl_hours: 24
+`)
+	if err := Init(path); err != nil {
+		t.Fatalf("Init(yaml) 失败: %v", err)
+	}
+	if GlobalConfig.Agent.TokenTTLHours != 24 {
+		t.Fatalf("yaml token_ttl_hours = %d, want 24", GlobalConfig.Agent.TokenTTLHours)
+	}
+
+	t.Setenv("AGENT_TOKEN_TTL_HOURS", "72")
+	if err := Init(path); err != nil {
+		t.Fatalf("Init(env) 失败: %v", err)
+	}
+	if GlobalConfig.Agent.TokenTTLHours != 72 {
+		t.Fatalf("env AGENT_TOKEN_TTL_HOURS = %d, want 72", GlobalConfig.Agent.TokenTTLHours)
+	}
+
+	// 显式 0 = 关闭令牌过期（覆盖 YAML 缺省）。
+	t.Setenv("AGENT_TOKEN_TTL_HOURS", "0")
+	if err := Init(path); err != nil {
+		t.Fatalf("Init(env=0) 失败: %v", err)
+	}
+	if GlobalConfig.Agent.TokenTTLHours != 0 {
+		t.Fatalf("env 0 must disable token TTL, got %d", GlobalConfig.Agent.TokenTTLHours)
+	}
+}

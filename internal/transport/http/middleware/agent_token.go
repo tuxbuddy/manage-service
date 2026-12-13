@@ -40,6 +40,41 @@ func allowSharedRegister(clientIP string) bool {
 	return limiter.(*rate.Limiter).Allow()
 }
 
+// agent 接入端点（注册之外）的限流参数（issue #34，按 agent 维度）：
+// 平均 10 次/秒、突发 20。心跳 30s / 指标 15s 一次的正常节奏远在其下；
+// 计量键优先取路径 agent_id（共享令牌与 per-agent 令牌同口径——同一只
+// 节点不因凭据形态绕过限流），无 agent_id 的端点（清单拉取/开放模式）
+// 按来源 IP。register 不在此列（共享注册路径已有 sharedRegisterLimiters）。
+const (
+	agentEndpointInterval = 100 * time.Millisecond
+	agentEndpointBurst    = 20
+)
+
+// agentEndpointLimiters 按 "agent:<id>" / "ip:<addr>" 保存接入端点限流器。
+var agentEndpointLimiters sync.Map
+
+// allowAgentEndpoint 判断该计量键是否允许继续（超出速率返回 false）。
+func allowAgentEndpoint(key string) bool {
+	limiter, _ := agentEndpointLimiters.LoadOrStore(key,
+		rate.NewLimiter(rate.Every(agentEndpointInterval), agentEndpointBurst))
+	return limiter.(*rate.Limiter).Allow()
+}
+
+// agentRateKey 返回接入端点的限流计量键：路径带 agent_id 时按 agent 维度，
+// 否则按来源 IP。
+func agentRateKey(c *app.RequestContext) string {
+	if agentID, ok := AgentIDFromPath(string(c.Path())); ok {
+		return "agent:" + strconv.FormatUint(agentID, 10)
+	}
+	return "ip:" + c.ClientIP()
+}
+
+// rejectAgentRateLimit 拒绝超出速率的接入请求（429）。
+func rejectAgentRateLimit(ctx context.Context, c *app.RequestContext) {
+	resp.Fail(ctx, c, apperrors.TooManyRequests("too many agent requests; slow down"))
+	c.Abort()
+}
+
 // RequireAgentAuth 保护 agent 接入端点：
 //   - 注册：onetimeOnly 时只接受一次性注册令牌（X-Register-Token，交给业务层
 //     校验），共享令牌注册路径关闭（显式放开时按来源 IP 限流）；
@@ -91,24 +126,46 @@ func RequireAgentAuth(svc *agentapp.Service, sharedToken string, onetimeOnly boo
 			return
 		}
 		if sharedToken != "" && validAgentToken(sharedToken, provided) {
+			// 共享令牌接入面同样限流（issue #34）：同节点按 agent_id、无节点
+			// 维度时按来源 IP。
+			if !allowAgentEndpoint(agentRateKey(c)) {
+				rejectAgentRateLimit(ctx, c)
+				return
+			}
 			c.Next(ctx)
 			return
 		}
 		if provided != "" && svc != nil {
 			if agentID, ok := AgentIDFromPath(path); ok {
 				if _, err := svc.Authenticate(ctx, agentID, provided); err == nil {
+					// per-agent 令牌按 agent 维度限流（认证成功才消耗配额——
+					// 伪造令牌挤不掉真实节点的额度）。
+					if !allowAgentEndpoint("agent:" + strconv.FormatUint(agentID, 10)) {
+						rejectAgentRateLimit(ctx, c)
+						return
+					}
 					c.Next(ctx)
 					return
 				}
 			}
 		}
 		if sharedToken == "" && provided == "" {
+			// 开放模式（无任何凭据）：按来源 IP 限流兜底。
+			if !allowAgentEndpoint("ip:" + c.ClientIP()) {
+				rejectAgentRateLimit(ctx, c)
+				return
+			}
 			c.Next(ctx)
 			return
 		}
 		// 开放模式（未配共享令牌）下的清单拉取：该端点不带 agent_id，没有
-		// per-agent 凭据可校验，平面开放即放行（与 register 的开放语义一致）。
+		// per-agent 凭据可校验，平面开放即放行（与 register 的开放语义一致），
+		// 但按来源 IP 限流。
 		if sharedToken == "" && path == releaseManifestPath {
+			if !allowAgentEndpoint("ip:" + c.ClientIP()) {
+				rejectAgentRateLimit(ctx, c)
+				return
+			}
 			c.Next(ctx)
 			return
 		}

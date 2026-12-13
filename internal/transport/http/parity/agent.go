@@ -26,6 +26,31 @@ func RegisterAgentRuntime(h *server.Hertz) {
 	h.GET("/api/v1/agents/:agent_id/runtime-status", agentRuntimeStatus)
 }
 
+// RegisterAgentToken 注册接入令牌生命周期路由（issue #34，仅主监听器）：
+// 超管吊销节点接入令牌——清空令牌后下一次心跳等接入请求 401，节点须带
+// 一次性注册令牌重新注册轮换新令牌（register 按 uuid 幂等）。
+func RegisterAgentToken(h *server.Hertz) {
+	h.POST("/api/v1/agents/:agent_id/revoke-token", revokeAgentToken)
+}
+
+// revokeAgentToken 处理 POST /api/v1/agents/:agent_id/revoke-token。
+func revokeAgentToken(ctx context.Context, c *app.RequestContext) {
+	operator, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	agentID, err := pathID(c, "agent_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	if err := S().Agent.RevokeAgentToken(ctx, operator, agentID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"ok": true})
+}
+
 // agentRuntimeStatus 返回节点心跳新鲜度与最近一次心跳上报的两个观测块。
 func agentRuntimeStatus(ctx context.Context, c *app.RequestContext) {
 	user, ok := requireUser(ctx, c)
