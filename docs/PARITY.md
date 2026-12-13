@@ -281,3 +281,39 @@
   installed count，服务端新增分机型安装计数）；`ListClusters` 输出 `creator/describe/instance_count`。
 - 测试：`trpcwire` 单测覆盖帧编解码、动态响应类型归一化、业务错误码、未知方法；真实服务二进制 E2E 通过。
   对 167 个方法做空参数二进制扫描：41 个成功、126 个预期业务参数错误、0 个协议/编码错误。
+
+## Legacy Adapter 弃用节奏与入口调用量指标（issue #5）
+
+所有旧协议入口都收敛在 Legacy Adapter 隔离层内（`internal/transport/tcp` +
+`internal/transport/legacytrpc` + `internal/transport/http/parity`），业务层不含旧帧解析。
+每个旧入口的调用量注册在 `internal/transport/legacymetrics`，随 `/metrics` 抓取面暴露，
+作为下线评估取数依据：
+
+| 指标 | 标签 | 覆盖入口 |
+|---|---|---|
+| `legacy_adapter_tcp_frames_total` | `frame_type`、`result`（ok/unsupported/decode_error） | 旧 TCP 帧网关（注册/心跳/续签/DataSmall/large-data/物料帧） |
+| `legacy_adapter_trpc_requests_total` | `service`、`method`、`transport`（json_http/binary） | 旧 tRPC JSON HTTP（`/trpc.*`）与 tRPC unary 二进制网关 |
+| `legacy_adapter_parity_http_requests_total` | `route`（路由模板）、`code` | agent 监听器上的 parity HTTP 路由（主监听器另有全量 `app_http_*`） |
+
+### 鉴权与审计对齐
+
+- 旧 tRPC JSON/二进制入口沿用与新 REST 相同的 HS256 JWT：token 从 `X-Token` /
+  `Authorization`（含 tRPC metadata 透传）取出后由适配层转发到新 REST 校验，不引入
+  独立凭据体系。
+- 旧入口写操作的审计与新协议同规则：`Audit` 中间件对 `/trpc.*` 路径按同一取法解析
+  token 并记录操作者身份；无有效 token（节点内部 RPC、未登录）不产生审计记录，与
+  新协议「只记录已认证请求」的边界一致。回归测试见
+  `internal/transport/http/middleware/audit_test.go`。
+- 旧 TCP 帧网关是 agent 接入面（注册/心跳/上报），对齐新协议 agent 端点语义：不做
+  控制台审计；节点身份靠 mTLS 客户端证书（CN=agent_id）或一次性注册令牌。
+
+### 弃用节奏（建议）
+
+1. 现状：旧入口全量可用，响应已携带 `Deprecation: true` 与 `Warning: 299` 头
+   （tRPC JSON/二进制入口），客户端可据此监控自身迁移。
+2. 阶段一：观察 `legacy_adapter_*_total` 指标，按 service/method 排出迁移清单
+   （连续 30 天零调用的方法先标记下线候选）。
+3. 阶段二：调用方迁移到 `/api/v1` REST 后，按域关闭对应 tRPC 服务前缀与 TCP 帧
+   类型（未桥接帧已回 `TypeError` 引导切 HTTP 模式）。
+4. 阶段三：旧 TCP 监听器（`AGENT_TCP_LISTEN_ADDR`）与二进制网关
+   （`LEGACY_TRPC_LISTEN_ADDR`）在调用量归零后从 bootstrap 移除。

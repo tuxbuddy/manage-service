@@ -25,6 +25,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/transport/legacymetrics"
 )
 
 var serviceRoutes = []struct {
@@ -60,7 +61,7 @@ func Register(h *server.Hertz) {
 		prefix := item.prefix
 		routes := item.routes
 		handler := func(ctx context.Context, c *app.RequestContext) {
-			handle(ctx, c, routes, string(c.Param("method")))
+			handle(ctx, c, prefix, routes, string(c.Param("method")))
 		}
 		h.POST(prefix+"/:method", handler)
 		// 旧契约前缀双收：ocmanager（旧调用方与二进制网关的契约原名）+
@@ -83,12 +84,24 @@ func alternatePrefix(prefix string) string {
 	return ""
 }
 
-func handle(ctx context.Context, c *app.RequestContext, routes map[string]route, method string) {
+// handle 是旧 tRPC JSON HTTP 入口的统一分发器。
+// service 是旧契约服务全名（如 /trpc.manage.repository.RepositoryService），
+// 仅用于调用量打点，不影响路由行为。
+func handle(ctx context.Context, c *app.RequestContext, service string, routes map[string]route, method string) {
+	// 弃用提示（issue #5 建议方案 3）：响应头携带废弃标记，客户端可据此
+	// 监控迁移进度；下线节奏见 docs/PARITY.md「Legacy Adapter 弃用节奏」。
+	c.Header("Deprecation", "true")
+	c.Header("Warning", `299 - "legacy tRPC contract is deprecated; migrate to /api/v1 REST"`)
+
 	rt, ok := routes[method]
 	if !ok || (rt.Path == "" && rt.Special == "") {
+		// 未实现方法用固定标签计数：method 来自用户输入，直接做 label
+		// 会被随机路径撑爆序列。
+		legacymetrics.CountTRPC(service, "unimplemented", legacymetrics.TransportJSONHTTP)
 		writeLegacyError(c, 501001, "legacy method not implemented: "+method)
 		return
 	}
+	legacymetrics.CountTRPC(service, method, legacymetrics.TransportJSONHTTP)
 	body := map[string]any{}
 	if raw, bodyErr := c.Body(); bodyErr == nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, &body); err != nil {

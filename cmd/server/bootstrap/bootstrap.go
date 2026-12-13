@@ -52,6 +52,7 @@ import (
 	authmw "github.com/tuxbuddy/manage-service/internal/transport/http/middleware"
 	mirrorhttp "github.com/tuxbuddy/manage-service/internal/transport/http/mirror"
 	parityhttp "github.com/tuxbuddy/manage-service/internal/transport/http/parity"
+	"github.com/tuxbuddy/manage-service/internal/transport/legacymetrics"
 
 	legacytrpc "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc"
 	"github.com/tuxbuddy/manage-service/internal/transport/legacytrpc/trpcwire"
@@ -204,7 +205,9 @@ func Run() error {
 		}
 		h.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken, cfg.Agent.OnetimeTokenOnly))
 		auditSvc = auditsvc.NewService()
-		h.Use(authmw.Audit(auditSvc))
+		// 审计中间件同时拿到 auth 服务：/trpc.* 兼容路径绕过 RequireAuth，
+		// 需要在这里按同一规则解析用户后写审计（issue #5 验收第 3 条）。
+		h.Use(authmw.Audit(auditSvc, authSvc))
 
 		// IDL 生成路由
 		hertzrouter.GeneratedRegister(h)
@@ -428,6 +431,9 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 		SkipPaths:           []string{"/health", "/ping", "/buildVersion"},
 		DisableResponseWrap: true,
 	})...)
+	// parity HTTP 入口按路由模板计数（issue #5）：agent 监听器没有全局
+	// app_http_* 指标中间件，旧契约 parity 面的调用量在这里补齐。
+	ah.Use(legacymetrics.ParityMiddleware())
 	ah.Use(authmw.RequireAgentCertMatch(cfg.Agent.RequireClientCert))
 	ah.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken, cfg.Agent.OnetimeTokenOnly))
 

@@ -25,6 +25,7 @@ import (
 
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/transport/legacymetrics"
 )
 
 // Run 启动 TCP 兼容监听器，直到 ctx 取消。
@@ -110,9 +111,16 @@ func serveConn(ctx context.Context, conn net.Conn, bridge *bridge) {
 		if err != nil {
 			if !errors.Is(err, os.ErrDeadlineExceeded) {
 				log.Debug("agent frame read ended", "agent_id", agentID, "error", err)
+				// 协议级坏帧（magic/未知类型/超限/版本）计入旧入口调用量
+				// 的 decode_error 形态（下线依据要含坏流量）；纯连接级
+				// EOF/超时不计。
+				legacymetrics.CountTCPFrame("unknown", legacymetrics.TCPResultDecodeError)
 			}
 			return
 		}
+		// 旧入口调用量打点（issue #5）：按帧类型计数，未桥接帧标
+		// unsupported，供旧协议下线评估取数。
+		result := legacymetrics.TCPResultOK
 		switch frame.Type {
 		case protocol.TypeRegister:
 			agentID = handleRegister(ctx, conn, bridge.svc, frame, log)
@@ -148,9 +156,11 @@ func serveConn(ctx context.Context, conn net.Conn, bridge *bridge) {
 			bridge.handleLargeError(frame)
 		default:
 			// 任务/文件/物料帧尚未桥接；明确返回错误，避免 agent 等待。
+			result = legacymetrics.TCPResultUnsupported
 			_ = writeFrame(conn, frame.SeqID, protocol.TypeError,
 				[]byte("frame type not supported by manage-service; switch agent to control_plane HTTP mode"))
 		}
+		legacymetrics.CountTCPFrame(frame.Type.String(), result)
 	}
 }
 

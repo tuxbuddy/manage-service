@@ -35,6 +35,8 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 	trpcpb "trpc.group/trpc/trpc-protocol/pb/go/trpc"
+
+	"github.com/tuxbuddy/manage-service/internal/transport/legacymetrics"
 )
 
 //go:embed descriptors.pb
@@ -231,15 +233,21 @@ func (g *Gateway) handleFrame(ctx context.Context, frame []byte) ([]byte, bool, 
 	}
 	service, resolvedName, ok := g.resolveService(serviceName)
 	if !ok {
+		// 未知服务用固定标签计数，避免用户输入进 label 撑爆序列。
+		legacymetrics.CountTRPC("unimplemented", "unimplemented", legacymetrics.TransportBinary)
 		return encodeErrorFrame(head, request, trpcpb.TrpcRetCode_TRPC_SERVER_NOSERVICE_ERR,
 			"legacy service not found: "+serviceName), false, nil
 	}
 	serviceName = resolvedName
 	method := service.Methods().ByName(protoreflect.Name(methodName))
 	if method == nil {
+		legacymetrics.CountTRPC(serviceName, "unimplemented", legacymetrics.TransportBinary)
 		return encodeErrorFrame(head, request, trpcpb.TrpcRetCode_TRPC_SERVER_NOFUNC_ERR,
 			"legacy method not found: "+serviceName+"/"+methodName), false, nil
 	}
+	// 旧 tRPC 二进制入口调用量打点（issue #5）。此后请求会转发到 legacytrpc
+	// JSON 适配层，适配层按 json_http 另计一次，transport 标签区分两个入口。
+	legacymetrics.CountTRPC(serviceName, methodName, legacymetrics.TransportBinary)
 	payload, frameworkRet, decodeErr := decodeRequestBody(request, method, rawBody)
 	if decodeErr != "" {
 		return encodeErrorFrame(head, request, frameworkRet, decodeErr), false, nil
