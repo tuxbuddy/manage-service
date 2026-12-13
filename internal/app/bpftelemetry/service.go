@@ -1,0 +1,267 @@
+// Package bpftelemetry 承接 bpf-event/v1 遥测（eBPF 直方图批次与内核事件）
+// 的入库、幂等去重与查询（issue #8，对齐 manage-agent#1/#8 与 system-monitor
+// Evidence Contract）。
+//
+// 时间语义（验收第 3 条）：
+//   - observed_at 是事件在内核/节点发生的原始时间，spool 补发时原样保留，
+//     绝不改写成入库时间；
+//   - maxFutureSkew 只约束未来：observed_at 超前于服务端时钟且超出容忍值时，
+//     按 quality=stale 落库并记录 reason（不拒收、不改时间）；
+//   - 历史补发按独立窗口（BPF_HISTORY_WINDOW_HOURS，缺省 24h）接收：窗口内
+//     的历史事件正常入库；早于窗口的按 quality=stale 落库（保留取证价值，
+//     看板可按 quality 过滤）。
+//
+// 存储分层：关系库始终写入（摘要 + 逐桶 + 事件，作为降级查询面与元数据层）；
+// ClickHouse 启用时逐桶/事件镜像一份用于长期分析，镜像失败不影响主链路
+// （记录日志），未启用时行为完全一致——「关系库摘要」即明确的降级形态。
+package bpftelemetry
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	ekitmetrics "github.com/oekit/metrics"
+
+	bpfevent "github.com/tuxbuddy/manage-service/internal/app/bpfevent"
+	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+)
+
+// maxFutureSkew 只约束未来时间（历史补发走 HistoryWindowHours）。
+const maxFutureSkew = 10 * time.Minute
+
+var (
+	// ingestItems 摄取结果计数：type（histogram/kernel_event）× result
+	// （accepted/duplicate/stale）。标签取值受控，序列有界。
+	ingestItems = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "bpf_telemetry_items_total",
+		Help: "bpf-event/v1 telemetry items ingested by type and result",
+	}, []string{"type", "result"})
+
+	registerOnce sync.Once
+)
+
+func registerMetrics() {
+	registerOnce.Do(func() {
+		ekitmetrics.Registry.MustRegister(ingestItems)
+	})
+}
+
+func countIngest(itemType, result string) {
+	registerMetrics()
+	ingestItems.WithLabelValues(itemType, result).Inc()
+}
+
+// Service 是 bpf 遥测的领域服务。
+type Service struct {
+	repo   *dao.BPFTelemetryRepository
+	agents *dao.AgentRepository
+	ch     *clickhouseMirror
+}
+
+func NewService() *Service {
+	registerMetrics()
+	return &Service{
+		repo:   dao.NewBPFTelemetryRepository(),
+		agents: dao.NewAgentRepository(),
+		ch:     sharedClickHouseMirror(),
+	}
+}
+
+func historyWindow() time.Duration {
+	hours := 24
+	if conf.GlobalConfig != nil && conf.GlobalConfig.BPFTelemetry.HistoryWindowHours > 0 {
+		hours = conf.GlobalConfig.BPFTelemetry.HistoryWindowHours
+	}
+	return time.Duration(hours) * time.Hour
+}
+
+func maxItemsPerPayload() int {
+	if conf.GlobalConfig != nil && conf.GlobalConfig.BPFTelemetry.MaxItemsPerPayload > 0 {
+		return conf.GlobalConfig.BPFTelemetry.MaxItemsPerPayload
+	}
+	return 1000
+}
+
+// IngestTyped 处理一次 data_type 41/42 的类型化上报，返回入库条数。
+// 每条独立处置：非法条目计数并跳过（单条坏数据不拖垮整批），时间越界
+// （过未来 / 超历史窗口）按 stale 落库保留原始 observed_at。
+func (s *Service) IngestTyped(ctx context.Context, agentID uint64, payload *plugindata.TypedPayload) (int, error) {
+	now := time.Now().UTC()
+	window := historyWindow()
+	itemType := "kernel_event"
+	if payload.DataType == plugindata.DataTypeBPFHistogram {
+		itemType = "histogram"
+	}
+	limit := maxItemsPerPayload()
+	inserted := 0
+	for i, item := range payload.Items {
+		if i >= limit {
+			break
+		}
+		observed, ok := bpfevent.ParseObservedAt(item.ObservedAt)
+		if !ok {
+			// 契约时间非法；分流解码已按错误码拦截，这里兜底跳过。
+			countIngest(itemType, "rejected_invalid")
+			continue
+		}
+		quality, reason := model.BPFQualityValid, ""
+		switch {
+		case observed.After(now.Add(maxFutureSkew)):
+			// 只约束未来：不拒收不改时间，标记 stale 供看板过滤。
+			quality, reason = model.BPFQualityStale, "future_skew_exceeded"
+			countIngest(itemType, "stale")
+		case observed.Before(now.Add(-window)):
+			// 早于历史窗口：保留取证价值，标记 stale。
+			quality, reason = model.BPFQualityStale, "history_window_exceeded"
+			countIngest(itemType, "stale")
+		}
+		if item.IsHistogram {
+			ok, err := s.insertHistogram(ctx, agentID, payload, item, observed, now, quality, reason)
+			if err != nil {
+				return inserted, err
+			}
+			if ok {
+				inserted++
+				countIngest(itemType, "accepted")
+			} else {
+				countIngest(itemType, "duplicate")
+			}
+			continue
+		}
+		ok, err := s.insertKernelEvent(ctx, agentID, payload, item, observed, now, quality, reason)
+		if err != nil {
+			return inserted, err
+		}
+		if ok {
+			inserted++
+			countIngest(itemType, "accepted")
+		} else {
+			countIngest(itemType, "duplicate")
+		}
+	}
+	for i := limit; i < len(payload.Items); i++ {
+		countIngest(itemType, "dropped_over_limit")
+	}
+	return inserted, nil
+}
+
+func (s *Service) insertHistogram(ctx context.Context, agentID uint64, payload *plugindata.TypedPayload,
+	item plugindata.TypedItem, observed, now time.Time, quality, reason string,
+) (bool, error) {
+	eventID := histogramEventID(agentID, payload.Plugin, item)
+	row := &model.BPFHistogramSample{
+		EventID: eventID, AgentID: agentID, ResourceID: item.ResourceID,
+		Kind: item.Kind, Unit: item.Unit,
+		BucketCount: len(item.Buckets), TotalCount: item.Summaries.Count,
+		Sum: item.Summaries.Sum, Min: item.Summaries.Min, Max: item.Summaries.Max,
+		P50: item.P50, P99: item.P99,
+		LabelsJSON:  bpfevent.CanonicalLabels(item.Labels),
+		ArtifactRef: item.ArtifactRef, Source: item.Source,
+		Quality: quality, Reason: reason,
+		Plugin: payload.Plugin, AgentVersion: payload.Version,
+		ObservedAt: observed, IngestedAt: now,
+	}
+	inserted, err := s.repo.InsertHistogramSample(ctx, row)
+	if err != nil || !inserted {
+		return false, err
+	}
+	buckets := make([]*model.BPFHistogramBucket, 0, len(item.Buckets))
+	for _, bucket := range item.Buckets {
+		buckets = append(buckets, &model.BPFHistogramBucket{
+			SampleID: row.ID, AgentID: agentID, ResourceID: item.ResourceID,
+			Kind: item.Kind, LE: bucket.LE, Count: bucket.Count,
+			ObservedAt: observed, IngestedAt: now,
+		})
+	}
+	if err := s.repo.InsertHistogramBatches(ctx, buckets); err != nil {
+		return false, err
+	}
+	s.ch.mirrorHistogram(agentID, item, observed, now)
+	return true, nil
+}
+
+func (s *Service) insertKernelEvent(ctx context.Context, agentID uint64, payload *plugindata.TypedPayload,
+	item plugindata.TypedItem, observed, now time.Time, quality, reason string,
+) (bool, error) {
+	severity := model.DefaultBPFSeverity(item.Kind)
+	if raw, ok := item.Labels["severity"].(string); ok && raw != "" {
+		severity = raw
+	}
+	row := &model.BPFKernelEvent{
+		EventID: kernelEventID(agentID, payload.Plugin, item),
+		AgentID: agentID, ResourceID: item.ResourceID,
+		Kind: item.Kind, Severity: severity,
+		Value: item.Value, Unit: item.Unit,
+		LabelsJSON:  bpfevent.CanonicalLabels(item.Labels),
+		PayloadJSON: string(item.Raw),
+		ArtifactRef: item.ArtifactRef, Source: item.Source,
+		Quality: quality, Reason: reason,
+		Plugin: payload.Plugin, AgentVersion: payload.Version,
+		ObservedAt: observed, IngestedAt: now,
+	}
+	inserted, err := s.repo.InsertKernelEvent(ctx, row)
+	if err != nil || !inserted {
+		return false, err
+	}
+	s.ch.mirrorEvent(agentID, payload.Plugin, item, severity, observed, now, quality, reason)
+	return true, nil
+}
+
+// histogramEventID / kernelEventID 计算幂等去重指纹：agent + 插件 + 条目
+// 内容（kind/observed_at/单位/标签/桶或值）。agent 重试与 spool 补发产生
+// 相同字节流 → 相同指纹 → 唯一索引去重，避免重复告警。
+func fingerprint(parts ...string) string {
+	sum := sha256.Sum256([]byte(joinParts(parts)))
+	return hex.EncodeToString(sum[:])
+}
+
+func histogramEventID(agentID uint64, plugin string, item plugindata.TypedItem) string {
+	return fingerprint("hist", uint64String(agentID), plugin, item.Kind, item.ObservedAt,
+		item.Unit, item.ResourceID, item.ArtifactRef,
+		bpfevent.CanonicalLabels(item.Labels), bucketsFingerprint(item.Buckets))
+}
+
+func kernelEventID(agentID uint64, plugin string, item plugindata.TypedItem) string {
+	return fingerprint("evt", uint64String(agentID), plugin, item.Kind, item.ObservedAt,
+		item.Unit, item.ResourceID, item.ArtifactRef,
+		bpfevent.CanonicalLabels(item.Labels), floatString(item.Value))
+}
+
+func bucketsFingerprint(buckets []bpfevent.Bucket) string {
+	out := make([]byte, 0, len(buckets)*24)
+	for _, bucket := range buckets {
+		out = append(out, floatString(bucket.LE)...)
+		out = append(out, ':')
+		out = append(out, uint64String(bucket.Count)...)
+		out = append(out, ';')
+	}
+	return string(out)
+}
+
+func joinParts(parts []string) string {
+	out := ""
+	for i, part := range parts {
+		if i > 0 {
+			out += "|"
+		}
+		out += part
+	}
+	return out
+}
+
+func uint64String(v uint64) string {
+	return strconv.FormatUint(v, 10)
+}
+
+func floatString(v float64) string {
+	return strconv.FormatFloat(v, 'g', -1, 64)
+}

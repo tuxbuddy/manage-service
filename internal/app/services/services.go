@@ -15,6 +15,7 @@ import (
 	orgsvc "github.com/tuxbuddy/manage-service/internal/app/org"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
 )
 
 // Services 持有两套传输共用的领域服务实例集合。
@@ -29,6 +30,7 @@ type Services struct {
 	Command    *commandsvc.Service
 	Project    *projectsvc.Service
 	PluginData *plugindata.Service
+	BPF        *bpftelemetry.Service
 }
 
 var loaded *Services
@@ -46,7 +48,11 @@ func Init() {
 		Command:    commandsvc.NewService(),
 		Project:    projectsvc.NewService(),
 		PluginData: plugindata.NewService(),
+		BPF:        bpftelemetry.NewService(),
 	}
+	// bpf 遥测委托（issue #8）：插件数据入口按 data_type 分流后，41/42
+	// 条目交给 BPF 服务入库。插件入口（HTTP + 旧 TCP 帧）共用同一委托。
+	plugindata.SetTypedHandler(loaded.BPF)
 }
 
 // Get 返回已装载集合（未装载 panic 即编程错误——装配序缺失当场暴露）。

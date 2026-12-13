@@ -1,0 +1,54 @@
+// hook.go 类型化遥测的装配缝：plugindata 按 data_type 分流后把 41/42 条目
+// 委托给 bpftelemetry 处理。用接口注入而不是直接依赖，避免
+// plugindata ↔ bpftelemetry 循环引用（bpftelemetry 需要复用本包的
+// TypedPayload 解码产物）。生产装配点在 internal/app/services.Init。
+package plugindata
+
+import (
+	"context"
+	"sync"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	ekitmetrics "github.com/oekit/metrics"
+)
+
+// TypedIngestHandler 处理一次类型化遥测上报（data_type 41 直方图 / 42 内核事件）。
+type TypedIngestHandler interface {
+	IngestTyped(ctx context.Context, agentID uint64, payload *TypedPayload) (int, error)
+}
+
+var (
+	typedHandlerMu sync.RWMutex
+	typedHandler   TypedIngestHandler
+)
+
+// SetTypedHandler 装配类型化遥测委托（进程内一次；测试可换装）。
+func SetTypedHandler(handler TypedIngestHandler) {
+	typedHandlerMu.Lock()
+	defer typedHandlerMu.Unlock()
+	typedHandler = handler
+}
+
+func typedIngestHandler() TypedIngestHandler {
+	typedHandlerMu.RLock()
+	defer typedHandlerMu.RUnlock()
+	return typedHandler
+}
+
+// unknownDataTypeCounter 未知 data_type 计数（issue #8 验收第 4 条）：
+// 明确拒绝并计数，不静默落脏数据。具体 data_type 数值只进错误文案，
+// 不做 label（用户输入防序列爆炸）。
+var unknownDataTypeCounter = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "plugin_data_unknown_data_type_total",
+	Help: "PluginData payloads rejected for unsupported data_type",
+})
+
+var registerUnknownCounterOnce sync.Once
+
+func countUnknownDataType() {
+	registerUnknownCounterOnce.Do(func() {
+		ekitmetrics.Registry.MustRegister(unknownDataTypeCounter)
+	})
+	unknownDataTypeCounter.Inc()
+}

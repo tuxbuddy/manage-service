@@ -24,6 +24,7 @@ type Config struct {
 	Command         CommandConfig
 	PluginData      PluginDataConfig
 	Metric          MetricConfig
+	BPFTelemetry    BPFTelemetryConfig
 	Audit           AuditConfig
 	ShutdownTimeout time.Duration
 	// CORSAllowOrigins 生产建议显式白名单；空 = ["*"]（仅开发）。
@@ -228,6 +229,19 @@ type PluginDataConfig struct {
 	MaxPayloadBytes int64
 }
 
+// BPFTelemetryConfig 控制 bpf-event/v1 遥测（eBPF 直方图 / 内核事件）摄取（issue #8）。
+type BPFTelemetryConfig struct {
+	// HistoryWindowHours 接受的历史补发窗口（小时）。observed_at 早于
+	// now-窗口 的批次按 stale 质量落库（保留原始时间，供审计取证）；
+	// 缺省 24h——节点断链后从磁盘 spool 补发的场景由该窗口覆盖。
+	HistoryWindowHours int
+	// RetentionHours 直方图/事件保留小时数；0 表示不自动清理，缺省 720（30 天）。
+	RetentionHours int
+	// MaxItemsPerPayload 单批直方图/事件条数上限；缺省 1000（与节点侧
+	// 批量分片对齐，超出部分截断并计数）。
+	MaxItemsPerPayload int
+}
+
 // CommandConfig 控制命令助手的超时、输出上限与等待下发时长。
 type CommandConfig struct {
 	// DefaultTimeoutSec 新建自定义命令的默认超时；缺省 120。
@@ -420,6 +434,11 @@ func Load() (*Config, error) {
 		PluginData: PluginDataConfig{
 			RetentionHours:  config.GetIntWithDefault("PLUGIN_DATA_RETENTION_HOURS", fileDefaults.pluginDataRetentionHours),
 			MaxPayloadBytes: parseInt64Default("PLUGIN_DATA_MAX_BYTES", fileDefaults.pluginDataMaxBytes),
+		},
+		BPFTelemetry: BPFTelemetryConfig{
+			HistoryWindowHours: config.GetIntWithDefault("BPF_HISTORY_WINDOW_HOURS", 24),
+			RetentionHours:     config.GetIntWithDefault("BPF_RETENTION_HOURS", 720),
+			MaxItemsPerPayload: config.GetIntWithDefault("BPF_MAX_ITEMS_PER_PAYLOAD", 1000),
 		},
 		Audit: AuditConfig{
 			ReadEnabled:   parseBoolDefault("AUDIT_READ_ENABLED", fileDefaults.auditReadEnabled),

@@ -41,6 +41,7 @@ import (
 	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
+	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
 	commandapp "github.com/tuxbuddy/manage-service/internal/app/command"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	opsapp "github.com/tuxbuddy/manage-service/internal/app/ops"
@@ -227,6 +228,8 @@ func Run() error {
 		parityhttp.RegisterRepositoryNode(h)
 		parityhttp.RegisterConfig(h)
 		parityhttp.RegisterCommandExtras(h)
+		// bpf 遥测查询面（issue #8）：直方图分位数/桶分布与内核事件列表。
+		parityhttp.RegisterBPFTelemetry(h)
 		legacytrpc.Register(h)
 
 		// 公开仓库文件服务：节点按 /repo/<id>/current 或 /repo/<id>/revisions/<rev> 拉取
@@ -336,6 +339,8 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	async.GoSafeLabeled("ai-attachment-sweeper", func() { aiapp.Default().RunAttachmentSweeper(app.Context()) })
 	async.GoSafeLabeled("plugindata-retention", func() { plugindata.NewService().RunRetention(app.Context(), logger) })
 	async.GoSafeLabeled("metric-retention", func() { metricsvc.NewService().RunRetention(app.Context(), cfg.Metric.RetentionHours, logger) })
+	// bpf 遥测保留期（issue #8）：直方图/内核事件过期行清理。
+	async.GoSafeLabeled("bpf-telemetry-retention", func() { bpftelemetry.NewService().RunRetention(app.Context(), logger) })
 	async.GoSafeLabeled("audit-retention", func() { auditSvc.RunRetention(app.Context(), cfg.Audit.RetentionDays, logger) })
 	async.GoSafeLabeled("command-reaper", func() { commandSvc.RunReaper(app.Context()) })
 	async.GoSafeLabeled("ops-reaper", func() { opsapp.NewService().RunReaper(app.Context()) })

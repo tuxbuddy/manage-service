@@ -37,6 +37,9 @@ func NewService() *Service {
 
 // Ingest 解析一份原始插件上报并落库。
 //
+// data_type 分流（issue #8）：0/1 走旧 MetricsData 路径；41/42 委托给
+// 类型化遥测处理（bpf 直方图 / 内核事件，装配时注入）；其余类型明确
+// 拒绝（4xx + 指标），不做猜测性解析。
 // 数值型指标同时写入 metric_samples，保持旧 os_monitor 图表可用；
 // 字符串型指标（BIOS、内核模块、用户、sysctl 等）只写 instance_plugin_data。
 func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, error) {
@@ -49,6 +52,23 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, 
 	}
 	if agent.Status != model.AgentStatusAllowed || !agent.AgentInstalled {
 		return 0, apperrors.Forbidden("agent is blocked or not installed")
+	}
+	// 类型化分流：白名单外返回 UnsupportedDataTypeError（可诊断 4xx + 计数）。
+	typed, err := DecodeTyped(raw)
+	if err != nil {
+		var unsupported *UnsupportedDataTypeError
+		if errors.As(err, &unsupported) {
+			countUnknownDataType()
+			return 0, apperrors.BadRequest(err.Error())
+		}
+		return 0, apperrors.BadRequest("invalid plugin payload: " + err.Error())
+	}
+	if typed != nil {
+		handler := typedIngestHandler()
+		if handler == nil {
+			return 0, apperrors.InternalError("typed telemetry handler is not wired")
+		}
+		return handler.IngestTyped(ctx, agentID, typed)
 	}
 	payload, err := Decode(raw)
 	if err != nil {

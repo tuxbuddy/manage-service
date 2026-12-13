@@ -317,3 +317,32 @@
    类型（未桥接帧已回 `TypeError` 引导切 HTTP 模式）。
 4. 阶段三：旧 TCP 监听器（`AGENT_TCP_LISTEN_ADDR`）与二进制网关
    （`LEGACY_TRPC_LISTEN_ADDR`）在调用量归零后从 bootstrap 移除。
+
+## eBPF 直方图与内核事件摄取（issue #8，bpf-event/v1）
+
+对齐 tuxbuddy/manage-agent#1/#8 与 system-monitor Evidence Contract 的类型化遥测：
+
+- **data_type 白名单分流**（`internal/app/plugindata/typed.go`）：`0/1` 旧 MetricsData 原路径不变；
+  `41` bpf 直方图批次；`42` bpf 内核事件（data = JSON 对象 / 对象数组，可 zlib 压缩）。
+  其余类型（OTLP 21/23、TMByte 5 等）明确拒绝：4xx + `plugin_data_unknown_data_type_total` 计数，
+  不做猜测性解析、不落脏数据。契约校验在 `internal/app/bpfevent`（自 manage-agent
+  `internal/bpfevent` 摄取侧移植，字段规则 / kind 表 / 错误码逐字一致），黄金向量
+  `internal/app/bpfevent/testdata/bpf-event-vectors.json` 全量回归。
+- **时间语义**：`observed_at`（内核/节点发生时间）补发时原样保留，`ingested_at` 单独记录；
+  `maxFutureSkew(10min)` 只约束未来（越界按 `quality=stale` + `future_skew_exceeded` 落库，
+  不改时间不拒收）；历史补发按 `BPF_HISTORY_WINDOW_HOURS`（缺省 24h）窗口接收，早于窗口
+  按 `stale/history_window_exceeded` 保留取证。
+- **存储**（`bpf_histogram_samples` + `bpf_histogram_buckets` + `bpf_kernel_events`，AutoMigrate）：
+  直方图存摘要（count/sum/min/max + p50/p99 桶上界近似）与逐桶展开行；内核事件按
+  `event_id`（内容指纹 sha256）唯一索引幂等去重，agent 重试 / spool 补发不产生重复告警；
+  payload_json 透传、quality/reason 透传（valid/stale + 原因）。
+- **ClickHouse 可选镜像**（`internal/app/bpftelemetry/clickhouse.go`）：URL 配置时逐桶 / 事件
+  镜像（ReplacingMergeTree 按 event_id 幂等），镜像失败仅记日志不影响主链路；未启用时
+  关系库摘要即降级查询面，行为完全一致。
+- **查询 API**（`/api/v1`，`parity.RegisterBPFTelemetry`）：
+  `GET /projects/:id/bpf/histograms`（时间范围 + kind + resource_id + `label=k=v` 过滤 →
+  合并桶分布 + p50/p95/p99 + quality 计数）、`GET /projects/:id/bpf/kernel-events`
+  （kind/severity/quality/时间范围过滤）、`GET /projects/:id/bpf/kinds`。
+- **指标**：`bpf_telemetry_items_total{type,result}`（accepted/duplicate/stale/rejected_invalid/
+  dropped_over_limit）+ 未知 data_type 计数。
+- resource_id 已作为可选身份字段透传入库（对齐 #6 Resource Contract 的渐进迁移）。
