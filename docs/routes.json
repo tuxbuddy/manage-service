@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 341,
+    "total": 342,
     "by_source": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 239
+      "parity": 240
     },
     "by_contract": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 46,
-      "manual": 239
+      "manual": 240
     },
     "by_domain": {
       "agent": 10,
@@ -20,7 +20,7 @@
       "ai": 20,
       "alerts": 9,
       "artifact": 12,
-      "audit": 15,
+      "audit": 16,
       "auth": 7,
       "bpf_telemetry": 3,
       "cluster": 2,
@@ -53,10 +53,10 @@
       "node-token": 6,
       "public": 15,
       "trpc-token": 42,
-      "user": 260
+      "user": 261
     },
     "by_risk": {
-      "admin": 16,
+      "admin": 17,
       "read": 147,
       "write": 178
     }
@@ -3820,6 +3820,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.upsertUserPermission"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/users/:user_id/revoke-tokens",
+      "domain": "audit",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RevokeUserTokens"
     },
     {
       "method": "GET",

@@ -249,7 +249,7 @@ func TestIssueTokenForSessionUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load user: %v", err)
 	}
-	token, err := svc.IssueToken(user)
+	token, _, err := svc.IssueToken(ctx, user)
 	if err != nil || token == "" {
 		t.Fatalf("issue token: %v", err)
 	}

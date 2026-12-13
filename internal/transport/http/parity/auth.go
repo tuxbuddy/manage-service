@@ -1,6 +1,8 @@
-// auth.go 控制台会话补充接口（issue #3 / manage-frontend#3 后端配套）。
-// 登录与 /auth/me 由 IDL 生成路由提供；这里只补充登出——吊销服务端会话并
-// 下发过期 Cookie，路径 /api/v1/auth/logout（前端 cookie 模式登出固定调用）。
+// auth.go 控制台会话补充接口（issue #3 / manage-frontend#3 后端配套；
+// issue #32 吊销面）。
+// 登录与 /auth/me 由 IDL 生成路由提供；这里只补充登出——吊销服务端会话、
+// 吊销 Bearer 令牌（jti 黑名单）并下发过期 Cookie，
+// 路径 /api/v1/auth/logout（前端两种模式登出固定调用）。
 package parity
 
 import (
@@ -23,13 +25,18 @@ func RegisterAuthSession(h *server.Hertz) {
 	g.POST("/auth/logout", AuthLogout)
 }
 
-// AuthLogout 处理 POST /api/v1/auth/logout：
+// AuthLogout 处理 POST /api/v1/auth/logout（issue #32 判据 2「用户登出」）：
+//   - Bearer 模式：把该令牌的 jti 加入黑名单（TTL = 剩余有效期），即时失效
+//     ——登出后旧令牌立即 401，不再等 TTL 自然过期；无 Bearer / 存量无 jti
+//     令牌为幂等 no-op（保持「未登录登出也成功」的既有语义）；
 //   - cookie 模式：吊销服务端会话（登出后原 Cookie 即使被复制也无法再调用
-//     受保护接口——迁移文档验收标准 #2），并过期下发 manage_session / csrf_token；
-//   - storage 模式：JWT 无状态、无服务端会话可吊销（前端仅清本地副本），
-//     该接口对其恒为幂等成功，不改变任何行为。
+//     受保护接口——迁移文档验收标准 #2），并过期下发 manage_session / csrf_token。
 func AuthLogout(ctx context.Context, c *app.RequestContext) {
 	auth := authsvc.Default()
+	if token, ok := authmw.BearerToken(string(c.GetHeader("Authorization"))); ok {
+		// 登出吊销当前 Bearer 令牌；解析失败/已过期/无 jti 均为 no-op。
+		_ = auth.RevokeToken(ctx, token)
+	}
 	if auth.CookieSessionsEnabled() {
 		if sid := authmw.SessionCookieValue(c); sid != "" {
 			auth.RevokeSession(sid)

@@ -25,7 +25,7 @@ func RequireAuth(auth *authsvc.Service, skip func(c *app.RequestContext) bool) a
 			c.Next(ctx)
 			return
 		}
-		token, ok := bearerToken(string(c.GetHeader("Authorization")))
+		token, ok := BearerToken(string(c.GetHeader("Authorization")))
 		if !ok {
 			// Cookie 会话兜底：仅在启用且确实携带会话 Cookie 时生效；两者皆无
 			// 时保持既有错误文案，storage 客户端 401 语义不变。
@@ -43,28 +43,29 @@ func RequireAuth(auth *authsvc.Service, skip func(c *app.RequestContext) bool) a
 				}
 				// Cookie 会话不存 JWT，这里按当前用户现签一枚短命 JWT 放入 ctx，
 				// 让 AI 兼容层（issue #4）的凭据透传在两种模式下行为一致。
-				jwt, issueErr := auth.IssueToken(user)
+				jwt, meta, issueErr := auth.IssueToken(ctx, user)
 				if issueErr != nil {
 					resp.Fail(ctx, c, issueErr)
 					c.Abort()
 					return
 				}
-				c.Next(authsvc.WithToken(authsvc.WithUser(ctx, user), jwt))
+				c.Next(authsvc.WithTokenInfo(authsvc.WithToken(authsvc.WithUser(ctx, user), jwt), meta))
 				return
 			}
 			resp.Fail(ctx, c, apperrors.Unauthorized("missing bearer token"))
 			c.Abort()
 			return
 		}
-		user, err := auth.Authenticate(ctx, token)
+		user, meta, err := auth.AuthenticateWithMeta(ctx, token)
 		if err != nil {
 			resp.Fail(ctx, c, err)
 			c.Abort()
 			return
 		}
-		// 原始 JWT 一并放入 ctx（issue #4）：AI 兼容层向 ai-service 透传
-		// 用户凭据（共用同一 HS256 密钥），业务 handler 不接触令牌本身。
-		c.Next(authsvc.WithToken(authsvc.WithUser(ctx, user), token))
+		// 原始 JWT 与令牌审计元信息（jti/来源，issue #32）一并放入 ctx：
+		// AI 兼容层向 ai-service 透传用户凭据（共用同一 HS256 密钥），审计
+		// 中间件记录「用哪一枚令牌操作」，业务 handler 不接触令牌本身。
+		c.Next(authsvc.WithTokenInfo(authsvc.WithToken(authsvc.WithUser(ctx, user), token), meta))
 	}
 }
 
@@ -89,7 +90,9 @@ func requireCSRF(auth *authsvc.Service, c *app.RequestContext, sess *authsvc.Ses
 	return apperrors.Forbidden("CSRF token missing or mismatched")
 }
 
-func bearerToken(header string) (string, bool) {
+// BearerToken 从 Authorization 头提取 Bearer 令牌（无 Bearer 前缀或空值
+// 返回 ok=false）。RequireAuth 与登出（parity AuthLogout）共用同一取法。
+func BearerToken(header string) (string, bool) {
 	token, ok := strings.CutPrefix(header, "Bearer ")
 	if !ok {
 		return "", false

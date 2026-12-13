@@ -30,6 +30,8 @@ func RegisterAudit(h *server.Hertz) {
 	g.PATCH("/users/:user_id", UpdateUser)
 	g.DELETE("/users/:user_id", DeleteUser)
 	g.POST("/users/:user_id/password", ResetUserPassword)
+	// 吊销该用户名下全部有效 JWT（issue #32 管理员吊销面）。
+	g.POST("/users/:user_id/revoke-tokens", RevokeUserTokens)
 	g.DELETE("/users/:user_id/permissions", deleteUserPermission)
 }
 
@@ -336,6 +338,27 @@ func DeleteUser(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"ok": true})
+}
+
+// RevokeUserTokens 超管吊销某用户名下全部有效令牌（issue #32 判据 2
+// 「管理员吊销」，即时生效）：普通用户仅可吊销自己（等价全端登出）。
+// 返回被吊销的令牌数；幂等——无在册令牌时返回 0。
+func RevokeUserTokens(ctx context.Context, c *app.RequestContext) {
+	operator, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	userID, err := pathID(c, "user_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	revoked, err := authsvc.Default().RevokeUserTokens(ctx, operator, userID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"revoked": revoked})
 }
 
 // ResetUserPassword 超管重置密码。

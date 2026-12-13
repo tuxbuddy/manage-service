@@ -112,8 +112,8 @@ func Audit(svc *auditsvc.Service, auth *authsvc.Service) app.HandlerFunc {
 			}
 		}
 		if strings.HasPrefix(path, "/trpc.") && auth != nil {
-			if user, err := auth.Authenticate(ctx, legacyToken(c)); err == nil {
-				ctx = authsvc.WithUser(ctx, user)
+			if user, meta, err := auth.AuthenticateWithMeta(ctx, legacyToken(c)); err == nil {
+				ctx = authsvc.WithTokenInfo(authsvc.WithUser(ctx, user), meta)
 			}
 		}
 		c.Next(ctx)
@@ -129,6 +129,9 @@ func Audit(svc *auditsvc.Service, auth *authsvc.Service) app.HandlerFunc {
 			UserID: user.ID, Username: user.Username, Action: action,
 			Method: method, Path: path, Status: c.Response.StatusCode(),
 			IP: c.ClientIP(), UserAgent: string(c.UserAgent()),
+			// 令牌审计（issue #32 判据 5）：记录 jti 与签发来源，区分
+			// 「用哪一枚令牌 / 用户登录还是 cookie 现签」发起的操作。
+			Detail: tokenAuditDetail(ctx),
 		}
 		// 异步落库（固定 worker + 有界队列），避免审计写放大拖慢主请求；
 		// 失败不影响业务。每 1024 条丢弃打一次告警。
@@ -140,6 +143,20 @@ func Audit(svc *auditsvc.Service, auth *authsvc.Service) app.HandlerFunc {
 			}
 		}
 	}
+}
+
+// tokenAuditDetail 拼装审计 Detail 的令牌字段："jti=<id> src=<source>"。
+// 无 jti 的存量令牌或未认证路径返回空（Detail 留空 = 与既有行为一致）。
+func tokenAuditDetail(ctx context.Context) string {
+	meta, ok := authsvc.TokenInfoFrom(ctx)
+	if !ok || meta.JTI == "" {
+		return ""
+	}
+	detail := "jti=" + meta.JTI
+	if meta.Src != "" {
+		detail += " src=" + meta.Src
+	}
+	return detail
 }
 
 // legacyToken 按旧 tRPC 兼容层的取法提取控制台 token：优先 X-Token，

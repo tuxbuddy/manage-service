@@ -58,6 +58,9 @@ type Service struct {
 	// sessions 服务端会话存储：会话签发（登录）与校验（中间件）必须落在
 	// 同一实例上，因此登录 handler 统一走 Default 单例（见 session.go）。
 	sessions *sessionStore
+	// revocations JWT 吊销存储（issue #32）：登出黑名单 + 用户 jti 索引；
+	// 内存权威、Redis 可用时写穿共享（见 revocation.go）。
+	revocations *revocationStore
 }
 
 // NewService 构造服务；密钥与有效期来自 conf.GlobalConfig.Auth。
@@ -100,6 +103,7 @@ func NewService() *Service {
 		usingDevKey: usingDevKey,
 		cookie:      resolveCookieSettings(cfg.Cookie),
 		sessions:    newSessionStore(),
+		revocations: newRevocationStore(),
 		lockout: ratelimit.NewLockout(ratelimit.LockoutConfig{
 			Window:       window,
 			Threshold:    threshold,
@@ -153,10 +157,29 @@ type View struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
+// 令牌签发来源（issue #32，随 jti 落审计）。
+const (
+	// TokenSourceLogin 用户名密码登录签发的持久令牌（入批量吊销索引）。
+	TokenSourceLogin = "login"
+	// TokenSourceCookie Cookie 会话兜底逐请求现签的短命令牌（客户端不持有）。
+	TokenSourceCookie = "cookie"
+)
+
 type claims struct {
 	jwt.RegisteredClaims
 	Username string `json:"username"`
 	Super    bool   `json:"super"`
+	// Src 签发来源（login / cookie），审计区分令牌出处。
+	Src string `json:"src,omitempty"`
+}
+
+// TokenMeta 是令牌的审计元信息：jti（唯一标识）+ 签发来源。
+type TokenMeta struct {
+	// JTI 令牌唯一标识；空 = 升级前签发的存量令牌（无 jti，宽限接受，
+	// 无法定向吊销，最多存活一个 TTL——见 Authenticate 注释）。
+	JTI string
+	// Src 签发来源（TokenSourceLogin / TokenSourceCookie / 空 = 存量令牌）。
+	Src string
 }
 
 // Login 校验用户名密码并签发令牌。
@@ -196,7 +219,8 @@ func (s *Service) Login(ctx context.Context, username, password string) (*View, 
 		return nil, "", apperrors.Forbidden("user is disabled")
 	}
 	s.lockout.Reset(username)
-	token, err := s.issue(user)
+	// 登录签发的令牌带 jti（issue #32），并在 issue 内登记批量吊销索引。
+	token, _, err := s.issue(ctx, user, TokenSourceLogin)
 	if err != nil {
 		return nil, "", apperrors.New(apperrors.CodeInternalError, "issue token failed")
 	}
@@ -218,26 +242,41 @@ func checkPassword(stored, password string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(stored), []byte(password)) == nil
 }
 
-func (s *Service) issue(user *model.User) (string, error) {
+// issue 签发 HS256 JWT：jti（UUID v4）恒定写入（issue #32 吊销面的前提），
+// src 标记签发来源。登录来源的令牌登记进用户 jti 索引（改密/禁用/角色变更
+// 批量吊销枚举用）；cookie 来源为逐请求现签、客户端不持有，不入索引。
+func (s *Service) issue(ctx context.Context, user *model.User, source string) (string, TokenMeta, error) {
 	now := time.Now()
+	jti := newJTI()
+	expiresAt := now.Add(s.ttl)
 	tokenClaims := claims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    tokenIssuer,
 			Subject:   strconv.FormatUint(user.ID, 10),
+			ID:        jti,
 			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(s.ttl)),
+			ExpiresAt: jwt.NewNumericDate(expiresAt),
 		},
 		Username: user.Username,
 		Super:    user.IsSuperAdmin,
+		Src:      source,
 	}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, tokenClaims).SignedString(s.secret)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, tokenClaims).SignedString(s.secret)
+	if err != nil {
+		return "", TokenMeta{}, err
+	}
+	meta := TokenMeta{JTI: jti, Src: source}
+	if source == TokenSourceLogin {
+		s.revocations.register(ctx, jti, user.ID, expiresAt)
+	}
+	return token, meta, nil
 }
 
-// IssueToken 为已认证用户签发 JWT。Cookie 会话鉴权路径（RequireAuth 兜底分支）
-// 用它在 ctx 里维持与 Bearer 路径同样的原始 JWT 语义——AI 兼容层（issue #4）
-// 向 ai-service 透传用户凭据时两模式行为一致。
-func (s *Service) IssueToken(user *model.User) (string, error) {
-	return s.issue(user)
+// IssueToken 为已认证用户签发 JWT（source=cookie）。Cookie 会话鉴权路径
+// （RequireAuth 兜底分支）用它在 ctx 里维持与 Bearer 路径同样的原始 JWT
+// 语义——AI 兼容层（issue #4）向 ai-service 透传用户凭据时两模式行为一致。
+func (s *Service) IssueToken(ctx context.Context, user *model.User) (string, TokenMeta, error) {
+	return s.issue(ctx, user, TokenSourceCookie)
 }
 
 // authCacheTTL 是认证用户行的进程内缓存时长。每次请求读库（为了"禁用立即
@@ -245,8 +284,8 @@ func (s *Service) IssueToken(user *model.User) (string, error) {
 // 最多延迟 authCacheTTL 生效，换掉每请求一次 PK 查询。
 const authCacheTTL = 30 * time.Second
 
-// Authenticate 校验令牌并加载当前用户。
-func (s *Service) Authenticate(ctx context.Context, token string) (*model.User, error) {
+// parseClaims 校验签名/签发方/有效期并返回声明；失败一律归一为 Unauthorized。
+func (s *Service) parseClaims(token string) (*claims, error) {
 	parsed, err := jwt.ParseWithClaims(token, &claims{}, func(t *jwt.Token) (interface{}, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, errors.New("unexpected signing method")
@@ -260,21 +299,87 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*model.User, 
 	if !ok {
 		return nil, apperrors.Unauthorized("invalid token claims")
 	}
+	return tokenClaims, nil
+}
+
+// Authenticate 校验令牌并加载当前用户（保留既有签名；审计需要 jti 的调用
+// 方用 AuthenticateWithMeta）。
+func (s *Service) Authenticate(ctx context.Context, token string) (*model.User, error) {
+	user, _, err := s.AuthenticateWithMeta(ctx, token)
+	return user, err
+}
+
+// AuthenticateWithMeta 同 Authenticate，另返回令牌审计元信息（jti/来源）。
+//
+// 吊销判定（issue #32 判据 3）：带 jti 的令牌查黑名单（本副本内存 + Redis
+// 共享）；无 jti 的令牌是本改动之前签发的存量令牌——宽限接受直至自然过期
+// （升级窗口内最多存活一个 TTL，无法定向吊销；新签发令牌恒带 jti）。
+func (s *Service) AuthenticateWithMeta(ctx context.Context, token string) (*model.User, TokenMeta, error) {
+	tokenClaims, err := s.parseClaims(token)
+	if err != nil {
+		return nil, TokenMeta{}, err
+	}
+	meta := TokenMeta{JTI: tokenClaims.ID, Src: tokenClaims.Src}
+	if meta.JTI != "" && s.revocations.isRevoked(ctx, meta.JTI) {
+		return nil, meta, apperrors.Unauthorized("token has been revoked")
+	}
 	uid, err := strconv.ParseUint(tokenClaims.Subject, 10, 64)
 	if err != nil {
-		return nil, apperrors.Unauthorized("invalid token subject")
+		return nil, meta, apperrors.Unauthorized("invalid token subject")
 	}
 	user, err := s.userCache.GetOrLoad(ctx, strconv.FormatUint(uid, 10))
 	if err != nil {
-		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+		return nil, meta, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
 	if user == nil {
-		return nil, apperrors.Unauthorized("user not found")
+		return nil, meta, apperrors.Unauthorized("user not found")
 	}
 	if user.Status != model.UserStatusActive {
-		return nil, apperrors.Forbidden("user is disabled")
+		return nil, meta, apperrors.Forbidden("user is disabled")
 	}
-	return user, nil
+	return user, meta, nil
+}
+
+// RevokeToken 吊销单枚令牌（登出 / 管理端踢下线）：把 jti 加入黑名单，
+// TTL = 令牌剩余有效期，即时生效。无效 / 过期 / 无 jti 的令牌为幂等 no-op
+// ——登出接口保持「未登录也成功」的既有语义（issue #32 判据 2）。
+func (s *Service) RevokeToken(ctx context.Context, token string) error {
+	tokenClaims, err := s.parseClaims(token)
+	if err != nil || tokenClaims.ID == "" {
+		return nil
+	}
+	expiresAt := time.Now().Add(s.ttl)
+	if tokenClaims.ExpiresAt != nil {
+		expiresAt = tokenClaims.ExpiresAt.Time
+	}
+	uid, _ := strconv.ParseUint(tokenClaims.Subject, 10, 64)
+	s.revocations.revoke(ctx, tokenClaims.ID, uid, expiresAt)
+	return nil
+}
+
+// RevokeUserTokens 管理员吊销某用户名下全部有效令牌（issue #32 判据 2
+// 「管理员吊销」）。超管可吊销任意用户；普通用户可吊销自己（等价全端登出）。
+// 返回被吊销的令牌数。
+func (s *Service) RevokeUserTokens(ctx context.Context, operator *model.User, userID uint64) (int, error) {
+	if operator == nil {
+		return 0, apperrors.Unauthorized("login required")
+	}
+	if !operator.IsSuperAdmin && operator.ID != userID {
+		return 0, apperrors.Forbidden("super admin required")
+	}
+	if _, err := s.users.GetByID(ctx, userID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, apperrors.NotFound("user not found")
+		}
+		return 0, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	return s.revokeAllForUser(ctx, userID), nil
+}
+
+// revokeAllForUser 联动吊销该用户名下全部在册令牌（改密 / 禁用 / 角色变更 /
+// 删除用户共用），返回吊销数量。
+func (s *Service) revokeAllForUser(ctx context.Context, userID uint64) int {
+	return s.revocations.revokeUser(ctx, userID, s.ttl)
 }
 
 // loadAuthUser 是认证缓存（SingleFlightCache）的回源函数。
@@ -441,6 +546,21 @@ func TokenFrom(ctx context.Context) string {
 	return token
 }
 
+// tokenInfoKey 是请求级令牌审计元信息（jti/来源）的键。
+type tokenInfoKey struct{}
+
+// WithTokenInfo 把令牌审计元信息放入 context（RequireAuth 认证成功后写入，
+// 审计中间件读取——issue #32 判据 5「审计记录 jti / 令牌来源」）。
+func WithTokenInfo(ctx context.Context, meta TokenMeta) context.Context {
+	return context.WithValue(ctx, tokenInfoKey{}, meta)
+}
+
+// TokenInfoFrom 取出令牌审计元信息；未认证请求返回 ok=false。
+func TokenInfoFrom(ctx context.Context) (TokenMeta, bool) {
+	meta, ok := ctx.Value(tokenInfoKey{}).(TokenMeta)
+	return meta, ok
+}
+
 // ChangePassword 修改当前用户密码；旧 SHA-512 密码同样兼容。
 func (s *Service) ChangePassword(ctx context.Context, userID uint64, oldPassword, newPassword string) error {
 	if strings.TrimSpace(newPassword) == "" || len(newPassword) < 6 {
@@ -464,6 +584,9 @@ func (s *Service) ChangePassword(ctx context.Context, userID uint64, oldPassword
 		return apperrors.Wrap(apperrors.CodeDBError, "update password failed", err)
 	}
 	s.InvalidateAuthCache(userID)
+	// 改密联动吊销该用户名下全部有效令牌（issue #32 判据 4）：旧 JWT 即使
+	// 未到 TTL 也立即失效（当前发起改密的这枚令牌同样被吊销，下次请求需重新登录）。
+	s.revokeAllForUser(ctx, userID)
 	return nil
 }
 
@@ -485,7 +608,7 @@ func (s *Service) UpdateUser(ctx context.Context, operator *model.User, userID u
 	if displayName != nil {
 		fields["display_name"] = strings.TrimSpace(*displayName)
 	}
-	if username != nil && strings.TrimSpace(*username) != "" && *username != user.Username {
+	if username != nil && strings.TrimSpace(*username) != "" && strings.TrimSpace(*username) != user.Username {
 		fields["username"] = strings.TrimSpace(*username)
 	}
 	if isSuperAdmin != nil {
@@ -507,6 +630,12 @@ func (s *Service) UpdateUser(ctx context.Context, operator *model.User, userID u
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "update user failed", err)
 	}
 	s.InvalidateAuthCache(userID)
+	// 禁用 / 角色变更联动吊销该用户名下全部令牌（issue #32 判据 4）：
+	// 仅改资料（显示名/用户名）不触发，避免无谓地把用户踢下线。
+	if (status != nil && *status != user.Status) ||
+		(isSuperAdmin != nil && *isSuperAdmin != user.IsSuperAdmin) {
+		s.revokeAllForUser(ctx, userID)
+	}
 	updated, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "load user failed", err)
@@ -532,6 +661,9 @@ func (s *Service) DeleteUser(ctx context.Context, operator *model.User, userID u
 		return apperrors.Wrap(apperrors.CodeDBError, "delete user failed", err)
 	}
 	s.InvalidateAuthCache(userID)
+	// 删除用户联动吊销其名下令牌（issue #32 判据 4）：认证缓存有 30s TTL，
+	// 黑名单让存量 JWT 在缓存刷新前也立即失效。
+	s.revokeAllForUser(ctx, userID)
 	return nil
 }
 
@@ -556,5 +688,7 @@ func (s *Service) ResetPassword(ctx context.Context, operator *model.User, userI
 		return err
 	}
 	s.InvalidateAuthCache(userID)
+	// 管理员重置密码同样联动吊销（issue #32 判据 4）：被重置账号的旧令牌全部失效。
+	s.revokeAllForUser(ctx, userID)
 	return nil
 }
