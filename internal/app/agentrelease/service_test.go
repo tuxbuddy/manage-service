@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -168,14 +168,16 @@ func TestArtifactRoundtripAndGuards(t *testing.T) {
 	if err := svc.PutArtifact("abc123-0.3.0-arm64", int64(len(payload)), bytes.NewReader(payload)); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	f, size, err := svc.OpenArtifact("abc123-0.3.0-arm64")
+	path, err := svc.ArtifactPath("abc123-0.3.0-arm64")
 	if err != nil {
-		t.Fatalf("open: %v", err)
+		t.Fatalf("path: %v", err)
 	}
-	defer f.Close()
-	got, _ := io.ReadAll(f)
-	if size != int64(len(payload)) || !bytes.Equal(got, payload) {
-		t.Fatalf("content mismatch size=%d", size)
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("content mismatch: %q", got)
 	}
 
 	// 路径穿越 / 非法文件名一律拒绝。
@@ -183,13 +185,13 @@ func TestArtifactRoundtripAndGuards(t *testing.T) {
 		if err := svc.PutArtifact(name, 1, strings.NewReader("x")); err == nil {
 			t.Fatalf("name %q accepted", name)
 		}
-		if _, _, err := svc.OpenArtifact(name); err == nil {
+		if _, err := svc.ArtifactPath(name); err == nil {
 			t.Fatalf("open name %q accepted", name)
 		}
 	}
 
 	// 不存在的制品报 NotFound。
-	if _, _, err := svc.OpenArtifact("missing.bin"); err == nil {
+	if _, err := svc.ArtifactPath("missing.bin"); err == nil {
 		t.Fatal("expected not found")
 	}
 

@@ -192,25 +192,22 @@ func (s *Service) PutArtifact(name string, declaredSize int64, r io.Reader) erro
 	return nil
 }
 
-// OpenArtifact 打开一个已发布制品（调用方负责 Close）。
-func (s *Service) OpenArtifact(name string) (*os.File, int64, error) {
+// ArtifactPath 返回已发布制品的绝对路径（名字白名单 + 存在性校验）。
+//
+// 流式发送交给传输层的 ServeFile：handler 自己持有 *os.File 会在
+// handler 返回后被 defer 关掉，而响应体是之后才消费的 —— 那会把连接打断。
+func (s *Service) ArtifactPath(name string) (string, error) {
 	if !artifactNamePat.MatchString(name) {
-		return nil, 0, apperrors.BadRequest("invalid artifact name")
+		return "", apperrors.BadRequest("invalid artifact name")
 	}
 	path := filepath.Join(s.dir, name)
-	f, err := os.Open(path)
-	if err != nil {
+	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
-			return nil, 0, apperrors.NotFound("artifact not found: " + name)
+			return "", apperrors.NotFound("artifact not found: " + name)
 		}
-		return nil, 0, err
+		return "", err
 	}
-	st, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return nil, 0, err
-	}
-	return f, st.Size(), nil
+	return path, nil
 }
 
 // EventInput 是 agent 上报的一条事件（字段与 manage-agent 的 Event 契约一致）。

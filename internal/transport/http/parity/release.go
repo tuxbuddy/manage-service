@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -43,16 +44,17 @@ func GetReleaseManifest(ctx context.Context, c *app.RequestContext) {
 }
 
 // DownloadReleaseArtifact 按文件名流式返回升级制品。
+//
+// 用仓内既有的 ServeFileUncompressed 发送（与运维物料下载同款）：
+// handler 不持有文件句柄，响应体由传输层在 handler 返回后消费。
 func DownloadReleaseArtifact(ctx context.Context, c *app.RequestContext) {
-	f, size, err := S().AgentRelease.OpenArtifact(c.Param("name"))
+	path, err := S().AgentRelease.ArtifactPath(c.Param("name"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	defer f.Close()
-	c.SetContentType("application/octet-stream")
-	c.Header("Content-Disposition", "attachment; filename=\""+c.Param("name")+"\"")
-	c.SetBodyStream(f, int(size))
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", c.Param("name")))
+	app.ServeFileUncompressed(c, path)
 }
 
 // PublishReleaseManifest 校验并发布一份清单（覆盖该 channel）。
