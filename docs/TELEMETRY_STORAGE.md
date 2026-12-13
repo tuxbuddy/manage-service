@@ -1,0 +1,216 @@
+# 遥测存储设计（System Telemetry Storage Design）
+
+> 状态：Proposed（ADR-0002 待组织级评审 L3 过审；本仓实现已按本文口径运行，缺口项见 §9）
+> 日期：2026-12-14 · 关联：[TuxBuddy/TuxBuddy#12](https://github.com/tuxbuddy/TuxBuddy/issues/12)（Epic：统一遥测存储）、[manage-service#42](https://github.com/tuxbuddy/manage-service/issues/42)、[ADR-0002](https://github.com/TuxBuddy/TuxBuddy/blob/main/docs/ADRs/ADR-0002-unified-system-telemetry-storage.md)
+> 适用：manage-service（控制面遥测面）· manage-agent（采集与补发面）
+
+本文定义 TuxBuddy 集中式系统观测平台的**遥测数据存储设计**：分层归属、schema、保留周期（TTL）、降采样、桶合并与分位口径、时间对齐、高基数控制与资源关联。
+
+**首要约束**：系统观测平台的难点不只是写探针，更是数据管道的容量控制。容量按 1000 节点 ≈ 11.52 亿样本/日估算，任何「先存下来再说」的策略都会在生产环境失控。
+
+## 1. 分层归属
+
+| 数据类型 | 存储 | 保留周期（默认） | 现状 |
+|---|---|---|---|
+| 主机与节点资产 | 关系库（PG / SQLite / MySQL） | 资产生命周期 | 已落地 |
+| 系统基础指标 | ClickHouse / 外部 Prometheus | 30–90 天 | 已落地 |
+| eBPF 延迟直方图 | 关系库（近期）+ ClickHouse（长期） | 7–30 天 | 已落地 |
+| 进程级 Top-K | ClickHouse | 7–30 天 | 见 §9 |
+| 内核异常事件 | 关系库（近期）+ ClickHouse（长期） | 30–180 天 | 已落地 |
+| Profiling 制品（火焰图/栈） | 文件 / 对象存储 | 7–30 天 | 见 §9 |
+| 诊断结论与故障案例 | 关系库 | ≥180 天 | 部分落地 |
+| 审计记录 | 关系库 / ClickHouse | 按合规要求 | 已落地（audit 独立清理） |
+
+分层原则：
+
+1. **资产、配置、用户、任务归关系库**——它们低频、可变、需要事务与外键；
+2. **高频内核事件、指标、直方图归 ClickHouse**——只增不改、不需要跨行事务；
+3. **火焰图、调用栈、大型诊断包归文件或对象存储**——关系库与 ClickHouse 都不适合大二进制体；
+4. 同一份遥测允许**关系库 + ClickHouse 双写**：关系库保近期可查（ClickHouse 未启用或离线时主链路不受影响），ClickHouse 保长期分析。
+
+## 2. Schema
+
+### 2.1 关系库：直方图摘要行 `bpf_histogram_samples`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | uint64 PK | |
+| `event_id` | string(64) unique | 幂等键（`uq_bpf_hist_event`）：agent 重试 / spool 补发产生同一指纹 |
+| `agent_id` | uint64 | 索引 `idx_bpf_hist_query` priority 1 |
+| `resource_id` | string(128) | 索引 priority 2；空表示主机级 |
+| `kind` | string(64) | 索引 priority 3；与 bpf-event/v1 kind 对齐 |
+| `unit` | string(32) | |
+| `bucket_count` / `total_count` / `sum` / `min` / `max` | int / uint64 / float64 | 摘要统计 |
+| `p50` / `p99` | float64 | 节点侧计算的摘要分位（**跨节点聚合不可用**，见 §5） |
+| `labels_json` | text | 标签集（JSON） |
+| `artifact_ref` | string(255) | 关联制品引用（火焰图/栈） |
+| `source` / `plugin` / `agent_version` | string | 采集来源与版本 |
+| `quality` | string(16) | `valid` / `stale` / `unsupported` / `error`（Evidence Contract 分级） |
+| `reason` | string(255) | quality 非 valid 时的原因（**不支持不得伪装为正常值**） |
+| `observed_at` | time | 索引 priority 4：**内核/节点侧发生时间**，spool 补发时保持不变 |
+| `ingested_at` | time | **服务端入库时间** |
+
+> `observed_at` 与 `ingested_at` 严格分离，永不互相覆盖——补发数据的时间语义必须可还原。
+
+### 2.2 关系库：逐桶展开行 `bpf_histogram_buckets`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `sample_id` | uint64 | 索引 `idx_bpf_hist_bucket_sample` priority 1 |
+| `agent_id` / `resource_id` / `kind` | | 索引 `idx_bpf_hist_bucket_query` priority 1/2/3 |
+| `le` | float64 | **桶上界**（节点侧 `BucketLE = 1 << slot`，全组织统一） |
+| `count` | uint64 | 该桶累计计数 |
+| `observed_at` / `ingested_at` | time | 索引 priority 4 / — |
+
+### 2.3 关系库：内核事件 `bpf_kernel_events`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `event_id` | string(64) unique | 幂等键（`uq_bpf_event_id`）：服务端按事件内容指纹计算 |
+| `agent_id` / `resource_id` / `kind` / `severity` | | 索引 `idx_bpf_event_query` priority 1/2/3/4 |
+| `value` / `unit` | float64 / string | |
+| `labels_json` / `payload_json` | text | |
+| `artifact_ref` | string(255) | |
+| `source` / `plugin` / `agent_version` | string | |
+| `quality` / `reason` | string | 同上四态 + 原因 |
+| `observed_at` / `ingested_at` | time | 索引 priority 5 / — |
+
+### 2.4 ClickHouse 镜像表
+
+```sql
+-- 直方图逐桶（长期分析面）
+CREATE TABLE IF NOT EXISTS <db>.bpf_histogram_buckets (
+    agent_id     UInt64,
+    resource_id  String,
+    kind         String,
+    le           Float64,
+    count        UInt64,
+    observed_at  DateTime64(3),
+    ingested_at  DateTime64(3)
+) ENGINE = MergeTree ORDER BY (agent_id, kind, observed_at);
+
+-- 内核事件（长期分析面）
+CREATE TABLE IF NOT EXISTS <db>.bpf_kernel_events (
+    event_id     String,
+    agent_id     UInt64,
+    resource_id  String,
+    kind         String,
+    severity     String,
+    value        Float64,
+    unit         String,
+    payload_json String,
+    quality      String,
+    reason       String,
+    observed_at  DateTime64(3),
+    ingested_at  DateTime64(3)
+) ENGINE = ReplacingMergeTree ORDER BY (event_id, observed_at);
+```
+
+镜像写入为 **best-effort**（逐桶镜像一批次）；ClickHouse 不可用时**不阻断主链路**，关系库仍是权威近期面。
+
+## 3. 保留周期（TTL）
+
+| 存储 | 配置项 | 默认 | 清理机制 |
+|---|---|---|---|
+| 关系库 BPF 遥测 | `bpf_telemetry.retention_hours` | **720 小时（30 天）** | `bpftelemetry.RunRetention` 每小时分批清理（`DeleteHistogramsBefore` / `DeleteEventsBefore`）；`<= 0` 表示不自动清理 |
+| 关系库插件数据 | `plugin_data.retention_hours` | **168 小时（7 天）** | `plugindata.RunRetention` 周期清理（`<= 0` 禁用） |
+| 关系库审计 | `audit.retention_days` | 按合规配置 | `audit.RunRetention` 每小时分批清理 |
+| 关系库告警实例 | `alert.retention_days` | 按配置 | 告警引擎评估周期内每小时清理一次 |
+| ClickHouse 镜像 | **同源** | — | ⚠️ **当前未实现 TTL / purge**（缺口 G1） |
+
+补发窗口（与 TTL 独立）：`bpf_telemetry.history_window_hours` 缺省 **24 小时**——`observed_at` 早于 `now - 窗口` 的补发批次按 `stale` 质量落库（**保留原始时间供审计取证**），不丢弃、不伪装为实时。
+
+单批条数上限：`bpf_telemetry.max_items_per_payload` 缺省 **1000**（与节点侧批量分片对齐），超出部分截断并计数。
+
+## 4. 降采样
+
+**现状**：仅**查询期**降采样——服务端按时间桶在内存中聚合后返回（`internal/app/metric/service.go`）。
+
+**目标形态**（存储层 rollup，本期未实现，缺口 G2）：
+
+| 层 | 粒度 | 保留 |
+|---|---|---|
+| raw | 原始桶 | 7 天（直方图）/ 30 天（事件） |
+| rollup_1m | 1 分钟 | 30 天 |
+| rollup_5m | 5 分钟 | 90 天 |
+| rollup_1h | 1 小时 | 180 天 |
+
+约束：rollup 层与 raw 层**桶边界必须一致**（同一 `le` 集合），否则合并时错并（见 §5.3）。查询在足够长窗口时自动选层，并在响应中标注**数据粒度**，避免用户把 1h 粒度的 P99 当作实时值。
+
+节点侧不做降采样（`manage-agent/docs/metrics.md`）：降采样决策集中在控制面，避免多节点口径分裂。
+
+## 5. 桶合并与分位口径
+
+### 5.1 唯一口径：先合桶，再算分位
+
+```
+集群/跨节点 P99  =  quantiles( Σ(各节点同 le 桶的 count), Σ total_count )
+```
+
+**禁止**对各节点 P99 直接取平均——那是两个不同分布的序值平均，结果无物理意义且系统性低估长尾。
+
+### 5.2 实现落点
+
+- 合并：`internal/app/bpftelemetry/query.go` —— `merged[kind][le] += count`（跨节点同 le 求和）；
+- 分位：同文件 `quantiles()` —— 在**升序累计桶**上取，目标序 = `ceil(total × q)`，累计计数达到目标的**第一个桶上界**；与节点侧 `HistogramSummaryOf` 同口径；
+- 分母 `total` 取自摘要行的 `TotalCount` 之和。
+
+### 5.3 合并的前置条件与已知风险
+
+| 风险 | 现状 | 对应缺口 |
+|---|---|---|
+| 各节点桶边界（`le` 集合）不一致 | 按精确 `le` 求和，边界不同时**静默错并**（同 le 相加、缺失 le 各自为政），不报错 | G3 |
+| 桶行与摘要行截断口径不一致 | 摘要行 limit 500（上限 2000）、桶行 limit 20000 | G4 |
+| 分母被低估 | `total` 来自摘要行（截断到 500），而桶行可到 20000 —— 大窗口下**分位分母可能被低估**（风险，未证伪） | G4 |
+| 缺判别性用例 | 现有用例能验证「合并后取分位」，但没有一条断言「合并 P99 ≠ 节点 P99 平均」——错误实现不会被测出 | G4 |
+
+## 6. 时间对齐
+
+1. **两个时间戳**：`observed_at`（内核/节点发生时刻，权威语义）与 `ingested_at`（服务端入库时刻）；补发不覆盖 `observed_at`；
+2. **补发窗口**：`history_window_hours`（缺省 24h）内正常落库并按质量标注；超窗批次以 `stale` 落库保留原始时间；
+3. **查询时间窗**统一作用于 `observed_at`（语义正确：查的是「当时发生了什么」）；
+4. 节点与控制面时钟偏差**不做自动校正**——偏差在证据侧暴露为可疑时间戳，由人工判断；未经校正的对齐比不对齐更危险。
+
+## 7. 高基数控制
+
+| 层面 | 机制 |
+|---|---|
+| 单批条数 | `max_items_per_payload`（缺省 1000），超出截断并计数 |
+| 标签维度 | 标签集存 `labels_json`，按 `kind` + 标签组合限流；查询期过滤 `filterByLabels` 在内存完成，结果集有界 |
+| 事件去重 | `event_id` 内容指纹 + 唯一索引，agent 重试与 spool 补发不产生重复行（亦避免重复告警） |
+| 节点侧关联基数 | CRI 解析器 `MaxEntries` 上限（8192），负缓存短 TTL，防止容器爆炸导致内存无界 |
+| 桶维度 | `le` 取值来自固定槽位（`1 << slot`），取值集合有界 |
+
+## 8. 资源关联
+
+1. **统一 `resource_id`**：遥测行的资源身份取自 Resource Contract（`linux.host` / `k8s.node` / 容器实例等），与任务、证据贯通；`resource_id` 为空表示主机级；
+2. **索引顺序**：`agent_id → resource_id → kind → observed_at`（事件额外含 `severity`），与查询模式一致；
+3. **集群级查询**：`agent_ids` 多值 + `kind` + 时间窗，跨节点合并走 §5.1 口径；
+4. **容器维度**由节点侧 CRI 富化写入标签（container_id / namespace / pod_name / pod_uid），控制面不反查容器运行时。
+
+## 9. 已知缺口（对应跟踪单）
+
+| 编号 | 缺口 | 跟踪单 |
+|---|---|---|
+| G1 | ClickHouse 镜像表无 TTL / purge，长期只增不减 | [manage-service#43](https://github.com/tuxbuddy/manage-service/issues/43) |
+| G2 | 无存储层 rollup，仅查询期分桶；原始桶长期全量留存 | [manage-service#44](https://github.com/tuxbuddy/manage-service/issues/44) |
+| G3 | 合并前未校验各节点桶边界一致性，可静默错并 | [manage-service#46](https://github.com/tuxbuddy/manage-service/issues/46) |
+| G4 | 缺判别性用例；摘要行/桶行截断口径不一致，分母可能被低估 | [manage-service#45](https://github.com/tuxbuddy/manage-service/issues/45) |
+| G5 | 进程级 Top-K 与 Profiling 制品的存储归属未落地 | 见 Epic #12 |
+| G6 | 诊断结论与故障案例的 180 天保留未全量落实 | [ai-service#8](https://github.com/tuxbuddy/ai-service/issues/8)、[ai-service#9](https://github.com/tuxbuddy/ai-service/issues/9) |
+
+## 10. 不做什么（边界）
+
+- 不自建通用告警平台——规则引擎有界可审计（`internal/app/alert`），外部告警走入站契约（见 [manage-service#38](https://github.com/tuxbuddy/manage-service/issues/38)）；
+- 不自建全链路 APM——对接外部平台；
+- 不把全部遥测塞进关系库——高频内核数据归 ClickHouse；
+- 不在节点侧做降采样与分位计算决策——口径集中在控制面，避免分裂。
+
+## 11. 相关文档
+
+- [DATABASE.md](./DATABASE.md) — 关系库驱动与部署形态；
+- [ALERTS.md](./ALERTS.md) — 告警规则与通知通道；
+- [DIAGNOSIS.md](./DIAGNOSIS.md) — 诊断任务与证据；
+- [PERF_1000.md](./PERF_1000.md) — 1000 节点压测；
+- [TuxBuddy/docs/specs/evidence-contract.md](https://github.com/TuxBuddy/TuxBuddy/blob/main/docs/specs/evidence-contract.md) — Evidence Contract（quality 四态）；
+- [TuxBuddy/docs/specs/resource-contract.md](https://github.com/TuxBuddy/TuxBuddy/blob/main/docs/specs/resource-contract.md) — Resource Contract（resource_id 语义）。
