@@ -1,5 +1,6 @@
-// query.go 统一任务查询：跨命令/运维/仓库三张表的 list/get，状态归一化
-// 后合并输出（issue #3 验收第 1 条——三类任务同一查询/状态接口列出与检索）。
+// query.go 统一任务查询：跨命令/运维/仓库/诊断四张表的 list/get，状态归一化
+// 后合并输出（issue #3 验收第 1 条——各域任务同一查询/状态接口列出与检索；
+// issue #9 将远程内核诊断任务并入同一视图）。
 //
 // 可见性与各域原生接口同规则：超管全量；普通用户限自己参与的项目。
 package task
@@ -21,6 +22,7 @@ type Service struct {
 	actions   *dao.ActionRepository
 	ops       *dao.OpsTaskRepository
 	repoTasks *dao.TaskRepository
+	diagnosis *dao.DiagnosisRepository
 	agents    *dao.AgentRepository
 	projects  *projectsvc.Service
 }
@@ -30,6 +32,7 @@ func NewService() *Service {
 		actions:   dao.NewActionRepository(),
 		ops:       dao.NewOpsTaskRepository(),
 		repoTasks: dao.NewTaskRepository(),
+		diagnosis: dao.NewDiagnosisRepository(),
 		agents:    dao.NewAgentRepository(),
 		projects:  projectsvc.NewService(),
 	}
@@ -38,7 +41,7 @@ func NewService() *Service {
 // Filter 统一查询条件。
 type Filter struct {
 	ProjectID uint64
-	Domain    string // command / ops / repository；空 = 全部
+	Domain    string // command / ops / repository / diagnosis；空 = 全部
 	State     string // 统一状态；空 = 全部
 	Keyword   string // 摘要/标题/命令行模糊匹配
 	Limit     int
@@ -74,6 +77,13 @@ func (s *Service) List(ctx context.Context, operator *model.User, f Filter,
 		rows, err := s.repoTasks.ListUnified(ctx, projectIDs, f.Keyword, unifiedScanLimit)
 		if err != nil {
 			return nil, apperrors.Wrap(apperrors.CodeDBError, "list repository tasks failed", err)
+		}
+		items = append(items, rows...)
+	}
+	if f.Domain == "" || f.Domain == DomainDiagnosis {
+		rows, err := s.diagnosis.ListUnified(ctx, projectIDs, f.Keyword, unifiedScanLimit)
+		if err != nil {
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "list diagnosis tasks failed", err)
 		}
 		items = append(items, rows...)
 	}
@@ -117,8 +127,10 @@ func (s *Service) Get(ctx context.Context, operator *model.User, domain string, 
 		items, err = s.ops.GetUnified(ctx, taskID)
 	case DomainRepository:
 		items, err = s.repoTasks.GetUnified(ctx, taskID)
+	case DomainDiagnosis:
+		items, err = s.diagnosis.GetUnified(ctx, taskID)
 	default:
-		return nil, apperrors.BadRequest("domain must be command, ops or repository")
+		return nil, apperrors.BadRequest("domain must be command, ops, repository or diagnosis")
 	}
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "get task failed", err)

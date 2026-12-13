@@ -102,6 +102,7 @@ func autoMigrateTables() error {
 		&model.BPFKernelEvent{},
 		&model.OpsTask{},
 		&model.OpsTaskTarget{},
+		&model.DiagnosisTask{},
 		&model.Artifact{},
 		&model.ArtifactUpload{},
 		&model.ArtifactChunk{},

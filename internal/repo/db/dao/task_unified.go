@@ -1,6 +1,6 @@
 // task_unified.go 统一 Task Domain 的跨域只读投影（issue #3 验收第 1 条）：
-// 命令 / 运维 / 仓库三张任务表各自输出 task.TaskItem 形态的行，供
-// internal/app/task 聚合、归一化状态后合并查询。只读，不改域内状态机。
+// 命令 / 运维 / 仓库 / 远程诊断四张任务表各自输出 task.TaskItem 形态的行，
+// 供 internal/app/task 聚合、归一化状态后合并查询。只读，不改域内状态机。
 package dao
 
 import (
@@ -212,4 +212,57 @@ func (r *TaskRepository) GetUnified(ctx context.Context, taskID uint64,
 		StartedAt:  formatTimePtr(row.StartedAt),
 		FinishedAt: formatTime(row.FinishedAt),
 	}}, nil
+}
+
+// ---- diagnosis 域：diagnosis_tasks（issue #9，一行 = 一次单节点诊断）----
+
+// ListUnified 诊断域投影（诊断状态即统一状态，NormalizeState 原样透传）。
+func (r *DiagnosisRepository) ListUnified(ctx context.Context, projectIDs []uint64,
+	keyword string, limit int,
+) ([]*taskstate.TaskItem, error) {
+	query := r.db.WithContext(ctx).Model(&model.DiagnosisTask{})
+	if len(projectIDs) > 0 {
+		query = query.Where("project_id IN ?", projectIDs)
+	}
+	if like := unifiedKeyword(keyword); like != "" {
+		query = query.Where("summary LIKE ? OR template LIKE ?", like, like)
+	}
+	if limit <= 0 || limit > 2000 {
+		limit = 500
+	}
+	var rows []*model.DiagnosisTask
+	if err := query.Order("created_at DESC, id DESC").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	items := make([]*taskstate.TaskItem, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, diagnosisTaskItem(row))
+	}
+	return items, nil
+}
+
+// GetUnified 诊断域单条投影。
+func (r *DiagnosisRepository) GetUnified(ctx context.Context, taskID uint64,
+) ([]*taskstate.TaskItem, error) {
+	var row model.DiagnosisTask
+	if err := r.db.WithContext(ctx).Where("id = ?", taskID).First(&row).Error; err != nil {
+		if unifiedNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return []*taskstate.TaskItem{diagnosisTaskItem(&row)}, nil
+}
+
+func diagnosisTaskItem(row *model.DiagnosisTask) *taskstate.TaskItem {
+	return &taskstate.TaskItem{
+		Domain: taskstate.DomainDiagnosis, TaskID: row.ID,
+		ProjectID: row.ProjectID, Kind: row.Template,
+		RawStatus: row.Status, AttemptID: row.AttemptID,
+		AgentID:      row.AgentID,
+		OperatorName: row.OperatorName, Summary: row.Summary,
+		CreatedAt:  formatTime(row.CreatedAt),
+		StartedAt:  formatTimePtr(row.StartedAt),
+		FinishedAt: formatTimePtr(row.FinishedAt),
+	}
 }

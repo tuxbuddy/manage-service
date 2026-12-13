@@ -1,0 +1,437 @@
+package diagnosis
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/tuxbuddy/manage-service/internal/app/task"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+)
+
+// setup 每用例独立内存库 + 固定管理员/项目/在线节点。
+func setup(t *testing.T) (*Service, *model.User, *model.Project, *model.Agent) {
+	t.Helper()
+	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
+		t.Fatalf("db init: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.AutoMigrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	old := conf.GlobalConfig
+	conf.GlobalConfig = &conf.Config{
+		Diagnosis: conf.DiagnosisConfig{
+			DefaultDurationSec: 60, MaxDurationSec: 600,
+			MaxEvidenceBytes: 4 << 10, ResultTTLHours: 72,
+			LeaseGraceSec: 1, PendingTTLMinutes: 1,
+		},
+	}
+	t.Cleanup(func() { conf.GlobalConfig = old })
+
+	ctx := context.Background()
+	admin := &model.User{Username: "root", PasswordHash: "x", DisplayName: "root",
+		IsSuperAdmin: true, Status: model.UserStatusActive}
+	if err := dao.NewUserRepository().Create(ctx, admin); err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	project := &model.Project{Name: "demo", OwnerID: admin.ID}
+	member := &model.ProjectMember{UserID: admin.ID, Role: model.ProjectRoleAdmin}
+	if err := dao.NewProjectRepository().CreateWithMember(ctx, project, member); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	now := time.Now().UTC()
+	agent := &model.Agent{AgentUUID: "uuid-diag-1", ProjectID: project.ID, Hostname: "node-1",
+		IP: "10.0.0.9", MAC: "aa:bb:cc:dd:ee:09", Status: model.AgentStatusAllowed,
+		AgentInstalled: true, RegisteredAt: now, LastSeenAt: now}
+	if err := dao.NewAgentRepository().Create(ctx, agent); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	return NewService(), admin, project, agent
+}
+
+// auditCount 统计诊断模块审计条目数（按 resource_type 过滤；
+// resourceID 非空时进一步按 resource_id 过滤）。
+func auditCount(t *testing.T, ctx context.Context, resourceID string) int64 {
+	t.Helper()
+	query := db.GetDB().Model(&model.AuditLog{}).Where("resource_type = ?", "diagnosis_task")
+	if resourceID != "" {
+		query = query.Where("resource_id = ?", resourceID)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		t.Fatalf("count audit: %v", err)
+	}
+	return total
+}
+
+func TestCreateWhitelistAndAudit(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+
+	view, err := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateCPUProfile,
+		DurationSec: 60, Params: json.RawMessage(`{"pid":123}`), Approved: true,
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if view.Status != model.DiagnosisTaskPending || view.DurationSec != 60 {
+		t.Fatalf("view = %+v", view)
+	}
+	// 稳定资源标识：agent uuid（IP 变更不影响引用）。
+	if view.ResourceID != "uuid-diag-1" {
+		t.Fatalf("resource_id = %q", view.ResourceID)
+	}
+	if view.RiskLevel != model.DiagnosisRiskMedium ||
+		view.RequiredCapability != "ebpf.oncpu" {
+		t.Fatalf("risk/capability = %q/%q", view.RiskLevel, view.RequiredCapability)
+	}
+	if auditCount(t, ctx, "") == 0 {
+		t.Fatal("create audit entry missing")
+	}
+}
+
+func TestCreateRejectionsAudited(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+	before := auditCount(t, ctx, "")
+
+	cases := []struct {
+		name string
+		in   CreateInput
+	}{
+		{"非白名单模板", CreateInput{AgentID: agent.ID, Template: "run_bpf_bytes", Approved: true}},
+		{"缺失审批", CreateInput{AgentID: agent.ID, Template: model.DiagnosisTemplateCPUProfile}},
+		{"时长超上限", CreateInput{AgentID: agent.ID, Template: model.DiagnosisTemplateCPUProfile,
+			DurationSec: 9999, Approved: true}},
+		{"参数非对象", CreateInput{AgentID: agent.ID, Template: model.DiagnosisTemplateCPUProfile,
+			Params: json.RawMessage(`[1,2]`), Approved: true}},
+		{"目标不存在", CreateInput{AgentID: 424242, Template: model.DiagnosisTemplateCPUProfile, Approved: true}},
+	}
+	for _, tc := range cases {
+		if _, err := svc.Create(ctx, admin, project.ID, tc.in); err == nil {
+			t.Fatalf("%s: expected rejection", tc.name)
+		}
+	}
+	if got := auditCount(t, ctx, ""); got-before < int64(len(cases)) {
+		t.Fatalf("rejection audits = %d, want >= %d", got-before, len(cases))
+	}
+}
+
+func TestHighRiskRequiresSuperAdmin(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+	// 普通项目成员（非超管、项目管理员）：net_path 高危模板应被拒。
+	normal := &model.User{Username: "op", PasswordHash: "x", DisplayName: "op",
+		Status: model.UserStatusActive}
+	if err := dao.NewUserRepository().Create(ctx, normal); err != nil {
+		t.Fatal(err)
+	}
+	if err := dao.NewProjectRepository().AddMember(ctx, &model.ProjectMember{
+		ProjectID: project.ID, UserID: normal.ID, Role: model.ProjectRoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Create(ctx, normal, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateNetPath, Approved: true,
+	}); err == nil {
+		t.Fatal("high-risk template accepted without super admin")
+	}
+	// 超管放行。
+	if _, err := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateNetPath, Approved: true,
+	}); err != nil {
+		t.Fatalf("super admin high-risk create: %v", err)
+	}
+}
+
+func TestPullClaimAndResultWithArtifact(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+
+	view, err := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateCPUProfile,
+		DurationSec: 30, Approved: true,
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	pulled, err := svc.Pull(ctx, agent.ID, 5)
+	if err != nil {
+		t.Fatalf("pull: %v", err)
+	}
+	if len(pulled.List) != 1 || len(pulled.Unloads) != 0 {
+		t.Fatalf("pull = %+v", pulled)
+	}
+	task0 := pulled.List[0]
+	if task0.TaskID != view.ID || task0.Template != model.DiagnosisTemplateCPUProfile ||
+		task0.DurationSec != 30 || task0.RequiredCapability != "ebpf.oncpu" {
+		t.Fatalf("agent task = %+v", task0)
+	}
+	got, err := svc.Get(ctx, admin, view.ID)
+	if err != nil || got.Status != model.DiagnosisTaskLeased {
+		t.Fatalf("after pull status = %+v err=%v", got, err)
+	}
+
+	// 制品先经既有 artifact 通道落库（节点用 POST /agents/:id/artifacts）。
+	artifact := &model.Artifact{Name: "flamegraph", Filename: "cpu.svg", SHA256: "abc123",
+		Size: 4567, StoragePath: "/tmp/unused", CreatedAt: time.Now().UTC()}
+	if err := dao.NewArtifactRepository().Create(ctx, artifact); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Report(ctx, agent.ID, view.ID, ReportInput{
+		Status: model.DiagnosisReportSucceeded, Message: "采样完成",
+		ActualRuntimeMs: 30120, UnloadConfirmed: true,
+		Evidence: json.RawMessage(`{"top_stacks":[{"stack":"a;b","count":10}]}`),
+		Artifact: ArtifactRef{ArtifactID: artifact.ID, SHA256: "abc123"},
+	}); err != nil {
+		t.Fatalf("report: %v", err)
+	}
+	final, err := svc.Get(ctx, admin, view.ID)
+	if err != nil || final.Status != model.DiagnosisTaskSucceeded {
+		t.Fatalf("final = %+v err=%v", final, err)
+	}
+	if final.ActualRuntimeMs != 30120 || !final.UnloadConfirmed {
+		t.Fatalf("runtime/unload = %d/%v", final.ActualRuntimeMs, final.UnloadConfirmed)
+	}
+	var evidence map[string]any
+	if err := json.Unmarshal(final.Evidence, &evidence); err != nil {
+		t.Fatalf("evidence = %s", string(final.Evidence))
+	}
+	if _, ok := evidence["top_stacks"]; !ok {
+		t.Fatalf("evidence missing top_stacks: %s", string(final.Evidence))
+	}
+	if final.Artifact == nil || final.Artifact.ArtifactID != artifact.ID ||
+		final.Artifact.SHA256 != "abc123" || final.Artifact.TTLHours != 72 {
+		t.Fatalf("artifact ref = %+v", final.Artifact)
+	}
+	if final.Artifact.DownloadPath == "" {
+		t.Fatal("artifact download path empty")
+	}
+}
+
+func TestReportValidation(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+	view, err := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateCPUProfile, Approved: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Pull(ctx, agent.ID, 5); err != nil {
+		t.Fatal(err)
+	}
+	// 内联证据超上限：拒绝并要求走制品通道（不受 stdout 截断影响的正路）。
+	big := make([]byte, 5<<10)
+	for i := range big {
+		big[i] = 'a'
+	}
+	if err := svc.Report(ctx, agent.ID, view.ID, ReportInput{
+		Status: model.DiagnosisReportSucceeded, Evidence: json.RawMessage(big),
+	}); err == nil {
+		t.Fatal("oversized inline evidence accepted")
+	}
+	// 火焰图模板必须带制品引用。
+	if err := svc.Report(ctx, agent.ID, view.ID, ReportInput{
+		Status: model.DiagnosisReportSucceeded,
+	}); err == nil {
+		t.Fatal("artifact-less report accepted for cpu_profile")
+	}
+	// 哈希不一致拒绝。
+	artifact := &model.Artifact{Filename: "cpu.svg", SHA256: "real", Size: 1,
+		StoragePath: "/tmp/x", CreatedAt: time.Now().UTC()}
+	if err := dao.NewArtifactRepository().Create(ctx, artifact); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Report(ctx, agent.ID, view.ID, ReportInput{
+		Status: model.DiagnosisReportSucceeded,
+		Artifact: ArtifactRef{ArtifactID: artifact.ID, SHA256: "forged"},
+	}); err == nil {
+		t.Fatal("sha mismatch accepted")
+	}
+}
+
+func TestCancelAndUnloadConfirmation(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+	view, err := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateSchedOffCPU, Approved: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Pull(ctx, agent.ID, 5); err != nil {
+		t.Fatal(err)
+	}
+	canceled, err := svc.Cancel(ctx, admin, view.ID)
+	if err != nil || canceled.Status != model.DiagnosisTaskCanceled {
+		t.Fatalf("cancel = %+v err=%v", canceled, err)
+	}
+	// 下次拉取必须收到卸载指令；探针不卸载就没有「无限运行的探针」。
+	pulled, err := svc.Pull(ctx, agent.ID, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pulled.Unloads) != 1 || pulled.Unloads[0].TaskID != view.ID ||
+		pulled.Unloads[0].Reason != "canceled" {
+		t.Fatalf("unloads = %+v", pulled.Unloads)
+	}
+	// 卸载确认幂等可重复。
+	for i := 0; i < 2; i++ {
+		if err := svc.Report(ctx, agent.ID, view.ID, ReportInput{
+			Status: model.DiagnosisReportProbeUnload, Message: "probe unloaded",
+		}); err != nil {
+			t.Fatalf("probe_unload #%d: %v", i, err)
+		}
+	}
+	final, err := svc.Get(ctx, admin, view.ID)
+	if err != nil || !final.UnloadConfirmed || final.UnloadedAt == nil {
+		t.Fatalf("final = %+v err=%v", final, err)
+	}
+}
+
+func TestLeaseExpiryReconcileToFailed(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+	view, err := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateBlockIOSlow,
+		DurationSec: 1, Approved: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Pull(ctx, agent.ID, 5); err != nil {
+		t.Fatal(err)
+	}
+	// 宽限 1s + duration 1s：等待过期后收割。
+	time.Sleep(2100 * time.Millisecond)
+	svc.ReapNow(ctx)
+	expired, err := svc.Get(ctx, admin, view.ID)
+	if err != nil || expired.Status != model.DiagnosisTaskUnknown {
+		t.Fatalf("expired = %+v err=%v", expired, err)
+	}
+	// 重连对账：卸载指令（reason=lease_expired）+ probe_unload ⇒ failed
+	// （探针已停、证据丢失，不臆造成功）。
+	pulled, err := svc.Pull(ctx, agent.ID, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pulled.Unloads) != 1 || pulled.Unloads[0].Reason != "lease_expired" {
+		t.Fatalf("unloads = %+v", pulled.Unloads)
+	}
+	if err := svc.Report(ctx, agent.ID, view.ID, ReportInput{
+		Status: model.DiagnosisReportProbeUnload}); err != nil {
+		t.Fatal(err)
+	}
+	final, err := svc.Get(ctx, admin, view.ID)
+	if err != nil || final.Status != model.DiagnosisTaskFailed || !final.UnloadConfirmed {
+		t.Fatalf("final = %+v err=%v", final, err)
+	}
+}
+
+func TestLateReportConvergesUnknown(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+	view, err := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateSchedOffCPU, Approved: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Pull(ctx, agent.ID, 5); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2100 * time.Millisecond)
+	svc.ReapNow(ctx)
+	// 迟到回传把 unknown 收敛为真实终态（回执不丢）。
+	if err := svc.Report(ctx, agent.ID, view.ID, ReportInput{
+		Status: model.DiagnosisReportSucceeded, Message: "迟到回执",
+		ActualRuntimeMs: 600, Evidence: json.RawMessage(`{"summary":"ok"}`),
+	}); err != nil {
+		t.Fatalf("late report: %v", err)
+	}
+	final, err := svc.Get(ctx, admin, view.ID)
+	if err != nil || final.Status != model.DiagnosisTaskSucceeded {
+		t.Fatalf("final = %+v err=%v", final, err)
+	}
+}
+
+func TestUnifiedQueryAndReconciler(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+	view, err := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateCPUProfile,
+		DurationSec: 1, Approved: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 统一任务视图并入（issue #3 + #9 验收第 5 条）。
+	query := task.NewService()
+	items, err := query.List(ctx, admin, task.Filter{Domain: task.DomainDiagnosis})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("unified list = %+v err=%v", items, err)
+	}
+	if items[0].Domain != task.DomainDiagnosis || items[0].TaskID != view.ID ||
+		items[0].State != task.StatePending {
+		t.Fatalf("item = %+v", items[0])
+	}
+	got, err := query.Get(ctx, admin, task.DomainDiagnosis, view.ID)
+	if err != nil || got.TaskID != view.ID {
+		t.Fatalf("unified get = %+v err=%v", got, err)
+	}
+	// 全域合并查询也能带出诊断任务。
+	all, err := query.List(ctx, admin, task.Filter{})
+	if err != nil || len(all) != 1 {
+		t.Fatalf("all list = %+v err=%v", all, err)
+	}
+
+	// 统一对账框架的 diagnosis 域实现。
+	task.RegisterReconciler(task.DomainDiagnosis, svc)
+	defer func() { task.RegisterReconciler(task.DomainDiagnosis, nil) }()
+	node, err := task.Reconcile(ctx, *items[0])
+	if err != nil || node.State != task.StateUnknown {
+		t.Fatalf("reconcile = %+v err=%v", node, err)
+	}
+	// 显式对账入口：pending 无需对账（无副作用争议），原样返回。
+	reconciled, err := svc.Reconcile(ctx, admin, view.ID)
+	if err != nil || reconciled.Status != model.DiagnosisTaskPending {
+		t.Fatalf("reconciled = %+v err=%v", reconciled, err)
+	}
+	// 领取后失联（租约超时）落 unknown，显式对账维持 unknown（节点查询
+	// 未接入时不臆造终态）。duration=1s + 宽限 1s 保证 2s 后可收割。
+	if _, err := svc.Pull(ctx, agent.ID, 5); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2100 * time.Millisecond)
+	svc.ReapNow(ctx)
+	reconciled, err = svc.Reconcile(ctx, admin, view.ID)
+	if err != nil || reconciled.Status != model.DiagnosisTaskUnknown {
+		t.Fatalf("reconciled unknown = %+v err=%v", reconciled, err)
+	}
+}
+
+func TestTemplatesWhitelistShape(t *testing.T) {
+	list := Templates()
+	if len(list) != 4 {
+		t.Fatalf("templates = %d", len(list))
+	}
+	names := map[string]bool{}
+	for _, tpl := range list {
+		names[tpl.Name] = true
+		if tpl.RiskLevel == "" || tpl.RequiredCapability == "" {
+			t.Fatalf("template %s missing risk/capability", tpl.Name)
+		}
+	}
+	for _, want := range []string{"cpu_profile", "sched_offcpu", "blockio_slow", "net_path"} {
+		if !names[want] {
+			t.Fatalf("template %s missing", want)
+		}
+	}
+}

@@ -146,7 +146,7 @@ func RequireAgentCertMatch(require bool) app.HandlerFunc {
 }
 
 // IsAgentEndpoint 判断是否为 agent 接入端点（注册 / 心跳 / 仓库配置 / 命令任务 /
-// 运维任务 / 清单与指标上报 / 物料下载）。
+// 运维任务 / 内核诊断任务 / 清单与指标上报 / 物料下载）。
 //
 // 同一路径可能同时有控制台 GET（如 /agents/:id/inventory、/metrics/latest），
 // 因此必须带 method 判断：清单与指标只有 POST 属于 agent，GET 走控制台 JWT。
@@ -162,7 +162,8 @@ func IsAgentEndpoint(method, path string) bool {
 		return true
 	}
 	if strings.Contains(path, "/repository-configs") || strings.Contains(path, "/command-tasks") ||
-		strings.Contains(path, "/ops-tasks") || strings.HasSuffix(path, "/cert-renew") {
+		strings.Contains(path, "/ops-tasks") || strings.Contains(path, "/diagnosis-tasks") ||
+		strings.HasSuffix(path, "/cert-renew") {
 		return true
 	}
 	if method == "POST" && (strings.HasSuffix(path, "/inventory") || strings.HasSuffix(path, "/metrics") ||

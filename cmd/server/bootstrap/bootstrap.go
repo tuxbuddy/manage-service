@@ -233,6 +233,9 @@ func Run() error {
 		// 统一任务查询/对账面（issue #3）：命令/运维/仓库三类任务同接口
 		// 列出、检索与显式对账。
 		parityhttp.RegisterTasks(h)
+		// 远程内核诊断任务面（issue #9）：白名单模板/创建/取消/对账 +
+		// 业务工具目录（ai-service 可发现）。
+		parityhttp.RegisterDiagnosis(h)
 		legacytrpc.Register(h)
 
 		// 公开仓库文件服务：节点按 /repo/<id>/current 或 /repo/<id>/revisions/<rev> 拉取
@@ -347,6 +350,11 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	async.GoSafeLabeled("audit-retention", func() { auditSvc.RunRetention(app.Context(), cfg.Audit.RetentionDays, logger) })
 	async.GoSafeLabeled("command-reaper", func() { commandSvc.RunReaper(app.Context()) })
 	async.GoSafeLabeled("ops-reaper", func() { opsapp.NewService().RunReaper(app.Context()) })
+	// 诊断任务收割（issue #9）：租约超时落 unknown 并在下次 Pull 派发卸载
+	// 指令；未领取超时直接失败（探针从未挂载，无副作用）。
+	async.GoSafeLabeled("diagnosis-reaper", func() {
+		parityhttp.DiagnosisReaper(app.Context())
+	})
 	async.GoSafeLabeled("node-task-reaper", func() { apprepo.Default().RunNodeTaskReaper(app.Context(), logger) })
 	// 仓库控制面租约清理（持有者崩溃后的过期残留行）。
 	async.GoSafeLabeled("repo-lease-reaper", func() { apprepo.Default().RunLeaseReaper(app.Context(), logger) })
@@ -454,6 +462,10 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 	ah.POST("/api/v1/agents/:agent_id/inventory", parityhttp.UploadInventory)
 	ah.GET("/api/v1/agents/:agent_id/ops-tasks", parityhttp.PullAgentOpsTasks)
 	ah.POST("/api/v1/agents/:agent_id/ops-tasks/:target_id/result", parityhttp.ReportAgentOpsTask)
+	// 远程内核诊断任务（issue #9）：拉取（领取 + 卸载指令）与回传
+	// （结果 / probe_unload 卸载确认），协议形态与 ops 域同构。
+	ah.GET("/api/v1/agents/:agent_id/diagnosis-tasks", parityhttp.PullAgentDiagnosisTasks)
+	ah.POST("/api/v1/agents/:agent_id/diagnosis-tasks/:task_id/result", parityhttp.ReportAgentDiagnosisTask)
 	ah.POST("/api/v1/agents/:agent_id/metrics", parityhttp.IngestMetrics)
 	ah.POST("/api/v1/agents/:agent_id/plugin-data", parityhttp.IngestPluginData)
 	ah.GET("/api/v1/agents/:agent_id/artifacts/:artifact_id/download", parityhttp.AgentDownloadArtifact)

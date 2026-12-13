@@ -1,8 +1,9 @@
-# Task Domain：命令/运维/仓库任务统一状态机与对账语义（issue #3）
+# Task Domain：命令/运维/仓库/诊断任务统一状态机与对账语义（issue #3 / #9）
 
 - 更新日期：2026-12-13
 - 覆盖域：命令助手 `command_actions`、运维任务 `ops_tasks/ops_task_targets`、
-  仓库任务 `repository_tasks`（节点任务队列 `repository_node_tasks` 语义见末节）
+  仓库任务 `repository_tasks`（节点任务队列 `repository_node_tasks` 语义见末节）、
+  远程内核诊断任务 `diagnosis_tasks`（issue #9，节点契约见 docs/DIAGNOSIS.md）
 - 核心原则：**控制面超时 ≠ 实际执行失败**。节点可能已完成并产生副作用，
   盲目重试/重放是重复变更的来源。
 
@@ -13,12 +14,12 @@
 | 统一状态 | 语义 | 域内原始值 |
 |---|---|---|
 | `pending` | 已入队，等待节点领取 | ops target `pending`；command `pending`；repository `pending` |
-| `leased` | 已被节点领取（租约期内） | ops target `sent` |
-| `running` | 节点执行中 | ops target/command `running`；repository `running` |
-| `succeeded` | 已完成（含部分成功的聚合形态） | `success` / `partial_success` / repository `partial` |
-| `failed` | 确认失败（无副作用争议） | `failed`；**未领取型超时** `timeout`（节点从未拿到任务，不可能有副作用） |
-| `canceled` | 取消 | `canceled` / `cancelled` / `cancel_requested` |
-| `unknown` | **结果未知**：节点已领取但控制面丢失回执；节点可能已执行成功 | ops target/task `unknown`；command `unknown` |
+| `leased` | 已被节点领取（租约期内） | ops target `sent`；diagnosis `leased` |
+| `running` | 节点执行中 | ops target/command `running`；repository `running`；diagnosis `running` |
+| `succeeded` | 已完成（含部分成功的聚合形态） | `success` / `partial_success` / repository `partial` / diagnosis `succeeded` |
+| `failed` | 确认失败（无副作用争议） | `failed`；**未领取型超时** `timeout`（节点从未拿到任务，不可能有副作用）；diagnosis `failed`（含「探针已卸载但证据丢失」） |
+| `canceled` | 取消 | `canceled` / `cancelled` / `cancel_requested` / diagnosis `canceled` |
+| `unknown` | **结果未知**：节点已领取但控制面丢失回执；节点可能已执行成功 | ops target/task `unknown`；command `unknown`；diagnosis `unknown`（探针可能仍在采样） |
 
 `unknown` 是「待对账终态」：可参与终态统计与清理，但重试前必须先对账。
 统一状态只是只读投影（`NormalizeState`），域内原始值保留在 `raw_status`，审计不丢信息。
@@ -53,11 +54,18 @@ unknown ──Reconcile 对账「节点失败」──────────�
    已领取后的失联落 unknown（`ReapLeased` / command running 超时收割）。
 4. **对账无法确认时不臆造**：对账兜底实现返回 unknown（维持现状），由
    人工/运维显式决策；统一入口 `POST /api/v1/tasks/:domain/:id/reconcile`。
+5. **诊断域的 unknown 收敛（issue #9）**：诊断任务的副作用是「探针仍在
+   节点上采样」，对账必须先确认卸载——节点重连 Pull 时收到
+   `unload_directives`，回传 `probe_unload` 后落 `unload_confirmed`；
+   `unknown + probe_unload`（无证据回传）收敛 failed（探针已停、证据丢失，
+   不臆造成功），迟到的真实结果优先收敛。取消（canceled）同样由卸载
+   确认闭环，见 docs/DIAGNOSIS.md。
 
 ## 统一查询/审计入口
 
 - `GET /api/v1/tasks?project_id=&domain=&state=&keyword=&limit=&offset=`：
-  三域合并列表（状态归一、时间倒序）；`GET /api/v1/tasks/:domain/:id`：单条详情。
+  四域（command/ops/repository/diagnosis）合并列表（状态归一、时间倒序）；
+  `GET /api/v1/tasks/:domain/:id`：单条详情。
 - 可见性与各域原生接口同规则：超管全量，普通用户限自己参与的项目。
 - `attempt_id`：任务重试代次（首次=1，ops Retry 复制任务时 +1），随
   `AgentTask` 下发；节点侧幂等去重键 = `(task_id, attempt_id)`

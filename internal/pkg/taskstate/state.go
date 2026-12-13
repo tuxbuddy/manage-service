@@ -21,11 +21,12 @@ const (
 	StateUnknown = "unknown"
 )
 
-// Domain 三个存量执行域。
+// Domain 四个执行域（diagnosis 为 issue #9 新增的远程内核诊断域）。
 const (
 	DomainCommand    = "command"
 	DomainOps        = "ops"
 	DomainRepository = "repository"
+	DomainDiagnosis  = "diagnosis"
 )
 
 // NormalizeState 把域内原始状态映射为统一状态。映射是只读投影，不改库：

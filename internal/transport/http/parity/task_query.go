@@ -60,8 +60,8 @@ func listTasks(ctx context.Context, c *app.RequestContext) {
 func taskPathIDs(c *app.RequestContext) (string, uint64, error) {
 	domain := normalizeTaskDomain(c.Param("domain"))
 	if domain != tasksvc.DomainCommand && domain != tasksvc.DomainOps &&
-		domain != tasksvc.DomainRepository {
-		return "", 0, apperrors.BadRequest("domain must be command, ops or repository")
+		domain != tasksvc.DomainRepository && domain != tasksvc.DomainDiagnosis {
+		return "", 0, apperrors.BadRequest("domain must be command, ops, repository or diagnosis")
 	}
 	id, err := pathID(c, "task_id")
 	if err != nil {
@@ -104,6 +104,15 @@ func reconcileTask(ctx context.Context, c *app.RequestContext) {
 	switch domain {
 	case tasksvc.DomainOps:
 		view, err := S().Ops.Reconcile(ctx, user, id)
+		if err != nil {
+			resp.Fail(ctx, c, err)
+			return
+		}
+		resp.Success(c, map[string]any{"task": view})
+	case tasksvc.DomainDiagnosis:
+		// 诊断域（issue #9）：unknown/failed 重查节点侧真实状态并收敛；
+		// 「探针已卸载但证据丢失」收敛 failed，禁止盲目重放。
+		view, err := S().Diagnosis.Reconcile(ctx, user, id)
 		if err != nil {
 			resp.Fail(ctx, c, err)
 			return

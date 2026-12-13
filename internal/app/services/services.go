@@ -10,6 +10,7 @@ import (
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
 	commandsvc "github.com/tuxbuddy/manage-service/internal/app/command"
+	diagnosisapp "github.com/tuxbuddy/manage-service/internal/app/diagnosis"
 	instancesvc "github.com/tuxbuddy/manage-service/internal/app/instance"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
@@ -26,6 +27,7 @@ type Services struct {
 	Agent      *agent.Service
 	Artifact   *artifactsvc.Service
 	Ops        *opssvc.Service
+	Diagnosis  *diagnosisapp.Service
 	Metric     *metricsvc.Service
 	Org        *orgsvc.Service
 	Audit      *auditsvc.Service
@@ -45,6 +47,7 @@ func Init() {
 		Agent:      agent.NewService(),
 		Artifact:   artifactsvc.NewService(),
 		Ops:        opssvc.NewService(),
+		Diagnosis:  diagnosisapp.NewService(),
 		Metric:     metricsvc.NewService(),
 		Org:        orgsvc.NewService(),
 		Audit:      auditsvc.NewService(),
@@ -58,10 +61,12 @@ func Init() {
 	// 条目交给 BPF 服务入库。插件入口（HTTP + 旧 TCP 帧）共用同一委托。
 	plugindata.SetTypedHandler(loaded.BPF)
 
-	// 统一 Task Domain 对账器装配（issue #3）：ops 域由 ops.Service 直接
-	// 实现（可注入节点侧状态查询）；command/repository 域为库侧对账器
-	// （迟到回传收敛检查），节点结果 Outbox（manage-agent#3）落地后替换。
+	// 统一 Task Domain 对账器装配（issue #3 / #9）：ops/diagnosis 域由
+	// 各自 Service 直接实现（可注入节点侧状态查询）；command/repository
+	// 域为库侧对账器（迟到回传收敛检查），节点结果 Outbox（manage-agent#3）
+	// 落地后替换。
 	tasksvc.RegisterReconciler(tasksvc.DomainOps, loaded.Ops)
+	tasksvc.RegisterReconciler(tasksvc.DomainDiagnosis, loaded.Diagnosis)
 	tasksvc.RegisterReconciler(tasksvc.DomainCommand,
 		tasksvc.CommandReconciler(dao.NewActionRepository()))
 	tasksvc.RegisterReconciler(tasksvc.DomainRepository,

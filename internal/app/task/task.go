@@ -18,11 +18,12 @@ const (
 	StateUnknown   = taskstate.StateUnknown
 )
 
-// Domain 三个存量执行域。
+// Domain 四个执行域（diagnosis 为 issue #9 新增的远程内核诊断域）。
 const (
 	DomainCommand    = taskstate.DomainCommand
 	DomainOps        = taskstate.DomainOps
 	DomainRepository = taskstate.DomainRepository
+	DomainDiagnosis  = taskstate.DomainDiagnosis
 )
 
 // NormalizeState 把域内原始状态映射为统一状态（只读投影，不改库）。

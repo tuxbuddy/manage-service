@@ -35,6 +35,8 @@ type Config struct {
 	ClickHouse ClickHouseConfig
 	// AI 原生智能助手；BaseURL 为空时仅保留 legacy 代理能力。
 	AI AIConfig
+	// Diagnosis 远程内核诊断任务执行约束（issue #9）。
+	Diagnosis DiagnosisConfig
 }
 
 // AIConfig 是 OpenAI 兼容的推理服务配置。
@@ -213,6 +215,25 @@ type ArtifactConfig struct {
 	MaxBytes int64
 	// ChunkBytes 分片上传的默认分片大小；缺省 8 MiB。
 	ChunkBytes int64
+}
+
+// DiagnosisConfig 远程内核诊断任务的执行约束（issue #9）。
+type DiagnosisConfig struct {
+	// DefaultDurationSec 采样时长缺省值；缺省 60。
+	DefaultDurationSec int
+	// MaxDurationSec 单次诊断时长上限（可配置）；缺省 600。
+	MaxDurationSec int
+	// MaxEvidenceBytes 内联结构化证据的字节上限，超出要求走制品分片上传；
+	// 缺省 256 KiB（与命令 stdout 截断上限同量级）。
+	MaxEvidenceBytes int64
+	// ResultTTLHours 诊断制品（火焰图等）的下载保障窗口；缺省 72。
+	ResultTTLHours int
+	// LeaseGraceSec 租约收割宽限：领取后 duration+grace 内无回传即落
+	// unknown 并派发卸载指令；缺省 120。
+	LeaseGraceSec int
+	// PendingTTLMinutes 未领取超时：创建后超过该窗口仍无人领取即失败
+	// （探针从未挂载，无副作用）；缺省 60。
+	PendingTTLMinutes int
 }
 
 // MetricConfig 控制节点指标采样点的保留策略。
@@ -465,6 +486,14 @@ func Load() (*Config, error) {
 			AttachmentTTLHours:       config.GetIntWithDefault("AI_ATTACHMENT_TTL_HOURS", 24),
 			RateLimitQPS:             config.GetIntWithDefault("AI_RATE_QPS", 1),
 			RateLimitBurst:           config.GetIntWithDefault("AI_RATE_BURST", 10),
+		},
+		Diagnosis: DiagnosisConfig{
+			DefaultDurationSec: config.GetIntWithDefault("DIAGNOSIS_DEFAULT_DURATION_SEC", 60),
+			MaxDurationSec:     config.GetIntWithDefault("DIAGNOSIS_MAX_DURATION_SEC", 600),
+			MaxEvidenceBytes:   parseInt64Default("DIAGNOSIS_MAX_EVIDENCE_BYTES", 256<<10),
+			ResultTTLHours:     config.GetIntWithDefault("DIAGNOSIS_RESULT_TTL_HOURS", 72),
+			LeaseGraceSec:      config.GetIntWithDefault("DIAGNOSIS_LEASE_GRACE_SEC", 120),
+			PendingTTLMinutes:  config.GetIntWithDefault("DIAGNOSIS_PENDING_TTL_MINUTES", 60),
 		},
 		ClickHouse: ClickHouseConfig{
 			URL:      strings.TrimRight(config.Get("CLICKHOUSE_URL"), "/"),
