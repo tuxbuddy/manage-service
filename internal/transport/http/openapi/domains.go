@@ -1,0 +1,43 @@
+// domains.go 业务域 → OpenAPI tag 描述（与 routeinv 的域规则同集；
+// 新增域时在此补描述，未登记的域仍会出 tag，只是没有 description）。
+package openapi
+
+// domainDescriptions 各业务域的中文说明（消费方按 tag 对账到域）。
+var domainDescriptions = map[string]string{
+	"agent":               "节点（agent）注册、查询、状态与证书生命周期",
+	"agentca":             "节点客户端证书签发 / 吊销 / CRL",
+	"ai":                  "AI 会话与仓库诊断分析（转发 ai-service）",
+	"alerts":              "内核异常告警规则与告警实例",
+	"artifact":            "物料（artifact）上传、分发与下载",
+	"audit":               "操作/浏览审计日志与菜单权限",
+	"auth":                "控制台认证：登录、登出、当前用户、OIDC 单点登录",
+	"bpf_telemetry":       "bpf 遥测：直方图分位数/桶分布与内核事件",
+	"cluster":             "集群管理",
+	"command":             "命令定义与命令任务下发/结果回传",
+	"command_extras":      "命令域补充面（历史/模板等）",
+	"common":              "框架公共端点（首页/文档索引等）",
+	"config":              "服务配置查询面",
+	"connection":          "连接状态查询",
+	"diagnosis":           "远程内核诊断任务（白名单模板/创建/取消/对账）",
+	"events":              "出站变更事件：订阅管理、投递记录与 SSE 流",
+	"favorite":            "用户收藏",
+	"health":              "健康检查探针",
+	"infra":               "框架/运维探针（健康、指标、构建版本）",
+	"instance":            "实例/资产/集群清单与纳管",
+	"metric":              "指标查询与元数据",
+	"oidc":                "OIDC RP 单点登录（login/callback/登出联动）",
+	"ops":                 "运维任务（ops task）下发与执行",
+	"org":                 "组织/部门管理",
+	"openapi":             "机读 API 契约发布（OpenAPI 3）",
+	"permission":          "路径级权限授权",
+	"plugin_data":         "插件数据上报与查询",
+	"project":             "项目与项目成员",
+	"repository":          "软件仓库：源、同步、发布、分发与节点拉取",
+	"repository_node":     "远程 repository-node worker 对接面",
+	"resources":           "统一资源解析（resource_id → 资源对象）",
+	"selfupdate":          "节点自助升级：清单发布、事件上报、状态查询",
+	"serviceaccount":      "服务账号（API Key）：签发、吊销、轮换与查询",
+	"storage_node_access": "存储节点访问",
+	"task_query":          "统一任务查询/对账面（命令/运维/仓库三类）",
+	"user":                "用户与权限（旧 tRPC 兼容面）",
+}

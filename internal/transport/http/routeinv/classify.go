@@ -24,7 +24,9 @@ func authFor(method, path string) string {
 		"/api/v1/auth/login",
 		// 登出幂等且无危险副作用：未登录调用也返回成功并尽力清 Cookie。
 		"/api/v1/auth/logout",
-		"/api/v1/agent-ca/crl", "/api/v1/agent-ca/cert":
+		"/api/v1/agent-ca/crl", "/api/v1/agent-ca/cert",
+		// 机读 API 契约公开发布（issue #16）：与 bootstrap skip 同一规则。
+		"/api/v1/openapi.json", "/api/v1/openapi/docs":
 		return AuthPublic
 	}
 	// 已发布仓库的只读文件面：节点按 URL 直接拉取（不经过控制台鉴权）

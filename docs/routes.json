@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 345,
+    "total": 347,
     "by_source": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 243
+      "parity": 245
     },
     "by_contract": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 46,
-      "manual": 243
+      "manual": 245
     },
     "by_domain": {
       "agent": 11,
@@ -35,6 +35,7 @@
       "infra": 6,
       "instance": 32,
       "metric": 13,
+      "openapi": 2,
       "ops": 8,
       "org": 10,
       "permission": 2,
@@ -51,13 +52,13 @@
     "by_auth": {
       "agent-token": 18,
       "node-token": 6,
-      "public": 15,
+      "public": 17,
       "trpc-token": 42,
       "user": 264
     },
     "by_risk": {
       "admin": 19,
-      "read": 148,
+      "read": 150,
       "write": 178
     }
   },
@@ -1584,6 +1585,32 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listMetricTagMeta"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/openapi.json",
+      "domain": "openapi",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OpenAPIJSON"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/openapi/docs",
+      "domain": "openapi",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OpenAPIDocs"
     },
     {
       "method": "GET",

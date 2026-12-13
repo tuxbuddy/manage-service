@@ -171,7 +171,9 @@ func Run() error {
 			case "/ping", "/health", "/buildVersion", "/ready", "/live", "/version", "/metrics", "/api/v1/auth/login",
 				// 登出幂等且无危险副作用：未登录调用也返回成功并尽力清 Cookie。
 				"/api/v1/auth/logout",
-				"/api/v1/agent-ca/crl", "/api/v1/agent-ca/cert":
+				"/api/v1/agent-ca/crl", "/api/v1/agent-ca/cert",
+				// 机读 API 契约公开发布（issue #16）：消费方免凭据拉取做对账。
+				"/api/v1/openapi.json", "/api/v1/openapi/docs":
 				return true
 			}
 			// 已发布仓库的只读文件面：节点按 URL 直接拉取（不经过控制台鉴权）

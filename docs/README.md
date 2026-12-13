@@ -13,6 +13,7 @@
 - [TELEMETRY_STORAGE.md](TELEMETRY_STORAGE.md) — 遥测存储设计：分层 / schema / TTL / 降采样 / 桶合并与分位口径（ADR-0002）
 - [AGENT_REGISTRATION.md](AGENT_REGISTRATION.md) — agent 注册凭据（一次性令牌 / 共享令牌）适用场景与迁移
 - [AUTH_COOKIE_SESSION.md](AUTH_COOKIE_SESSION.md) — 控制台 HttpOnly Cookie 会话与 CSRF 双提交（issue #3 后端配套，默认关闭）
+- [OPENAPI.md](OPENAPI.md) / [openapi.json](openapi.json) — 对外机读 API 契约（issue #16，`GET /api/v1/openapi.json`）
 - API / 架构 / 部署等可按需增补
 
 ## 目录结构建议

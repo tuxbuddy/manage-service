@@ -81,6 +81,8 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	parityhttp.RegisterAlerts(h)
 	// 自助升级控制面（manage-agent#38 M4）：清单发布 + 事件上报 + 状态查询。
 	parityhttp.RegisterSelfUpdate(h)
+	// 机读 API 契约发布（issue #16）：OpenAPI JSON + 自包含文档页。
+	parityhttp.RegisterOpenAPI(h)
 	// 旧 tRPC 契约兼容入口（/trpc.manage.* 与 /trpc.ocmanager.* 双前缀）。
 	legacytrpc.Register(h)
 

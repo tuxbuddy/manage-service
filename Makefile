@@ -1,4 +1,4 @@
-.PHONY: build build-linux-arm64 build-linux-amd64 verify-version run dev test test-race test-cover clean docker-build docker-run lint gen-http-new gen-http-update gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get check-oekit-drift version-check changelog changelog-check migrate e2e e2e-legacy-tcp e2e-legacy-trpc e2e-real loadtest perf1000
+.PHONY: build build-linux-arm64 build-linux-amd64 verify-version run dev test test-race test-cover clean docker-build docker-run lint gen-http-new gen-http-update gen-openapi gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get check-oekit-drift version-check changelog changelog-check migrate e2e e2e-legacy-tcp e2e-legacy-trpc e2e-real loadtest perf1000
 
 APP_NAME=manage-service
 MODULE_NAME=github.com/tuxbuddy/manage-service
@@ -155,6 +155,13 @@ gen-http-init:
 	fi
 	@chmod +x $(GEN_SCRIPT)
 	$(GEN_SCRIPT) hz-init $(IDL_PATH)/$(IDL)
+
+# ===== OpenAPI 对外契约生成 (docs/openapi.json, issue #16) =====
+# 与 docs/routes.json 同源：先刷新路由清单，再生成契约；
+# CI 用 go test ./internal/transport/http/openapi 比对判红（-update 重新入库）。
+gen-openapi:
+	go test ./internal/transport/http/routeinv -run TestRoutesInventory -update
+	go test ./internal/transport/http/openapi -run TestOpenAPISpec -update
 
 # ===== Kitex RPC 代码生成 (生成到 gen/rpc/) =====
 

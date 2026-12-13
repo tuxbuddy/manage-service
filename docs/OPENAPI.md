@@ -1,0 +1,65 @@
+# OpenAPI 机读契约（issue #16）
+
+对外发布的 OpenAPI 3.0.3 契约，供平台消费方（fuxi CI/CD、发布治理等）做
+**契约对账**：路由或请求/响应结构变更而契约未重新生成 ⇒ CI 判红。
+
+## 文件与端点
+
+| 产物 / 端点 | 说明 |
+|---|---|
+| [`openapi.json`](openapi.json) | 入库契约（单一发布产物，随仓库 tag 版本化） |
+| `GET /api/v1/openapi.json` | 契约原文直出（公开，无需凭据；与入库文件逐字节一致） |
+| `GET /api/v1/openapi/docs` | 自包含文档页（无 CDN、离线可开，按 tag 过滤端点） |
+
+契约带版本：`info.version` 为契约版本（当前 1.0.0）；服务运行时版本见
+`GET /version`（构建期注入）。消费方按**仓库 tag** 拉取 `docs/openapi.json`
+pin 契约版本。
+
+## 生成方式（无第二份手抄件）
+
+- **路径/方法/鉴权/风险/tag**：与 [`routes.json`](routes.json) 同源——
+  `routeinv.Collect()` 从真实 Hertz 路由树采集（覆盖 IDL 生成、parity 手写、
+  旧 tRPC 兼容、仓库文件镜像与框架探针的全部路由）；
+- **请求/响应结构**：`golang.org/x/tools/go/packages` 加载
+  `internal/transport/http/parity` 与 `gen/http/handler/...` 的类型信息，
+  自动展开 handler 里 `Bind` 的请求类型与 `resp.Success` / `resp.Page`
+  的载荷类型（`map[string]any` 字面量按键逐个展开），named struct 沉淀为
+  `components.schemas` 的 `$ref`；
+- **展不开的载荷**（动态 map、旧 tRPC 线格式等）：降级为
+  `additionalProperties: true` 的通用对象，并在 `info.description` 与
+  `info.x-coverage` 给出**如实的覆盖率统计**（请求体 / GET query / 响应
+  data 三组计数）；每条操作带 `x-handler` 指向实现函数，便于人工查证。
+
+## 重新生成（CI 判红时执行）
+
+```bash
+# 生成/覆盖 docs/openapi.json
+go test ./internal/transport/http/openapi -run TestOpenAPISpec -update
+
+# 等价 make 目标
+make gen-openapi
+```
+
+CI 门禁 = `go test ./...`（`.github/workflows/ci.yml`），其中：
+
+- `TestOpenAPISpec` — 重新生成并与入库文件**逐字节比对**（漂移判红）；
+- `TestSpecStructure` — 结构自检：清单里每条路由都必须出现在 `paths`、
+  鉴权映射与 `docs/routes.json` 一致、覆盖率统计自洽；
+- `TestSpecDeterministic` — 两次生成字节一致（杜绝非确定性 diff）。
+
+注意：**先**跑 `go test ./internal/transport/http/routeinv -run TestRoutesInventory
+-update` 刷新路由清单，**再**生成契约（契约依赖清单口径）。路由清单与契约
+两个 `-update` 在发布前应一并执行。
+
+## 覆盖率口径（诚实说明）
+
+| 维度 | 含义 | 当前量级 |
+|---|---|---|
+| `request_body_typed` | 非 GET 操作中声明了 JSON body schema 的比例 | ~45% |
+| `get_query_typed` | GET 操作中从绑定类型推导出 query 参数的比例 | ~15% |
+| `response_data_typed` | 200 响应 `data` 逐字段声明（含 map 字面量按键展开）的比例 | ~75% |
+
+未达 100% 的部分**不是错误**：这些载荷在运行期就是动态构造的（或属旧协议
+兼容面），契约用通用对象 + `x-handler` 如实标注，消费方需要精确结构时按
+`x-handler` 查源码/IDL。提升路径：把动态 `map[string]any` 响应收敛为具名
+struct，或迁到 IDL（见 [`PARITY.md`](PARITY.md) 的 IDL 迁移缺口口径）。
