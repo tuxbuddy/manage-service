@@ -87,6 +87,7 @@ func autoMigrateTables() error {
 		&model.Agent{},
 		&model.AgentRegisterToken{},
 		&model.AgentCertificate{},
+		&model.AgentSelfUpdateEvent{},
 		&model.Cluster{},
 		&model.InstancePackage{},
 		&model.InstancePatch{},

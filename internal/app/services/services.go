@@ -6,6 +6,7 @@ package services
 
 import (
 	"github.com/tuxbuddy/manage-service/internal/app/agent"
+	agentreleasesvc "github.com/tuxbuddy/manage-service/internal/app/agentrelease"
 	alertapp "github.com/tuxbuddy/manage-service/internal/app/alert"
 	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
@@ -40,6 +41,8 @@ type Services struct {
 	Task       *tasksvc.Service
 	Resource   *resourcesvc.Service
 	Alert      *alertapp.Service
+	// AgentRelease 是 agent 自助升级（self-update）的清单/制品发布与事件上报面。
+	AgentRelease *agentreleasesvc.Service
 }
 
 var loaded *Services
@@ -47,21 +50,22 @@ var loaded *Services
 // Init 构造并装载领域服务集合（进程内一次；读 conf.GlobalConfig）。
 func Init() {
 	loaded = &Services{
-		Instance:   instancesvc.NewService(),
-		Agent:      agent.NewService(),
-		Artifact:   artifactsvc.NewService(),
-		Ops:        opssvc.NewService(),
-		Diagnosis:  diagnosisapp.NewService(),
-		Metric:     metricsvc.NewService(),
-		Org:        orgsvc.NewService(),
-		Audit:      auditsvc.NewService(),
-		Command:    commandsvc.NewService(),
-		Project:    projectsvc.NewService(),
-		PluginData: plugindata.NewService(),
-		BPF:        bpftelemetry.NewService(),
-		Task:       tasksvc.NewService(),
-		Resource:   resourcesvc.NewService(),
-		Alert:      alertapp.NewService(),
+		Instance:     instancesvc.NewService(),
+		Agent:        agent.NewService(),
+		Artifact:     artifactsvc.NewService(),
+		Ops:          opssvc.NewService(),
+		Diagnosis:    diagnosisapp.NewService(),
+		Metric:       metricsvc.NewService(),
+		Org:          orgsvc.NewService(),
+		Audit:        auditsvc.NewService(),
+		Command:      commandsvc.NewService(),
+		Project:      projectsvc.NewService(),
+		PluginData:   plugindata.NewService(),
+		BPF:          bpftelemetry.NewService(),
+		Task:         tasksvc.NewService(),
+		Resource:     resourcesvc.NewService(),
+		Alert:        alertapp.NewService(),
+		AgentRelease: agentreleasesvc.NewService(),
 	}
 	// bpf 遥测委托（issue #8）：插件数据入口按 data_type 分流后，41/42
 	// 条目交给 BPF 服务入库。插件入口（HTTP + 旧 TCP 帧）共用同一委托。

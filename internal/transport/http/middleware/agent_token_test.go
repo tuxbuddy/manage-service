@@ -31,6 +31,8 @@ func TestIsAgentEndpoint(t *testing.T) {
 		{"GET", "/api/v1/agents", false},
 		{"GET", "/api/v1/agents/42", false},
 		{"PATCH", "/api/v1/agents/42/status", false},
+		{"POST", "/api/v1/agents/42/self-update-events", true},
+		{"GET", "/api/v1/agents/42/self-update-events", false},
 		{"POST", "/api/v1/agents/register/extra", false},
 		{"GET", "/api/v1/projects/1/repositories", false},
 	}

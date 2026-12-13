@@ -183,6 +183,12 @@ func Run() error {
 			if strings.HasPrefix(path, "/repo/") {
 				return true
 			}
+			// agent 自助升级的清单与制品直链：公开只读 —— 清单条目自带 ed25519 签名，
+			// 制品由 agent 侧 sha256 必填校验兜底，信任锚不在传输路径（仅放行 GET，
+			// 发布面 POST 仍走控制台 JWT）。
+			if strings.HasPrefix(path, "/api/v1/agent-releases/") && string(c.Method()) == "GET" {
+				return true
+			}
 			// 远程 repository-node worker：由节点 token 在 handler 内校验。
 			if strings.HasPrefix(path, "/api/v1/repository-node/") {
 				return true
@@ -236,6 +242,7 @@ func Run() error {
 		parityhttp.RegisterPluginData(h)
 		parityhttp.RegisterRepositoryNode(h)
 		parityhttp.RegisterConfig(h)
+		parityhttp.RegisterAgentRelease(h)
 		parityhttp.RegisterCommandExtras(h)
 		// bpf 遥测查询面（issue #8）：直方图分位数/桶分布与内核事件列表。
 		parityhttp.RegisterBPFTelemetry(h)
@@ -487,6 +494,10 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 	ah.GET("/api/v1/agents/:agent_id/artifacts/:artifact_id/download", parityhttp.AgentDownloadArtifact)
 	ah.POST("/api/v1/agents/:agent_id/artifacts", parityhttp.UploadAgentArtifact)
 	ah.POST("/api/v1/agents/:agent_id/cert-renew", parityhttp.RenewAgentCertificate)
+	// 自助升级（self-update）：事件上报 + 清单/制品拉取（mTLS agent server 上同样可用）
+	ah.POST("/api/v1/agents/:agent_id/self-update-events", parityhttp.PostSelfUpdateEvents)
+	ah.GET("/api/v1/agent-releases/manifest", parityhttp.GetReleaseManifest)
+	ah.GET("/api/v1/agent-releases/artifacts/:name", parityhttp.DownloadReleaseArtifact)
 	health.RegisterHealthRoutes(ah, health.WithCheckers(health.NamedDBChecker("database", sqlDB)))
 	return ah, nil
 }

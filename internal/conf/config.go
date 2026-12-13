@@ -21,6 +21,7 @@ type Config struct {
 	Auth            AuthConfig
 	Repository      RepositoryConfig
 	Artifact        ArtifactConfig
+	Release         ReleaseConfig
 	Command         CommandConfig
 	PluginData      PluginDataConfig
 	Metric          MetricConfig
@@ -308,6 +309,16 @@ type DiagnosisConfig struct {
 	PendingTTLMinutes int
 }
 
+// ReleaseConfig 是 agent 自助升级（self-update）的清单与制品发布面。
+type ReleaseConfig struct {
+	// Dir 存放 manifest-<channel>.json 与制品文件；缺省 ./data/releases。
+	Dir string
+	// MaxArtifactBytes 单制品上限；缺省 512 MiB。
+	MaxArtifactBytes int64
+	// MaxManifestBytes 清单上限；缺省 1 MiB。
+	MaxManifestBytes int64
+}
+
 // MetricConfig 控制节点指标采样点的保留策略。
 type MetricConfig struct {
 	// RetentionHours 采样点保留小时数；0 表示不自动清理，缺省 720（30 天）。
@@ -524,6 +535,11 @@ func Load() (*Config, error) {
 			Root:       config.GetStringWithDefault("ARTIFACT_ROOT", "./data/artifacts"),
 			MaxBytes:   parseInt64Default("ARTIFACT_MAX_BYTES", 2<<30),
 			ChunkBytes: parseInt64Default("ARTIFACT_CHUNK_BYTES", 8<<20),
+		},
+		Release: ReleaseConfig{
+			Dir:              config.GetStringWithDefault("RELEASE_DIR", "./data/releases"),
+			MaxArtifactBytes: parseInt64Default("RELEASE_MAX_ARTIFACT_BYTES", 512<<20),
+			MaxManifestBytes: parseInt64Default("RELEASE_MAX_MANIFEST_BYTES", 1<<20),
 		},
 		Command: CommandConfig{
 			DefaultTimeoutSec: config.GetIntWithDefault("COMMAND_DEFAULT_TIMEOUT_SEC", fileDefaults.commandDefaultTimeoutSec),
