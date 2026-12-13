@@ -156,20 +156,25 @@ func Run() error {
 			allowOrigins = []string{"*"}
 		}
 		h.Use(cors.New(cors.Config{
-			AllowOrigins:     allowOrigins,
-			AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"},
-			AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "X-Requested-With"},
+			AllowOrigins: allowOrigins,
+			AllowMethods: []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"},
+			// X-CSRF-Token：cookie 模式（issue #3）跨域访问时预检需放行双提交头；
+			// 同源（BFF）部署不经过 CORS，该放行无副作用。
+			AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "X-Requested-With", "X-CSRF-Token"},
 			ExposeHeaders:    []string{"Content-Length", "Content-Type"},
 			AllowCredentials: false,
 			MaxAge:           24 * time.Hour,
 		}))
 
-		// 认证：登录 / 健康检查 / agent 接入端点之外的请求都要求 Bearer token。
+		// 认证：登录 / 健康检查 / agent 接入端点之外的请求都要求 Bearer token
+		// 或 Cookie 会话（AUTH_COOKIE_ENABLED，见 RequireAuth）。
 		// agent 接入端点由 agent 协议鉴权（注册令牌 / 后续 mTLS）。
 		h.Use(authmw.RequireAuth(authSvc, func(c *hertzapp.RequestContext) bool {
 			path := string(c.Path())
 			switch path {
 			case "/ping", "/health", "/buildVersion", "/ready", "/live", "/version", "/metrics", "/api/v1/auth/login",
+				// 登出幂等且无危险副作用：未登录调用也返回成功并尽力清 Cookie。
+				"/api/v1/auth/logout",
 				"/api/v1/agent-ca/crl", "/api/v1/agent-ca/cert":
 				return true
 			}
@@ -212,6 +217,9 @@ func Run() error {
 
 		// IDL 生成路由
 		hertzrouter.GeneratedRegister(h)
+		// 控制台会话补充面（issue #3 / manage-frontend#3）：POST /api/v1/auth/logout
+		// 吊销服务端会话并下发过期 Cookie（登录/会话恢复走 IDL 的 login/me）。
+		parityhttp.RegisterAuthSession(h)
 		// 原生化补充路由（实例/集群/清单、运维任务、物料、指标、审计等）
 		parityhttp.RegisterInstance(h)
 		parityhttp.RegisterOps(h)

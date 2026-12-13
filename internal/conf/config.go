@@ -184,6 +184,37 @@ type AuthConfig struct {
 	LoginLockoutWindowMinutes int
 	// LoginLockoutDurationMinutes 触发后的锁定时长（分钟）；缺省 15。
 	LoginLockoutDurationMinutes int
+	// Cookie 会话（issue #3 / manage-frontend#3 后端配套）：HttpOnly Cookie +
+	// CSRF 双提交。默认关闭，前端切 VITE_AUTH_MODE=cookie 时由部署侧打开。
+	Cookie AuthCookieConfig
+}
+
+// AuthCookieConfig 控制台 Cookie 会话（不透明会话 ID + 服务端存储，可吊销）。
+// Cookie 属性契约与前端 src/manage/auth.ts / docs/auth-cookie-migration.md 一致。
+type AuthCookieConfig struct {
+	// Enabled 登录签发会话 Cookie 且控制台鉴权接受会话 Cookie；缺省 false
+	// （storage 模式行为零变化）。对应 AUTH_COOKIE_ENABLED。
+	Enabled bool
+	// SecureMode 会话 Cookie 的 Secure 属性：auto（缺省，跟随请求 scheme：
+	// TLS 直连或 X-Forwarded-Proto=https 反代均视为 HTTPS）| always | never。
+	// 对应 AUTH_COOKIE_SECURE。
+	SecureMode string
+	// SameSite 会话 Cookie 的 SameSite 属性：lax（缺省）| strict | none
+	// （none 会强制 Secure，否则现代浏览器丢弃 Cookie）。对应 AUTH_COOKIE_SAMESITE。
+	SameSite string
+	// IdleMinutes 空闲滑动超时（分钟），超时即服务端吊销；缺省 30。
+	// 对应 AUTH_COOKIE_IDLE_MINUTES。
+	IdleMinutes int
+	// MaxHours 绝对过期（小时，自登录起算），到点即服务端吊销；缺省 12。
+	// 同时是会话 Cookie 的浏览器侧 Max-Age。对应 AUTH_COOKIE_MAX_HOURS。
+	MaxHours int
+	// CSRFEnabled 双提交校验开关：写方法校验 X-CSRF-Token 与 csrf_token
+	// Cookie、且与会话存储的令牌一致；缺省 true。对应 AUTH_COOKIE_CSRF_ENABLED。
+	CSRFEnabled bool
+	// CSRFExemptPaths CSRF 校验豁免路径（精确匹配，CSV）；缺省仅
+	// /api/v1/auth/login（登录本身无会话，天然在豁免面内）。对应
+	// AUTH_COOKIE_CSRF_EXEMPT。GET/HEAD/OPTIONS 一律豁免。
+	CSRFExemptPaths []string
 }
 
 // RepositoryConfig 控制私有软件仓库的镜像存储、发布与 GPG 签名。
@@ -432,6 +463,15 @@ func Load() (*Config, error) {
 			LoginLockoutThreshold:       config.GetIntWithDefault("AUTH_LOGIN_LOCKOUT_THRESHOLD", fileDefaults.authLoginLockoutThreshold),
 			LoginLockoutWindowMinutes:   config.GetIntWithDefault("AUTH_LOGIN_LOCKOUT_WINDOW_MIN", fileDefaults.authLoginLockoutWindowMin),
 			LoginLockoutDurationMinutes: config.GetIntWithDefault("AUTH_LOGIN_LOCKOUT_DURATION_MIN", fileDefaults.authLoginLockoutDurationMin),
+			Cookie: AuthCookieConfig{
+				Enabled:         parseBoolDefault("AUTH_COOKIE_ENABLED", fileDefaults.authCookieEnabled),
+				SecureMode:      config.GetStringWithDefault("AUTH_COOKIE_SECURE", fileDefaults.authCookieSecureMode),
+				SameSite:        config.GetStringWithDefault("AUTH_COOKIE_SAMESITE", fileDefaults.authCookieSameSite),
+				IdleMinutes:     config.GetIntWithDefault("AUTH_COOKIE_IDLE_MINUTES", fileDefaults.authCookieIdleMinutes),
+				MaxHours:        config.GetIntWithDefault("AUTH_COOKIE_MAX_HOURS", fileDefaults.authCookieMaxHours),
+				CSRFEnabled:     parseBoolDefault("AUTH_COOKIE_CSRF_ENABLED", fileDefaults.authCookieCSRFEnabled),
+				CSRFExemptPaths: splitCSVDefault("AUTH_COOKIE_CSRF_EXEMPT", fileDefaults.authCookieCSRFExempt),
+			},
 		},
 		Repository: RepositoryConfig{
 			PublishRoot:            config.GetStringWithDefault("REPOSITORY_PUBLISH_ROOT", fileDefaults.repoPublishRoot),
@@ -639,6 +679,15 @@ type fileConfig struct {
 		LoginLockoutThreshold       int    `yaml:"login_lockout_threshold"`
 		LoginLockoutWindowMinutes   int    `yaml:"login_lockout_window_minutes"`
 		LoginLockoutDurationMinutes int    `yaml:"login_lockout_duration_minutes"`
+		Cookie                      struct {
+			Enabled         bool     `yaml:"enabled"`
+			SecureMode      string   `yaml:"secure"`
+			SameSite        string   `yaml:"same_site"`
+			IdleMinutes     int      `yaml:"idle_minutes"`
+			MaxHours        int      `yaml:"max_hours"`
+			CSRFEnabled     *bool    `yaml:"csrf_enabled"`
+			CSRFExemptPaths []string `yaml:"csrf_exempt_paths"`
+		} `yaml:"cookie"`
 	} `yaml:"auth"`
 	Repository struct {
 		PublishRoot            string `yaml:"publish_root"`
@@ -708,28 +757,36 @@ var fileDefaults struct {
 	authLoginLockoutWindowMin   int
 	authLoginLockoutDurationMin int
 	authAdminInitialPassword    string
-	repoPublishRoot             string
-	repoPublicBaseURL           string
-	repoSigningKeyFile          string
-	repoSigningKeyPassphrase    string
-	repoSigningKeyName          string
-	repoMaxPackageBytes         int64
-	repoDownloadWorkers         int
-	repoRevisionKeep            int
-	repoNodeCAFile              string
-	repoNodeClientCertFile      string
-	repoNodeClientKeyFile       string
-	repoNodeInsecureSkip        bool
-	repoLockMode                string
-	pluginDataRetentionHours    int
-	metricRetentionHours        int
-	pluginDataMaxBytes          int64
-	auditReadEnabled            bool
-	auditRetentionDays          int
-	commandDefaultTimeoutSec    int
-	commandMaxTimeoutSec        int
-	commandMaxOutputBytes       int64
-	commandPendingTTLMinutes    int
+	// Cookie 会话（issue #3）：enabled 缺省 false（storage 兼容），其余见 init()。
+	authCookieEnabled        bool
+	authCookieSecureMode     string
+	authCookieSameSite       string
+	authCookieIdleMinutes    int
+	authCookieMaxHours       int
+	authCookieCSRFEnabled    bool
+	authCookieCSRFExempt     string
+	repoPublishRoot          string
+	repoPublicBaseURL        string
+	repoSigningKeyFile       string
+	repoSigningKeyPassphrase string
+	repoSigningKeyName       string
+	repoMaxPackageBytes      int64
+	repoDownloadWorkers      int
+	repoRevisionKeep         int
+	repoNodeCAFile           string
+	repoNodeClientCertFile   string
+	repoNodeClientKeyFile    string
+	repoNodeInsecureSkip     bool
+	repoLockMode             string
+	pluginDataRetentionHours int
+	metricRetentionHours     int
+	pluginDataMaxBytes       int64
+	auditReadEnabled         bool
+	auditRetentionDays       int
+	commandDefaultTimeoutSec int
+	commandMaxTimeoutSec     int
+	commandMaxOutputBytes    int64
+	commandPendingTTLMinutes int
 }
 
 func applyFileDefaults(f *fileConfig) {
@@ -789,6 +846,29 @@ func applyFileDefaults(f *fileConfig) {
 	fileDefaults.authLoginLockoutThreshold = 5
 	fileDefaults.authLoginLockoutWindowMin = 10
 	fileDefaults.authLoginLockoutDurationMin = 15
+	// Cookie 会话：YAML 里有值才覆盖（env 仍可覆盖），csrf_enabled 用三态
+	// 指针区分「未配置（保持缺省 true）」与「显式关闭」。
+	if f.Auth.Cookie.Enabled {
+		fileDefaults.authCookieEnabled = true
+	}
+	if f.Auth.Cookie.SecureMode != "" {
+		fileDefaults.authCookieSecureMode = f.Auth.Cookie.SecureMode
+	}
+	if f.Auth.Cookie.SameSite != "" {
+		fileDefaults.authCookieSameSite = f.Auth.Cookie.SameSite
+	}
+	if f.Auth.Cookie.IdleMinutes > 0 {
+		fileDefaults.authCookieIdleMinutes = f.Auth.Cookie.IdleMinutes
+	}
+	if f.Auth.Cookie.MaxHours > 0 {
+		fileDefaults.authCookieMaxHours = f.Auth.Cookie.MaxHours
+	}
+	if f.Auth.Cookie.CSRFEnabled != nil {
+		fileDefaults.authCookieCSRFEnabled = *f.Auth.Cookie.CSRFEnabled
+	}
+	if len(f.Auth.Cookie.CSRFExemptPaths) > 0 {
+		fileDefaults.authCookieCSRFExempt = strings.Join(f.Auth.Cookie.CSRFExemptPaths, ",")
+	}
 	if f.Auth.TokenTTLHours > 0 {
 		fileDefaults.authTokenTTLHours = f.Auth.TokenTTLHours
 		if f.Auth.LoginLockoutThreshold != 0 {
@@ -882,6 +962,14 @@ func init() {
 	fileDefaults.commandMaxTimeoutSec = 900
 	fileDefaults.commandMaxOutputBytes = 256 << 10
 	fileDefaults.commandPendingTTLMinutes = 60
+	// Cookie 会话缺省（issue #3 / manage-frontend#3）：功能默认关闭，参数对齐
+	// 前端 docs/auth-cookie-migration.md 的建议值（30 分钟滑动 + 12 小时绝对）。
+	fileDefaults.authCookieSecureMode = "auto"
+	fileDefaults.authCookieSameSite = "lax"
+	fileDefaults.authCookieIdleMinutes = 30
+	fileDefaults.authCookieMaxHours = 12
+	fileDefaults.authCookieCSRFEnabled = true
+	fileDefaults.authCookieCSRFExempt = "/api/v1/auth/login"
 }
 
 func splitHostPort(addr, defHost string, defPort int) (string, int) {
@@ -912,6 +1000,14 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+// splitCSVDefault 解析 env 中的 CSV；未配置/为空时回退默认值（同样按 CSV 展开）。
+func splitCSVDefault(key, def string) []string {
+	if s := strings.TrimSpace(config.Get(key)); s != "" {
+		return splitCSV(s)
+	}
+	return splitCSV(def)
 }
 
 func parseBoolDefault(key string, def bool) bool {

@@ -39,3 +39,14 @@ auth:
   token_ttl_hours: 24
   # 首次启动创建 admin 用户时的密码；为空时使用 admin123 并打印告警
   admin_initial_password: ""
+  # Cookie 会话（issue #3 / manage-frontend#3 后端配套，默认关闭）：前端
+  # VITE_AUTH_MODE=cookie 灰度时打开；参数说明见 config.yaml.example 与
+  # docs/AUTH_COOKIE_SESSION.md
+  cookie:
+    enabled: false
+    secure: "auto"
+    same_site: "lax"
+    idle_minutes: 30
+    max_hours: 12
+    csrf_enabled: true
+    csrf_exempt_paths: ["/api/v1/auth/login"]

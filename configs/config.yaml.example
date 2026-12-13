@@ -43,6 +43,24 @@ auth:
   login_lockout_threshold: 5
   login_lockout_window_minutes: 10
   login_lockout_duration_minutes: 15
+  # Cookie 会话（issue #3 / manage-frontend#3 后端配套，默认关闭）：
+  # 前端 VITE_AUTH_MODE=cookie 灰度时打开；开启后登录同时签发 HttpOnly 会话
+  # Cookie（manage_session，值为服务端不透明会话 ID，可吊销）与非 HttpOnly 的
+  # csrf_token（双提交），控制台鉴权额外接受会话 Cookie；Bearer 头路径不变。
+  cookie:
+    enabled: false
+    # Secure 属性：auto（跟随请求 scheme：TLS 直连或 X-Forwarded-Proto=https）| always | never
+    secure: "auto"
+    # SameSite 属性：lax（缺省）| strict | none（none 会强制 Secure）
+    same_site: "lax"
+    # 空闲滑动超时（分钟）：超时即服务端吊销会话
+    idle_minutes: 30
+    # 绝对过期（小时，自登录起算）＝会话 Cookie 浏览器侧 Max-Age
+    max_hours: 12
+    # CSRF 双提交校验开关：写方法要求 X-CSRF-Token 与 csrf_token Cookie、且与会话存储一致
+    csrf_enabled: true
+    # CSRF 豁免路径（精确匹配）；登录无会话天然豁免，仍显式列出以防 skip 列表变动
+    csrf_exempt_paths: ["/api/v1/auth/login"]
 
 # 命令助手 / 仓库 / 物料 / 旧控制面兼容
 command:

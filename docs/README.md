@@ -11,6 +11,7 @@
 
 - [DATABASE.md](DATABASE.md) / [REDIS.md](REDIS.md) / [FEATURES.md](FEATURES.md)
 - [AGENT_REGISTRATION.md](AGENT_REGISTRATION.md) — agent 注册凭据（一次性令牌 / 共享令牌）适用场景与迁移
+- [AUTH_COOKIE_SESSION.md](AUTH_COOKIE_SESSION.md) — 控制台 HttpOnly Cookie 会话与 CSRF 双提交（issue #3 后端配套，默认关闭）
 - API / 架构 / 部署等可按需增补
 
 ## 目录结构建议

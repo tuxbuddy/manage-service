@@ -224,3 +224,73 @@ func TestLoadOnetimeTokenOnlyDefaultByMode(t *testing.T) {
 		t.Fatal("AGENT_ONETIME_TOKEN_ONLY=true must be honored")
 	}
 }
+
+// Cookie 会话（issue #3 / manage-frontend#3）：默认关闭；YAML cookie 块与
+// env 均可开启，csrf_enabled 未配置时缺省 true，豁免清单支持 CSV 覆盖。
+func TestLoadAuthCookieConfig(t *testing.T) {
+	os.Unsetenv("AUTH_COOKIE_ENABLED")
+	os.Unsetenv("AUTH_COOKIE_SECURE")
+	os.Unsetenv("AUTH_COOKIE_SAMESITE")
+	os.Unsetenv("AUTH_COOKIE_IDLE_MINUTES")
+	os.Unsetenv("AUTH_COOKIE_MAX_HOURS")
+	os.Unsetenv("AUTH_COOKIE_CSRF_ENABLED")
+	os.Unsetenv("AUTH_COOKIE_CSRF_EXEMPT")
+	t.Setenv("DB_DRIVER", "sqlite")
+	if err := Init(); err != nil {
+		t.Fatalf("Init 失败: %v", err)
+	}
+	cookie := GlobalConfig.Auth.Cookie
+	if cookie.Enabled {
+		t.Fatal("cookie sessions must default to disabled (storage 兼容)")
+	}
+	if cookie.SecureMode != "auto" || cookie.SameSite != "lax" {
+		t.Fatalf("cookie defaults = %q/%q, want auto/lax", cookie.SecureMode, cookie.SameSite)
+	}
+	if cookie.IdleMinutes != 30 || cookie.MaxHours != 12 {
+		t.Fatalf("cookie ttl defaults = %d/%d, want 30min/12h", cookie.IdleMinutes, cookie.MaxHours)
+	}
+	if !cookie.CSRFEnabled {
+		t.Fatal("csrf double-submit must default to enabled")
+	}
+	if len(cookie.CSRFExemptPaths) != 1 || cookie.CSRFExemptPaths[0] != "/api/v1/auth/login" {
+		t.Fatalf("csrf exempt default = %v, want [login]", cookie.CSRFExemptPaths)
+	}
+
+	// YAML 开启 + 覆盖参数（csrf_enabled 三态：显式 false）。
+	path := writeConfig(t, `
+auth:
+  cookie:
+    enabled: true
+    secure: "always"
+    same_site: "strict"
+    idle_minutes: 15
+    max_hours: 6
+    csrf_enabled: false
+    csrf_exempt_paths: ["/api/v1/auth/login", "/api/v1/custom-write"]
+`)
+	if err := Init(path); err != nil {
+		t.Fatalf("Init(yaml) 失败: %v", err)
+	}
+	cookie = GlobalConfig.Auth.Cookie
+	if !cookie.Enabled || cookie.SecureMode != "always" || cookie.SameSite != "strict" ||
+		cookie.IdleMinutes != 15 || cookie.MaxHours != 6 || cookie.CSRFEnabled {
+		t.Fatalf("yaml cookie config not applied: %+v", cookie)
+	}
+	if len(cookie.CSRFExemptPaths) != 2 {
+		t.Fatalf("yaml csrf exempt paths = %v, want 2 entries", cookie.CSRFExemptPaths)
+	}
+
+	// env 覆盖 YAML：AUTH_COOKIE_CSRF_EXEMPT（CSV）与 AUTH_COOKIE_SECURE。
+	t.Setenv("AUTH_COOKIE_SECURE", "never")
+	t.Setenv("AUTH_COOKIE_CSRF_EXEMPT", "/api/v1/auth/login,/api/v1/auth/logout")
+	if err := Init(path); err != nil {
+		t.Fatalf("Init(env) 失败: %v", err)
+	}
+	cookie = GlobalConfig.Auth.Cookie
+	if cookie.SecureMode != "never" {
+		t.Fatalf("env secure override = %q, want never", cookie.SecureMode)
+	}
+	if len(cookie.CSRFExemptPaths) != 2 || cookie.CSRFExemptPaths[1] != "/api/v1/auth/logout" {
+		t.Fatalf("env csrf exempt = %v, want login+logout", cookie.CSRFExemptPaths)
+	}
+}

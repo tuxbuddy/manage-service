@@ -52,6 +52,12 @@ type Service struct {
 	userCache *cache.SingleFlightCache[model.User]
 	// lockout 登录防爆破锁：滑窗失败计数 → 阈值锁定 → 成功清零 / 到期自解。
 	lockout *ratelimit.Lockout
+
+	// cookie 会话生效配置（issue #3，NewService 时从 conf 固化）。
+	cookie cookieSettings
+	// sessions 服务端会话存储：会话签发（登录）与校验（中间件）必须落在
+	// 同一实例上，因此登录 handler 统一走 Default 单例（见 session.go）。
+	sessions *sessionStore
 }
 
 // NewService 构造服务；密钥与有效期来自 conf.GlobalConfig.Auth。
@@ -92,6 +98,8 @@ func NewService() *Service {
 		ttl:         ttl,
 		adminPwd:    adminPwd,
 		usingDevKey: usingDevKey,
+		cookie:      resolveCookieSettings(cfg.Cookie),
+		sessions:    newSessionStore(),
 		lockout: ratelimit.NewLockout(ratelimit.LockoutConfig{
 			Window:       window,
 			Threshold:    threshold,
@@ -116,6 +124,13 @@ func Default() *Service {
 		defaultService = NewService()
 	})
 	return defaultService
+}
+
+// ResetDefaultForTest 重置进程级共享实例，仅供测试在切换 conf.GlobalConfig
+// 后重建实例（生产代码不得调用）。
+func ResetDefaultForTest() {
+	defaultOnce = sync.Once{}
+	defaultService = nil
 }
 
 var (
@@ -216,6 +231,13 @@ func (s *Service) issue(user *model.User) (string, error) {
 		Super:    user.IsSuperAdmin,
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, tokenClaims).SignedString(s.secret)
+}
+
+// IssueToken 为已认证用户签发 JWT。Cookie 会话鉴权路径（RequireAuth 兜底分支）
+// 用它在 ctx 里维持与 Bearer 路径同样的原始 JWT 语义——AI 兼容层（issue #4）
+// 向 ai-service 透传用户凭据时两模式行为一致。
+func (s *Service) IssueToken(user *model.User) (string, error) {
+	return s.issue(user)
 }
 
 // authCacheTTL 是认证用户行的进程内缓存时长。每次请求读库（为了"禁用立即

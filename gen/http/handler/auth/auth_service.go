@@ -12,6 +12,7 @@ import (
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+	authmw "github.com/tuxbuddy/manage-service/internal/transport/http/middleware"
 )
 
 func toUserPB(view *appauth.View) *authmodel.UserInfo {
@@ -43,7 +44,7 @@ func userPBFromModel(user *model.User) *authmodel.UserInfo {
 	}
 }
 
-// Login .
+// Login 控制台登录。
 // @router /api/v1/auth/login [POST]
 func Login(ctx context.Context, c *app.RequestContext) {
 	var req authmodel.LoginReq
@@ -52,11 +53,19 @@ func Login(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	view, token, err := appauth.NewService().Login(ctx, req.Username, req.Password)
+	// 统一走进程级单例：Cookie 会话（issue #3）存储在 Service 实例上，
+	// per-request 实例会让 RequireAuth 校验不到登录侧创建的会话；登录防爆破
+	// 计数也随之真正收敛到同一实例。
+	auth := appauth.Default()
+	view, token, err := auth.Login(ctx, req.Username, req.Password)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
+	// Cookie 会话（manage-frontend#3 后端配套）：AUTH_COOKIE_ENABLED 时登录即
+	// 签发 HttpOnly 会话 Cookie + 非 HttpOnly 的 csrf_token（双提交）。响应体
+	// 仍返回 token——storage 模式前端与迁移期灰度（双模式并存）零变化。
+	authmw.IssueSessionCookies(c, auth, view.ID)
 	resp.Success(c, map[string]any{
 		"token": token,
 		"user":  toUserPB(view),

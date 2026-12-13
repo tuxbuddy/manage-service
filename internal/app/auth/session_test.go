@@ -1,0 +1,271 @@
+package auth
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+)
+
+// newTestCookieAuthService 在 newTestAuthService 基础上启用 Cookie 会话并施加
+// 自定义参数（空闲/绝对过期按分钟/小时配置，秒级值便于测试窗口）。
+func newTestCookieAuthService(t *testing.T, mutate func(c *conf.AuthCookieConfig)) *Service {
+	t.Helper()
+	newTestAuthService(t)
+	old := conf.GlobalConfig
+	cookie := conf.AuthCookieConfig{
+		Enabled:     true,
+		SecureMode:  "auto",
+		SameSite:    "lax",
+		IdleMinutes: 30,
+		MaxHours:    12,
+		CSRFEnabled: true,
+	}
+	if mutate != nil {
+		mutate(&cookie)
+	}
+	conf.GlobalConfig = &conf.Config{Auth: conf.AuthConfig{
+		JWTSecret:            "unit-test-secret",
+		TokenTTLHours:        1,
+		AdminInitialPassword: "admin-test-pass",
+		Cookie:               cookie,
+	}}
+	t.Cleanup(func() { conf.GlobalConfig = old })
+	// 配置在 NewService 时固化：改完 conf 后重建实例，保证本用例配置生效。
+	return NewService()
+}
+
+func TestCreateAndValidateSession(t *testing.T) {
+	svc := newTestCookieAuthService(t, nil)
+	ctx := context.Background()
+	if _, err := svc.EnsureAdmin(ctx); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+
+	sess, err := svc.CreateSession(1)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if sess.ID == "" || sess.CSRFToken == "" {
+		t.Fatalf("session id/csrf empty: %+v", sess)
+	}
+	if sess.ID == sess.CSRFToken {
+		t.Fatal("session id and csrf token must be distinct")
+	}
+	// 令牌仅含 URL-safe Base64 字符，避免 Cookie 序列化转义口径不一致。
+	for _, tok := range []string{sess.ID, sess.CSRFToken} {
+		if strings.ContainsAny(tok, "+/=") {
+			t.Fatalf("token %q must be URL-safe base64 (no +/=)", tok)
+		}
+	}
+
+	got, user, err := svc.ValidateSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("validate session: %v", err)
+	}
+	if got.ID != sess.ID || got.UserID != 1 || user.Username != "admin" {
+		t.Fatalf("validated = %+v user=%s, want same session/admin", got, user.Username)
+	}
+
+	// 未知/空会话 ID 一律 401。
+	if _, _, err := svc.ValidateSession(ctx, "bogus-session-id"); err == nil {
+		t.Fatal("unknown session id must be rejected")
+	}
+	if _, _, err := svc.ValidateSession(ctx, ""); err == nil {
+		t.Fatal("empty session id must be rejected")
+	}
+}
+
+func TestSessionIdleAndAbsoluteExpiry(t *testing.T) {
+	// 空闲 1 分钟、绝对 1 小时：把 lastSeen/createdAt 拨到过期边界做断言。
+	svc := newTestCookieAuthService(t, func(c *conf.AuthCookieConfig) {
+		c.IdleMinutes = 1
+		c.MaxHours = 1
+	})
+	ctx := context.Background()
+	if _, err := svc.EnsureAdmin(ctx); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	sess, err := svc.CreateSession(1)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	// 滑动续期：lastSeen 在空闲窗口内持续推进的会话始终有效。
+	if _, ok := svc.sessions.get(sess.ID); !ok {
+		t.Fatal("session record missing")
+	}
+	now := time.Now()
+	svc.sessions.touch(sess.ID, now.Add(-30*time.Second))
+	if _, _, err := svc.ValidateSession(ctx, sess.ID); err != nil {
+		t.Fatalf("validate with fresh lastSeen: %v", err)
+	}
+
+	// 空闲超时：lastSeen 距今超过 idle 即吊销，旧 Cookie 即使被复制也不可用。
+	svc.sessions.touch(sess.ID, now.Add(-90*time.Second))
+	if _, _, err := svc.ValidateSession(ctx, sess.ID); err == nil {
+		t.Fatal("idle-expired session must be rejected")
+	}
+	if _, ok := svc.sessions.get(sess.ID); ok {
+		t.Fatal("idle-expired session must be revoked server-side")
+	}
+
+	// 绝对过期：createdAt 距今超过 max 即拒绝，即使一直活跃（lastSeen 新鲜）。
+	sess2, err := svc.CreateSession(1)
+	if err != nil {
+		t.Fatalf("create session 2: %v", err)
+	}
+	svc.sessions.mu.Lock()
+	svc.sessions.sessions[sess2.ID].createdAt = now.Add(-2 * time.Hour)
+	svc.sessions.mu.Unlock()
+	if _, _, err := svc.ValidateSession(ctx, sess2.ID); err == nil {
+		t.Fatal("absolute-expired session must be rejected")
+	}
+	if _, ok := svc.sessions.get(sess2.ID); ok {
+		t.Fatal("absolute-expired session must be revoked server-side")
+	}
+}
+
+func TestRevokeSession(t *testing.T) {
+	svc := newTestCookieAuthService(t, nil)
+	ctx := context.Background()
+	if _, err := svc.EnsureAdmin(ctx); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	sess, err := svc.CreateSession(1)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	svc.RevokeSession(sess.ID)
+	if _, _, err := svc.ValidateSession(ctx, sess.ID); err == nil {
+		t.Fatal("revoked session must be rejected")
+	}
+	// 幂等：重复吊销/未知 ID 不报错。
+	svc.RevokeSession(sess.ID)
+	svc.RevokeSession("")
+}
+
+func TestSessionUserLifecycle(t *testing.T) {
+	svc := newTestCookieAuthService(t, nil)
+	ctx := context.Background()
+	if _, err := svc.EnsureAdmin(ctx); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+
+	// 禁用用户：存量会话立即失效（与 Bearer 语义一致）。
+	sess, err := svc.CreateSession(1)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if err := db.GetDB().Table("users").Where("id = ?", 1).Update("status", 2).Error; err != nil {
+		t.Fatalf("disable admin: %v", err)
+	}
+	svc.InvalidateAuthCache(1)
+	if _, _, err := svc.ValidateSession(ctx, sess.ID); err == nil {
+		t.Fatal("disabled user session must be rejected")
+	}
+	if _, ok := svc.sessions.get(sess.ID); ok {
+		t.Fatal("disabled user session must be revoked")
+	}
+
+	// 删除用户：会话一并回收。
+	sess2, err := svc.CreateSession(2)
+	if err != nil {
+		t.Fatalf("create session for missing user: %v", err)
+	}
+	if _, _, err := svc.ValidateSession(ctx, sess2.ID); err == nil {
+		t.Fatal("session for missing user must be rejected")
+	}
+	if _, ok := svc.sessions.get(sess2.ID); ok {
+		t.Fatal("session of deleted user must be revoked")
+	}
+}
+
+func TestCSRFTokenValid(t *testing.T) {
+	svc := newTestCookieAuthService(t, nil)
+	sess := &Session{ID: "sid", CSRFToken: "csrf-secret"}
+	if !svc.CSRFTokenValid(sess, "csrf-secret", "csrf-secret") {
+		t.Fatal("matching header+cookie+stored must pass")
+	}
+	cases := []struct{ header, cookie string }{
+		{"", ""},            // 双提交两个输入缺一不可
+		{"csrf-secret", ""}, // 只带头没有 Cookie
+		{"", "csrf-secret"}, // 只有 Cookie（跨站自动携带的典型形态）
+		{"wrong", "csrf-secret"},
+		{"csrf-secret", "wrong"},
+		{"wrong", "wrong"}, // 双提交一致但与会话存储不符（吊销后的旧令牌）
+	}
+	for _, tc := range cases {
+		if svc.CSRFTokenValid(sess, tc.header, tc.cookie) {
+			t.Fatalf("csrf check must reject header=%q cookie=%q", tc.header, tc.cookie)
+		}
+	}
+	if svc.CSRFTokenValid(nil, "csrf-secret", "csrf-secret") {
+		t.Fatal("nil session must be rejected")
+	}
+}
+
+func TestExemptFromCSRFAndDefaults(t *testing.T) {
+	// 未配置豁免清单时回落缺省：仅登录路径。
+	svc := newTestCookieAuthService(t, nil)
+	if !svc.ExemptFromCSRF("/api/v1/auth/login") {
+		t.Fatal("login path must be CSRF-exempt by default")
+	}
+	if svc.ExemptFromCSRF("/api/v1/users") {
+		t.Fatal("non-exempt path must not be exempt")
+	}
+
+	// CSRF 校验开关与非法值回落。
+	if !svc.CSRFEnabled() {
+		t.Fatal("csrf enabled by default")
+	}
+	svc2 := newTestCookieAuthService(t, func(c *conf.AuthCookieConfig) {
+		c.SecureMode = "bogus"
+		c.SameSite = "bogus"
+		c.CSRFEnabled = false
+	})
+	if svc2.CSRFEnabled() {
+		t.Fatal("csrf toggle must be configurable")
+	}
+	settings := svc2.CookieSettings()
+	if !settings.Enabled || settings.SecureMode != "auto" || settings.SameSite != "lax" {
+		t.Fatalf("illegal secure/samesite must fall back to auto/lax: %+v", settings)
+	}
+	if settings.MaxAgeSec <= 0 {
+		t.Fatalf("cookie max-age must follow absolute expiry: %+v", settings)
+	}
+}
+
+func TestIssueTokenForSessionUser(t *testing.T) {
+	svc := newTestCookieAuthService(t, nil)
+	ctx := context.Background()
+	if _, err := svc.EnsureAdmin(ctx); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	user, err := svc.users.GetByID(ctx, 1)
+	if err != nil {
+		t.Fatalf("load user: %v", err)
+	}
+	token, err := svc.IssueToken(user)
+	if err != nil || token == "" {
+		t.Fatalf("issue token: %v", err)
+	}
+	got, err := svc.Authenticate(ctx, token)
+	if err != nil || got.ID != user.ID {
+		t.Fatalf("authenticate issued token: %v", err)
+	}
+}
+
+func TestDisabledCookieSessions(t *testing.T) {
+	// 默认关闭（Storage 兼容）：CookieSettings().Enabled=false。
+	svc := newTestAuthService(t)
+	if svc.CookieSessionsEnabled() {
+		t.Fatal("cookie sessions must be disabled by default")
+	}
+	if svc.CookieSettings().Enabled {
+		t.Fatal("cookie settings must report disabled")
+	}
+}
