@@ -103,9 +103,16 @@ func (s *Service) IngestTyped(ctx context.Context, agentID uint64, payload *plug
 	}
 	limit := maxItemsPerPayload()
 	inserted := 0
+	// 稳定资源标识（issue #6）：节点未显式携带 resource_id 的条目按 agent
+	// uuid 回填——历史证据引用不随 IP 漂移。一次解析整批复用。
+	agentResourceID := s.resolveAgentResourceID(ctx, agentID)
 	for i, item := range payload.Items {
 		if i >= limit {
 			break
+		}
+		if item.ResourceID == "" && agentResourceID != "" {
+			payload.Items[i].ResourceID = agentResourceID
+			item.ResourceID = agentResourceID
 		}
 		observed, ok := bpfevent.ParseObservedAt(item.ObservedAt)
 		if !ok {
@@ -152,6 +159,16 @@ func (s *Service) IngestTyped(ctx context.Context, agentID uint64, payload *plug
 		countIngest(itemType, "dropped_over_limit")
 	}
 	return inserted, nil
+}
+
+// resolveAgentResourceID 取节点的稳定资源标识（agent uuid，issue #6）；
+// 节点不存在/uuid 缺失时返回空（resource_id 保持节点原值或为空）。
+func (s *Service) resolveAgentResourceID(ctx context.Context, agentID uint64) string {
+	agent, err := s.agents.GetByID(ctx, agentID)
+	if err != nil {
+		return ""
+	}
+	return agent.AgentUUID
 }
 
 func (s *Service) insertHistogram(ctx context.Context, agentID uint64, payload *plugindata.TypedPayload,

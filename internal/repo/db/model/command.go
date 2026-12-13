@@ -58,6 +58,10 @@ type CommandAction struct {
 	AgentID       uint64 `gorm:"not null;index:idx_action_agent_status,priority:1" json:"agent_id"`
 	AgentHostname string `gorm:"size:128" json:"agent_hostname"`
 	AgentIP       string `gorm:"size:64" json:"agent_ip"`
+	// AgentResourceID 是节点的稳定资源标识（agent uuid 快照，issue #6）：
+	// IP 变更不影响历史命令与证据的引用；旧数据为空（桥接见
+	// internal/app/resource）。
+	AgentResourceID string `gorm:"size:64;index" json:"agent_resource_id"`
 	ParamsJSON    string `gorm:"column:params;type:text" json:"-"`
 	CommandLine   string `gorm:"type:text;not null" json:"command_line"`
 	Status        string `gorm:"size:16;not null;index:idx_action_project_status,priority:2;index:idx_action_agent_status,priority:2;index:idx_action_status_created,priority:1;index:idx_action_status_leased,priority:1" json:"status"`

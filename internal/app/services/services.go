@@ -17,6 +17,7 @@ import (
 	orgsvc "github.com/tuxbuddy/manage-service/internal/app/org"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	resourcesvc "github.com/tuxbuddy/manage-service/internal/app/resource"
 	tasksvc "github.com/tuxbuddy/manage-service/internal/app/task"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 )
@@ -36,6 +37,7 @@ type Services struct {
 	PluginData *plugindata.Service
 	BPF        *bpftelemetry.Service
 	Task       *tasksvc.Service
+	Resource   *resourcesvc.Service
 }
 
 var loaded *Services
@@ -56,6 +58,7 @@ func Init() {
 		PluginData: plugindata.NewService(),
 		BPF:        bpftelemetry.NewService(),
 		Task:       tasksvc.NewService(),
+		Resource:   resourcesvc.NewService(),
 	}
 	// bpf 遥测委托（issue #8）：插件数据入口按 data_type 分流后，41/42
 	// 条目交给 BPF 服务入库。插件入口（HTTP + 旧 TCP 帧）共用同一委托。

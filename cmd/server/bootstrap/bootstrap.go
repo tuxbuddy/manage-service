@@ -236,6 +236,8 @@ func Run() error {
 		// 远程内核诊断任务面（issue #9）：白名单模板/创建/取消/对账 +
 		// 业务工具目录（ai-service 可发现）。
 		parityhttp.RegisterDiagnosis(h)
+		// 统一资源解析面（issue #6）：稳定 resource_id → 资源对象。
+		parityhttp.RegisterResources(h)
 		legacytrpc.Register(h)
 
 		// 公开仓库文件服务：节点按 /repo/<id>/current 或 /repo/<id>/revisions/<rev> 拉取

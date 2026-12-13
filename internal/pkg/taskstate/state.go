@@ -98,11 +98,16 @@ type TaskItem struct {
 	FencingToken uint64 `json:"fencing_token,omitempty"`
 	Summary      string `json:"summary,omitempty"`
 	OperatorName string `json:"operator_name,omitempty"`
-	AgentID      uint64 `json:"agent_id,omitempty"`
-	NodeID       uint64 `json:"node_id,omitempty"`
-	CreatedAt    string `json:"created_at,omitempty"`
-	StartedAt    string `json:"started_at,omitempty"`
-	FinishedAt   string `json:"finished_at,omitempty"`
+	// AgentID 数字节点主键（旧引用形态；迁移期桥接，见
+	// docs/RESOURCE_CONTRACT.md）。
+	AgentID uint64 `json:"agent_id,omitempty"`
+	// ResourceID 稳定资源标识（agent uuid，issue #6）；当前由已落列的域
+	// （diagnosis）直接带出，其余域经数字 id 桥接解析。
+	ResourceID string `json:"resource_id,omitempty"`
+	NodeID     uint64 `json:"node_id,omitempty"`
+	CreatedAt  string `json:"created_at,omitempty"`
+	StartedAt  string `json:"started_at,omitempty"`
+	FinishedAt string `json:"finished_at,omitempty"`
 }
 
 // String 便于日志/审计输出。

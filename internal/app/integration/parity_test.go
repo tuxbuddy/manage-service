@@ -144,6 +144,10 @@ func TestOpsTaskLifecycle(t *testing.T) {
 	if err != nil || got.Status != model.OpsTaskSuccess {
 		t.Fatalf("task = %+v err %v", got, err)
 	}
+	// issue #6：target 视图暴露稳定资源标识（agent uuid）。
+	if len(got.Targets) != 1 || got.Targets[0].ResourceID != e.agent.AgentUUID {
+		t.Fatalf("target resource_id = %+v want %q", got.Targets, e.agent.AgentUUID)
+	}
 	if _, err := svc.Retry(ctx, e.admin, task.ID); err == nil {
 		t.Fatal("retry succeeded with no failed targets")
 	}

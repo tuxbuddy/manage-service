@@ -260,6 +260,7 @@ func diagnosisTaskItem(row *model.DiagnosisTask) *taskstate.TaskItem {
 		ProjectID: row.ProjectID, Kind: row.Template,
 		RawStatus: row.Status, AttemptID: row.AttemptID,
 		AgentID:      row.AgentID,
+		ResourceID:   row.ResourceID,
 		OperatorName: row.OperatorName, Summary: row.Summary,
 		CreatedAt:  formatTime(row.CreatedAt),
 		StartedAt:  formatTimePtr(row.StartedAt),

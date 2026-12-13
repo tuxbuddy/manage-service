@@ -205,6 +205,10 @@ func TestCustomCommandLifecycleAndRun(t *testing.T) {
 	if actions[0].CommandLine != "echo 'hello world'" {
 		t.Fatalf("command line = %q", actions[0].CommandLine)
 	}
+	// issue #6：视图快照稳定资源标识（agent uuid），不随 IP 漂移。
+	if actions[0].AgentResourceID != "uuid-command-test" {
+		t.Fatalf("agent_resource_id = %q", actions[0].AgentResourceID)
+	}
 
 	tasks, err := env.svc.PullAgentTasks(ctx, env.agentID, 5)
 	if err != nil {

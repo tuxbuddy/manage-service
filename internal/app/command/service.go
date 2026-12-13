@@ -109,6 +109,8 @@ type ActionView struct {
 	AgentID         uint64
 	AgentHostname   string
 	AgentIP         string
+	// AgentResourceID 稳定资源标识（agent uuid 快照，issue #6）。
+	AgentResourceID string
 	Params          map[string]string
 	CommandLine     string
 	Status          string
@@ -436,6 +438,8 @@ func (s *Service) Run(ctx context.Context, operator *model.User, projectID, comm
 			AgentID:       agent.ID,
 			AgentHostname: agent.Hostname,
 			AgentIP:       agent.IP,
+			// 稳定资源标识快照（issue #6）：任务/证据随 uuid 引用，不随 IP 漂移。
+			AgentResourceID: agent.AgentUUID,
 			ParamsJSON:    string(paramsJSON),
 			CommandLine:   commandLine,
 			Status:        model.CommandActionPending,
@@ -844,6 +848,7 @@ func toActionView(action *model.CommandAction, withOutput bool) *ActionView {
 		AgentID:         action.AgentID,
 		AgentHostname:   action.AgentHostname,
 		AgentIP:         action.AgentIP,
+		AgentResourceID: action.AgentResourceID,
 		Params:          params,
 		CommandLine:     action.CommandLine,
 		Status:          action.Status,

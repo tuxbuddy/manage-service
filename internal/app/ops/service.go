@@ -95,9 +95,11 @@ type View struct {
 }
 
 type TargetView struct {
-	ID         uint64          `json:"id"`
-	TaskID     uint64          `json:"task_id"`
-	AgentID    uint64          `json:"agent_id"`
+	ID      uint64 `json:"id"`
+	TaskID  uint64 `json:"task_id"`
+	AgentID uint64 `json:"agent_id"`
+	// ResourceID 稳定资源标识（agent uuid，issue #6 桥接点）。
+	ResourceID string          `json:"resource_id,omitempty"`
 	Hostname   string          `json:"hostname"`
 	IP         string          `json:"ip"`
 	Status     string          `json:"status"`
@@ -274,6 +276,8 @@ func (s *Service) Get(ctx context.Context, operator *model.User, taskID uint64) 
 			if agent, ok := byID[target.AgentID]; ok {
 				target.Hostname = agent.Hostname
 				target.IP = agent.IP
+				// 稳定资源标识（issue #6）：视图随 uuid 引用，不随 IP 漂移。
+				target.ResourceID = agent.AgentUUID
 			}
 		}
 	}

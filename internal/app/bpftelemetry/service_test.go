@@ -486,3 +486,49 @@ func projectIDOf(t *testing.T, agentID uint64) uint64 {
 	}
 	return agent.ProjectID
 }
+
+// TestIngestTypedBackfillsAgentResourceID（issue #6 桥接点）：节点未携带
+// resource_id 的条目按 agent uuid 回填（稳定标识不随 IP 漂移）；显式携带
+// 的以节点为准。回填发生在指纹计算前，去重键与是否携带无关。
+func TestIngestTypedBackfillsAgentResourceID(t *testing.T) {
+	agentID, _ := newBPFTestEnv(t)
+	ctx := context.Background()
+
+	// 内核事件（无 resource_id）→ 回填 agent uuid。
+	event := kernelEventItem(t, rfc3339(time.Now().Add(-time.Minute)))
+	if event.ResourceID != "" {
+		t.Fatalf("fixture should lack resource_id, got %q", event.ResourceID)
+	}
+	svc := NewService()
+	if _, err := svc.IngestTyped(ctx, agentID, &plugindata.TypedPayload{
+		DataType: plugindata.DataTypeBPFKernelEvent, Plugin: "ebpf_sensor", Items: []plugindata.TypedItem{event},
+	}); err != nil {
+		t.Fatalf("ingest event: %v", err)
+	}
+	rows := dao.NewBPFTelemetryRepository()
+	events, err := rows.ListKernelEvents(ctx, dao.EventFilter{AgentID: agentID, Limit: 10})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("events = %+v err %v", events, err)
+	}
+	if events[0].ResourceID != "uuid-bpf" {
+		t.Fatalf("resource_id = %q want uuid-bpf", events[0].ResourceID)
+	}
+
+	// 显式 resource_id 保持节点原值。
+	hist := histogramItem(t, rfc3339(time.Now().Add(-2*time.Minute)), nil)
+	if hist.ResourceID != "res-node-1" {
+		t.Fatalf("fixture resource_id = %q", hist.ResourceID)
+	}
+	if _, err := svc.IngestTyped(ctx, agentID, &plugindata.TypedPayload{
+		DataType: plugindata.DataTypeBPFHistogram, Plugin: "ebpf_sensor", Items: []plugindata.TypedItem{hist},
+	}); err != nil {
+		t.Fatalf("ingest histogram: %v", err)
+	}
+	samples, err := rows.ListHistograms(ctx, dao.HistogramFilter{AgentID: agentID, Limit: 10})
+	if err != nil || len(samples) != 1 {
+		t.Fatalf("samples = %+v err %v", samples, err)
+	}
+	if samples[0].ResourceID != "res-node-1" {
+		t.Fatalf("explicit resource_id overridden: %q", samples[0].ResourceID)
+	}
+}
