@@ -89,8 +89,8 @@ func (r *BPFTelemetryRepository) InsertRollups(ctx context.Context,
 			{Name: "resource_id"}, {Name: "kind"}, {Name: "le"},
 		},
 		DoUpdates: clause.Assignments(map[string]any{
-			"count":            gorm.Expr(rollupCountAddExpr(r.db.Dialector.Name())),
-			"terminated_total": gorm.Expr(rollupTerminatedAddExpr(r.db.Dialector.Name())),
+			"count":            gorm.Expr(rollupCountAddExpr(r.db.Name())),
+			"terminated_total": gorm.Expr(rollupTerminatedAddExpr(r.db.Name())),
 		}),
 	}
 	return r.db.WithContext(ctx).Clauses(conflict).CreateInBatches(rows, 200).Error
