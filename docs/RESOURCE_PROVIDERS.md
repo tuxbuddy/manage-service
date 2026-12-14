@@ -1,13 +1,14 @@
 # 资源 Provider 扩展机制（issue #7）
 
-- 更新日期：2026-12-13
+- 更新日期：2026-12-14
 - 相关：本仓 #6（Resource Contract，kind 注册表与稳定 resource_id）、#3
-  （统一 Task Domain，同步任务生命周期）、评审结论「不新建独立仓，以
-  Provider 扩展机制纳入现有控制面」
+  （统一 Task Domain，同步任务生命周期）、#40（只读 K8s Provider）、
+  评审结论「不新建独立仓，以 Provider 扩展机制纳入现有控制面」
 - 代码落点：`internal/app/resource/provider.go`（契约 + 注册表 + 注册钩子）、
-  `provider_agents.go`（内置 inventory Provider）、`service.go`
-  （`ListResources` 跨源列举）、`internal/transport/http/parity/resources.go`
-  （REST）
+  `provider_agents.go`（内置 inventory Provider）、`provider_k8s.go`
+  （内置 k8s Provider，#40）、`internal/app/k8s`（agent 上报摄入）、
+  `service.go`（`ListResources` 跨源列举）、
+  `internal/transport/http/parity/resources.go`（REST）
 
 ## Provider 契约
 
@@ -66,34 +67,48 @@ type Scope struct {
 | GET | `/api/v1/resource-providers` | Provider 目录（注册表快照：名字 / 来源 / kinds） |
 | GET | `/api/v1/resources/:resource_id` | 单资源解析（issue #6 原有） |
 
-## 接缝决策：K8s / 云平台 Provider（诚实记录，暂不落地）
+## 内置 Provider：k8s（节点侧只读采集，issue #40）
 
-验收第 1 条要求「至少一个 K8s Provider 可发现并归一化」；当前以
-**inventory Provider 优先落地**（零新依赖、即刻可用），K8s / 云 Provider
-是已定义的接缝，**暂不实现的原因与触发条件**：
+**架构取向：agent 侧采集，控制面零凭据**（判据「凭据只在节点/采集侧
+使用，控制面不落管理员 kubeconfig」）：
 
-- **依赖成本**：client-go 及其传递依赖约 10MB+（k8s.io/* 全家桶），云厂
-  SDK 同量级；在第一个真实 K8s/云集成需求落地前引入，属为接缝预付成本。
-- **凭据形态未定**：in-cluster ServiceAccount 还是 kubeconfig Secret 引用，
-  取决于部署形态（manage-service 是否跑在目标集群内），需与 #2 HA 部署
-  模式一起决策。
-- **同步任务生命周期**：云/K8s Provider 的周期同步应复用统一 Task Domain
-  （#3：pending/leased/running/succeeded/failed/canceled/unknown + 审计），
-  语义已对齐；具体任务的触发策略（全量/增量、频率、失败重试）待真实
-  Provider 的 API 配额与规模特性确定后实现。
+- **数据流**：agent 在节点侧只读采集（本地 CRI socket 列举容器/pod；
+  可选 Node API 读取 Node 对象，Bearer token 来自节点侧凭据文件）→
+  `POST /api/v1/agents/:agent_id/k8s-resources`（替换语义，X-Agent-Token
+  鉴权）→ `k8s_resources` 表 → k8s Provider 归一化产出；
+- **凭据边界（判据 2）**：控制面**没有任何 K8s 凭据、不存 kubeconfig、
+  连凭据引用都不存**——摄入 DTO 与表结构在类型上就没有凭据字段
+  （`internal/app/k8s` 测试断言序列化无 token/credential/kubeconfig 键）；
+  节点凭据（ServiceAccount token 文件）只在节点侧读取、请求发出即弃；
+- **产出 kind**：`k8s.node`（稳定 id = Node uid，缺失时
+  `k8snode-<agent_uuid>` 桥接）与 `container.instance`（稳定 id =
+  `container-<agent_uuid>-<container_id>`）；关联链
+  `host_id / pod.uid / pod.name / namespace / image / capacity.*` 全部在
+  labels 内闭合（Cluster/Node/Pod/Container/Host 关联）；
+- **只读（判据 3）**：Provider 契约只有 `List / Get`（结构性无写方法），
+  `/resource-providers` 目录逐条带 `read_only: true` 声明；HTTP 面唯一
+  写入口是 agent 摄入端点，控制台无任何 k8s 写路由（routeinv 清单门禁）；
+- **结构化降级**：无 CRI socket → `containers_reason=cri_socket_not_found`；
+  Node API 未配置/失败 → `node_api_status=unsupported + reason`——不静默
+  缺席，`k8s.node` 行照常产出（状态标 unsupported）；
+- **注册**：`services.Init` → `resource.RegisterBuiltinProviders()`
+  （与 agents 一起幂等装配）；source=`k8s`，列表 API `?source=k8s`、
+  `?kind=k8s.node|container.instance` 直接可用；`GET /resources/:id`
+  同样接受 Node uid 与 container 复合 id（Resolve 兜底解析）。
 
-**触发条件（满足任一即实现对应 Provider）**：
-1. 出现第一个真实的 K8s 集群纳管需求（含 cluster/节点清单展示）；
-2. 控制面需要跨云资产聚合视图（云主机/对象存储）；
-3. 资产清单需要容器维度（container.instance kind）且 agent 侧无法覆盖。
+### 云 Provider 接缝（仍未落地，诚实记录）
 
-实现路径已铺好：实现 `Provider` 接口 → `RegisterProvider` 注册 → 新增
-kind 在 #6 注册表登记 → 列表 API 自动纳入。`k8s.node` 解析器（#6）随
-K8s Provider 落地同步注册。
+云厂商 SDK 依赖与凭据形态（Secret 引用）待第一个跨云聚合需求再实现；
+触发条件不变：控制面需要跨云资产聚合视图（云主机/对象存储）。实现路径
+同上：实现 `Provider` 接口 → `RegisterProvider` 注册 → 列表 API 自动纳入。
 
 ## 测试
 
 `internal/app/resource/provider_test.go`：注册表契约（冲突拒绝 / 确定性
 遍历 / 幂等内置装配）、agents Provider 归一化（uuid / 桥接 id / 来源标签 /
 kind 过滤 / 项目可见性 / 脏数据兜底）、跨 Provider 列表（跨源归并排序 /
-越权资源隐藏 / source 过滤 / 单源故障跳过 / 未知 source 404）。
+越权资源隐藏 / source 过滤 / 单源故障跳过 / 未知 source 404）；
+`provider_k8s_test.go`（#40）：上报快照 → 双 kind 产出 → 统一列表 / 稳定
+id 解析 / scope 与 kind 过滤 / 只读声明 / 输出无凭据字段；
+`internal/app/k8s/service_test.go`：替换语义 / 桥接 id / 结构化 unsupported /
+入参与落库行无凭据字段。

@@ -212,7 +212,8 @@ func RequireAgentCertMatch(require bool) app.HandlerFunc {
 const releaseManifestPath = "/api/v1/agent-releases/manifest"
 
 // IsAgentEndpoint 判断是否为 agent 接入端点（注册 / 心跳 / 仓库配置 / 命令任务 /
-// 运维任务 / 内核诊断任务 / 清单与指标上报 / 物料下载 / 自助升级清单与事件上报）。
+// 运维任务 / 内核诊断任务 / 清单与指标 / K8s 元数据上报 / 物料下载 /
+// 自助升级清单与事件上报）。
 //
 // 同一路径可能同时有控制台 GET（如 /agents/:id/inventory、/metrics/latest、
 // /agents/:id/self-update-events），因此必须带 method 判断：清单与指标只有
@@ -242,7 +243,8 @@ func IsAgentEndpoint(method, path string) bool {
 		return true
 	}
 	if method == "POST" && (strings.HasSuffix(path, "/inventory") || strings.HasSuffix(path, "/metrics") ||
-		strings.HasSuffix(path, "/plugin-data") || strings.HasSuffix(path, "/self-update-events")) {
+		strings.HasSuffix(path, "/plugin-data") || strings.HasSuffix(path, "/self-update-events") ||
+		strings.HasSuffix(path, "/k8s-resources")) {
 		return true
 	}
 	if strings.HasPrefix(path, "/api/v1/agents/") && strings.Contains(path, "/artifacts") {

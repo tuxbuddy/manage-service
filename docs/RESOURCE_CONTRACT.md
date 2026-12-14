@@ -1,6 +1,6 @@
 # Resource Contract：稳定 resource_id 资源标识层（issue #6）
 
-- 更新日期：2026-12-13
+- 更新日期：2026-12-14
 - 相关：Task Contract（#3/#9，任务挂 resource_id）、Evidence Contract
   （#8 bpf 遥测）、组织级评审 §4「四套统一契约」
 - 代码位置：`internal/app/resource`（解析层）、
@@ -14,9 +14,12 @@
 2. **Ref 形态**：`{kind, id}`（如 `{"kind":"linux.host","id":"uuid-res-1"}`），
    可嵌入任务、事件、审计。诊断任务行已落 `resource_id` 列（#9），
    bpf 直方图/内核事件行沿用节点上报的 `resource_id`（#8 表结构）。
-3. **kind 渐进扩展**：`linux.host`（当前全量落地）；`k8s.node` /
-   `container.instance` 的 resolver 待集群节点清单、容器元数据资产落地后
-   在 `internal/app/resource` 注册即可，调用方（任务/事件/审计）不感知。
+3. **kind 渐进扩展**：`linux.host` / `k8s.node` / `container.instance`
+   三 kind 已全量落地（#40：K8s 元数据由 agent 节点侧只读采集，见
+   docs/RESOURCE_PROVIDERS.md）——`GET /api/v1/resources/:id` 同时接受
+   agent uuid、`agent-<id>` 桥接、Node uid、`k8snode-<agent_uuid>` 与
+   `container-<agent_uuid>-<container_id>` 形态，调用方（任务/事件/审计）
+   不感知。
 
 ## 解析入口
 

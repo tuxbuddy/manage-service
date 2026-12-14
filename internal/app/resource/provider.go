@@ -134,6 +134,12 @@ func RegisterBuiltinProviders() {
 		return
 	}
 	defaultRegistry.MustRegister(NewAgentsProvider())
+	// k8s Provider（manage-service#40）：数据由 agent 节点侧只读采集，
+	// 控制面无凭据；幂等检查按主键 agents 覆盖整个装配（两个内置一起注册）。
+	if _, ok := defaultRegistry.Lookup(K8sProviderName); ok {
+		return
+	}
+	defaultRegistry.MustRegister(NewK8sProvider())
 }
 
 // sortResources 稳定排序（kind + id），跨 Provider 归并后输出顺序确定。

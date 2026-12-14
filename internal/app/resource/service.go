@@ -105,9 +105,11 @@ func legacyBridgeID(agentID uint64) string {
 
 // Resolve 按 resource_id 解析资源（项目可见性内）。
 //
-// 接受两种形态：
+// 接受三种形态：
 //   - agent_uuid（稳定主形态）；
-//   - 数字 id / "agent-<id>"（迁移期桥接，legacy 调用方逐步切换）。
+//   - 数字 id / "agent-<id>"（迁移期桥接，legacy 调用方逐步切换）；
+//   - K8s 资源稳定 id（Node uid / k8snode- 桥接 / container- 复合 id，
+//     manage-service#40：k8s.node 与 container.instance 接入同一解析面）。
 func (s *Service) Resolve(ctx context.Context, operator *model.User, resourceID string,
 ) (*Resource, error) {
 	resourceID = strings.TrimSpace(resourceID)
@@ -116,13 +118,36 @@ func (s *Service) Resolve(ctx context.Context, operator *model.User, resourceID 
 	}
 	agent, err := s.lookupAgent(ctx, resourceID)
 	if err != nil {
-		return nil, err
+		// agent 形态未命中（NotFound）→ 按 K8s 资源 id 兜底解析；其余
+		// 错误（DB 等）原样上抛。
+		if apperrors.GetErrorCode(err) != apperrors.CodeNotFound {
+			return nil, err
+		}
+		return s.resolveK8s(ctx, operator, resourceID)
 	}
 	// 可见性：资源必须落在调用方可见的项目里；不可见按不存在处理。
 	if _, err := s.projects.Get(ctx, operator, agent.ProjectID); err != nil {
 		return nil, apperrors.NotFound("resource not found")
 	}
 	return toResource(agent), nil
+}
+
+// resolveK8s K8s 资源解析（agent 形态未命中时的兜底）：先按资源行的
+// 主机归属做项目可见性裁决，再归一化为统一 Resource 视图。
+func (s *Service) resolveK8s(ctx context.Context, operator *model.User,
+	resourceID string,
+) (*Resource, error) {
+	row, err := dao.NewK8sResourceRepository().GetByResourceID(ctx, resourceID, nil)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if row == nil {
+		return nil, apperrors.NotFound("resource not found")
+	}
+	if _, err := s.projects.Get(ctx, operator, row.ProjectID); err != nil {
+		return nil, apperrors.NotFound("resource not found")
+	}
+	return k8sResource(row), nil
 }
 
 // ResolveAgentByRef 把稳定引用解析回 agent 行（控制面内部桥接点：
@@ -253,12 +278,16 @@ func (s *Service) visibleProjectIDs(ctx context.Context, operator *model.User) (
 	return ids, nil
 }
 
-// Providers 返回注册表快照（控制台 Provider 目录：名字 / 来源 / kinds）。
+// Providers 返回注册表快照（控制台 Provider 目录：名字 / 来源 / kinds /
+// 只读声明）。read_only 是 Capability Contract 的机器可读声明：Provider
+// 契约只有 List / Get（结构性无写方法），HTTP 面也无对应写路由——
+// 写操作面不存在（manage-service#40 判据 3）。
 func (s *Service) Providers() []map[string]any {
 	out := []map[string]any{}
 	for _, p := range s.registry.All() {
 		out = append(out, map[string]any{
 			"name": p.Name(), "source": p.Source(), "kinds": p.Kinds(),
+			"read_only": true,
 		})
 	}
 	return out

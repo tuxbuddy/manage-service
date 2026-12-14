@@ -2873,6 +2873,134 @@
         ],
         "type": "object"
       },
+      "internal.app.k8s.ContainerReport": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "pod_name": {
+            "type": "string"
+          },
+          "pod_uid": {
+            "type": "string"
+          },
+          "sandbox_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "internal.app.k8s.NodeReport": {
+        "properties": {
+          "api_reason": {
+            "type": "string"
+          },
+          "api_status": {
+            "type": "string"
+          },
+          "capacity": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "kubelet_version": {
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "api_status"
+        ],
+        "type": "object"
+      },
+      "internal.app.k8s.Report": {
+        "properties": {
+          "collected_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "containers": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.k8s.ContainerReport"
+            },
+            "type": "array"
+          },
+          "node": {
+            "$ref": "#/components/schemas/internal.app.k8s.NodeReport"
+          },
+          "status": {
+            "$ref": "#/components/schemas/internal.app.k8s.StatusReport"
+          }
+        },
+        "required": [
+          "collected_at",
+          "containers",
+          "status"
+        ],
+        "type": "object"
+      },
+      "internal.app.k8s.StatusReport": {
+        "properties": {
+          "containers_reason": {
+            "type": "string"
+          },
+          "containers_supported": {
+            "type": "boolean"
+          },
+          "node_reason": {
+            "type": "string"
+          },
+          "node_supported": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "containers_supported",
+          "node_supported"
+        ],
+        "type": "object"
+      },
       "internal.app.metric.Sample": {
         "properties": {
           "metric": {
@@ -7521,7 +7649,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 372 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 93/210；GET query 参数 21/162；响应 data 逐字段声明 280/372。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 373 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 94/211；GET query 参数 21/162；响应 data 逐字段声明 281/373。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -7533,16 +7661,16 @@
         21,
         162
       ],
-      "operations_total": 372,
+      "operations_total": 373,
       "request_body_typed": [
-        93,
-        210
+        94,
+        211
       ],
       "response_data_typed": [
-        280,
-        372
+        281,
+        373
       ],
-      "routes_total": 372,
+      "routes_total": 373,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -9894,6 +10022,90 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteInstanceIP",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/agents/{agent_id}/k8s-resources": {
+      "post": {
+        "description": "ReportAgentK8sResources 接收一次 K8s 元数据快照（替换语义：该 agent 的\nk8s.node / container.instance 资源行整体刷新；空快照 = 清空）。",
+        "operationId": "post_api_v1_agents__agent_id_k8s_resources",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.app.k8s.Report"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        },
+                        "resources": {
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "agentTokenAuth": []
+          }
+        ],
+        "summary": "ReportAgentK8sResources 接收一次 K8s 元数据快照（替换语义：该 agent 的",
+        "tags": [
+          "k8s"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ReportAgentK8sResources",
         "x-risk": "write",
         "x-source": "parity"
       }
@@ -33914,6 +34126,9 @@
     {
       "description": "实例/资产/集群清单与纳管",
       "name": "instance"
+    },
+    {
+      "name": "k8s"
     },
     {
       "description": "指标查询与元数据",

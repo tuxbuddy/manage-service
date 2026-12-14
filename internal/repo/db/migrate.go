@@ -212,6 +212,7 @@ func schemaModels() []any {
 		&model.LeaderLease{},
 		&model.VerificationTask{},
 		&model.ApprovalCredential{},
+		&model.K8sResource{},
 	}
 }
 

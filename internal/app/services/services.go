@@ -14,6 +14,7 @@ import (
 	commandsvc "github.com/tuxbuddy/manage-service/internal/app/command"
 	diagnosisapp "github.com/tuxbuddy/manage-service/internal/app/diagnosis"
 	instancesvc "github.com/tuxbuddy/manage-service/internal/app/instance"
+	k8ssvc "github.com/tuxbuddy/manage-service/internal/app/k8s"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
 	orgsvc "github.com/tuxbuddy/manage-service/internal/app/org"
@@ -49,6 +50,9 @@ type Services struct {
 	AgentRelease *agentreleasesvc.Service
 	// Verify 修复效果验证任务（issue #31，闭环第 8 阶段）。
 	Verify *verifyapp.Service
+	// K8s 节点侧 K8s 元数据摄入（manage-service#40：agent 只读采集 →
+	// k8s.node / container.instance 资源行）。
+	K8s *k8ssvc.Service
 }
 
 var loaded *Services
@@ -74,7 +78,13 @@ func Init() {
 		SelfUpdate:   selfupdatesvc.NewService(),
 		AgentRelease: agentreleasesvc.NewService(),
 		Verify:       verifyapp.NewService(),
+		K8s:          k8ssvc.NewService(),
 	}
+	// 内置资源 Provider 装配（#7 / #40）：agents（inventory → linux.host）
+	// 与 k8s（节点侧只读采集 → k8s.node / container.instance）。幂等：
+	// 进程内重复 Init 不重复注册。
+	resourcesvc.RegisterBuiltinProviders()
+
 	// bpf 遥测委托（issue #8）：插件数据入口按 data_type 分流后，41/42
 	// 条目交给 BPF 服务入库。插件入口（HTTP + 旧 TCP 帧）共用同一委托。
 	plugindata.SetTypedHandler(loaded.BPF)
