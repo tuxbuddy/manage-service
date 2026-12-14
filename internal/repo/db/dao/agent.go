@@ -271,10 +271,11 @@ func (r *AgentRepository) ListScoped(ctx context.Context, page, pageSize int, fi
 	}
 	// 在线状态不落库，按「已装 agent + 准入 allowed + 心跳在窗口内」推导，
 	// 与 Service.onlineOf / Overview 的口径完全一致。
-	if filter.OnlineState == model.AgentOnline {
+	switch filter.OnlineState {
+	case model.AgentOnline:
 		cond, args := r.onlineCondition(filter.OnlineCutoff)
 		query = query.Where(cond, args...)
-	} else if filter.OnlineState == model.AgentOffline {
+	case model.AgentOffline:
 		cond, args := r.onlineCondition(filter.OnlineCutoff)
 		query = query.Where("NOT "+cond, args...)
 	}
