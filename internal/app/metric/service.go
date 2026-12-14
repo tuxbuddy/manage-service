@@ -57,6 +57,15 @@ func sharedClickHouseStore() *clickhouseStore {
 	return chStore
 }
 
+// ResetClickHouseStoreForTest 清空进程内 ClickHouse store 单例，供集成测试在
+// 改写 conf.GlobalConfig 后重建使用（与 authsvc.ResetDefaultForTest 同一测试
+// 注入约定）；生产路径不调用。
+func ResetClickHouseStoreForTest() {
+	chStoreMu.Lock()
+	chStore = nil
+	chStoreMu.Unlock()
+}
+
 func NewService() *Service {
 	return &Service{
 		metrics:  dao.NewMetricRepository(),
@@ -114,6 +123,16 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, samples []Sample) 
 	if len(rows) == 0 {
 		return apperrors.BadRequest("no valid samples")
 	}
+	return s.InsertSamples(ctx, rows)
+}
+
+// InsertSamples 按指标面**选层**写入样本：ClickHouse 启用时只写镜像面，
+// 否则写关系库——与 Ingest 同一个存储分支，供同面消费者
+// （toptelemetry 进程级 Top-K）复用，避免各写各的导致两库分叉。
+func (s *Service) InsertSamples(ctx context.Context, rows []*model.MetricSample) error {
+	if len(rows) == 0 {
+		return nil
+	}
 	if s.ch != nil {
 		if err := s.ch.Insert(ctx, rows); err != nil {
 			return apperrors.Wrap(apperrors.CodeDBError, "insert metrics failed", err)
@@ -148,19 +167,27 @@ func (s *Service) Query(ctx context.Context, operator *model.User, q Query) ([]*
 			return nil, apperrors.BadRequest("agent does not belong to the project")
 		}
 	}
+	return s.QuerySamples(ctx, q.ProjectID, q.AgentID, q.Metric, q.From, q.To, q.Limit)
+}
+
+// QuerySamples 按指标面**选层**读取：ClickHouse 启用时按项目节点集合查
+// 镜像面，否则查关系库——与 Query 同一个存储分支（同面消费者复用）。
+func (s *Service) QuerySamples(ctx context.Context, projectID, agentID uint64,
+	metric string, from, to time.Time, limit int,
+) ([]*model.MetricSample, error) {
 	if s.ch != nil {
-		agentIDs, err := s.projectAgentIDs(ctx, q.ProjectID, q.AgentID)
+		agentIDs, err := s.projectAgentIDs(ctx, projectID, agentID)
 		if err != nil {
 			return nil, err
 		}
-		rows, err := s.ch.Query(ctx, agentIDs, strings.TrimSpace(q.Metric), q.From, q.To, q.Limit)
+		rows, err := s.ch.Query(ctx, agentIDs, strings.TrimSpace(metric), from, to, limit)
 		if err != nil {
 			return nil, apperrors.Wrap(apperrors.CodeDBError, "query metrics failed", err)
 		}
 		return rows, nil
 	}
-	rows, err := s.metrics.Query(ctx, q.ProjectID, q.AgentID, strings.TrimSpace(q.Metric),
-		q.From, q.To, q.Limit)
+	rows, err := s.metrics.Query(ctx, projectID, agentID, strings.TrimSpace(metric),
+		from, to, limit)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "query metrics failed", err)
 	}

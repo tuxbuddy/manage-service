@@ -211,7 +211,10 @@ func (r *seriesRegistry) admit(agentID uint64, seriesKey string) bool {
 
 // Service 是进程级 Top-K 序列的领域服务。
 type Service struct {
-	metrics  *dao.MetricRepository
+	// store 是指标面的存储选层（ClickHouse 启用时读写镜像面，否则关系库）。
+	// 直插 dao 会让 Top-K 永远只落关系库——与 ADR-0002 §决策 1 把进程级
+	// Top-K 归给 ClickHouse 相反，且 CH 启用时两面数据分处两库。
+	store    *metricsvc.Service
 	agents   *dao.AgentRepository
 	projects *projectsvc.Service
 	reg      *seriesRegistry
@@ -226,7 +229,7 @@ func NewService() *Service {
 func NewServiceWithCaps(perAgentCap, globalCap int) *Service {
 	registerMetrics()
 	return &Service{
-		metrics:  dao.NewMetricRepository(),
+		store:    metricsvc.NewService(),
 		agents:   dao.NewAgentRepository(),
 		projects: projectsvc.NewService(),
 		reg:      newSeriesRegistry(perAgentCap, globalCap, topkSeriesEvicted),
@@ -315,7 +318,7 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, snap Snapshot) (*I
 		})
 	}
 	if len(rows) > 0 {
-		if err := s.metrics.Insert(ctx, rows); err != nil {
+		if err := s.store.InsertSamples(ctx, rows); err != nil {
 			topkSnapshots.WithLabelValues("rejected").Inc()
 			return nil, apperrors.Wrap(apperrors.CodeDBError, "insert top-k series failed", err)
 		}
@@ -378,7 +381,7 @@ func (s *Service) TopK(ctx context.Context, operator *model.User, q Query, k int
 	}
 	// 时间窗统一到 UTC：指标面行的 ts 以 UTC 存储，驱动按传入时区格式化
 	// 比较串，本地时区窗口会与存储值错位（查询静默为空）。
-	rows, err := s.metrics.Query(ctx, q.ProjectID, q.AgentID, metric,
+	rows, err := s.store.QuerySamples(ctx, q.ProjectID, q.AgentID, metric,
 		q.From.UTC(), q.To.UTC(), maxQueryRows)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "query top-k series failed", err)
@@ -483,7 +486,7 @@ func (s *Service) TopK(ctx context.Context, operator *model.User, q Query, k int
 // PurgeBefore 清理过期 Top-K 序列（与指标面同表同列：显式入口供按前缀
 // 之外的整体清理与用例背书；生产周期清理走指标面 RunRetention）。
 func (s *Service) PurgeBefore(ctx context.Context, cutoff time.Time) (int64, error) {
-	return s.metrics.DeleteBefore(ctx, cutoff)
+	return s.store.PurgeBefore(ctx, cutoff)
 }
 
 // queryStep 桶步长：窗口跨度 / 100 取整、下限 60s（与 Aggregate 的
