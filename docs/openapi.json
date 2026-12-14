@@ -20284,6 +20284,12 @@
                         "command_line": {
                           "type": "string"
                         },
+                        "host_root_compatible": {
+                          "type": "boolean"
+                        },
+                        "host_root_note": {
+                          "type": "string"
+                        },
                         "timeout_sec": {
                           "type": "integer"
                         }

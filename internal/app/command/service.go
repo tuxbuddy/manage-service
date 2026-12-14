@@ -434,27 +434,36 @@ func (s *Service) Run(ctx context.Context, operator *model.User, projectID, comm
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "generate batch id failed", err)
 	}
 	now := time.Now().UTC()
-	actions := make([]*model.CommandAction, 0, len(agents))
+	// 内置命令的多行内容按行拆成多条 action（issue #60）：特权面白名单
+	// 一条命令只能是单条 argv 形态，多段输出（如 系统概览 = uptime/free/df）
+	// 必须逐行下发；自定义命令保持整串（可能是多行脚本，非特权面 sh -c 执行）。
+	segments := []string{commandLine}
+	if command.Builtin {
+		segments = splitCommandSegments(commandLine)
+	}
+	actions := make([]*model.CommandAction, 0, len(agents)*len(segments))
 	for _, agent := range agents {
-		actions = append(actions, &model.CommandAction{
-			BatchID:       batchID,
-			ProjectID:     projectID,
-			CommandID:     command.ID,
-			CommandTitle:  command.Title,
-			OperatorID:    operator.ID,
-			OperatorName:  operatorName(operator),
-			AgentID:       agent.ID,
-			AgentHostname: agent.Hostname,
-			AgentIP:       agent.IP,
-			// 稳定资源标识快照（issue #6）：任务/证据随 uuid 引用，不随 IP 漂移。
-			AgentResourceID: agent.AgentUUID,
-			ParamsJSON:      string(paramsJSON),
-			CommandLine:     commandLine,
-			Status:          model.CommandActionPending,
-			TimeoutSec:      command.TimeoutSec,
-			CreatedAt:       now,
-			UpdatedAt:       now,
-		})
+		for _, segment := range segments {
+			actions = append(actions, &model.CommandAction{
+				BatchID:       batchID,
+				ProjectID:     projectID,
+				CommandID:     command.ID,
+				CommandTitle:  command.Title,
+				OperatorID:    operator.ID,
+				OperatorName:  operatorName(operator),
+				AgentID:       agent.ID,
+				AgentHostname: agent.Hostname,
+				AgentIP:       agent.IP,
+				// 稳定资源标识快照（issue #6）：任务/证据随 uuid 引用，不随 IP 漂移。
+				AgentResourceID: agent.AgentUUID,
+				ParamsJSON:      string(paramsJSON),
+				CommandLine:     segment,
+				Status:          model.CommandActionPending,
+				TimeoutSec:      command.TimeoutSec,
+				CreatedAt:       now,
+				UpdatedAt:       now,
+			})
+		}
 	}
 	if err := s.actions.CreateBatch(ctx, actions); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create command actions failed", err)
@@ -1016,27 +1025,46 @@ func ParseAgentID(raw string) (uint64, error) {
 	return id, nil
 }
 
-// Preview 渲染命令但不创建执行记录，供控制台在发送前确认最终命令行。
+// PreviewResult 预览结果：渲染后的命令行 + 特权面（host_root）可执行性
+// 预检（issue #60 判据 3：下发前告知「该命令在特权面不可执行」）。
+type PreviewResult struct {
+	CommandLine string
+	TimeoutSec  int
+	// HostRootCompatible 该命令是否通过特权面硬闸预检（元字符/换行）。
+	// 只代表不触碰硬闸；命中节点白名单仍由 agent 执行时裁决。
+	HostRootCompatible bool
+	// HostRootNote 给控制台的预检说明（通过与不通过都给）。
+	HostRootNote string
+}
+
+// Preview 渲染命令但不创建执行记录，供控制台在发送前确认最终命令行，
+// 并附带特权面可执行性预检。
 func (s *Service) Preview(ctx context.Context, operator *model.User, projectID, commandID uint64,
 	values map[string]string,
-) (string, int, error) {
+) (PreviewResult, error) {
 	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
-		return "", 0, err
+		return PreviewResult{}, err
 	}
 	command, err := s.loadCommand(ctx, commandID)
 	if err != nil {
-		return "", 0, err
+		return PreviewResult{}, err
 	}
 	if command.ProjectID != 0 && command.ProjectID != projectID {
-		return "", 0, apperrors.NotFound("command not found")
+		return PreviewResult{}, apperrors.NotFound("command not found")
 	}
 	params, err := ParseParams(command.ParamsJSON)
 	if err != nil {
-		return "", 0, apperrors.Wrap(apperrors.CodeInternalError, "command params are corrupted", err)
+		return PreviewResult{}, apperrors.Wrap(apperrors.CodeInternalError, "command params are corrupted", err)
 	}
 	commandLine, err := Render(command.Content, params, values)
 	if err != nil {
-		return "", 0, apperrors.BadRequest(err.Error())
+		return PreviewResult{}, apperrors.BadRequest(err.Error())
 	}
-	return commandLine, command.TimeoutSec, nil
+	compatible, note := HostRootCheck(commandLine, command.Builtin)
+	return PreviewResult{
+		CommandLine:        commandLine,
+		TimeoutSec:         command.TimeoutSec,
+		HostRootCompatible: compatible,
+		HostRootNote:       note,
+	}, nil
 }

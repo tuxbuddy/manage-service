@@ -83,12 +83,17 @@ func previewCommand(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	commandLine, timeout, err := S().Command.Preview(ctx, user, projectID, commandID, req.Params)
+	result, err := S().Command.Preview(ctx, user, projectID, commandID, req.Params)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	resp.Success(c, map[string]any{"command_line": commandLine, "timeout_sec": timeout})
+	resp.Success(c, map[string]any{
+		"command_line":         result.CommandLine,
+		"timeout_sec":          result.TimeoutSec,
+		"host_root_compatible": result.HostRootCompatible,
+		"host_root_note":       result.HostRootNote,
+	})
 }
 
 func clusterKernelStats(ctx context.Context, c *app.RequestContext) {

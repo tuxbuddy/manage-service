@@ -299,9 +299,13 @@ func TestCommandPreview(t *testing.T) {
 	if err := db.GetDB().Create(repo).Error; err != nil {
 		t.Fatalf("create command: %v", err)
 	}
-	line, timeout, err := commandsvc.NewService().Preview(ctx, e.admin, e.project.ID, repo.ID,
+	result, err := commandsvc.NewService().Preview(ctx, e.admin, e.project.ID, repo.ID,
 		map[string]string{"name": "demo"})
-	if err != nil || line != "echo 'demo'" || timeout != 30 {
-		t.Fatalf("preview = %q timeout=%d err %v", line, timeout, err)
+	if err != nil || result.CommandLine != "echo 'demo'" || result.TimeoutSec != 30 {
+		t.Fatalf("preview = %+v err %v", result, err)
+	}
+	// issue #60 判据 3：预览附带特权面可执行性预检。
+	if !result.HostRootCompatible || result.HostRootNote == "" {
+		t.Fatalf("preview host_root precheck missing: %+v", result)
 	}
 }

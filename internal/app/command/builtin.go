@@ -18,6 +18,16 @@ type builtinCommand struct {
 }
 
 // builtinCommands 是命令助手的内置命令集：覆盖连通性、文件、系统与进程排障。
+//
+// 形态约束（issue #60）：内置命令是 host_root 特权面的开箱能力，模板必须
+// 与 manage-agent 特权面白名单（internal/httpreport/privileged.go）对齐——
+//   - 每一行是一条独立 argv 形态：不含 `; | $() 2>&1` 等 shell 元字符，
+//     不含管道/重定向/命令替换；多段输出用多行内容表达，Run 下发时按行
+//     拆成多条 action（特权面一条命令只能是单条 argv）；
+//   - 参数值由 Render 统一加单引号，agent 侧按去引号后的形态匹配白名单；
+//   - 新增/修改内置命令时必须同步更新 agent 侧 defaultHostCommandPatterns，
+//     否则该命令在 host_root 节点上会被 DENIED_BY_HOST_WHITELIST 拒绝
+//     （回归见 manage-agent privileged_test.go TestCheckHostCommandBuiltinForms）。
 var builtinCommands = []builtinCommand{
 	{
 		Type: "network", Domain: "网络", Title: "Ping 连通性",
@@ -27,11 +37,11 @@ var builtinCommands = []builtinCommand{
 	},
 	{
 		Type: "file", Domain: "文件", Title: "查看文件尾部",
-		Detail:  "输出文件末尾若干行，适合快速查看日志",
+		Detail:  "输出文件末尾若干行，适合快速查看日志（路径限只读非敏感目录）",
 		Content: "tail -n {lines} {path}", TimeoutSec: 60,
 		Params: []Param{
 			{Name: "lines", Type: ParamTypeList, Default: "200", Describe: "输出行数", Options: []string{"100", "200", "500", "1000"}},
-			{Name: "path", Type: ParamTypeInput, Required: true, Describe: "文件绝对路径"},
+			{Name: "path", Type: ParamTypeInput, Required: true, Default: "/var/log/syslog", Describe: "文件绝对路径（限 /var/log /var/tmp /opt /srv /data 下的只读目录）"},
 		},
 	},
 	{
@@ -41,31 +51,28 @@ var builtinCommands = []builtinCommand{
 	},
 	{
 		Type: "system", Domain: "系统", Title: "系统概览",
-		Detail:  "运行时长、内存与磁盘概况",
-		Content: "uptime; echo; free -h; echo; df -h", TimeoutSec: 60,
+		Detail:  "运行时长、内存与磁盘概况（逐行执行：uptime / free -h / df -h）",
+		Content: "uptime\nfree -h\ndf -h", TimeoutSec: 60,
 	},
 	{
 		Type: "system", Domain: "系统", Title: "主机信息",
-		Detail:  "主机名、内核版本与发行版信息",
-		Content: "hostname; uname -a; head -n 5 /etc/os-release 2>/dev/null || true", TimeoutSec: 60,
+		Detail:  "主机名、内核版本与发行版信息（逐行执行：hostname / uname -a / head os-release）",
+		Content: "hostname\nuname -a\nhead -n 5 /etc/os-release", TimeoutSec: 60,
 	},
 	{
 		Type: "process", Domain: "进程", Title: "CPU 占用 TOP",
-		Detail:  "按 CPU 占用排序查看进程",
-		Content: "ps aux --sort=-%cpu | head -n {lines}", TimeoutSec: 60,
-		Params: []Param{
-			{Name: "lines", Type: ParamTypeList, Default: "10", Describe: "显示条数", Options: []string{"10", "20", "50"}},
-		},
+		Detail:  "按 CPU 占用排序查看进程（输出按节点上限截断）",
+		Content: "ps aux --sort=-%cpu", TimeoutSec: 60,
 	},
 	{
 		Type: "network", Domain: "网络", Title: "监听端口",
 		Detail:  "查看 TCP/UDP 监听端口与对应进程",
-		Content: "ss -tunap", TimeoutSec: 60,
+		Content: "ss -nutlp", TimeoutSec: 60,
 	},
 	{
 		Type: "network", Domain: "网络", Title: "网卡丢包排查",
-		Detail:     "查看网卡错误/丢包计数；计数持续增长说明存在丢包",
-		Content:    "ethtool -S {eth} 2>/dev/null | grep -Ei 'crc|drop|err|fau|fifo|out|fail|miss|lost|oo' | grep -vw 0 || true",
+		Detail:     "查看网卡统计计数（含丢包/错误计数）；计数持续增长说明存在丢包",
+		Content:    "ethtool -S {eth}",
 		TimeoutSec: 60,
 		Params: []Param{
 			{Name: "eth", Type: ParamTypeInput, Default: "eth0", Required: true, Describe: "网卡名"},
@@ -73,37 +80,28 @@ var builtinCommands = []builtinCommand{
 	},
 	{
 		Type: "audit", Domain: "审计", Title: "监控文件修改",
-		Detail: "用 auditd 监控文件/目录的写入与属性变更",
-		// 规则已存在时 auditctl 会返回 "Rule exists"（退出码 255）；这里只过滤这一种
-		// 幂等情况，其它错误照常输出，最后由 grep 是否命中判定成败。
-		Content:    "auditctl -w {path} -p wa -k {key} 2>&1 | grep -vE 'Rule exists|error while processing'; auditctl -l | grep {key}",
+		Detail: "用 auditd 监控文件/目录的写入与属性变更（逐行执行：添加规则 / 列出规则）",
+		// 规则已存在时 auditctl 会返回 "Rule exists"（退出码 255）——首跑成功，
+		// 重复执行会以 failed 呈现该提示；特权面不接受 shell 过滤形态。
+		Content:    "auditctl -w {path} -p wa -k {key}\nauditctl -l",
 		TimeoutSec: 60,
 		Params: []Param{
-			{Name: "path", Type: ParamTypeInput, Required: true, Describe: "文件或目录绝对路径"},
+			{Name: "path", Type: ParamTypeInput, Required: true, Default: "/etc/passwd", Describe: "文件或目录绝对路径"},
 			{Name: "key", Type: ParamTypeInput, Default: "ocm_file_change", Describe: "审计 key"},
 		},
 	},
 	{
 		Type: "audit", Domain: "审计", Title: "监控系统时间修改",
-		Detail:     "监控 /etc/localtime 与时钟相关配置的变更",
-		Content:    "auditctl -w /etc/localtime -p wa -k ocm_time_change 2>&1 | grep -vE 'Rule exists|error while processing'; auditctl -l | grep ocm_time_change",
+		Detail:     "监控 /etc/localtime 与时钟相关配置的变更（逐行执行：添加规则 / 列出规则）",
+		Content:    "auditctl -w /etc/localtime -p wa -k ocm_time_change\nauditctl -l",
 		TimeoutSec: 60,
 	},
 	{
 		Type: "audit", Domain: "审计", Title: "查看审计事件",
-		// aureport 不支持 --summary 与 -k 同时使用（会报 Unimplemented option），
-		// 查询按 key 用 ausearch；没有事件时退回 aureport 的 key 汇总。
-		// 注意不能写成 "ausearch | tail || aureport"：管道的退出码取自 tail（恒为 0），
-		// ausearch 的 "<no matches>"（退出码 1）到不了 || 分支。这里先取输出再判断。
-		// -ts recent 把扫描范围限制在最近 10 分钟，避免大日志下 ausearch 扫全量拖到超时。
-		Detail: "按 key 查询最近 10 分钟的 auditd 事件，没有事件时给 key 汇总",
-		Content: "out=$(ausearch -k {key} -ts recent -i 2>/dev/null); " +
-			"if [ -n \"$out\" ] && [ \"$out\" != \"<no matches>\" ]; then printf '%s\\n' \"$out\" | tail -n 200; " +
-			"else echo '最近 10 分钟没有该 key 的审计事件，下面是 key 汇总：'; aureport -k --start recent | tail -n 50; fi",
-		TimeoutSec: 60,
-		Params: []Param{
-			{Name: "key", Type: ParamTypeInput, Default: "ocm_file_change", Describe: "审计 key"},
-		},
+		Detail: "按 key 汇总最近 10 分钟的 auditd 事件（aureport key 报表）",
+		// 单条 argv：ausearch 在无匹配事件时退出码为 1（会把「没有事件」
+		// 呈现成 failed），aureport key 报表无事件时正常退出。
+		Content: "aureport -k --start recent", TimeoutSec: 60,
 	},
 }
 
