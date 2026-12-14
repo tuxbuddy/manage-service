@@ -13,13 +13,13 @@
 | 数据类型 | 存储 | 保留周期（默认） | 现状 |
 |---|---|---|---|
 | 主机与节点资产 | 关系库（PG / SQLite / MySQL） | 资产生命周期 | 已落地 |
-| 系统基础指标 | ClickHouse / 外部 Prometheus | 30–90 天 | 已落地 |
+| 系统基础指标 | 关系库 `metric_samples`（缺省）/ ClickHouse（配置启用时**选层**，二选一不双写） | 30–90 天 | 已落地（OTLP 导出可选、缺省关闭；**外部 Prometheus 写入未实现**——设计中的可选项） |
 | eBPF 延迟直方图 | 关系库（近期）+ ClickHouse（长期） | 7–30 天 | 已落地 |
-| 进程级 Top-K | 关系库（指标面 `metric_samples`，`topk.` 前缀）+ ClickHouse（指标镜像，配置启用时） | 7–30 天（随指标保留期，缺省 720 小时 = 30 天） | 已落地（上报契约 / 高基数上限 / Top-K 查询，见 §2.7） |
+| 进程级 Top-K | 关系库（指标面 `metric_samples`，`topk.` 前缀） | 7–30 天（随指标保留期，缺省 720 小时 = 30 天） | 已落地（上报契约 / 高基数上限 / Top-K 查询，见 §2.7）；⚠️ **CH 镜像未接线**——ADR-0002 §决策 1 把它归给 ClickHouse，实现无 CH 路径，见 §9 G7 |
 | 内核异常事件 | 关系库（近期）+ ClickHouse（长期） | 30–180 天 | 已落地 |
 | Profiling 制品（火焰图/栈） | 文件（本地 CAS，根目录 `ARTIFACT_ROOT`） | **168 小时（7 天）** | 已落地（CAS 落盘 + 元数据表 + 保留期清理，见 §2.5 / §3） |
 | 诊断结论与故障案例 | 关系库 | ≥180 天 | 部分落地 |
-| 审计记录 | 关系库 / ClickHouse | 按合规要求 | 已落地（audit 独立清理） |
+| 审计记录 | 关系库（`audit` 包无任何 ClickHouse 路径） | 按合规要求 | 已落地（audit 独立清理） |
 
 分层原则：
 
@@ -331,6 +331,7 @@ Top-K 序列**不新建表**：落指标面 `metric_samples`，以保留前缀 `
 | G4 | ~~缺判别性用例；摘要行/桶行截断口径不一致，分母可能被低估~~ → **已解决**（分布与分母同源 + 截断语义统一 + `truncated` 标注 + 判别性用例带红绿验证） | [manage-service#45](https://github.com/tuxbuddy/manage-service/issues/45) ✅ |
 | G5 | ~~进程级 Top-K 与 Profiling 制品的存储归属未落地~~ → **两侧均已落地**：制品侧（CAS 落盘 + 归属/过期口径 + 保留期清理 + 孤儿上传会话清理，schema 见 §2.5、TTL 见 #53）；Top-K 侧（上报契约 `POST /agents/:id/topk` + 指标面存储 §2.7 + 保留期 §3 + 高基数上限 §7（K=10 / 维度上限 / 序列上限 + 丢弃淘汰计数）+ 查询 `GET /projects/:id/metrics/topk`，用例见 `internal/app/toptelemetry` 与 `internal/transport/http/parity/topk_test.go`） | [manage-service#53](https://github.com/tuxbuddy/manage-service/issues/53) ✅ / [manage-service#54](https://github.com/tuxbuddy/manage-service/issues/54) ✅ |
 | G6 | ~~诊断结论与故障案例的 180 天保留未全量落实~~ → **已解决**（ai-service 侧：保留期下限 180 天 + 清理器已接线；⚠️ 本行原指针 #8 / #9 指向的是「诊断结论结构化 / 故障集评测」主题，与 180 天保留无关，本次更正为真正跟踪该保留期的单） | [ai-service#7](https://github.com/tuxbuddy/ai-service/issues/7) ✅ |
+| G7 | **CH 归属与 [ADR-0002](https://github.com/tuxbuddy/TuxBuddy/blob/main/docs/ADRs/ADR-0002-unified-system-telemetry-storage.md) §决策 1 不一致**（2026-12-14 L3 评审发现）：① 指标面在 CH 启用时是「选层」（只写 CH、不写关系库）而非双写；② 进程级 Top-K **无任何 CH 路径**——ADR 把它归给 ClickHouse，实现只落 `metric_samples`；③ `audit` 无 CH 路径（§1 原称「关系库 / ClickHouse」已按事实更正）。**待组织二选一**：补实现进 CH 镜像，或新增 ADR 澄清「bpf 面双写 + 指标面选层」 | [manage-service#78](https://github.com/tuxbuddy/manage-service/issues/78) |
 
 ## 10. 不做什么（边界）
 
