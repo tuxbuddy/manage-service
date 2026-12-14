@@ -173,11 +173,11 @@ type View struct {
 	// （插件级聚合能力已上报；逐探针能力控制面不可见，由节点本地前置校验
 	// 兜底）；unknown = 节点未上报插件清单（老版本 agent），能力未知、
 	// 放行创建。空 = 模板无能力要求或历史行。
-	CapabilityState string       `json:"capability_state,omitempty"`
-	LeasedAt        *time.Time   `json:"leased_at,omitempty"`
-	StartedAt       *time.Time   `json:"started_at,omitempty"`
-	FinishedAt      *time.Time   `json:"finished_at,omitempty"`
-	CreatedAt       time.Time    `json:"created_at"`
+	CapabilityState string     `json:"capability_state,omitempty"`
+	LeasedAt        *time.Time `json:"leased_at,omitempty"`
+	StartedAt       *time.Time `json:"started_at,omitempty"`
+	FinishedAt      *time.Time `json:"finished_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
 }
 
 // ArtifactRef 诊断制品引用。

@@ -128,7 +128,7 @@ func (s *Service) Record(ctx context.Context, entry Entry) {
 		ResourceType: entry.ResourceType, ResourceID: entry.ResourceID, Status: entry.Status,
 		IP: entry.IP, RemoteAddr: truncate(entry.RemoteAddr, 64),
 		ForwardedFor: truncate(entry.ForwardedFor, 256),
-		UserAgent: truncate(entry.UserAgent, 500), Detail: entry.Detail,
+		UserAgent:    truncate(entry.UserAgent, 500), Detail: entry.Detail,
 		RequestID:      resolveRequestID(ctx, entry.RequestID),
 		ActorType:      actorType,
 		ActorID:        resolveActorID(entry, actorType),

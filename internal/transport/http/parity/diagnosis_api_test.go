@@ -248,4 +248,3 @@ func TestDiagnosisAgentEndpointsMainListenerShape(t *testing.T) {
 		t.Fatal("POST /api/v1/agents/:agent_id/diagnosis-tasks/:task_id/result not registered on main shape")
 	}
 }
-
