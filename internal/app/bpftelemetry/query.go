@@ -61,6 +61,9 @@ type HistogramDistribution struct {
 	// Granularity 标注本次结果的数据粒度：raw=原始层、1m/5m/1h=rollup 层。
 	// 长窗口查询走 rollup 层时，前端据此说明「这是降采样后的分布」。
 	Granularity string `json:"granularity,omitempty"`
+	// Truncated 标注本次纳入的样本数少于窗口内该 kind 的样本数（受标签过滤
+	// 或行数上限影响）——结果是窗口内的子集，消费方据此判断覆盖度。
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // queryHistogramsFromRollup 从 rollup 层计算分布与分位。
@@ -97,17 +100,40 @@ func (s *Service) queryHistogramsFromRollup(ctx context.Context, operator *model
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "query bpf histogram rollups failed", err)
 	}
-	merged := map[string]map[float64]uint64{}
+	// 节点级累计分布 → 合并（issue #46）：rollup 行是跨时间桶聚合后的
+	// 计数，合并时按节点结转并补回「在该 le 处终止」的批次总量（详见 merge.go）。
+	groups := map[string]map[uint64]*rollupCDF{}
+	rollupCDFOf := func(kind string, agentID uint64) *rollupCDF {
+		byAgent, ok := groups[kind]
+		if !ok {
+			byAgent = map[uint64]*rollupCDF{}
+			groups[kind] = byAgent
+		}
+		group, ok := byAgent[agentID]
+		if !ok {
+			group = newRollupCDF(agentID, kind)
+			byAgent[agentID] = group
+		}
+		return group
+	}
 	totals := map[string]uint64{}
 	for _, row := range rows {
-		if _, ok := merged[row.Kind]; !ok {
-			merged[row.Kind] = map[float64]uint64{}
-		}
+		group := rollupCDFOf(row.Kind, row.AgentID)
 		if row.LE == model.RollupTotalLE {
+			group.total += row.Count
 			totals[row.Kind] += row.Count
 			continue
 		}
-		merged[row.Kind][row.LE] += row.Count
+		group.add(row.LE, row.Count, row.TerminatedTotal)
+	}
+	merged := map[string]map[float64]uint64{}
+	for kind, byAgent := range groups {
+		list := make([]*rollupCDF, 0, len(byAgent))
+		for _, group := range byAgent {
+			list = append(list, group)
+		}
+		mergedCDF, _ := mergeRollupCDFs(list)
+		merged[kind] = mergedCDF
 	}
 	out := make([]*HistogramDistribution, 0, len(merged))
 	for kind, bucketsByLE := range merged {
@@ -190,8 +216,8 @@ func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q H
 		return []*HistogramDistribution{}, nil
 	}
 	limit := q.Limit
-	if limit <= 0 || limit > 2000 {
-		limit = 500
+	if limit <= 0 || limit > histogramSampleCap {
+		limit = histogramSampleCap
 	}
 	samples, err := s.repo.ListHistograms(ctx, dao.HistogramFilter{
 		AgentIDs: agentIDs, AgentID: q.AgentID, ResourceID: q.ResourceID, Kind: q.Kind,
@@ -201,6 +227,19 @@ func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q H
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "query bpf histograms failed", err)
 	}
 	samples = filterByLabels(samples, q.LabelFilters)
+	// 分布与分母必须同源（issue #45）：摘要取「最新 N 个」，桶按这 N 个摘要的
+	// sample_id 取。原先两条查询各自截断（摘要 limit=500 倒序、桶 limit=20000
+	// 正序）会落到**不同的样本集合**上——分母取最新 500 个批次的总量，分布却
+	// 取最早 20000 行桶，大窗口下分位失真且分母与分布不同源。
+	samples = capSamplesToBucketRows(samples, histogramBucketRowCap)
+	sampleIDs := make([]uint64, 0, len(samples))
+	for _, sample := range samples {
+		sampleIDs = append(sampleIDs, sample.ID)
+	}
+	buckets, err := s.repo.ListHistogramBucketsBySamples(ctx, sampleIDs, histogramBucketRowCap)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "query bpf histogram buckets failed", err)
+	}
 	byKind := map[string]*HistogramDistribution{}
 	for _, sample := range samples {
 		dist, ok := byKind[sample.Kind]
@@ -221,25 +260,42 @@ func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q H
 		}
 		dist.QualityCounts[sample.Quality]++
 	}
-	// 逐桶归并：同一 le 的累计计数跨批次求和（窗口内分布）。桶行不过滤
-	// 标签——标签过滤作用于摘要选择，分布按窗口内全量桶归并（与看板
-	// 「选中 kind 的时间窗分布」语义一致）。
-	buckets, err := s.repo.ListHistogramBuckets(ctx, dao.HistogramBucketsFilter{
-		AgentID: q.AgentID, AgentIDs: agentIDs, ResourceID: q.ResourceID, Kind: q.Kind,
-		From: q.From, To: q.To, Limit: 20000,
-	})
-	if err != nil {
-		return nil, apperrors.Wrap(apperrors.CodeDBError, "query bpf histogram buckets failed", err)
+	// 逐桶归并（issue #46）：按**样本**组装累计分布后向前结转再相加，
+	// 合并曲线单调且与分母严格一致（详见 merge.go）。桶行取自被纳入的摘要
+	// 行，因此标签过滤同时作用于分布与分位（口径同源）。
+	bucketsBySample := map[uint64]map[float64]uint64{}
+	for _, bucket := range buckets {
+		if _, ok := bucketsBySample[bucket.SampleID]; !ok {
+			bucketsBySample[bucket.SampleID] = map[float64]uint64{}
+		}
+		bucketsBySample[bucket.SampleID][bucket.LE] = bucket.Count
+	}
+	samplesByKind := map[string][]*sampleCDF{}
+	for _, sample := range samples {
+		samplesByKind[sample.Kind] = append(samplesByKind[sample.Kind],
+			newSampleCDF(sample.ID, sample.AgentID, sample.Kind, sample.TotalCount,
+				bucketsBySample[sample.ID]))
 	}
 	merged := map[string]map[float64]uint64{}
-	for _, bucket := range buckets {
-		if _, ok := byKind[bucket.Kind]; !ok {
-			continue
+	for kind, group := range samplesByKind {
+		mergedCDF, _, err := mergeSampleCDFs(group)
+		if err != nil {
+			// 桶边界与上报总量不一致 → 显式拒绝合并，不静默产出错误分位。
+			return nil, apperrors.Conflict(err.Error())
 		}
-		if _, ok := merged[bucket.Kind]; !ok {
-			merged[bucket.Kind] = map[float64]uint64{}
-		}
-		merged[bucket.Kind][bucket.LE] += bucket.Count
+		merged[kind] = mergedCDF
+	}
+	// 截断标注（issue #45）：窗口内该 kind 的样本总数 vs 本次纳入数。
+	windowCounts, err := s.repo.CountHistogramsByKind(ctx, dao.HistogramFilter{
+		AgentIDs: agentIDs, AgentID: q.AgentID, ResourceID: q.ResourceID, Kind: q.Kind,
+		From: q.From, To: q.To,
+	})
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "count bpf histograms failed", err)
+	}
+	selectedCounts := map[string]int{}
+	for _, sample := range samples {
+		selectedCounts[sample.Kind]++
 	}
 	out := make([]*HistogramDistribution, 0, len(byKind))
 	for _, dist := range byKind {
@@ -251,10 +307,46 @@ func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q H
 		})
 		p50, p95, p99 := quantiles(dist.Buckets, dist.TotalCount)
 		dist.P50, dist.P95, dist.P99 = p50, p95, p99
+		dist.Truncated = windowCounts[dist.Kind] > selectedCounts[dist.Kind]
 		out = append(out, dist)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Kind < out[j].Kind })
 	return out, nil
+}
+
+// 直方图合并的行数上限（issue #45）：摘要行与桶行**成对**约束——
+// 分布与分母必须来自同一批样本，因此先按摘要上限取「最新 N 个批次」，再按
+// 桶行上限收缩，保证这 N 个批次的桶能全部装下（否则分布与分母会再次错源）。
+var (
+	// histogramSampleCap 单次查询纳入的批次数上限（缺省 500）。
+	histogramSampleCap = 500
+	// histogramBucketRowCap 单次查询合并的桶行上限（缺省 20000）。
+	histogramBucketRowCap = 20000
+)
+
+// capSamplesToBucketRows 按桶行上限收缩摘要集：摘要按 observed_at DESC（最新
+// 在前）返回，收缩时保留最新的那些，保证分布与分母覆盖同一批样本。
+func capSamplesToBucketRows(samples []*model.BPFHistogramSample, rowCap int) []*model.BPFHistogramSample {
+	if len(samples) == 0 || rowCap <= 0 {
+		return samples
+	}
+	maxBuckets := 0
+	for _, sample := range samples {
+		if sample.BucketCount > maxBuckets {
+			maxBuckets = sample.BucketCount
+		}
+	}
+	if maxBuckets <= 0 {
+		return samples
+	}
+	maxSamples := rowCap / maxBuckets
+	if maxSamples <= 0 {
+		maxSamples = 1
+	}
+	if len(samples) <= maxSamples {
+		return samples
+	}
+	return samples[:maxSamples]
 }
 
 // quantiles 从升序累计桶计算分位数（桶上界近似，与节点侧 HistogramSummaryOf

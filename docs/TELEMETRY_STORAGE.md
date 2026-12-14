@@ -73,6 +73,7 @@
 | `kind` | string(64) | 唯一键 priority 5 |
 | `le` | float64 | 桶上界；`le = -1` 为**总量行**哨兵；唯一键 priority 6 |
 | `count` | uint64 | 该桶累计计数（总量行 = 该时间桶总样本数） |
+| `terminated_total` | uint64 | 「在 le 处终止」的批次总量之和（#46）：更大 le 上这些批次的累计计数等于其总量，合并时补回 |
 | `observed_at` | time | = `bucket_start`；索引 `idx_bpf_rollup_query` priority 3 |
 | `ingested_at` | time | 服务端入库时间 |
 
@@ -168,6 +169,7 @@ TTL observed_at + INTERVAL 720 HOUR;   -- 同上
 - **存累计值而非增量**：节点侧桶是累计直方图（`count(le)` = ≤ le 的样本数），同一时间桶内跨批次按 `le` 直接相加，与原始层的跨节点合并 `merged[kind][le] += count` **同构** ⇒ 两层用同一套 `quantiles()` 算分位，结果一致；
 - **分母用哨兵行**：`le = -1` 的行存该时间桶的总样本数（Σ 批次 `Summaries.Count`）。分布行不能承担分母——同一批次的 total 在每个 le 行上重复，直接求和会按 le 数量放大；
 - **桶边界一致**：rollup 层沿用节点侧同一 `le` 集合（`BucketLE = 1 << slot`），**不重新分桶**，满足 §5.3 的合并前置条件；
+- **结转口径**：稀疏尾桶（节点侧只发非空桶）在原始层按**样本**结转（精确），在 rollup 层按**节点**结转（`terminated_total` 补回终止批次的总量，见 §5.3 末行）——同一批数据、同一 `le` 集合下两层结果一致；
 - **回归背书**：`internal/app/bpftelemetry/rollup_test.go` 的 `TestRollupQueryMatchesRawQuantiles` 断言同一批数据在原始层与 rollup 层的总量、桶分布、P50/P95/P99 **完全一致**。
 
 ### 4.3 写入与选层
@@ -201,25 +203,31 @@ TTL observed_at + INTERVAL 720 HOUR;   -- 同上
 ### 5.1 唯一口径：先合桶，再算分位
 
 ```
-集群/跨节点 P99  =  quantiles( Σ(各节点同 le 桶的 count), Σ total_count )
+集群/跨节点 P99  =  quantiles( Σ_样本(样本在 le 处的累计计数), Σ total_count )
 ```
 
-**禁止**对各节点 P99 直接取平均——那是两个不同分布的序值平均，结果无物理意义且系统性低估长尾。
+其中「样本在 le 处的累计计数」= 该样本在**不大于 le 的最大已发桶**上的计数（结转，carry-forward）——节点侧只发非空桶，未发的大 le 上该批次的累计计数等于它的总量。
+
+**禁止**对各节点 P99 直接取平均——那是两个不同分布的序值平均，结果无物理意义且系统性低估长尾（判别性用例 `TestMergedQuantileNotAverageOfNodeQuantiles` 专门锁这条：合并 P99 = 100，而节点 P99 平均 = 55）。
 
 ### 5.2 实现落点
 
-- 合并：`internal/app/bpftelemetry/query.go` —— `merged[kind][le] += count`（跨节点同 le 求和）；
-- 分位：同文件 `quantiles()` —— 在**升序累计桶**上取，目标序 = `ceil(total × q)`，累计计数达到目标的**第一个桶上界**；与节点侧 `HistogramSummaryOf` 同口径；
-- 分母 `total` 取自摘要行的 `TotalCount` 之和。
+- 合并：`internal/app/bpftelemetry/merge.go` —— **逐样本向前结转后合并**：
+  `merged[kind][le] = Σ(样本在 le 处的累计计数)`；
+- 结转（carry-forward）：节点侧只发「累计计数 > 0」的桶（manage-agent `histolog.HistogramMap`：slot 自身计数为 0 就跳过），所以**不同批次的 `le` 集合天然不同**——某批次最大样本只到 le=4 时它不会发 le=8/16/…。累计直方图的语义是 `count(le) = ≤ le 的样本数`，故某批次在它未发出的更大 le 上，累计计数等于它的**总量**；按精确 `le` 求和会丢掉这部分贡献，合并曲线**非单调**（le=4 计数 14 > le=8 计数 6），分位随之失真；
+- 分位：`internal/app/bpftelemetry/query.go` 的 `quantiles()` —— 在**升序累计桶**上取，目标序 = `ceil(total × q)`，累计计数达到目标的**第一个桶上界**；与节点侧 `HistogramSummaryOf` 同口径；
+- 分母 `total` 取自摘要行的 `TotalCount` 之和，且与分布**同源**：摘要按「最新 N 个批次」取，桶按这 N 个摘要的 `sample_id` 取（原先两条查询各自截断——摘要 limit=500 倒序、桶 limit=20000 正序——会落到不同样本集合上）；
+- 合并一致性校验：样本在自身最大 `le` 处的累计计数必须等于它上报的总量，不等说明桶集合没覆盖声明的样本数 → **显式拒绝合并**（HTTP 409 Conflict，错误信息带 agent/kind/sample 与缺失 le），不静默产出错误分位。
 
 ### 5.3 合并的前置条件与已知风险
 
 | 风险 | 现状 | 对应缺口 |
 |---|---|---|
-| 各节点桶边界（`le` 集合）不一致 | 按精确 `le` 求和，边界不同时**静默错并**（同 le 相加、缺失 le 各自为政），不报错 | G3 |
-| 桶行与摘要行截断口径不一致 | 摘要行 limit 500（上限 2000）、桶行 limit 20000 | G4 |
-| 分母被低估 | `total` 来自摘要行（截断到 500），而桶行可到 20000 —— 大窗口下**分位分母可能被低估**（风险，未证伪） | G4 |
-| 缺判别性用例 | 现有用例能验证「合并后取分位」，但没有一条断言「合并 P99 ≠ 节点 P99 平均」——错误实现不会被测出 | G4 |
+| 各节点桶边界（`le` 集合）不一致 | **已闭合**：稀疏尾桶按样本结转后合并（曲线单调、高位贡献补齐）；桶集合与上报总量不自洽时显式拒绝合并 | G3 ✅ |
+| 桶行与摘要行截断口径不一致 | **已闭合**：分布与分母同源（桶按被纳入摘要的 `sample_id` 取），两个上限成对约束（摘要上限 500、桶行上限 20000，桶装不下时按「最新优先」收缩摘要集） | G4 ✅ |
+| 分母被低估 | **已闭合**：分母 = 被纳入样本的 `TotalCount` 之和，与分布覆盖同一批样本；响应新增 `truncated` 标注「纳入样本数 < 窗口内该 kind 的样本数」 | G4 ✅ |
+| 缺判别性用例 | **已闭合**：`TestMergedQuantileNotAverageOfNodeQuantiles` 断言合并 P99 ≠ 节点 P99 平均（红绿验证：退化为平均或退回精确 le 求和，用例均失败） | G4 ✅ |
+| rollup 层是**节点级**近似 | 原始层逐样本结转（精确）；rollup 层是跨时间桶聚合后的计数，只能按节点结转（`terminated_total` 补回「在该 le 处终止」的批次总量并取 running max 保证单调）——同一节点不同批次存在「空洞」（跳过槽位）时，中间 le 取保守下界 | 已知边界 |
 
 ## 6. 时间对齐
 
@@ -251,8 +259,8 @@ TTL observed_at + INTERVAL 720 HOUR;   -- 同上
 |---|---|---|
 | G1 | ~~ClickHouse 镜像表无 TTL / purge，长期只增不减~~ → **已解决**（表级 TTL + 周期 purge，commit 52bb88d） | [manage-service#43](https://github.com/tuxbuddy/manage-service/issues/43) ✅ |
 | G2 | ~~无存储层 rollup，仅查询期分桶；原始桶长期全量留存~~ → **已解决**（1m/5m/1h 三层 + 保留期驱动选层 + 粒度标注 + 分层清理，commit 8d90da5；容量收益前提与推荐组合见 §4.4） | [manage-service#44](https://github.com/tuxbuddy/manage-service/issues/44) ✅ |
-| G3 | 合并前未校验各节点桶边界一致性，可静默错并 | [manage-service#46](https://github.com/tuxbuddy/manage-service/issues/46) |
-| G4 | 缺判别性用例；摘要行/桶行截断口径不一致，分母可能被低估 | [manage-service#45](https://github.com/tuxbuddy/manage-service/issues/45) |
+| G3 | ~~合并前未校验各节点桶边界一致性，可静默错并~~ → **已解决**（稀疏尾桶按样本结转后合并，曲线单调；桶集合与总量不自洽时显式拒绝合并） | [manage-service#46](https://github.com/tuxbuddy/manage-service/issues/46) ✅ |
+| G4 | ~~缺判别性用例；摘要行/桶行截断口径不一致，分母可能被低估~~ → **已解决**（分布与分母同源 + 截断语义统一 + `truncated` 标注 + 判别性用例带红绿验证） | [manage-service#45](https://github.com/tuxbuddy/manage-service/issues/45) ✅ |
 | G5 | 进程级 Top-K 与 Profiling 制品的存储归属未落地 | 见 Epic #12 |
 | G6 | 诊断结论与故障案例的 180 天保留未全量落实 | [ai-service#8](https://github.com/tuxbuddy/ai-service/issues/8)、[ai-service#9](https://github.com/tuxbuddy/ai-service/issues/9) |
 

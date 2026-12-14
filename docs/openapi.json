@@ -1836,6 +1836,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "truncated": {
+            "type": "boolean"
+          },
           "unit": {
             "type": "string"
           }

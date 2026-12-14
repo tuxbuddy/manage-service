@@ -104,13 +104,26 @@ func buildRollupRows(agentID uint64, resourceID, kind string, item plugindata.Ty
 	observed, now time.Time,
 ) []*model.BPFHistogramRollup {
 	rows := make([]*model.BPFHistogramRollup, 0, (len(item.Buckets)+1)*len(rollupGranularities))
+	// 批次在它发出的最大 le 处「终止」：更大 le 上的累计计数等于该批次总量
+	//（节点侧只发非空桶，见 merge.go）。把这个总量记在终止 le 上，合并时
+	// 才能把高位缺失的贡献补回来（#46）。
+	maxLE := float64(0)
+	for _, bucket := range item.Buckets {
+		if bucket.LE > maxLE {
+			maxLE = bucket.LE
+		}
+	}
 	for _, granularity := range rollupGranularities {
 		bucketStart := rollupBucketStart(observed, granularity)
 		for _, bucket := range item.Buckets {
+			var terminated uint64
+			if bucket.LE == maxLE {
+				terminated = item.Summaries.Count
+			}
 			rows = append(rows, &model.BPFHistogramRollup{
 				Granularity: granularity, BucketStart: bucketStart,
 				AgentID: agentID, ResourceID: resourceID, Kind: kind,
-				LE: bucket.LE, Count: bucket.Count,
+				LE: bucket.LE, Count: bucket.Count, TerminatedTotal: terminated,
 				ObservedAt: bucketStart, IngestedAt: now,
 			})
 		}

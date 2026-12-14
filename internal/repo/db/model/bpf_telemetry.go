@@ -59,8 +59,12 @@ type BPFHistogramRollup struct {
 	Kind        string    `gorm:"size:64;not null;uniqueIndex:uq_bpf_rollup,priority:5" json:"kind"`
 	LE          float64   `gorm:"not null;uniqueIndex:uq_bpf_rollup,priority:6" json:"le"`
 	Count       uint64    `gorm:"not null" json:"count"`
-	ObservedAt  time.Time `gorm:"not null;index:idx_bpf_rollup_query,priority:3" json:"observed_at"`
-	IngestedAt  time.Time `gorm:"not null" json:"ingested_at"`
+	// TerminatedTotal 是「在 le 处终止」的批次的总量之和（#46）：节点侧只发
+	// 累计计数 > 0 的桶，故一个批次在更大 le 上的累计计数等于它的总量。
+	// 合并时把本列按 le 向前结转，才能还原单调的累计曲线（见 merge.go）。
+	TerminatedTotal uint64    `gorm:"not null;default:0" json:"terminated_total"`
+	ObservedAt      time.Time `gorm:"not null;index:idx_bpf_rollup_query,priority:3" json:"observed_at"`
+	IngestedAt      time.Time `gorm:"not null" json:"ingested_at"`
 }
 
 func (BPFHistogramRollup) TableName() string { return "bpf_histogram_rollups" }

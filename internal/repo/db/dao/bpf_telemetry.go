@@ -89,10 +89,20 @@ func (r *BPFTelemetryRepository) InsertRollups(ctx context.Context,
 			{Name: "resource_id"}, {Name: "kind"}, {Name: "le"},
 		},
 		DoUpdates: clause.Assignments(map[string]any{
-			"count": gorm.Expr(rollupCountAddExpr(r.db.Dialector.Name())),
+			"count":            gorm.Expr(rollupCountAddExpr(r.db.Dialector.Name())),
+			"terminated_total": gorm.Expr(rollupTerminatedAddExpr(r.db.Dialector.Name())),
 		}),
 	}
 	return r.db.WithContext(ctx).Clauses(conflict).CreateInBatches(rows, 200).Error
+}
+
+// rollupTerminatedAddExpr 返回「terminated_total + 新值」的 SQL 表达式
+// （按方言拼装，语义同 rollupCountAddExpr）。
+func rollupTerminatedAddExpr(dialect string) string {
+	if dialect == "mysql" {
+		return "terminated_total + VALUES(terminated_total)"
+	}
+	return "terminated_total + excluded.terminated_total"
 }
 
 // rollupCountAddExpr 返回「count + 新值」的 SQL 表达式（按方言拼装）：
@@ -215,6 +225,49 @@ func (r *BPFTelemetryRepository) ListHistogramBuckets(ctx context.Context, f His
 	var rows []*model.BPFHistogramBucket
 	err := query.Order("observed_at ASC, id ASC, le ASC").Limit(f.Limit).Find(&rows).Error
 	return rows, err
+}
+
+// ListHistogramBucketsBySamples 按摘要行取桶（issue #45）：分布与分母必须
+// 来自同一批样本——摘要取「最新 N 个」，桶按这 N 个摘要的 sample_id 取，
+// 否则两条查询各自截断（摘要 500 行倒序、桶 20000 行正序）会落到不同的样本
+// 集合上，分母与分布不同源。
+func (r *BPFTelemetryRepository) ListHistogramBucketsBySamples(ctx context.Context,
+	sampleIDs []uint64, limit int,
+) ([]*model.BPFHistogramBucket, error) {
+	if len(sampleIDs) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 20000 {
+		limit = 20000
+	}
+	var rows []*model.BPFHistogramBucket
+	err := r.db.WithContext(ctx).Model(&model.BPFHistogramBucket{}).
+		Where("sample_id IN ?", sampleIDs).
+		Order("observed_at ASC, id ASC, le ASC").
+		Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
+// CountHistogramsByKind 统计窗口内各 kind 的摘要行数（issue #45）：用于标注
+// 「本次结果是窗口内的子集」（截断），不返回行本身。
+func (r *BPFTelemetryRepository) CountHistogramsByKind(ctx context.Context,
+	f HistogramFilter,
+) (map[string]int, error) {
+	query := r.db.WithContext(ctx).Model(&model.BPFHistogramSample{}).
+		Select("kind, count(*) as cnt")
+	query = applyHistogramFilter(query, f)
+	var rows []struct {
+		Kind string
+		Cnt  int
+	}
+	if err := query.Group("kind").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]int, len(rows))
+	for _, row := range rows {
+		out[row.Kind] = row.Cnt
+	}
+	return out, nil
 }
 
 func applyHistogramFilter(query *gorm.DB, f HistogramFilter) *gorm.DB {
