@@ -64,7 +64,7 @@ type Scope struct {
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/v1/resources` | 跨 Provider 资源列表（`?kind=&source=&page=&page_size=`，项目可见性内） |
-| GET | `/api/v1/resource-providers` | Provider 目录（注册表快照：名字 / 来源 / kinds） |
+| GET | `/api/v1/resource-providers` | Provider 目录（注册表快照：名字 / 来源 / kinds / 能力声明 `read_only`·`risk_level`·`approval_required`） |
 | GET | `/api/v1/resources/:resource_id` | 单资源解析（issue #6 原有） |
 
 ## 内置 Provider：k8s（节点侧只读采集，issue #40）

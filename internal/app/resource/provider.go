@@ -18,6 +18,7 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -27,6 +28,54 @@ import (
 // 规模上限内的控制面资产量级为千级，快照 + 内存分页开销可忽略）。
 const maxProviderSnapshot = 5000
 
+// 能力风险级取值（Capability Contract §9 登记表的枚举，low|medium|high）。
+const (
+	RiskLow    = "low"
+	RiskMedium = "medium"
+	RiskHigh   = "high"
+)
+
+// Capability 是 Provider 的能力声明（Capability Contract §9 的机器可读出口，
+// manage-service#59）。三项字段全部由 Provider 自己声明，控制面不推导、不补
+// 默认值——「不伪造能力」不变量（ARCHITECTURE.md §4.4）在目录面的落法：
+//
+//   - ReadOnly：Provider 接口只有 List / Get（结构性无写方法），必须为 true。
+//     false 即视为未声明，注册期拒绝；
+//   - RiskLevel：RiskLow | RiskMedium | RiskHigh；空串 = 未声明；
+//   - ApprovalRequired：用指针表达，nil = 未声明——bool 零值与「显式声明
+//     false」无法区分，故不猜默认值。
+type Capability struct {
+	ReadOnly         bool
+	RiskLevel        string
+	ApprovalRequired *bool
+}
+
+// validate 校验能力声明完整且合法（注册期调用；缺字段即拒绝注册）。
+func (c Capability) validate() error {
+	if !c.ReadOnly {
+		return errors.New("read_only must be true: Provider 接口只有 List/Get，" +
+			"结构性只读（false 视为未声明）")
+	}
+	switch c.RiskLevel {
+	case RiskLow, RiskMedium, RiskHigh:
+	default:
+		return fmt.Errorf("risk_level must be low|medium|high, got %q（空串 = 未声明）",
+			c.RiskLevel)
+	}
+	if c.ApprovalRequired == nil {
+		return errors.New("approval_required 未声明（nil）——不猜默认值")
+	}
+	// Capability Contract §3.3：高危能力必须绑定一次性审批凭证并全程审计。
+	if c.RiskLevel == RiskHigh && !*c.ApprovalRequired {
+		return errors.New("risk_level=high 必须 approval_required=true" +
+			"（Capability Contract §3.3：高危能力须绑一次性审批凭证）")
+	}
+	return nil
+}
+
+// BoolPtr 显式声明用的布尔指针（ApprovalRequired 的「已声明」表达）。
+func BoolPtr(v bool) *bool { return &v }
+
 // Provider 资源提供方接口（issue #7）。
 type Provider interface {
 	// Name 提供方注册键（资源列表 API 的 ?source= 过滤值）。
@@ -35,6 +84,10 @@ type Provider interface {
 	Source() string
 	// Kinds 该提供方产出的资源 kind 集合（#6 kind 注册表的扩展点）。
 	Kinds() []string
+	// Capability 返回该 Provider 的能力声明（Capability Contract §9）。
+	// 必须是纯常量声明（注册期校验一次、目录期再读一次，两次须一致）；
+	// 声明不完整或非法时注册期拒绝，不猜默认值（manage-service#59）。
+	Capability() Capability
 	// List 返回当前资产快照（归一化）。scope 携带调用方已裁决的可见性
 	// （项目 id 集合，空 = 不限）与 kind 过滤（空 = 全部）；Provider 必须
 	// 只返回 scope 内的资源。快照有界（maxProviderSnapshot）。
@@ -65,14 +118,19 @@ func NewRegistry() *Registry {
 	return &Registry{providers: map[string]Provider{}}
 }
 
-// Register 注册 Provider：名字冲突或 nil 返回错误（注册钩子的失败要显式
-// 暴露，不允许静默覆盖）。
+// Register 注册 Provider：名字冲突、nil 或**能力声明不完整/非法**都返回错误
+// （注册钩子的失败要显式暴露，不允许静默覆盖）。能力声明在注册期一次性校验
+// （manage-service#59 判据 3）：缺字段即拒绝注册，控制面绝不猜默认值。
 func (r *Registry) Register(p Provider) error {
 	if p == nil {
 		return fmt.Errorf("register provider: nil provider")
 	}
 	if p.Name() == "" {
 		return fmt.Errorf("register provider: name is required")
+	}
+	if err := p.Capability().validate(); err != nil {
+		return fmt.Errorf("register provider: %q: capability declaration: %w",
+			p.Name(), err)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

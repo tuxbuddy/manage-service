@@ -42,6 +42,18 @@ func (p *k8sProvider) Kinds() []string {
 	return []string{KindK8sNode, KindContainerInstance}
 }
 
+// Capability k8s 的能力声明：只读 K8s 元数据（节点侧采集、控制面零凭据，
+// Provider 契约只有 List / Get，HTTP 面无 k8s 写路由）——结构性只读、
+// 低风险、可直连。取值须与 Capability Contract §9.1 登记表一致
+// （manage-service#59 判据 2）。
+func (p *k8sProvider) Capability() Capability {
+	return Capability{
+		ReadOnly:         true,
+		RiskLevel:        RiskLow,
+		ApprovalRequired: BoolPtr(false),
+	}
+}
+
 // List 范围内 K8s 资源快照（kind 过滤透传；空 scope = 系统侧全量，有界）。
 func (p *k8sProvider) List(ctx context.Context, scope Scope) ([]*Resource, error) {
 	rows, err := dao.NewK8sResourceRepository().ListScoped(ctx,

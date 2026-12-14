@@ -29640,7 +29640,7 @@
     },
     "/api/v1/resource-providers": {
       "get": {
-        "description": "listResourceProviders Provider 目录（注册表快照：名字 / 来源 / kinds）。",
+        "description": "listResourceProviders Provider 目录（注册表快照：名字 / 来源 / kinds /\n能力声明 read_only·risk_level·approval_required——三项取自 Provider 自己的\nCapability 声明，注册期已校验，控制面不猜默认值）。",
         "operationId": "get_api_v1_resource_providers",
         "responses": {
           "200": {
@@ -29694,7 +29694,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "listResourceProviders Provider 目录（注册表快照：名字 / 来源 / kinds）",
+        "summary": "listResourceProviders Provider 目录（注册表快照：名字 / 来源 / kinds /",
         "tags": [
           "resources"
         ],

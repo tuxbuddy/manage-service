@@ -218,10 +218,40 @@ func TestK8sProviderReadOnlyDeclaration(t *testing.T) {
 	if !ok || len(kinds) != 2 {
 		t.Fatalf("kinds = %v", k8sEntry["kinds"])
 	}
-	// inventory 同样是只读声明（Provider 契约整体无写方法）。
+	// manage-service#59 判据 1/2：目录逐条带 risk_level / approval_required，
+	// k8s 取值与 Capability Contract §9.1 一致（low / false）。
+	if risk, ok := k8sEntry["risk_level"].(string); !ok || risk != RiskLow {
+		t.Fatalf("k8s risk_level = %v, want %q（契约 §9.1）",
+			k8sEntry["risk_level"], RiskLow)
+	}
+	if approval, ok := k8sEntry["approval_required"].(bool); !ok || approval {
+		t.Fatalf("k8s approval_required = %v, want false（契约 §9.1）",
+			k8sEntry["approval_required"])
+	}
+	// inventory 同样是只读声明（Provider 契约整体无写方法），且两个新字段
+	// 必须都存在——缺字段即视为未声明，不允许缺省。
 	for _, entry := range provs {
 		if readOnly, ok := entry["read_only"].(bool); !ok || !readOnly {
 			t.Fatalf("provider %v missing read_only", entry["name"])
+		}
+		if risk, ok := entry["risk_level"].(string); !ok || risk == "" {
+			t.Fatalf("provider %v missing risk_level", entry["name"])
+		}
+		if _, ok := entry["approval_required"].(bool); !ok {
+			t.Fatalf("provider %v missing approval_required", entry["name"])
+		}
+	}
+	// agents 的取值与 Capability Contract §9 登记一致（low / false）。
+	for _, entry := range provs {
+		if entry["name"] != AgentsProviderName {
+			continue
+		}
+		if risk, _ := entry["risk_level"].(string); risk != RiskLow {
+			t.Fatalf("agents risk_level = %v, want %q（契约 §9）", entry["risk_level"], RiskLow)
+		}
+		if approval, _ := entry["approval_required"].(bool); approval {
+			t.Fatalf("agents approval_required = %v, want false（契约 §9）",
+				entry["approval_required"])
 		}
 	}
 }

@@ -5,6 +5,7 @@ package resource
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,18 @@ type fakeProvider struct {
 	kinds  []string
 	rows   []*Resource
 	err    error
+	// capability 覆盖能力声明：nil = 用默认有效声明；置为不完整/非法声明
+	// 用于验证注册期拒绝（manage-service#59 判据 3）。
+	capability *Capability
+}
+
+// Capability 默认给一份完整合法声明（nil 覆盖时），显式覆盖时原样返回——
+// 含零值 Capability，用于验证「缺字段即拒绝注册」。
+func (f *fakeProvider) Capability() Capability {
+	if f.capability != nil {
+		return *f.capability
+	}
+	return Capability{ReadOnly: true, RiskLevel: RiskLow, ApprovalRequired: BoolPtr(false)}
 }
 
 func (f *fakeProvider) Name() string   { return f.name }
@@ -106,6 +119,60 @@ func TestRegistryContract(t *testing.T) {
 	RegisterBuiltinProviders() // 幂等
 	if _, ok := defaultRegistry.Lookup(AgentsProviderName); !ok {
 		t.Fatal("builtin agents provider missing after idempotent assembly")
+	}
+}
+
+// TestCapabilityDeclarationRejected manage-service#59 判据 3：能力声明不完整
+// 或非法一律拒绝注册——缺字段即拒绝，控制面绝不猜默认值（与「不伪造能力」
+// 不变量同源）。
+func TestCapabilityDeclarationRejected(t *testing.T) {
+	cases := []struct {
+		name string
+		cap  Capability
+		want string // 期望错误片段
+	}{
+		{"零值_三项全未声明", Capability{}, "read_only"},
+		{"read_only未声明_false", Capability{RiskLevel: RiskLow, ApprovalRequired: BoolPtr(false)}, "read_only"},
+		{"risk_level未声明_空串", Capability{ReadOnly: true, ApprovalRequired: BoolPtr(false)}, "risk_level"},
+		{"risk_level非法值", Capability{ReadOnly: true, RiskLevel: "critical", ApprovalRequired: BoolPtr(false)}, "risk_level"},
+		{"approval_required未声明_nil", Capability{ReadOnly: true, RiskLevel: RiskLow}, "approval_required"},
+		{"高危但未要求审批", Capability{ReadOnly: true, RiskLevel: RiskHigh, ApprovalRequired: BoolPtr(false)}, "approval_required"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := NewRegistry()
+			decl := tc.cap
+			err := reg.Register(&fakeProvider{name: "probe", capability: &decl})
+			if err == nil {
+				t.Fatalf("registration accepted for incomplete declaration: %+v", tc.cap)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want fragment %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestBuiltinProviderCapabilityContractValues manage-service#59 判据 2：内置
+// Provider 的能力声明须与 Capability Contract §9 登记表一致——agents 与 k8s
+// 均为 read_only=true / risk_level=low / approval_required=false
+// （TuxBuddy/docs/specs/capability-contract.md §9.1）。
+func TestBuiltinProviderCapabilityContractValues(t *testing.T) {
+	for _, p := range []Provider{NewAgentsProvider(), NewK8sProvider()} {
+		decl := p.Capability()
+		if err := decl.validate(); err != nil {
+			t.Fatalf("%s declaration invalid: %v", p.Name(), err)
+		}
+		if !decl.ReadOnly {
+			t.Errorf("%s read_only = false, want true", p.Name())
+		}
+		if decl.RiskLevel != RiskLow {
+			t.Errorf("%s risk_level = %q, want %q（契约 §9）", p.Name(), decl.RiskLevel, RiskLow)
+		}
+		if decl.ApprovalRequired == nil || *decl.ApprovalRequired {
+			t.Errorf("%s approval_required = %v, want false（契约 §9）",
+				p.Name(), decl.ApprovalRequired)
+		}
 	}
 }
 

@@ -279,15 +279,26 @@ func (s *Service) visibleProjectIDs(ctx context.Context, operator *model.User) (
 }
 
 // Providers 返回注册表快照（控制台 Provider 目录：名字 / 来源 / kinds /
-// 只读声明）。read_only 是 Capability Contract 的机器可读声明：Provider
-// 契约只有 List / Get（结构性无写方法），HTTP 面也无对应写路由——
-// 写操作面不存在（manage-service#40 判据 3）。
+// 能力声明）。read_only / risk_level / approval_required 三项全部取自
+// Provider 自己的 Capability 声明——注册期已校验完整合法，此处不推导、
+// 不补默认值（manage-service#59 判据 3）。
+//
+// 字段语义（Capability Contract §3.3：三者共同决定调用路径）：
+//   - read_only 由 Provider 契约结构性保证（只有 List / Get，HTTP 面无对应
+//     写路由——写操作面不存在，manage-service#40 判据 3）；
+//   - risk_level + approval_required 供消费方（ai-service）决定是否走工具
+//     确认流，不再硬编码。
 func (s *Service) Providers() []map[string]any {
 	out := []map[string]any{}
 	for _, p := range s.registry.All() {
+		// 注册期已校验：ReadOnly=true、RiskLevel ∈ low|medium|high、
+		// ApprovalRequired 非 nil，故此处可直接解引用。
+		decl := p.Capability()
 		out = append(out, map[string]any{
 			"name": p.Name(), "source": p.Source(), "kinds": p.Kinds(),
-			"read_only": true,
+			"read_only":         decl.ReadOnly,
+			"risk_level":        decl.RiskLevel,
+			"approval_required": *decl.ApprovalRequired,
 		})
 	}
 	return out

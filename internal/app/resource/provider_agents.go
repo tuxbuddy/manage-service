@@ -44,6 +44,18 @@ func (p *agentsProvider) Kinds() []string {
 	return []string{KindLinuxHost}
 }
 
+// Capability agents 的能力声明：只做 agents 表的 DB 读（ListScoped /
+// GetByUUID），无写操作、无特权调用——结构性只读、低风险、按
+// Capability Contract §3.3「只读能力可直连」不需审批。
+// 取值须与契约 §9 登记表一致（manage-service#59 判据 2）。
+func (p *agentsProvider) Capability() Capability {
+	return Capability{
+		ReadOnly:         true,
+		RiskLevel:        RiskLow,
+		ApprovalRequired: BoolPtr(false),
+	}
+}
+
 // List 项目可见性内（scope.ProjectIDs）的 agent → linux.host 快照
 // （单条 ListScoped 查询；空 scope = 系统侧全量，均有界）。
 func (p *agentsProvider) List(ctx context.Context, scope Scope) ([]*Resource, error) {

@@ -37,7 +37,9 @@ func listResources(ctx context.Context, c *app.RequestContext) {
 	resp.Page(c, rows, total, page, pageSize)
 }
 
-// listResourceProviders Provider 目录（注册表快照：名字 / 来源 / kinds）。
+// listResourceProviders Provider 目录（注册表快照：名字 / 来源 / kinds /
+// 能力声明 read_only·risk_level·approval_required——三项取自 Provider 自己的
+// Capability 声明，注册期已校验，控制面不猜默认值）。
 func listResourceProviders(ctx context.Context, c *app.RequestContext) {
 	if _, ok := requireUser(ctx, c); !ok {
 		return
