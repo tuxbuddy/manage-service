@@ -41,7 +41,9 @@ func TestIsAgentEndpoint(t *testing.T) {
 		// 自助升级（manage-agent#38 M4）：清单与事件上报属 agent 面，
 		// 控制台查询（GET 事件 / 状态）不属。
 		{"GET", "/api/v1/agent-releases/manifest", true},
-		{"POST", "/api/v1/agent-releases/manifest", true},
+		// POST 是控制台发布面（JWT），不属 agent 接入面——判 true 会让
+		// RequireAuth skip 兜底跳过 JWT 注入（M5 实测 401 login required）。
+		{"POST", "/api/v1/agent-releases/manifest", false},
 		{"POST", "/api/v1/agents/42/self-update-events", true},
 		{"GET", "/api/v1/agents/42/self-update-events", false},
 		{"GET", "/api/v1/agent-releases/status", false},

@@ -226,9 +226,13 @@ func IsAgentEndpoint(method, path string) bool {
 	if path == "/api/v1/agents/register" {
 		return true
 	}
-	// 自助升级清单（无 agent_id，agent 可选携带 X-Agent-Token）。
+	// 自助升级清单按 method 分流（无 agent_id，GET 时 agent 可选携带 X-Agent-Token）：
+	// GET = 公开只读面（agent 拉清单，bootstrap RequireAuth 豁免 + 此处进
+	// RequireAgentAuth 的限流放行）；POST = 控制台发布面（JWT + handler 内
+	// requireUser）。POST 若也判 true，RequireAuth 的 skip 兜底会把它当 agent
+	// 端点跳过 JWT 注入 ⇒ 发布恒 401 login required（M5 现网实测）。
 	if path == releaseManifestPath {
-		return true
+		return method == "GET"
 	}
 	if !strings.HasPrefix(path, "/api/v1/agents/") {
 		return false

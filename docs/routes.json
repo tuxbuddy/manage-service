@@ -56,11 +56,11 @@
       "verification": 5
     },
     "by_auth": {
-      "agent-token": 21,
+      "agent-token": 20,
       "node-token": 6,
       "public": 21,
       "trpc-token": 42,
-      "user": 285
+      "user": 286
     },
     "by_risk": {
       "admin": 25,
@@ -194,7 +194,7 @@
       "domain": "release",
       "source": "parity",
       "contract": "manual",
-      "auth": "agent-token",
+      "auth": "user",
       "risk": "write",
       "listeners": [
         "main"
