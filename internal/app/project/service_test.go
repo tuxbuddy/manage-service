@@ -266,3 +266,22 @@ func TestUpdateProfileIsPartialPatch(t *testing.T) {
 		t.Fatalf("clear organization: organization=%q en_name=%q", view.Organization, view.EnName)
 	}
 }
+
+// TestProjectDuplicateConflictsAreChinese issue #65：部门（项目）名称 / 标识
+// 唯一性冲突必须返回中文提示，与用户、环境冲突统一（前端直接展示 message）。
+func TestProjectDuplicateConflictsAreChinese(t *testing.T) {
+	env := newTestEnv(t)
+	if _, err := env.proj.Create(env.ctx, env.alice, "研发部", "rd", ""); err != nil {
+		t.Fatalf("create dept: %v", err)
+	}
+	_, err := env.proj.Create(env.ctx, env.alice, "研发部", "rd-2", "")
+	assertBizCode(t, err, apperrors.CodeConflict)
+	if msg := apperrors.MessageOf(err); msg != "部门名称已存在" {
+		t.Fatalf("duplicate name message = %q, want 部门名称已存在", msg)
+	}
+	_, err = env.proj.Create(env.ctx, env.alice, "市场部", "rd", "")
+	assertBizCode(t, err, apperrors.CodeConflict)
+	if msg := apperrors.MessageOf(err); msg != "部门标识已存在" {
+		t.Fatalf("duplicate en_name message = %q, want 部门标识已存在", msg)
+	}
+}

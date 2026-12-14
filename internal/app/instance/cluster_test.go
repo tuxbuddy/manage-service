@@ -62,6 +62,10 @@ func TestCreateClusterRejectsDuplicateName(t *testing.T) {
 	if code := apperrors.GetErrorCode(err); code != apperrors.CodeConflict {
 		t.Fatalf("duplicate cluster name code = %d, want %d (%v)", code, apperrors.CodeConflict, err)
 	}
+	// issue #65：冲突提示必须是中文（前端直接展示 message）。
+	if msg := apperrors.MessageOf(err); msg != "环境名称已存在" {
+		t.Fatalf("duplicate cluster message = %q, want 环境名称已存在", msg)
+	}
 
 	// 不同项目可以同名。
 	other, err := projectsvc.NewService().Create(ctx, admin, "另一个项目", "other-project", "")
@@ -91,6 +95,9 @@ func TestUpdateClusterRejectsDuplicateName(t *testing.T) {
 		t.Fatal("duplicate rename accepted")
 	} else if code := apperrors.GetErrorCode(err); code != apperrors.CodeConflict {
 		t.Fatalf("duplicate rename code = %d, want %d (%v)", code, apperrors.CodeConflict, err)
+	} else if msg := apperrors.MessageOf(err); msg != "环境名称已存在" {
+		// issue #65：改名冲突同样是中文提示。
+		t.Fatalf("duplicate rename message = %q, want 环境名称已存在", msg)
 	}
 
 	// 保持原名不算重名。

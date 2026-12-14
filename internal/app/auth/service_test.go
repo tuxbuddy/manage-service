@@ -169,6 +169,10 @@ func TestCreateUserAndList(t *testing.T) {
 
 	_, err = svc.CreateUser(ctx, admin, CreateUserInput{Username: "alice", Password: "alice-pass"})
 	assertBizCode(t, err, apperrors.CodeConflict)
+	// issue #65：唯一性冲突提示必须是中文（前端直接展示 message）。
+	if msg := apperrors.MessageOf(err); msg != "用户名已存在" {
+		t.Fatalf("duplicate username message = %q, want 用户名已存在", msg)
+	}
 
 	_, err = svc.CreateUser(ctx, admin, CreateUserInput{Username: "bob", Password: "123"})
 	assertBizCode(t, err, apperrors.CodeBadRequest)

@@ -547,7 +547,7 @@ func (s *Service) CreateUser(ctx context.Context, operator *model.User, in Creat
 		return nil, apperrors.BadRequest("username is required and password must be at least 6 characters")
 	}
 	if _, err := s.users.GetByUsername(ctx, in.Username); err == nil {
-		return nil, apperrors.Conflict("username already exists")
+		return nil, apperrors.Conflict("用户名已存在")
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}

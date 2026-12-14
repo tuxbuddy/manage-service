@@ -84,7 +84,7 @@ func (s *Service) Create(ctx context.Context, operator *model.User, name, enName
 	if taken, err := s.projects.NameTaken(ctx, name, 0); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "check project name failed", err)
 	} else if taken {
-		return nil, apperrors.Conflict("project name already exists")
+		return nil, apperrors.Conflict("部门名称已存在")
 	}
 	enName = strings.TrimSpace(enName)
 	// 部门「标识」在控制台是区分同名部门的唯一依据（项目下拉只显示名称），
@@ -92,7 +92,7 @@ func (s *Service) Create(ctx context.Context, operator *model.User, name, enName
 	if taken, err := s.projects.EnNameTaken(ctx, enName, 0); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "check en_name failed", err)
 	} else if taken {
-		return nil, apperrors.Conflict("project en_name already exists")
+		return nil, apperrors.Conflict("部门标识已存在")
 	}
 	project := &model.Project{
 		Name:        name,
@@ -105,7 +105,7 @@ func (s *Service) Create(ctx context.Context, operator *model.User, name, enName
 		// 并发双击时两个请求可能都通过了上面的判重，最终由唯一索引拦下；
 		// 这种情况对用户是"重名"，不能暴露成 500。
 		if isDuplicateKey(err) {
-			return nil, apperrors.Conflict("project name already exists")
+			return nil, apperrors.Conflict("部门名称已存在")
 		}
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create project failed", err)
 	}
@@ -230,13 +230,13 @@ func (s *Service) Update(ctx context.Context, operator *model.User, projectID ui
 		if taken, err := s.projects.NameTaken(ctx, name, projectID); err != nil {
 			return nil, apperrors.Wrap(apperrors.CodeDBError, "check project name failed", err)
 		} else if taken {
-			return nil, apperrors.Conflict("project name already exists")
+			return nil, apperrors.Conflict("部门名称已存在")
 		}
 		fields["name"] = name
 	}
 	if err := s.projects.Update(ctx, projectID, fields); err != nil {
 		if isDuplicateKey(err) {
-			return nil, apperrors.Conflict("project name already exists")
+			return nil, apperrors.Conflict("部门名称已存在")
 		}
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "update project failed", err)
 	}
@@ -281,7 +281,7 @@ func (s *Service) UpdateProfile(ctx context.Context, operator *model.User, proje
 		if taken, err := s.projects.EnNameTaken(ctx, value, projectID); err != nil {
 			return nil, apperrors.Wrap(apperrors.CodeDBError, "check en_name failed", err)
 		} else if taken {
-			return nil, apperrors.Conflict("project en_name already exists")
+			return nil, apperrors.Conflict("部门标识已存在")
 		}
 		fields["en_name"] = value
 	}
