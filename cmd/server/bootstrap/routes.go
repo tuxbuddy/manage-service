@@ -85,6 +85,8 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	parityhttp.RegisterOpenAPI(h)
 	// 服务账号（API Key）管理面（issue #17）：签发/列表/吊销/轮换。
 	parityhttp.RegisterServiceAccounts(h)
+	// 出站变更事件面（issue #18）：订阅管理、投递记录与 SSE 流。
+	parityhttp.RegisterEvents(h)
 	// 旧 tRPC 契约兼容入口（/trpc.manage.* 与 /trpc.ocmanager.* 双前缀）。
 	legacytrpc.Register(h)
 

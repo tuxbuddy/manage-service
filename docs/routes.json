@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 352,
+    "total": 359,
     "by_source": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 250
+      "parity": 257
     },
     "by_contract": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 46,
-      "manual": 250
+      "manual": 257
     },
     "by_domain": {
       "agent": 11,
@@ -30,6 +30,7 @@
       "config": 1,
       "connection": 3,
       "diagnosis": 11,
+      "events": 7,
       "favorite": 6,
       "health": 3,
       "infra": 6,
@@ -55,12 +56,12 @@
       "node-token": 6,
       "public": 17,
       "trpc-token": 42,
-      "user": 269
+      "user": 276
     },
     "by_risk": {
-      "admin": 22,
-      "read": 152,
-      "write": 178
+      "admin": 24,
+      "read": 156,
+      "write": 179
     }
   },
   "routes": [
@@ -1482,6 +1483,97 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listDiagnosisTemplates"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/event-deliveries",
+      "domain": "events",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ListEventDeliveries"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/event-deliveries/:id/retry",
+      "domain": "events",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RetryEventDelivery"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/event-subscriptions",
+      "domain": "events",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ListEventSubscriptions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/event-subscriptions",
+      "domain": "events",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.CreateEventSubscription"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/event-subscriptions/:id",
+      "domain": "events",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.DeleteEventSubscription"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/event-subscriptions/:id",
+      "domain": "events",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.GetEventSubscription"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/events/stream",
+      "domain": "events",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.EventStream"
     },
     {
       "method": "DELETE",

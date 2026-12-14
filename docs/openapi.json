@@ -5191,6 +5191,75 @@
         ],
         "type": "object"
       },
+      "internal.repo.db.model.EventDelivery": {
+        "properties": {
+          "attempts": {
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "delivered_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "last_status": {
+            "type": "integer"
+          },
+          "next_attempt_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "payload": {
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "subscription_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "event_id",
+          "subscription_id",
+          "event_type",
+          "project_id",
+          "payload",
+          "status",
+          "attempts",
+          "next_attempt_at",
+          "last_error",
+          "last_status",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "internal.repo.db.model.InstanceDisk": {
         "properties": {
           "agent_id": {
@@ -7051,7 +7120,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 352 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 89/200；GET query 参数 21/152；响应 data 逐字段声明 266/352。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 359 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 90/203；GET query 参数 21/156；响应 data 逐字段声明 271/359。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -7061,18 +7130,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         21,
-        152
+        156
       ],
-      "operations_total": 352,
+      "operations_total": 359,
       "request_body_typed": [
-        89,
-        200
+        90,
+        203
       ],
       "response_data_typed": [
-        266,
-        352
+        271,
+        359
       ],
-      "routes_total": 352,
+      "routes_total": 359,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -14798,6 +14867,543 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listDiagnosisTemplates",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/event-deliveries": {
+      "get": {
+        "description": "ListEventDeliveries 处理 GET /api/v1/event-deliveries：\nstatus=event_type 过滤（status=failed/dead 即失败列表，判据 4）。",
+        "operationId": "get_api_v1_event_deliveries",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "list": {
+                          "items": {
+                            "$ref": "#/components/schemas/internal.repo.db.model.EventDelivery"
+                          },
+                          "type": "array"
+                        },
+                        "page": {
+                          "type": "integer"
+                        },
+                        "page_size": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "format": "int64",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "list",
+                        "total",
+                        "page",
+                        "page_size"
+                      ],
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "ListEventDeliveries 处理 GET /api/v1/event-deliveries：",
+        "tags": [
+          "events"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ListEventDeliveries",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/event-deliveries/{id}/retry": {
+      "post": {
+        "description": "RetryEventDelivery 处理 POST /api/v1/event-deliveries/:id/retry：\n复活 pending（含 dead，尝试次数清零重新计）。",
+        "operationId": "post_api_v1_event_deliveries__id_retry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        },
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "RetryEventDelivery 处理 POST /api/v1/event-deliveries/:id/retry：",
+        "tags": [
+          "events"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RetryEventDelivery",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/event-subscriptions": {
+      "get": {
+        "description": "ListEventSubscriptions 处理 GET /api/v1/event-subscriptions。",
+        "operationId": "get_api_v1_event_subscriptions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "list": {
+                          "items": {
+                            "additionalProperties": true,
+                            "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "page": {
+                          "type": "integer"
+                        },
+                        "page_size": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "format": "int64",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "list",
+                        "total",
+                        "page",
+                        "page_size"
+                      ],
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "ListEventSubscriptions 处理 GET /api/v1/event-subscriptions",
+        "tags": [
+          "events"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ListEventSubscriptions",
+        "x-risk": "read",
+        "x-source": "parity"
+      },
+      "post": {
+        "description": "CreateEventSubscription 处理 POST /api/v1/event-subscriptions：\nsecret 服务端生成、一次性明文返回（此后列表只回脱敏值）。",
+        "operationId": "post_api_v1_event_subscriptions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "event_types": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "url",
+                  "project_id",
+                  "event_types"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "event_subscription": {
+                          "additionalProperties": true,
+                          "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                          "type": "object"
+                        },
+                        "secret": {
+                          "type": "string"
+                        },
+                        "secret_notice": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "CreateEventSubscription 处理 POST /api/v1/event-subscriptions：",
+        "tags": [
+          "events"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.CreateEventSubscription",
+        "x-risk": "admin",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/event-subscriptions/{id}": {
+      "delete": {
+        "description": "DeleteEventSubscription 处理 DELETE /api/v1/event-subscriptions/:id\n（投递记录保留作审计）。",
+        "operationId": "delete_api_v1_event_subscriptions__id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "DeleteEventSubscription 处理 DELETE /api/v1/event-subscriptions/:id",
+        "tags": [
+          "events"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.DeleteEventSubscription",
+        "x-risk": "admin",
+        "x-source": "parity"
+      },
+      "get": {
+        "description": "GetEventSubscription 处理 GET /api/v1/event-subscriptions/:id。",
+        "operationId": "get_api_v1_event_subscriptions__id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "event_subscription": {
+                          "additionalProperties": true,
+                          "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "GetEventSubscription 处理 GET /api/v1/event-subscriptions/:id",
+        "tags": [
+          "events"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.GetEventSubscription",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/events/stream": {
+      "get": {
+        "description": "EventStream 处理 GET /api/v1/events/stream（SSE，判据 2 的长轮询形态）：\n与 Webhook 订阅同一事件总线；按 type（支持 agent.* / task.terminal.*\n通配）与项目作用域过滤——超管见全部，普通用户只见自己所属项目的事件。",
+        "operationId": "get_api_v1_events_stream",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "EventStream 处理 GET /api/v1/events/stream（SSE，判据 2 的长轮询形态）：",
+        "tags": [
+          "events"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.EventStream",
         "x-risk": "read",
         "x-source": "parity"
       }
@@ -32055,6 +32661,10 @@
     {
       "description": "远程内核诊断任务（白名单模板/创建/取消/对账）",
       "name": "diagnosis"
+    },
+    {
+      "description": "出站变更事件：订阅管理、投递记录与 SSE 流",
+      "name": "events"
     },
     {
       "description": "用户收藏",
