@@ -22,6 +22,8 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
+	ektErrors "github.com/oekit/pkg/errors"
+
 	selfupdatesvc "github.com/tuxbuddy/manage-service/internal/app/selfupdate"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
@@ -47,13 +49,39 @@ func RegisterSelfUpdateAgent(h *server.Hertz) {
 	h.POST("/api/v1/agents/:agent_id/self-update-events", reportSelfUpdateEvents)
 }
 
-// serveReleaseManifest 转发预签名清单；结构校验在服务层完成，坏清单直接
+// serveReleaseManifest 服务清单：控制面已发布清单（M5 发布脚本 POST 落盘的
+// RELEASE_DIR/manifest-<channel>.json）优先；未发布时兜底转发发布流水线
+// 预签名清单（ManifestPath/ManifestURL）。结构校验在服务层完成，坏清单直接
 // 报错（不落缓存、不转发），agent 侧收到非 200 记 manifest_failed。
+// publishedManifest 读控制面已发布的清单；未发布（404）返回 raw=nil 走兜底，
+// 其余错误（目录不可读等）如实上抛。AgentRelease 未接线（测试环境）同样兜底。
+func publishedManifest(channel string) (raw []byte, source string, err error) {
+	ar := S().AgentRelease
+	if ar == nil {
+		return nil, "", nil
+	}
+	raw, err = ar.GetManifest(channel)
+	if err != nil {
+		if be, ok := ektErrors.AsBizError(err); ok && be.StatusCode() == 404 {
+			return nil, "", nil
+		}
+		return nil, "", err
+	}
+	return raw, "published", nil
+}
+
 func serveReleaseManifest(ctx context.Context, c *app.RequestContext) {
-	raw, source, err := S().SelfUpdate.Manifest(ctx)
+	raw, source, err := publishedManifest(c.Query("channel"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
+	}
+	if raw == nil {
+		raw, source, err = S().SelfUpdate.Manifest(ctx)
+		if err != nil {
+			resp.Fail(ctx, c, err)
+			return
+		}
 	}
 	c.SetContentType("application/json; charset=utf-8")
 	c.Response.Header.Set("X-Manifest-Source", source)

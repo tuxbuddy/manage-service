@@ -81,6 +81,9 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	parityhttp.RegisterAlerts(h)
 	// 自助升级控制面（manage-agent#38 M4）：清单发布 + 事件上报 + 状态查询。
 	parityhttp.RegisterSelfUpdate(h)
+	// agent 自助升级发布面（M5 发布脚本闭环）：清单发布 + 制品上传/直链。
+	// 清单 GET 与事件上报由 RegisterSelfUpdate 注册，此处只补发布面。
+	parityhttp.RegisterAgentRelease(h)
 	// 机读 API 契约发布（issue #16）：OpenAPI JSON + 自包含文档页。
 	parityhttp.RegisterOpenAPI(h)
 	// 服务账号（API Key）管理面（issue #17）：签发/列表/吊销/轮换。
@@ -124,6 +127,8 @@ func RegisterAgentRoutes(ah *server.Hertz, healthDB *sql.DB) {
 	ah.POST("/api/v1/agents/:agent_id/cert-renew", parityhttp.RenewAgentCertificate)
 	// 自助升级（manage-agent#38 M4）：agent 拉清单 + 补报事件（控制台查询端点不上此监听器）。
 	parityhttp.RegisterSelfUpdateAgent(ah)
+	// 制品直链也要在 agent 专用监听器可用（agent 可只连 mTLS agent server 下载）。
+	ah.GET("/api/v1/agent-releases/artifacts/:name", parityhttp.DownloadReleaseArtifact)
 	health.RegisterHealthRoutes(ah,
 		health.WithCheckers(health.NamedDBChecker("database", healthDB)),
 	)

@@ -242,7 +242,7 @@ func IsAgentEndpoint(method, path string) bool {
 		return true
 	}
 	if method == "POST" && (strings.HasSuffix(path, "/inventory") || strings.HasSuffix(path, "/metrics") ||
-		strings.HasSuffix(path, "/plugin-data")) {
+		strings.HasSuffix(path, "/plugin-data") || strings.HasSuffix(path, "/self-update-events")) {
 		return true
 	}
 	if strings.HasPrefix(path, "/api/v1/agents/") && strings.Contains(path, "/artifacts") {

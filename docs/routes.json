@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 352,
+    "total": 355,
     "by_source": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 250
+      "parity": 253
     },
     "by_contract": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 46,
-      "manual": 250
+      "manual": 253
     },
     "by_domain": {
       "agent": 11,
@@ -41,6 +41,7 @@
       "permission": 2,
       "plugin_data": 3,
       "project": 11,
+      "release": 3,
       "repository": 100,
       "repository_node": 14,
       "resources": 3,
@@ -51,16 +52,16 @@
       "user": 2
     },
     "by_auth": {
-      "agent-token": 18,
+      "agent-token": 19,
       "node-token": 6,
       "public": 17,
       "trpc-token": 42,
-      "user": 269
+      "user": 271
     },
     "by_risk": {
       "admin": 22,
-      "read": 152,
-      "write": 178
+      "read": 153,
+      "write": 180
     }
   },
   "routes": [
@@ -143,6 +144,33 @@
       "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.CreateRegisterToken"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/agent-releases/artifacts",
+      "domain": "release",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.UploadReleaseArtifact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agent-releases/artifacts/:name",
+      "domain": "release",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.DownloadReleaseArtifact"
+    },
+    {
       "method": "GET",
       "path": "/api/v1/agent-releases/manifest",
       "domain": "selfupdate",
@@ -155,6 +183,19 @@
         "agent"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.serveReleaseManifest"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agent-releases/manifest",
+      "domain": "release",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.PublishReleaseManifest"
     },
     {
       "method": "GET",

@@ -7051,7 +7051,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 352 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 89/200；GET query 参数 21/152；响应 data 逐字段声明 266/352。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 355 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 89/202；GET query 参数 21/153；响应 data 逐字段声明 268/355。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -7061,18 +7061,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         21,
-        152
+        153
       ],
-      "operations_total": 352,
+      "operations_total": 355,
       "request_body_typed": [
         89,
-        200
+        202
       ],
       "response_data_typed": [
-        266,
-        352
+        268,
+        355
       ],
-      "routes_total": 352,
+      "routes_total": 355,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -7443,9 +7443,140 @@
         "x-source": "idl"
       }
     },
+    "/api/v1/agent-releases/artifacts": {
+      "post": {
+        "description": "UploadReleaseArtifact 保存一个升级制品（?name=\u003c文件名\u003e，请求体为文件字节）。",
+        "operationId": "post_api_v1_agent_releases_artifacts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "size": {
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "UploadReleaseArtifact 保存一个升级制品（?name=\u003c文件名\u003e，请求体为文件字节）",
+        "tags": [
+          "release"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.UploadReleaseArtifact",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/agent-releases/artifacts/{name}": {
+      "get": {
+        "description": "DownloadReleaseArtifact 按文件名流式返回升级制品。",
+        "operationId": "get_api_v1_agent_releases_artifacts__name",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "DownloadReleaseArtifact 按文件名流式返回升级制品",
+        "tags": [
+          "release"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.DownloadReleaseArtifact",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
     "/api/v1/agent-releases/manifest": {
       "get": {
-        "description": "serveReleaseManifest 转发预签名清单；结构校验在服务层完成，坏清单直接\n报错（不落缓存、不转发），agent 侧收到非 200 记 manifest_failed。",
         "operationId": "get_api_v1_agent_releases_manifest",
         "responses": {
           "200": {
@@ -7491,13 +7622,74 @@
             "agentTokenAuth": []
           }
         ],
-        "summary": "serveReleaseManifest 转发预签名清单；结构校验在服务层完成，坏清单直接",
         "tags": [
           "selfupdate"
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.serveReleaseManifest",
         "x-risk": "read",
+        "x-source": "parity"
+      },
+      "post": {
+        "description": "PublishReleaseManifest 校验并发布一份清单（覆盖该 channel）。",
+        "operationId": "post_api_v1_agent_releases_manifest",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "channel": {
+                          "type": "string"
+                        },
+                        "releases": {
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "agentTokenAuth": []
+          }
+        ],
+        "summary": "PublishReleaseManifest 校验并发布一份清单（覆盖该 channel）",
+        "tags": [
+          "release"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.PublishReleaseManifest",
+        "x-risk": "write",
         "x-source": "parity"
       }
     },
@@ -32099,6 +32291,9 @@
     {
       "description": "项目与项目成员",
       "name": "project"
+    },
+    {
+      "name": "release"
     },
     {
       "description": "软件仓库：源、同步、发布、分发与节点拉取",

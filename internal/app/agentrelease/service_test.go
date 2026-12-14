@@ -1,0 +1,192 @@
+package agentrelease
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/tuxbuddy/manage-service/internal/conf"
+)
+
+func newTestService(t *testing.T, mutate func(*conf.ReleaseConfig)) *Service {
+	t.Helper()
+	old := conf.GlobalConfig
+	conf.GlobalConfig = &conf.Config{Release: conf.ReleaseConfig{
+		Dir:              t.TempDir(),
+		MaxArtifactBytes: 1 << 20,
+		MaxManifestBytes: 1 << 20,
+	}}
+	if mutate != nil {
+		mutate(&conf.GlobalConfig.Release)
+	}
+	t.Cleanup(func() { conf.GlobalConfig = old })
+	return NewService()
+}
+
+// validManifestJSON 造一份结构合法的清单（签名内容不验真，控制面不持公钥）。
+func validManifestJSON(t *testing.T, channel string) []byte {
+	t.Helper()
+	raw := map[string]any{
+		"schema":       ManifestSchema,
+		"channel":      channel,
+		"generated_at": "2026-12-13T10:00:00Z",
+		"releases": []map[string]any{
+			{
+				"version":   "0.3.0",
+				"os":        "linux",
+				"arch":      "arm64",
+				"url":       "http://10.0.0.1:18080/api/v1/agent-releases/artifacts/abc123",
+				"sha256":    strings.Repeat("a", 64),
+				"size":      13208688,
+				"signature": base64.StdEncoding.EncodeToString([]byte("sig")),
+				"key_id":    "3f2a91c0b7d45e68",
+			},
+		},
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestPublishAndGetManifest(t *testing.T) {
+	svc := newTestService(t, nil)
+	raw := validManifestJSON(t, "stable")
+	channel, releases, err := svc.PublishManifest(raw)
+	if err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if channel != "stable" || releases != 1 {
+		t.Fatalf("channel=%q releases=%d", channel, releases)
+	}
+	got, err := svc.GetManifest("stable")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if !bytes.Contains(got, []byte(ManifestSchema)) || !bytes.Contains(got, []byte(`"0.3.0"`)) {
+		t.Fatalf("unexpected manifest: %s", got)
+	}
+	// 缺省 channel = stable。
+	if _, err := svc.GetManifest(""); err != nil {
+		t.Fatalf("default channel: %v", err)
+	}
+	// 未发布的 channel 报 NotFound。
+	if _, err := svc.GetManifest("beta"); err == nil {
+		t.Fatal("expected error for unpublished channel")
+	}
+	// 非法 channel 名被拒（不能穿越目录）。
+	if _, err := svc.GetManifest("../etc"); err == nil {
+		t.Fatal("expected invalid channel to be rejected")
+	}
+}
+
+func TestPublishManifestRejectsInvalid(t *testing.T) {
+	// JSON 往返后 releases 是 []any，取首条的辅助函数。
+	entry := func(m map[string]any) map[string]any {
+		return m["releases"].([]any)[0].(map[string]any)
+	}
+	cases := []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{"wrong schema", func(m map[string]any) { m["schema"] = "other/v1" }},
+		{"bad channel", func(m map[string]any) { m["channel"] = "Stable!" }},
+		{"missing releases", func(m map[string]any) { delete(m, "releases") }},
+		{"bad entry sha256", func(m map[string]any) {
+			entry(m)["sha256"] = "abc"
+		}},
+		{"non hex sha256", func(m map[string]any) {
+			entry(m)["sha256"] = strings.Repeat("z", 64)
+		}},
+		{"missing signature", func(m map[string]any) {
+			entry(m)["signature"] = ""
+		}},
+		{"bad base64 signature", func(m map[string]any) {
+			entry(m)["signature"] = "!!!!"
+		}},
+		{"missing key id", func(m map[string]any) {
+			entry(m)["key_id"] = ""
+		}},
+		{"ftp url", func(m map[string]any) {
+			entry(m)["url"] = "ftp://dl.example.com/a"
+		}},
+		{"missing version", func(m map[string]any) {
+			entry(m)["version"] = ""
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			svc := newTestService(t, nil)
+			var raw map[string]any
+			if err := json.Unmarshal(validManifestJSON(t, "stable"), &raw); err != nil {
+				t.Fatal(err)
+			}
+			c.mutate(raw)
+			body, err := json.Marshal(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := svc.PublishManifest(body); err == nil {
+				t.Fatal("expected rejection")
+			}
+		})
+	}
+
+	// 非 JSON 与超限清单同样被拒。
+	svc := newTestService(t, nil)
+	if _, _, err := svc.PublishManifest([]byte("{broken")); err == nil {
+		t.Fatal("expected malformed JSON to be rejected")
+	}
+	oversized := newTestService(t, func(c *conf.ReleaseConfig) { c.MaxManifestBytes = 16 })
+	if _, _, err := oversized.PublishManifest(validManifestJSON(t, "stable")); err == nil {
+		t.Fatal("expected oversized manifest to be rejected")
+	}
+}
+
+func TestArtifactRoundtripAndGuards(t *testing.T) {
+	svc := newTestService(t, nil)
+	payload := []byte("fake-agent-binary")
+	if err := svc.PutArtifact("abc123-0.3.0-arm64", int64(len(payload)), bytes.NewReader(payload)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	path, err := svc.ArtifactPath("abc123-0.3.0-arm64")
+	if err != nil {
+		t.Fatalf("path: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("content mismatch: %q", got)
+	}
+
+	// 路径穿越 / 非法文件名一律拒绝。
+	for _, name := range []string{"../evil", "/abs/path", "a/b", "..", "", ".hidden"} {
+		if err := svc.PutArtifact(name, 1, strings.NewReader("x")); err == nil {
+			t.Fatalf("name %q accepted", name)
+		}
+		if _, err := svc.ArtifactPath(name); err == nil {
+			t.Fatalf("open name %q accepted", name)
+		}
+	}
+
+	// 不存在的制品报 NotFound。
+	if _, err := svc.ArtifactPath("missing.bin"); err == nil {
+		t.Fatal("expected not found")
+	}
+
+	// 声明超限直接拒绝。
+	big := newTestService(t, func(c *conf.ReleaseConfig) { c.MaxArtifactBytes = 8 })
+	if err := big.PutArtifact("big.bin", 100, strings.NewReader("0123456789")); err == nil {
+		t.Fatal("expected declared oversize to be rejected")
+	}
+	// 未声明长度（chunked）时靠边写边计数兜底。
+	if err := big.PutArtifact("big2.bin", -1, strings.NewReader("0123456789")); err == nil {
+		t.Fatal("expected streamed oversize to be rejected")
+	}
+}
