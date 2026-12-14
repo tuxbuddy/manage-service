@@ -1,0 +1,87 @@
+# 多副本周期入口协调台账（issue #22）
+
+平台按多副本部署服务并有「周期入口必须登记协调机制」的纪律门禁。本文是
+manage-service 全部周期入口（ticker）的协调台账：逐入口登记协调机制、
+幂等证据与 failover 语义。协调原语见 `internal/pkg/coord`（LeaderGate +
+Supervise），开关 `COORDINATION_ENABLED`（缺省 true，见 conf.Coordination）。
+
+## 协调机制
+
+| 模式 | 含义 | 适用 |
+|---|---|---|
+| **leader** | `coord.Supervise` + `leader_leases` 租约：只有 leader 副本执行，续约失败/租约过期即让位，failover ≤ 4×周期 | 创建副作用的入口（产生告警/任务/同步） |
+| **run-everywhere** | 全副本各自执行，靠 WHERE/CAS 守卫保证幂等 | 保留期清扫、超时收割（幂等证据见下表） |
+| **connection-local** | 只作用于本进程持有的连接/租约，天然无跨副本竞争 | 连接推送、租约续约 |
+
+## 台账
+
+| # | 入口 | 位置 | 周期 | 模式 | 幂等证据 / 理由 |
+|---|---|---|---|---|---|
+| 1 | 告警评估引擎 | `internal/app/alert/engine.go` RunEvaluator | 60s（`ALERT_EVAL_INTERVAL_SEC`） | **leader** | 评估会产生告警实例与自动诊断任务（创建副作用）；双副本并发会重复 fire/重复下发 L1→L2。含其内部每小时终态告警保留期清理 |
+| 2 | 仓库定时同步调度 | `internal/app/repository/tasks.go` RunScheduler | 30s | **leader** | `ListDue → MarkRun → triggerSync` 非原子（MarkRun 无条件更新），双副本会重复提交 sync 任务 |
+| 3 | 节点任务 requeue | `internal/app/repository/node_tasks.go` RunNodeTaskReaper | 60s | **leader** | `RequeueExpired` 是「读-改」两段（先 Find 过期行再按 id 更新），双副本并发可能把刚被重新领取的任务打回 pending；`MarkStaleOffline` 幂等但随同一 ticker |
+| 4 | TCP bridge 任务推送 | `internal/transport/tcp/bridge.go` runPusher | 5s | connection-local | 只推送给**本进程**已连接的旧 agent（`Active.IDs()` 连接注册表是进程内的）；Pull 走 `LeaseTargets` 原子租约，跨副本不会重复下发同一 target |
+| 5 | 仓库控制面租约续约 | `internal/app/repository/locks.go` acquireRepoLease 内 | TTL/3（100s） | connection-local | 只有持有租约的进程才跑续约 goroutine；按 holder+fencing_token 条件续约，非持有者续约返回 false 即放弃 |
+| 6 | 命令超时收割 | `internal/app/command/service.go` RunReaper | 60s | run-everywhere | `ReapExpired` 全程 WHERE 守卫（`status=pending AND created_at<cutoff` / `status=running AND id=?`），重复执行零副作用；另有进程内 `lastCommandReap` 节流 |
+| 7 | ops 收割 | `internal/app/ops/service.go` RunReaper | 60s | run-everywhere | `ReapLeased` 按 `status IN AND leased_at<cutoff` 条件更新；`ReapUnclaimed` 逐条 CAS（`WHERE id=? AND status=pending`），与 agent 并发领取安全 |
+| 8 | 诊断任务收割 | `internal/app/diagnosis/service.go` RunReaper | 60s | run-everywhere | `ReapLeasedByID` / `ReapUnclaimed` 均为条件更新（status+时间双守卫），重复执行命中 0 行 |
+| 9 | 审计保留期清理 | `internal/app/audit/service.go` RunRetention | 1h | run-everywhere | 分批 `DELETE … id IN (SELECT … created_at < cutoff LIMIT)`，删除天然幂等（并发测试见 coord_test） |
+| 10 | AI 附件清理 | `internal/app/ai/attachments.go` RunAttachmentSweeper | 1h | run-everywhere | 按 TTL 删行 + `os.Remove`（已删文件报错被忽略），重复清扫无副作用 |
+| 11 | 插件数据保留期 | `internal/app/plugindata/service.go` RunRetention | 1h | run-everywhere | `DeleteBefore(cutoff)` 按时间删行，幂等 |
+| 12 | 指标保留期 | `internal/app/metric/service.go` RunRetention | 1h | run-everywhere | `PurgeBefore(cutoff)` 按时间删行，幂等（ClickHouse 分支同理） |
+| 13 | bpf 遥测保留期 | `internal/app/bpftelemetry/query.go` RunRetention | 1h | run-everywhere | 直方图/事件按 cutoff 删行 + 孤儿桶清理，幂等 |
+| 14 | 幂等键记录 TTL 清理 | `cmd/server/bootstrap/bootstrap.go` runIdempotencyRetention | 1h | run-everywhere | `DELETE … expires_at < now`，幂等（issue #29） |
+| 15 | 仓库控制面租约清理 | `internal/app/repository/locks.go` RunLeaseReaper | 60s | run-everywhere | `DeleteExpired` 删过期行，幂等 |
+| 16 | 旧 TCP 网关连接推送 | `internal/transport/tcp/gateway.go` → bridge.runPusher | 5s | connection-local | 同 #4（同一 bridge，agent 连接是进程本地的） |
+
+> issue #22 原表中的「指标汇总 `metric/service.go:242`」实测为
+> `RunRetention` 的 ticker（保留期清理，非聚合）；本仓没有独立的周期性
+> 指标聚合入口（`Aggregate` 是查询 API）。`plugindata/service.go:182` 等
+> 行号为 issue 快照，当前行号见上表。
+
+**不在本台账范围**：`cmd/repository-node`（节点侧独立二进制，单节点进程
+自身的 heartbeat/poll ticker，不参与控制面多副本）；`cmd/perf1000`、
+`cmd/loadtest`（压测工具）。
+
+## 领导门语义（internal/pkg/coord）
+
+```text
+副本A (leader)                 副本B (follower)              leader_leases
+   |--Supervise 启动------------->|--ShouldRun false 轮询-------->|
+   |--每 TTL/3 续约--------------->|                              |
+   |      进程崩溃 / 失联          |                              |
+   |        租约过期               |<--CAS 接管(token+1)----------|
+   |                              |--Supervise 启动 run---------->|
+```
+
+- **租约时长** = `LeaderTTL(ticker周期)` = 3×周期；续约周期 = TTL/3。
+- **failover 上界** ≈ TTL + follower 重试间隔（`Jitter(周期)`）≈ 4×周期。
+  例：告警评估 60s 周期 ⇒ 最坏 ~4 分钟内另一副本接管。
+- **抖动**：`coord.Jitter` 是全仓唯一抖动口径（±15%），用于 follower
+  接管轮询的退避，打散多副本同拍冲击。
+- **coordination.enabled=false**（`COORDINATION_ENABLED=false`）：领导门
+  恒放行，回退单副本语义——所有副本各自执行（升级/回滚窗口可用）。
+- **优雅下线**：Supervise 随 ctx 退出时释放租约，下一副本立即接管
+  （不必等过期）。
+
+## 双副本并发证据
+
+`internal/pkg/coord/coord_test.go`：
+
+- `TestGateConcurrentOnlyOneLeads`：20 轮双 goroutine 并发抢占，每轮恰好
+  一个 leader；
+- `TestGateFailoverOnRelease` / `TestGateFailoverOnExpiry`：释放与过期两条
+  failover 路径；
+- `TestSuperviseRealTickerWithFakeClock`：真实 ticker + 假时钟——他者持有时
+  run 不启动，租约过期接管后启动，被劫持后续约失败即取消 run，ctx 退出
+  释放租约；
+- `TestConcurrentSweepMatchesSingleRun`（判据 3）：双副本并发跑同一轮审计
+  清理，终态（剩 3 行、总删除 3 行）与单副本一致；
+- `TestJitterBounds`：抖动口径 ±15% 边界。
+
+## 新增周期入口的登记清单
+
+1. 创建副作用（产生任务/告警/记录）→ `coord.Supervise` + 领导门，本表加一行；
+2. 幂等清扫（WHERE 守卫删行/状态收敛）→ run-everywhere，本表加一行并写明幂等证据；
+3. 只作用于本进程状态（连接/持有租约）→ connection-local，本表加一行；
+4. 周期改动同步更新 `LeaderTTL` 推导（租约 = 3×周期）。

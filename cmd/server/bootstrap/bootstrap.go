@@ -48,6 +48,7 @@ import (
 	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
 	appservices "github.com/tuxbuddy/manage-service/internal/app/services"
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/pkg/coord"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/redis"
@@ -425,12 +426,30 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	})
 	// 告警评估引擎（issue #10）：周期评估规则（去重/冷却防风暴）、L1→L2
 	// 联动任务的完成回写与终态告警保留期清理。
-	async.GoSafeLabeled("alert-evaluator", func() { alertapp.NewService().RunEvaluator(app.Context(), logger) })
-	async.GoSafeLabeled("node-task-reaper", func() { apprepo.Default().RunNodeTaskReaper(app.Context(), logger) })
+	// issue #22：评估会产生告警实例与自动诊断任务（创建副作用）⇒ 领导门，
+	// 非 leader 副本跳过；coordination.enabled=false 时回退全副本执行。
+	async.GoSafeLabeled("alert-evaluator", func() {
+		coord.Supervise(app.Context(),
+			coord.New("alert-evaluator", coord.LeaderTTL(alertEvalInterval(cfg))),
+			alertEvalInterval(cfg),
+			func(ctx context.Context) { alertapp.NewService().RunEvaluator(ctx, logger) })
+	})
+	// issue #22：节点任务 requeue 有「读-改」竞态（双副本并发会把刚被
+	// 领取的任务打回 pending）⇒ 领导门。
+	async.GoSafeLabeled("node-task-reaper", func() {
+		coord.Supervise(app.Context(),
+			coord.New("node-task-reaper", coord.LeaderTTL(time.Minute)), time.Minute,
+			func(ctx context.Context) { apprepo.Default().RunNodeTaskReaper(ctx, logger) })
+	})
 	// 仓库控制面租约清理（持有者崩溃后的过期残留行）。
 	async.GoSafeLabeled("repo-lease-reaper", func() { apprepo.Default().RunLeaseReaper(app.Context(), logger) })
 	// 仓库定时同步调度器（随进程生命周期退出）。
-	async.GoSafeLabeled("repo-scheduler", func() { apprepo.Default().RunScheduler(app.Context(), logger) })
+	// issue #22：定时同步会创建 sync 任务（创建副作用）⇒ 领导门，
+	async.GoSafeLabeled("repo-scheduler", func() {
+		coord.Supervise(app.Context(),
+			coord.New("repo-scheduler", coord.LeaderTTL(30*time.Second)), 30*time.Second,
+			func(ctx context.Context) { apprepo.Default().RunScheduler(ctx, logger) })
+	})
 	// 出站变更事件（issue #18）：Webhook 投递 worker + 节点在线/任务终态巡检。
 	// 离线阈值与 agent 域同源（Agent.OfflineThresholdSec，缺省 180s）。
 	async.GoSafeLabeled("event-dispatcher", func() {
@@ -440,6 +459,22 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 		threshold := time.Duration(cfg.Agent.OfflineThresholdSec) * time.Second
 		eventapp.Default().RunWatchers(app.Context(), cfg.Event, threshold)
 	})
+}
+
+// alertEvalInterval 告警评估周期（与 alert.evalInterval 同口径：缺省 60s，
+// 收敛到 [10s, 1h]）——供领导门推导租约时长与重试间隔。
+func alertEvalInterval(cfg *conf.Config) time.Duration {
+	sec := cfg.Alert.EvalIntervalSec
+	if sec <= 0 {
+		sec = 60
+	}
+	if sec < 10 {
+		sec = 10
+	}
+	if sec > 3600 {
+		sec = 3600
+	}
+	return time.Duration(sec) * time.Second
 }
 
 // runIdempotencyRetention 每小时清理过期的幂等键记录（issue #29 判据：

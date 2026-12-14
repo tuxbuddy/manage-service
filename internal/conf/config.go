@@ -34,6 +34,8 @@ type Config struct {
 	Event           EventConfig
 	// Idempotency 业务写接口幂等键（issue #29）。
 	Idempotency IdempotencyConfig
+	// Coordination 周期入口多副本协调（issue #22）。
+	Coordination CoordinationConfig
 	ShutdownTimeout time.Duration
 	// CORSAllowOrigins 显式 Origin 白名单（issue #28）：空 = 不装配 CORS
 	// 中间件，跨域请求被浏览器明确拒绝；非空 = 按列表渲染
@@ -568,6 +570,15 @@ type IdempotencyConfig struct {
 	RetentionHours int
 }
 
+// CoordinationConfig 周期入口（ticker）的多副本协调开关（issue #22）。
+type CoordinationConfig struct {
+	// Enabled 缺省 true：「创建副作用」类 ticker（告警评估 / 定时同步 /
+	// 节点任务 requeue）走 leader_leases 领导门，非 leader 副本跳过本轮；
+	// 关闭则全部副本各自执行（单副本回退语义）。
+	// 幂等清扫类 ticker 不受此开关影响（始终 run-everywhere）。
+	Enabled bool
+}
+
 // Load 读取并校验配置；env 覆盖 YAML（12-factor）。
 // CONFIG_PATH 指向的 YAML 作为本地开发底，环境变量始终优先（core/config ApplyEnvOverlay 口径）。
 // GlobalConfig 供 CLI/测试/框架读取（Init 后有效）。
@@ -819,6 +830,9 @@ func Load() (*Config, error) {
 		},
 		Idempotency: IdempotencyConfig{
 			RetentionHours: config.GetIntWithDefault("IDEMPOTENCY_RETENTION_HOURS", 24),
+		},
+		Coordination: CoordinationConfig{
+			Enabled: parseBoolDefault("COORDINATION_ENABLED", true),
 		},
 		ShutdownTimeout:  config.ParseDuration(config.Get("SHUTDOWN_TIMEOUT"), 10*time.Second),
 		CORSAllowOrigins: splitCSV(config.Get("CORS_ALLOW_ORIGINS")),
