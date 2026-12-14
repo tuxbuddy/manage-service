@@ -312,3 +312,47 @@ func TestQuantilesMonotonicInput(t *testing.T) {
 	}
 	_ = conf.GlobalConfig
 }
+
+// TestMergeSkipsSampleWithoutBuckets 无桶样本不进入分母也不进入分布：摄取时
+// 摘要与桶是两次写入，中途失败会留下「有总量、无桶」的摘要——若把它的总量算进
+// 分母却不进分布，分母就会高于分布实际覆盖的样本数，分位随之失真。
+func TestMergeSkipsSampleWithoutBuckets(t *testing.T) {
+	agentID, admin := newBPFTestEnv(t)
+	svc := NewService()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	payload := &plugindata.TypedPayload{
+		Plugin: "ebpf_sensor", DataType: plugindata.DataTypeBPFHistogram,
+		Items: []plugindata.TypedItem{
+			histogramItemWithBuckets(t, rfc3339(now.Add(-2*time.Minute)),
+				map[string]any{"pid": 1}, map[float64]uint64{10: 5}),
+		},
+	}
+	if inserted, err := svc.IngestTyped(ctx, agentID, payload); err != nil || inserted != 1 {
+		t.Fatalf("ingest = %d err=%v", inserted, err)
+	}
+	// 直接插一行有总量、无桶的摘要（模拟摄取中途失败）。
+	repo := dao.NewBPFTelemetryRepository()
+	row := &model.BPFHistogramSample{
+		EventID: "evt-no-buckets", AgentID: agentID, ResourceID: "res-node-1",
+		Kind: "blockio.latency", Unit: "microseconds",
+		TotalCount: 100, ObservedAt: now.Add(-time.Minute), IngestedAt: now,
+	}
+	if _, err := repo.InsertHistogramSample(ctx, row); err != nil {
+		t.Fatalf("insert bucketless sample: %v", err)
+	}
+	dist, err := svc.QueryHistograms(ctx, admin, HistogramQuery{
+		ProjectID: projectIDOf(t, agentID), Kind: "blockio.latency",
+		From: now.Add(-time.Hour), To: now.Add(time.Minute),
+	})
+	if err != nil || len(dist) != 1 {
+		t.Fatalf("dist = %d err=%v", len(dist), err)
+	}
+	d := dist[0]
+	if d.TotalCount != 5 {
+		t.Fatalf("total = %d, want 5（无桶样本不得计入分母）", d.TotalCount)
+	}
+	if len(d.Buckets) != 1 || d.Buckets[0].LE != 10 || d.Buckets[0].Count != 5 {
+		t.Fatalf("buckets = %+v, want [{10 5}]", d.Buckets)
+	}
+}

@@ -240,6 +240,25 @@ func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q H
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "query bpf histogram buckets failed", err)
 	}
+	bucketsBySample := map[uint64]map[float64]uint64{}
+	for _, bucket := range buckets {
+		if _, ok := bucketsBySample[bucket.SampleID]; !ok {
+			bucketsBySample[bucket.SampleID] = map[float64]uint64{}
+		}
+		bucketsBySample[bucket.SampleID][bucket.LE] = bucket.Count
+	}
+	// 只有带桶的样本能进入分布；没有桶行的样本（摄取时摘要与桶是两次写入，
+	// 中途失败会留下无桶摘要）若把总量算进分母、却不进分布，分位分母就会
+	// 高于分布实际覆盖的样本数 —— 一并排除，保持「分母 = 分布覆盖的样本」，
+	// 不静默产出偏高/失真的分位。
+	mergeable := make([]*model.BPFHistogramSample, 0, len(samples))
+	for _, sample := range samples {
+		if len(bucketsBySample[sample.ID]) == 0 {
+			continue
+		}
+		mergeable = append(mergeable, sample)
+	}
+	samples = mergeable
 	byKind := map[string]*HistogramDistribution{}
 	for _, sample := range samples {
 		dist, ok := byKind[sample.Kind]
@@ -263,13 +282,6 @@ func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q H
 	// 逐桶归并（issue #46）：按**样本**组装累计分布后向前结转再相加，
 	// 合并曲线单调且与分母严格一致（详见 merge.go）。桶行取自被纳入的摘要
 	// 行，因此标签过滤同时作用于分布与分位（口径同源）。
-	bucketsBySample := map[uint64]map[float64]uint64{}
-	for _, bucket := range buckets {
-		if _, ok := bucketsBySample[bucket.SampleID]; !ok {
-			bucketsBySample[bucket.SampleID] = map[float64]uint64{}
-		}
-		bucketsBySample[bucket.SampleID][bucket.LE] = bucket.Count
-	}
 	samplesByKind := map[string][]*sampleCDF{}
 	for _, sample := range samples {
 		samplesByKind[sample.Kind] = append(samplesByKind[sample.Kind],
