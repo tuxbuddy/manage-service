@@ -350,18 +350,18 @@
 ## 全量路由清单统计（issue #13）
 
 <!-- route-inventory:begin 以下内容由 go test ./internal/transport/http/routeinv -update 生成，勿手改 -->
-清单文件：[`routes.json`](routes.json)（机器可读，共 373 条；每条含 method/path/domain/source/contract/auth/risk/listeners/handler）。
+清单文件：[`routes.json`](routes.json)（机器可读，共 375 条；每条含 method/path/domain/source/contract/auth/risk/listeners/handler）。
 采集方式：构造不监听端口的 Hertz 实例，调用与生产相同的 `cmd/server/bootstrap.RegisterMainRoutes/RegisterAgentRoutes` 遍历路由树；
 校验：`go test ./internal/transport/http/routeinv -run TestRoutesInventory`（CI 全量 `go test ./...` 覆盖），清单与实际注册不一致即判红；重新生成加 `-update`。
 
 | 来源 source | 路由数 | 契约 contract | 说明 |
 |---|---:|---|---|
 | idl | 52 | idl | `idl/*.proto` 定义 + hz 生成（gen/http） |
-| parity | 271 | manual | parity 层手写，契约只在代码里——IDL 迁移缺口 |
+| parity | 273 | manual | parity 层手写，契约只在代码里——IDL 迁移缺口 |
 | legacy-mirror | 4 | legacy-mirror | `/repo/*` 仓库文件镜像（mirror 包） |
 | legacy-trpc | 42 | legacy-mirror | `/trpc.*` 旧契约兼容入口（legacytrpc 包） |
 | infra | 4 | infra | 探活 / 构建版本 / Prometheus 指标 |
-| **合计** | **373** | | |
+| **合计** | **375** | | |
 
 按域（domain = handler 所在源文件/包，未命中规则即判红）：
 
@@ -388,7 +388,7 @@
 | infra | 6 | infra=4 legacy-mirror=2 |
 | instance | 32 | legacy-mirror=2 manual=30 |
 | k8s | 1 | manual=1 |
-| metric | 13 | legacy-mirror=4 manual=9 |
+| metric | 15 | legacy-mirror=4 manual=11 |
 | oidc | 4 | manual=4 |
 | openapi | 2 | manual=2 |
 | ops | 8 | manual=8 |
@@ -407,9 +407,9 @@
 | user | 2 | legacy-mirror=2 |
 | verification | 5 | manual=5 |
 
-鉴权分布：agent-token=20 node-token=6 public=21 trpc-token=42 user=284 
+鉴权分布：agent-token=21 node-token=6 public=21 trpc-token=42 user=285 
 
-风险分布：admin=25 read=162 write=186 
+风险分布：admin=25 read=163 write=187 
 
 <!-- route-inventory:end -->
 

@@ -10,6 +10,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
+	toptelemetry "github.com/tuxbuddy/manage-service/internal/app/toptelemetry"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -26,6 +27,59 @@ func RegisterMetric(h *server.Hertz) {
 	g.GET("/metrics/meta", listMetricMeta)
 	g.PUT("/metrics/meta/:metric", saveMetricMeta)
 	g.GET("/metrics/tag-meta", listMetricTagMeta)
+	// 进程级 Top-K 指标序列（issue #54）：agent 上报快照 + 控制台 Top-K 查询。
+	g.POST("/agents/:agent_id/topk", ingestTopK)
+	g.GET("/projects/:project_id/metrics/topk", queryTopK)
+}
+
+// ingestTopK 进程级 Top-K 快照上报（agent 面；契约见 internal/app/toptelemetry
+// 包注释：metric 带 topk. 前缀 + pid/comm/container 维度，控制面负责
+// K 截断与序列基数闸门）。
+func ingestTopK(ctx context.Context, c *app.RequestContext) {
+	agentID, err := pathID(c, "agent_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var snap toptelemetry.Snapshot
+	if err := bindJSON(c, &snap); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	result, err := S().TopK.Ingest(ctx, agentID, snap)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{
+		"accepted": result.Accepted, "over_k": result.OverK, "dropped": result.Dropped,
+	})
+}
+
+// queryTopK 进程级 Top-K 序列查询（控制台面）：按窗口聚合排序返回
+// Top-K 进程序列（含时间桶点）。
+func queryTopK(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	from, _ := parseTime(c.Query("from"))
+	to, _ := parseTime(c.Query("to"))
+	agentID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("agent_id")), 10, 64)
+	list, err := S().TopK.TopK(ctx, user, toptelemetry.Query{
+		ProjectID: projectID, AgentID: agentID,
+		Metric: c.Query("metric"), From: from, To: to,
+	}, queryInt(c, "k", toptelemetry.DefaultTopK))
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"list": list})
 }
 
 func aggregateMetrics(ctx context.Context, c *app.RequestContext) {

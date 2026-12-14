@@ -23,6 +23,7 @@ import (
 	resourcesvc "github.com/tuxbuddy/manage-service/internal/app/resource"
 	selfupdatesvc "github.com/tuxbuddy/manage-service/internal/app/selfupdate"
 	tasksvc "github.com/tuxbuddy/manage-service/internal/app/task"
+	toptelemetry "github.com/tuxbuddy/manage-service/internal/app/toptelemetry"
 	verifyapp "github.com/tuxbuddy/manage-service/internal/app/verify"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 )
@@ -53,6 +54,9 @@ type Services struct {
 	// K8s 节点侧 K8s 元数据摄入（manage-service#40：agent 只读采集 →
 	// k8s.node / container.instance 资源行）。
 	K8s *k8ssvc.Service
+	// TopK 进程级 Top-K 指标序列（issue #54）：上报契约 / 高基数上限 /
+	// Top-K 查询。
+	TopK *toptelemetry.Service
 }
 
 var loaded *Services
@@ -79,6 +83,7 @@ func Init() {
 		AgentRelease: agentreleasesvc.NewService(),
 		Verify:       verifyapp.NewService(),
 		K8s:          k8ssvc.NewService(),
+		TopK:         toptelemetry.NewService(),
 	}
 	// 内置资源 Provider 装配（#7 / #40）：agents（inventory → linux.host）
 	// 与 k8s（节点侧只读采集 → k8s.node / container.instance）。幂等：

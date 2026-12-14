@@ -4401,6 +4401,94 @@
         ],
         "type": "object"
       },
+      "internal.app.toptelemetry.Entry": {
+        "properties": {
+          "comm": {
+            "type": "string"
+          },
+          "container": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "value": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "pid",
+          "comm",
+          "value"
+        ],
+        "type": "object"
+      },
+      "internal.app.toptelemetry.Series": {
+        "properties": {
+          "avg": {
+            "format": "double",
+            "type": "number"
+          },
+          "comm": {
+            "type": "string"
+          },
+          "container": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.metric.SeriesPoint"
+            },
+            "type": "array"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "samples": {
+            "type": "integer"
+          },
+          "sum": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "rank",
+          "pid",
+          "comm",
+          "sum",
+          "avg",
+          "samples",
+          "points"
+        ],
+        "type": "object"
+      },
+      "internal.app.toptelemetry.Snapshot": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.toptelemetry.Entry"
+            },
+            "type": "array"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "metric",
+          "entries"
+        ],
+        "type": "object"
+      },
       "internal.app.verify.Evidence": {
         "properties": {
           "evidence_id": {
@@ -7649,7 +7737,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 373 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 94/211；GET query 参数 21/162；响应 data 逐字段声明 281/373。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 375 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 95/212；GET query 参数 21/163；响应 data 逐字段声明 283/375。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -7659,18 +7747,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         21,
-        162
+        163
       ],
-      "operations_total": 373,
+      "operations_total": 375,
       "request_body_typed": [
-        94,
-        211
+        95,
+        212
       ],
       "response_data_typed": [
-        281,
-        373
+        283,
+        375
       ],
-      "routes_total": 373,
+      "routes_total": 375,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -11599,6 +11687,93 @@
         "x-handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.UpdateAgentStatus",
         "x-risk": "admin",
         "x-source": "idl"
+      }
+    },
+    "/api/v1/agents/{agent_id}/topk": {
+      "post": {
+        "description": "ingestTopK 进程级 Top-K 快照上报（agent 面；契约见 internal/app/toptelemetry\n包注释：metric 带 topk. 前缀 + pid/comm/container 维度，控制面负责\nK 截断与序列基数闸门）。",
+        "operationId": "post_api_v1_agents__agent_id_topk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.app.toptelemetry.Snapshot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "accepted": {
+                          "type": "integer"
+                        },
+                        "dropped": {
+                          "type": "integer"
+                        },
+                        "over_k": {
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "agentTokenAuth": []
+          }
+        ],
+        "summary": "ingestTopK 进程级 Top-K 快照上报（agent 面；契约见 internal/app/toptelemetry",
+        "tags": [
+          "metric"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ingestTopK",
+        "x-risk": "write",
+        "x-source": "parity"
       }
     },
     "/api/v1/ai-analyses/{analysis_id}/feedback": {
@@ -20923,6 +21098,80 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.metricTagValues",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/metrics/topk": {
+      "get": {
+        "description": "queryTopK 进程级 Top-K 序列查询（控制台面）：按窗口聚合排序返回\nTop-K 进程序列（含时间桶点）。",
+        "operationId": "get_api_v1_projects__project_id_metrics_topk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "list": {
+                          "items": {
+                            "$ref": "#/components/schemas/internal.app.toptelemetry.Series"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "queryTopK 进程级 Top-K 序列查询（控制台面）：按窗口聚合排序返回",
+        "tags": [
+          "metric"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.queryTopK",
         "x-risk": "read",
         "x-source": "parity"
       }

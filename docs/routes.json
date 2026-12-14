@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 373,
+    "total": 375,
     "by_source": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 271
+      "parity": 273
     },
     "by_contract": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 46,
-      "manual": 271
+      "manual": 273
     },
     "by_domain": {
       "agent": 11,
@@ -36,7 +36,7 @@
       "infra": 6,
       "instance": 32,
       "k8s": 1,
-      "metric": 13,
+      "metric": 15,
       "oidc": 4,
       "openapi": 2,
       "ops": 8,
@@ -56,16 +56,16 @@
       "verification": 5
     },
     "by_auth": {
-      "agent-token": 20,
+      "agent-token": 21,
       "node-token": 6,
       "public": 21,
       "trpc-token": 42,
-      "user": 284
+      "user": 285
     },
     "by_risk": {
       "admin": 25,
-      "read": 162,
-      "write": 186
+      "read": 163,
+      "write": 187
     }
   },
   "routes": [
@@ -746,6 +746,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.UpdateAgentStatus"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/topk",
+      "domain": "metric",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ingestTopK"
     },
     {
       "method": "GET",
@@ -2450,6 +2463,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.metricTagValues"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/metrics/topk",
+      "domain": "metric",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.queryTopK"
     },
     {
       "method": "GET",

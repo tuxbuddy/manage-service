@@ -1,7 +1,7 @@
 # 遥测存储设计（System Telemetry Storage Design）
 
 > 状态：Proposed（ADR-0002 待组织级评审 L3 过审；本仓实现已按本文口径运行，缺口项见 §9）
-> 日期：2026-12-14 · 关联：[TuxBuddy/TuxBuddy#12](https://github.com/tuxbuddy/TuxBuddy/issues/12)（Epic：统一遥测存储）、[manage-service#42](https://github.com/tuxbuddy/manage-service/issues/42)、[manage-service#53](https://github.com/tuxbuddy/manage-service/issues/53)（§9 G5）、[ADR-0002](https://github.com/TuxBuddy/TuxBuddy/blob/main/docs/ADRs/ADR-0002-unified-system-telemetry-storage.md)
+> 日期：2026-12-14 · 关联：[TuxBuddy/TuxBuddy#12](https://github.com/tuxbuddy/TuxBuddy/issues/12)（Epic：统一遥测存储）、[manage-service#42](https://github.com/tuxbuddy/manage-service/issues/42)、[manage-service#53](https://github.com/tuxbuddy/manage-service/issues/53)（§9 G5 制品侧）、[manage-service#54](https://github.com/tuxbuddy/manage-service/issues/54)（§9 G5 Top-K 侧）、[ADR-0002](https://github.com/TuxBuddy/TuxBuddy/blob/main/docs/ADRs/ADR-0002-unified-system-telemetry-storage.md)
 > 适用：manage-service（控制面遥测面）· manage-agent（采集与补发面）
 
 本文定义 TuxBuddy 集中式系统观测平台的**遥测数据存储设计**：分层归属、schema、保留周期（TTL）、降采样、桶合并与分位口径、时间对齐、高基数控制与资源关联。
@@ -15,7 +15,7 @@
 | 主机与节点资产 | 关系库（PG / SQLite / MySQL） | 资产生命周期 | 已落地 |
 | 系统基础指标 | ClickHouse / 外部 Prometheus | 30–90 天 | 已落地 |
 | eBPF 延迟直方图 | 关系库（近期）+ ClickHouse（长期） | 7–30 天 | 已落地 |
-| 进程级 Top-K | ClickHouse | 7–30 天 | 存储归属已定，**实现未落地**（采集面 / 存储面均无产出面，见 §9 G5） |
+| 进程级 Top-K | 关系库（指标面 `metric_samples`，`topk.` 前缀）+ ClickHouse（指标镜像，配置启用时） | 7–30 天（随指标保留期，缺省 720 小时 = 30 天） | 已落地（上报契约 / 高基数上限 / Top-K 查询，见 §2.7） |
 | 内核异常事件 | 关系库（近期）+ ClickHouse（长期） | 30–180 天 | 已落地 |
 | Profiling 制品（火焰图/栈） | 文件（本地 CAS，根目录 `ARTIFACT_ROOT`） | **168 小时（7 天）** | 已落地（CAS 落盘 + 元数据表 + 保留期清理，见 §2.5 / §3） |
 | 诊断结论与故障案例 | 关系库 | ≥180 天 | 部分落地 |
@@ -161,6 +161,21 @@ TTL toDateTime(observed_at) + INTERVAL 720 HOUR;   -- 同上
 1. `CREATE TABLE IF NOT EXISTS` 不会修改已存在表的 TTL，因此启动时额外执行 `ALTER TABLE … MODIFY TTL`——**配置变更对老表同样生效**；ALTER 失败只记日志（镜像面是 best-effort，不因 TTL 应用失败而整体不可用）；
 2. 表级 TTL **只在后台 merge 时生效**，实际清理滞后于保留期；因此 `RunRetention` 在同一周期、同一切片时间上对镜像表主动 `ALTER TABLE … DELETE WHERE observed_at < cutoff`，让关系库与镜像在同一周期收敛。
 
+### 2.7 进程级 Top-K 序列（指标面，issue #54）
+
+Top-K 序列**不新建表**：落指标面 `metric_samples`，以保留前缀 `topk.` 与主机级指标分流，维度标签白名单仅 `pid` / `comm` / `container` 三类（§7 上限）。同表直接继承三个既有面：ClickHouse 指标镜像（§2.6 同款 best-effort，配置启用时生效）、保留期（§3 指标行，缺省 720 小时 = 30 天）、选层口径（配置了 ClickHouse 走镜像面，否则关系库——与指标面完全同口径，不另立分层）。
+
+| 字段 | 来源 | 说明 |
+|---|---|---|
+| `agent_id` / `metric` / `value` / `ts` | 指标面同列 | `metric` 必带 `topk.` 前缀（契约强制，否则 400）；`ts` = 快照观测时刻（未来时钟漂移按指标面同口径回落） |
+| `tags` | 摄取面组装 | `pid=<正整数>,comm=<≤32B>[,container=<≤128B>]`；白名单外的标签键丢弃并计数 |
+
+- **上报契约（采集面）**：`POST /api/v1/agents/:agent_id/topk`，body `{metric, ts?, entries: [{pid, comm, container?, value}]}`。控制面按 `value` 降序截断到 **K = 10**（`toptelemetry.DefaultTopK`），单快照条目上限 200，超出截断并计数。ebpf-sensor 既有的 top 产出（sched 唤醒/迁移、blockio 慢 IO、offcpu 阻塞、reclaim 站点）按此契约推送即成序列。
+- **索引顺序**：沿用 `idx_metric_agent_name_ts (agent_id, metric, ts)`——与 §8 的 agent → 指标 → 时间查询模式一致。
+- **查询（消费面）**：`GET /api/v1/projects/:project_id/metrics/topk?metric=topk.*&from&to&k`，按窗口**合计降序**返回 rank / 进程聚合（sum/avg/samples）/ 时间桶点（步长 = 窗口跨度/100、下限 60s）；普通指标查询 / 聚合 / 标签端点对 `topk.*` 同样可用（同表同面，不另立查询协议）。
+- **资源关联**：经 `agent_id` → `linux.host`（§8）；Top-K 行不带独立 `resource_id` 列（与指标面一致）。
+
+
 ## 3. 保留周期（TTL）
 
 | 存储 | 配置项 | 默认 | 清理机制 |
@@ -168,6 +183,7 @@ TTL toDateTime(observed_at) + INTERVAL 720 HOUR;   -- 同上
 | 关系库 BPF 遥测（原始层） | `BPF_RETENTION_HOURS`（env） | **720 小时（30 天）** | `bpftelemetry.RunRetention` 每小时分批清理（`DeleteHistogramsBefore` / `DeleteEventsBefore`）；`<= 0` 表示不自动清理 |
 | 关系库 BPF rollup（1m/5m/1h 三层） | `BPF_ROLLUP_1M_RETENTION_HOURS` / `BPF_ROLLUP_5M_RETENTION_HOURS` / `BPF_ROLLUP_1H_RETENTION_HOURS`（env） | 720 / 2160 / 4320 小时（30 / 90 / 180 天） | 同一 `RunRetention` 周期内**按层独立**清理（`DeleteRollupsBefore`）；`<= 0` 该层不自动清理 |
 | 关系库插件数据 | `plugin_data.retention_hours` | **168 小时（7 天）** | `plugindata.RunRetention` 周期清理（`<= 0` 禁用） |
+| 关系库指标采样点（含进程级 Top-K 序列，§2.7） | `METRIC_RETENTION_HOURS`（env） | **720 小时（30 天）** | 指标面 `metric.RunRetention` 每小时 `PurgeBefore`（Top-K 行同表同列一并清理）；`<= 0` 表示不自动清理 |
 | 关系库 Profiling 制品（节点侧） | `ARTIFACT_RETENTION_HOURS`（env） | **168 小时（7 天）** | `artifact.RunRetention` 周期清理：过期行 + CAS 文件（同 sha 仍有其它行时保留文件）；`0` 表示不自动清理 |
 | 关系库分片上传会话（孤儿） | `ARTIFACT_UPLOAD_GRACE_HOURS`（env） | **24 小时** | 同一清理器：停滞会话（`updated_at` 超期）→ 删临时分片目录 + 会话行；`0` 表示不清理 |
 | 关系库审计 | `audit.retention_days` | 按合规配置 | `audit.RunRetention` 每小时分批清理 |
@@ -295,7 +311,7 @@ TTL toDateTime(observed_at) + INTERVAL 720 HOUR;   -- 同上
 | 事件去重 | `event_id` 内容指纹 + 唯一索引，agent 重试与 spool 补发不产生重复行（亦避免重复告警） |
 | 节点侧关联基数 | CRI 解析器 `MaxEntries` 上限（8192），负缓存短 TTL，防止容器爆炸导致内存无界 |
 | 桶维度 | `le` 取值来自固定槽位（`1 << slot`），取值集合有界 |
-| 进程级 Top-K | 契约上限（设计已定，指标序列实现未落地，见 §9 G5）：维度基数取 `pid` / `comm` / `container` 三类，Top-N 条数上限随存储面落地时一并确定；节点侧已有的 Top-N 截断实现：offcpu 阻塞栈 `stackTopK = 16`（manage-agent `plugins/ebpf-sensor/internal/probes/offcpu/offcpu.go`，用例 `TestTopStacks`） |
+| 进程级 Top-K | **已落地（issue #54，实现 + 用例背书）**：① Top-N 条数上限 **K = 10**（`toptelemetry.DefaultTopK`，单快照条目上限 200），超出按值降序截断并计数（`topk_ingest_entries_total{result=over_k/snapshot_truncated}`，用例 `TestIngestTruncatesToK`）；② 维度基数上限：`pid` 必须为正整数、`comm ≤ 32B`、`container ≤ 128B`，标签键白名单仅 `pid`/`comm`/`container`（非法维度丢弃并计数，用例 `TestIngestDimensionBounds`）；③ 序列基数上限：单 agent 活跃序列 ≤ 1000（超限**拒绝**并计数 `series_dropped`）、全局 ≤ 20000（超限按最近使用**淘汰**最旧并计数 `topk_series_evicted_total`），序列 = (agent, metric, pid, comm, container)（用例 `TestSeriesCapRejectsNewSeries` / `TestGlobalSeriesCapEvicts`）；④ 节点侧已有的 Top-N 截断实现：offcpu 阻塞栈 `stackTopK = 16`（manage-agent `plugins/ebpf-sensor/internal/probes/offcpu/offcpu.go`，用例 `TestTopStacks`） |
 | 制品存储 | 内容寻址（sha256）去重：同内容只占一份磁盘；CAS 文件按**引用计数**回收（最后一条元数据删除时才删文件），不留孤儿文件 |
 
 ## 8. 资源关联
@@ -313,7 +329,7 @@ TTL toDateTime(observed_at) + INTERVAL 720 HOUR;   -- 同上
 | G2 | ~~无存储层 rollup，仅查询期分桶；原始桶长期全量留存~~ → **已解决**（1m/5m/1h 三层 + 保留期驱动选层 + 粒度标注 + 分层清理，commit 8d90da5；容量收益前提与推荐组合见 §4.4，真实环境行数与分位一致性实测见 §4.4 实测表） | [manage-service#44](https://github.com/tuxbuddy/manage-service/issues/44) ✅ |
 | G3 | ~~合并前未校验各节点桶边界一致性，可静默错并~~ → **已解决**（稀疏尾桶按样本结转后合并，曲线单调；桶集合与总量不自洽时显式拒绝合并） | [manage-service#46](https://github.com/tuxbuddy/manage-service/issues/46) ✅ |
 | G4 | ~~缺判别性用例；摘要行/桶行截断口径不一致，分母可能被低估~~ → **已解决**（分布与分母同源 + 截断语义统一 + `truncated` 标注 + 判别性用例带红绿验证） | [manage-service#45](https://github.com/tuxbuddy/manage-service/issues/45) ✅ |
-| G5 | ~~进程级 Top-K 与 Profiling 制品的存储归属未落地~~ → **制品侧已解决**（CAS 落盘 + 归属/过期口径 + 保留期清理 + 孤儿上传会话清理，schema 见 §2.5、TTL 见 §3）；**Top-K 侧存储归属已定、实现未落地**（§1 / §7 标注未落地 + 高基数上限口径） | [manage-service#53](https://github.com/tuxbuddy/manage-service/issues/53) ✅（Top-K 实现面 → [manage-service#54](https://github.com/tuxbuddy/manage-service/issues/54)） |
+| G5 | ~~进程级 Top-K 与 Profiling 制品的存储归属未落地~~ → **两侧均已落地**：制品侧（CAS 落盘 + 归属/过期口径 + 保留期清理 + 孤儿上传会话清理，schema 见 §2.5、TTL 见 #53）；Top-K 侧（上报契约 `POST /agents/:id/topk` + 指标面存储 §2.7 + 保留期 §3 + 高基数上限 §7（K=10 / 维度上限 / 序列上限 + 丢弃淘汰计数）+ 查询 `GET /projects/:id/metrics/topk`，用例见 `internal/app/toptelemetry` 与 `internal/transport/http/parity/topk_test.go`） | [manage-service#53](https://github.com/tuxbuddy/manage-service/issues/53) ✅ / [manage-service#54](https://github.com/tuxbuddy/manage-service/issues/54) ✅ |
 | G6 | ~~诊断结论与故障案例的 180 天保留未全量落实~~ → **已解决**（ai-service 侧：保留期下限 180 天 + 清理器已接线；⚠️ 本行原指针 #8 / #9 指向的是「诊断结论结构化 / 故障集评测」主题，与 180 天保留无关，本次更正为真正跟踪该保留期的单） | [ai-service#7](https://github.com/tuxbuddy/ai-service/issues/7) ✅ |
 
 ## 10. 不做什么（边界）
@@ -321,7 +337,8 @@ TTL toDateTime(observed_at) + INTERVAL 720 HOUR;   -- 同上
 - 不自建通用告警平台——规则引擎有界可审计（`internal/app/alert`），外部告警走入站契约（见 [manage-service#38](https://github.com/tuxbuddy/manage-service/issues/38)）；
 - 不自建全链路 APM——对接外部平台；
 - 不把全部遥测塞进关系库——高频内核数据归 ClickHouse；
-- 不在节点侧做降采样与分位计算决策——口径集中在控制面，避免分裂。
+- 不在节点侧做降采样与分位计算决策——口径集中在控制面，避免分裂；
+- 不把进程级明细全量落库——Top-K 序列是**硬截断面**（K = 10 + 序列基数上限，§2.7 / §7），全量进程明细属 APM 范畴（上一条边界），诊断用一次性制品内栈见 §2.5。
 
 ## 11. 相关文档
 

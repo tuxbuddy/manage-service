@@ -27,6 +27,9 @@ func TestIsAgentEndpoint(t *testing.T) {
 		{"GET", "/api/v1/agents/42/inventory", false},
 		{"POST", "/api/v1/agents/42/metrics", true},
 		{"GET", "/api/v1/agents/42/metrics/latest", false},
+		// 进程级 Top-K 快照上报（manage-service#54）：POST 属 agent 面。
+		{"POST", "/api/v1/agents/42/topk", true},
+		{"GET", "/api/v1/agents/42/topk", false},
 		{"GET", "/api/v1/agents/42/artifacts/7/download", true},
 		{"GET", "/api/v1/agents", false},
 		{"GET", "/api/v1/agents/42", false},

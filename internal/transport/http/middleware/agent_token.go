@@ -243,8 +243,8 @@ func IsAgentEndpoint(method, path string) bool {
 		return true
 	}
 	if method == "POST" && (strings.HasSuffix(path, "/inventory") || strings.HasSuffix(path, "/metrics") ||
-		strings.HasSuffix(path, "/plugin-data") || strings.HasSuffix(path, "/self-update-events") ||
-		strings.HasSuffix(path, "/k8s-resources")) {
+		strings.HasSuffix(path, "/topk") || strings.HasSuffix(path, "/plugin-data") ||
+		strings.HasSuffix(path, "/self-update-events") || strings.HasSuffix(path, "/k8s-resources")) {
 		return true
 	}
 	if strings.HasPrefix(path, "/api/v1/agents/") && strings.Contains(path, "/artifacts") {
