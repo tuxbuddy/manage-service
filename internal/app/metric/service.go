@@ -137,12 +137,42 @@ func (s *Service) InsertSamples(ctx context.Context, rows []*model.MetricSample)
 		if err := s.ch.Insert(ctx, rows); err != nil {
 			return apperrors.Wrap(apperrors.CodeDBError, "insert metrics failed", err)
 		}
-		return nil
-	}
-	if err := s.metrics.Insert(ctx, rows); err != nil {
+	} else if err := s.metrics.Insert(ctx, rows); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "insert metrics failed", err)
 	}
+	// 上报成功后登记指标名维度（issue #68）：/metrics/names 从此只读
+	// metric_catalog，不再全表扫采样表。指标名极少新增，EnsureCatalog 先查
+	// 后插（稳态批次仅一次索引读、零写放大）；失败只告警不阻断上报——
+	// 下批次重试自愈，查询面发现项目维度为空时也会兜底回填。
+	if err := s.registerCatalog(ctx, rows); err != nil {
+		logx.Warn("ensure metric catalog failed", "error", err)
+	}
 	return nil
+}
+
+// registerCatalog 按样本行所属节点反查项目并登记指标名维度（issue #68）。
+// 样本行只带 agent_id：批次内按 agent 去重后经节点行反查 project_id
+// （主键读，单批至多每 agent 一次），再幂等 upsert (project_id, metric)。
+func (s *Service) registerCatalog(ctx context.Context, rows []*model.MetricSample) error {
+	metricsByAgent := make(map[uint64][]string, 2)
+	for _, row := range rows {
+		metricsByAgent[row.AgentID] = append(metricsByAgent[row.AgentID], row.Metric)
+	}
+	var firstErr error
+	for agentID, metrics := range metricsByAgent {
+		agent, err := s.agents.GetByID(ctx, agentID)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if err := s.metrics.EnsureCatalog(ctx, agent.ProjectID, metrics); err != nil &&
+			firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 type Query struct {
@@ -218,6 +248,12 @@ func (s *Service) AgentSeries(ctx context.Context, agentIDs []uint64, metric str
 	return rows, nil
 }
 
+// Names 返回项目指标名（issue #68）。
+//
+// 关系库路径：优先读 metric_catalog 维度表——唯一索引前缀点查，行数 = 项目
+// 指标基数，零采样表扫描（旧路径 JOIN 全表扫 294 万行 3.7s，监控页首屏被
+// 卡 4 秒）。维度表为空（未回填 / 新项目首轮）时兜底走旧查询并当场回填，
+// 下一轮请求即入快路径。
 func (s *Service) Names(ctx context.Context, operator *model.User, projectID uint64) ([]string, error) {
 	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
 		return nil, err
@@ -233,9 +269,21 @@ func (s *Service) Names(ctx context.Context, operator *model.User, projectID uin
 		}
 		return names, nil
 	}
+	catalog, catalogErr := s.metrics.NamesFromCatalog(ctx, projectID)
+	if catalogErr == nil && len(catalog) > 0 {
+		return catalog, nil
+	}
 	names, err := s.metrics.Names(ctx, projectID)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list metric names failed", err)
+	}
+	// 兜底结果回填维度表（仅维度表可读时尝试），让后续请求走快路径；
+	// 失败不影响本次返回——下一次上报/查询会再试。
+	if catalogErr == nil && len(names) > 0 {
+		if cerr := s.metrics.EnsureCatalog(ctx, projectID, names); cerr != nil {
+			logx.Warn("metric catalog backfill from fallback failed",
+				"project_id", projectID, "error", cerr)
+		}
 	}
 	return names, nil
 }

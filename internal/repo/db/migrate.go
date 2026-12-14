@@ -166,6 +166,7 @@ func schemaModels() []any {
 		&model.ArtifactUpload{},
 		&model.ArtifactChunk{},
 		&model.MetricSample{},
+		&model.MetricCatalog{},
 		&model.MetricDescription{},
 		&model.MetricTagInfo{},
 		&model.RepositoryAIAnalysis{},
@@ -296,6 +297,11 @@ func RepairData() error {
 		{"cleanOrphanAgentAssets", cleanOrphanAgentAssets},
 		// 旧版删除仓库不清理 repository_ai_analyses，每条含问答全文（2~4KB）。
 		{"cleanOrphanRepositoryAnalyses", cleanOrphanRepositoryAnalyses},
+		// issue #68：存量采样表的指标名一次性回填到 metric_catalog 维度表
+		//（空表门控：只在维度表为空时扫全表，后续启动计数即跳过）。
+		{"backfillMetricCatalog", backfillMetricCatalog},
+		// issue #68：项目删除后指标名维度行无归属，随孤儿清理一并删除。
+		{"cleanOrphanMetricCatalog", cleanOrphanMetricCatalog},
 	}
 	for _, r := range repairs {
 		if err := r.fn(); err != nil {
@@ -356,4 +362,38 @@ func cleanOrphanRepositoryAnalyses() error {
 		return nil
 	}
 	return DB.Exec("DELETE FROM repository_ai_analyses WHERE repository_id NOT IN (SELECT id FROM repositories)").Error
+}
+
+// backfillMetricCatalog 把存量采样表里出现过的 (project_id, metric) 一次性
+// 回填到指标名维度表（issue #68）：升级后 names 查询立刻走快路径，不必等
+// 各项目首轮上报/查询兜底。
+//
+// 门控：仅维度表为空时执行——首次迁移（schema 阶段刚建空表）才扫全表，
+// 后续启动 COUNT 即跳过，不给启动路径加 300 万行扫描。维度表非空即视为
+// 已由本修复或 Ingest 上报维护；若回填曾中断留下部分行，缺口由查询面
+// 兜底自愈（Names 发现项目维度为空时回源旧查询并回填）。
+func backfillMetricCatalog() error {
+	if !DB.Migrator().HasTable(&model.MetricCatalog{}) {
+		return nil
+	}
+	var count int64
+	if err := DB.Model(&model.MetricCatalog{}).Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+	return DB.Exec(`INSERT INTO metric_catalog (project_id, metric)
+		SELECT DISTINCT a.project_id, m.metric
+		FROM metric_samples m JOIN agents a ON a.id = m.agent_id
+		WHERE a.project_id <> 0`).Error
+}
+
+// cleanOrphanMetricCatalog 清理项目已删除的指标名维度行；幂等。
+// 维度表只有几十行/项目，NOT IN 子查询开销可忽略。
+func cleanOrphanMetricCatalog() error {
+	if !DB.Migrator().HasTable(&model.MetricCatalog{}) {
+		return nil
+	}
+	return DB.Exec("DELETE FROM metric_catalog WHERE project_id NOT IN (SELECT id FROM projects)").Error
 }

@@ -325,6 +325,70 @@ func TestRepairDataGatedWithoutSchema(t *testing.T) {
 	}
 }
 
+// TestRepairDataBackfillsMetricCatalog 指标名维度回填（issue #68）：
+// 维度表为空时从存量采样表一次性回填 (project_id, metric)；重复执行幂等
+// （非空即跳过，不重扫全表）；项目已删除的孤儿维度行随修复清理。
+func TestRepairDataBackfillsMetricCatalog(t *testing.T) {
+	setupMigrateDB(t)
+	if err := Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	// 造数：项目 + 节点 + 两个指标的采样（直插，模拟升级前的存量数据）。
+	project := &model.Project{Name: "p-backfill", OwnerID: 1}
+	if err := DB.Create(project).Error; err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	agent := &model.Agent{AgentUUID: "uuid-backfill", ProjectID: project.ID,
+		Hostname: "backfill-node", Status: model.AgentStatusAllowed,
+		AgentInstalled: true}
+	if err := DB.Create(agent).Error; err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	now := time.Now().UTC()
+	samples := []*model.MetricSample{
+		{AgentID: agent.ID, Metric: "cpu_usage", Value: 1, TS: now},
+		{AgentID: agent.ID, Metric: "cpu_usage", Value: 2, TS: now.Add(-time.Second)},
+		{AgentID: agent.ID, Metric: "mem_usage", Value: 3, TS: now},
+	}
+	if err := DB.Create(samples).Error; err != nil {
+		t.Fatalf("create samples: %v", err)
+	}
+	if err := RepairData(); err != nil {
+		t.Fatalf("repair: %v", err)
+	}
+	var count int64
+	if err := DB.Model(&model.MetricCatalog{}).Count(&count).Error; err != nil {
+		t.Fatalf("count catalog: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("catalog rows = %d, want 2 (DISTINCT project+metric backfilled)", count)
+	}
+	// 幂等：再次修复不重复插入、不报错（空表门控跳过全表扫描）。
+	if err := RepairData(); err != nil {
+		t.Fatalf("repair again: %v", err)
+	}
+	if err := DB.Model(&model.MetricCatalog{}).Count(&count).Error; err != nil {
+		t.Fatalf("count catalog: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("catalog rows after second repair = %d, want 2 (idempotent)", count)
+	}
+	// 孤儿清理：项目已删除的维度行被移除，合法行保留。
+	if err := DB.Exec("INSERT INTO metric_catalog (project_id, metric) VALUES (999999, 'ghost')").
+		Error; err != nil {
+		t.Fatalf("insert orphan catalog: %v", err)
+	}
+	if err := RepairData(); err != nil {
+		t.Fatalf("repair with orphan: %v", err)
+	}
+	if err := DB.Model(&model.MetricCatalog{}).Count(&count).Error; err != nil {
+		t.Fatalf("count catalog: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("catalog rows = %d, want 2 (orphan cleaned, valid kept)", count)
+	}
+}
+
 // TestVerifySchemaDetectsMismatch 只读校验能定位缺表与缺列（skip 模式
 // 拒绝启动的依据），且校验本身零写入。
 func TestVerifySchemaDetectsMismatch(t *testing.T) {

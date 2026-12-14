@@ -2,9 +2,11 @@ package dao
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -96,6 +98,10 @@ func (r *MetricRepository) QueryByAgents(ctx context.Context, agentIDs []uint64,
 }
 
 // Names 返回项目内出现过的指标名。
+//
+// 已知慢路径（issue #68）：JOIN agents 全表扫 metric_samples 取 DISTINCT，
+// 294 万行 3.7s。仅作为 metric_catalog 维度表为空时的兜底（见
+// MetricRepository.NamesFromCatalog），正常请求不再走本方法。
 func (r *MetricRepository) Names(ctx context.Context, projectID uint64) ([]string, error) {
 	var names []string
 	err := r.db.WithContext(ctx).Table("metric_samples AS m").
@@ -104,6 +110,66 @@ func (r *MetricRepository) Names(ctx context.Context, projectID uint64) ([]strin
 		Where("a.project_id = ?", projectID).
 		Order("m.metric ASC").Pluck("m.metric", &names).Error
 	return names, err
+}
+
+// NamesFromCatalog 从指标名维度表读取项目指标名（issue #68 快路径）。
+// 唯一索引 uk_metric_catalog_project_metric(project_id, metric) 前缀点查：
+// SEARCH metric_catalog USING INDEX（project_id=?），行数 = 项目指标基数，
+// 且索引已按 metric 有序——免 DISTINCT、免临时 B-Tree 排序、零采样表扫描。
+func (r *MetricRepository) NamesFromCatalog(ctx context.Context, projectID uint64) ([]string, error) {
+	var names []string
+	err := r.db.WithContext(ctx).Model(&model.MetricCatalog{}).
+		Where("project_id = ?", projectID).
+		Order("metric ASC").Pluck("metric", &names).Error
+	return names, err
+}
+
+// EnsureCatalog 幂等登记 (project_id, metric) 维度行（Ingest 上报面调用）。
+// 先查后插：稳态心跳批次里指标名都已登记，一次唯一索引读即短路、零写
+// 放大；新指标首次出现才落写（ON CONFLICT 忽略，多副本并发上报安全）。
+func (r *MetricRepository) EnsureCatalog(ctx context.Context, projectID uint64, metrics []string) error {
+	if projectID == 0 || len(metrics) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(metrics))
+	uniq := make([]string, 0, len(metrics))
+	for _, metric := range metrics {
+		metric = strings.TrimSpace(metric)
+		if metric == "" {
+			continue
+		}
+		if _, ok := seen[metric]; ok {
+			continue
+		}
+		seen[metric] = struct{}{}
+		uniq = append(uniq, metric)
+	}
+	if len(uniq) == 0 {
+		return nil
+	}
+	var existing []string
+	if err := r.db.WithContext(ctx).Model(&model.MetricCatalog{}).
+		Where("project_id = ? AND metric IN ?", projectID, uniq).
+		Pluck("metric", &existing).Error; err != nil {
+		return err
+	}
+	registered := make(map[string]struct{}, len(existing))
+	for _, metric := range existing {
+		registered[metric] = struct{}{}
+	}
+	rows := make([]*model.MetricCatalog, 0, len(uniq))
+	for _, metric := range uniq {
+		if _, ok := registered[metric]; ok {
+			continue
+		}
+		rows = append(rows, &model.MetricCatalog{ProjectID: projectID, Metric: metric})
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).
+		Clauses(clause.OnConflict{DoNothing: true}).
+		Create(rows).Error
 }
 
 // Latest 返回某节点每个指标的最新值。
