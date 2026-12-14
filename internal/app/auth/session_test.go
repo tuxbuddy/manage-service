@@ -8,6 +8,7 @@ import (
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // newTestCookieAuthService 在 newTestAuthService 基础上启用 Cookie 会话并施加
@@ -268,4 +269,72 @@ func TestDisabledCookieSessions(t *testing.T) {
 	if svc.CookieSettings().Enabled {
 		t.Fatal("cookie settings must report disabled")
 	}
+}
+
+// TestRevokeAllForUserPathsRevokesSessions issue #70：改密 / 管理员重置 /
+// 禁用 / 删除四条路径都经 revokeAllForUser 统一入口——除 Bearer jti 黑名单外
+// 还必须整批吊销服务端会话，旧 manage_session 立即 401（此前只有登出与
+// OIDC back-channel 联动会话，改密后 12 小时 Cookie 会话不受影响）。
+func TestRevokeAllForUserPathsRevokesSessions(t *testing.T) {
+	svc := newTestCookieAuthService(t, nil)
+	ctx := context.Background()
+	if _, err := svc.EnsureAdmin(ctx); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	admin, err := svc.users.GetByUsername(ctx, "admin")
+	if err != nil {
+		t.Fatalf("load admin: %v", err)
+	}
+
+	// 新建用户并登录态建一个服务端会话。
+	newSessionUser := func(name string) (uint64, string) {
+		t.Helper()
+		view, err := svc.CreateUser(ctx, admin, CreateUserInput{Username: name, Password: "pass-123"})
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		sess, err := svc.CreateSession(view.ID)
+		if err != nil {
+			t.Fatalf("session for %s: %v", name, err)
+		}
+		if _, _, err := svc.ValidateSession(ctx, sess.ID); err != nil {
+			t.Fatalf("session for %s must be valid: %v", name, err)
+		}
+		return view.ID, sess.ID
+	}
+	assertSessionDead := func(sid, what string) {
+		t.Helper()
+		if _, _, err := svc.ValidateSession(ctx, sid); err == nil {
+			t.Fatalf("%s: old session must be revoked (issue #70)", what)
+		}
+	}
+
+	// 本人改密。
+	uid, sid := newSessionUser("u1")
+	if err := svc.ChangePassword(ctx, uid, "pass-123", "new-pass-1"); err != nil {
+		t.Fatalf("change password: %v", err)
+	}
+	assertSessionDead(sid, "change password")
+
+	// 管理员重置。
+	uid, sid = newSessionUser("u2")
+	if err := svc.ResetPassword(ctx, admin, uid, "new-pass-2"); err != nil {
+		t.Fatalf("reset password: %v", err)
+	}
+	assertSessionDead(sid, "reset password")
+
+	// 禁用。
+	uid, sid = newSessionUser("u3")
+	status := model.UserStatusDisabled
+	if _, err := svc.UpdateUser(ctx, admin, uid, nil, nil, nil, &status); err != nil {
+		t.Fatalf("disable user: %v", err)
+	}
+	assertSessionDead(sid, "disable user")
+
+	// 删除。
+	uid, sid = newSessionUser("u4")
+	if err := svc.DeleteUser(ctx, admin, uid); err != nil {
+		t.Fatalf("delete user: %v", err)
+	}
+	assertSessionDead(sid, "delete user")
 }

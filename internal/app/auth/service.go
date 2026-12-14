@@ -452,9 +452,13 @@ func (s *Service) RevokeUserTokens(ctx context.Context, operator *model.User, us
 	return s.revokeAllForUser(ctx, userID), nil
 }
 
-// revokeAllForUser 联动吊销该用户名下全部在册令牌（改密 / 禁用 / 角色变更 /
-// 删除用户共用），返回吊销数量。
+// revokeAllForUser 联动吊销该用户名下全部在册令牌**与服务端 Cookie 会话**
+// （改密 / 管理员重置 / 禁用 / 角色变更 / 删除用户 / 管理员吊销共用），
+// 返回吊销的令牌数量。
+// issue #70：Bearer（jti 黑名单）与 Cookie 会话必须共用同一吊销判定——
+// 否则应急改密后旧 manage_session 仍存活 12 小时，泄漏的 Cookie 踢不掉。
 func (s *Service) revokeAllForUser(ctx context.Context, userID uint64) int {
+	s.RevokeUserSessions(userID)
 	return s.revocations.revokeUser(ctx, userID, s.ttl)
 }
 
