@@ -179,9 +179,25 @@ type Filter struct {
 	AfterID uint64
 }
 
+// ValidateWindow 校验审计时间窗（issue #67，logs / browse 共用一套口径）：
+//   - from > to 是写反的窗口——静默返回空集会被误读成「那段时间没有审计」，
+//     必须 400；
+//   - 任一端缺省 = 不限（单边过滤，保持既有默认语义）；
+//   - 跨度不设上限：早于审计保留窗口的数据已被清理任务删除，超大跨度按
+//     默认窗口语义放行（结果自然为空），不额外引入 400。
+func ValidateWindow(from, to *time.Time) error {
+	if from != nil && to != nil && from.After(*to) {
+		return apperrors.BadRequest("to must be >= from")
+	}
+	return nil
+}
+
 func (s *Service) List(ctx context.Context, operator *model.User, filter Filter) ([]*model.AuditLog, int64, error) {
 	if operator == nil || !operator.IsSuperAdmin {
 		return nil, 0, apperrors.Forbidden("super admin required")
+	}
+	if err := ValidateWindow(filter.From, filter.To); err != nil {
+		return nil, 0, err
 	}
 	return s.repo.List(ctx, dao.AuditFilter{
 		UserID: filter.UserID, Action: filter.Action, Path: filter.Path, Keyword: filter.Keyword,

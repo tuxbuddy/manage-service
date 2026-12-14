@@ -2,10 +2,12 @@ package audit
 
 import (
 	"context"
+	stderrors "errors"
 	"testing"
 	"time"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -62,5 +64,56 @@ func TestDeleteBeforeBatchedPurgesOnlyExpired(t *testing.T) {
 	purged, err = repo.DeleteBefore(ctx, time.Now().UTC().AddDate(0, 0, -1))
 	if err != nil || purged != 0 {
 		t.Fatalf("second purge = %d, %v; want 0, nil", purged, err)
+	}
+}
+
+// TestListValidatesTimeWindow issue #67：from > to 必须 400（而不是静默返回
+// 空集被误读成「那段时间没有审计」）；单端缺省 = 不限、超大跨度按默认窗口
+// 语义放行（保留窗口外的数据已由清理任务删除，结果自然为空）。
+func TestListValidatesTimeWindow(t *testing.T) {
+	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
+		t.Fatalf("init db: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.AutoMigrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	ctx := context.Background()
+	// 超管直接落库（audit 包不引 auth，避免 import cycle）。
+	admin := &model.User{
+		Username: "root", PasswordHash: "x",
+		IsSuperAdmin: true, Status: model.UserStatusActive,
+	}
+	if err := db.GetDB().Create(admin).Error; err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	svc := NewService()
+
+	now := time.Now().UTC()
+	from, to := now, now.Add(-time.Hour) // 倒置窗口
+	_, _, err := svc.List(ctx, admin, Filter{From: &from, To: &to, Page: 1, PageSize: 20})
+	var biz *apperrors.AppError
+	if !stderrors.As(err, &biz) || biz == nil {
+		t.Fatalf("inverted window err = %v, want BizError", err)
+	}
+	if biz.BizCode != apperrors.CodeBadRequest || biz.HTTPCode != 400 {
+		t.Fatalf("inverted window code = %d http %d, want 1001/400", biz.BizCode, biz.HTTPCode)
+	}
+	if biz.Message != "to must be >= from" {
+		t.Fatalf("message = %q, want to must be >= from", biz.Message)
+	}
+
+	// 合法窗口 / 单端缺省 / 超大跨度：放行（空集不报错——默认窗口语义）。
+	earlier := now.Add(-24 * time.Hour)
+	epoch := time.Unix(0, 0).UTC()
+	for name, filter := range map[string]Filter{
+		"合法窗口":   {From: &earlier, To: &now, Page: 1, PageSize: 20},
+		"只 from": {From: &earlier, Page: 1, PageSize: 20},
+		"只 to":   {To: &now, Page: 1, PageSize: 20},
+		"超大跨度":   {From: &epoch, To: &now, Page: 1, PageSize: 20},
+	} {
+		if _, _, err := svc.List(ctx, admin, filter); err != nil {
+			t.Fatalf("%s: err = %v, want 放行", name, err)
+		}
 	}
 }

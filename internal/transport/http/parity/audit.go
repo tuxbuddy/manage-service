@@ -138,6 +138,22 @@ func recordBrowse(ctx context.Context, c *app.RequestContext) {
 	if !ok {
 		return
 	}
+	// issue #67：与 /audit/logs 同一套时间窗校验——browse 携带 from/to 时
+	// 倒置同样必须 400（窗口参数非必需，缺省仍是不记窗口的浏览留痕）。
+	from, err := parseTime(c.Query("from"))
+	if err != nil {
+		resp.BadRequest(c, "from must be unix seconds or RFC3339")
+		return
+	}
+	to, err := parseTime(c.Query("to"))
+	if err != nil {
+		resp.BadRequest(c, "to must be unix seconds or RFC3339")
+		return
+	}
+	if err := auditsvc.ValidateWindow(timePtr(from), timePtr(to)); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
 	var req struct {
 		Path     string `json:"path"`
 		ModuleID string `json:"module_id"`
