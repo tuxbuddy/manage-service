@@ -63,6 +63,13 @@ var (
 	defaultService *Service
 )
 
+// ResetDefaultForTest 重置进程级单例（仅测试：切换 AI_SERVICE_BASE_URL
+// 配置后重建实例；与 authsvc.ResetDefaultForTest 同一惯例）。
+func ResetDefaultForTest() {
+	defaultOnce = sync.Once{}
+	defaultService = nil
+}
+
 func NewService() *Service {
 	cfg := conf.AIConfig{}
 	if conf.GlobalConfig != nil {

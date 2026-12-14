@@ -238,9 +238,19 @@ func createAISession(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	_ = user
-	// ai-service 的会话由首次 /chat 隐式创建（无独立 create 端点）。旧客户端
-	// 的「先建会话再对话」流程继续可用：这里返回占位视图（id=0），旧客户端
-	// 把 id=0 传给 /chat 时由上游建会话并通过 session 事件回传真实 id。
+	svc := aiapp.Default()
+	// issue #61：未接入 ai-service 时不再返回 code:0 + id=0 的假成功——会话
+	// 既没落库、客户端拿 /sessions/0/messages 也必然失败。写操作型接口必须
+	// 显式失败（503），让前端按 configured 状态禁用旧入口而不是踩空。
+	// 已配置路径不变：ai-service 的会话由首次 /chat 隐式创建（无独立 create
+	// 端点），旧客户端「先建会话再对话」流程继续可用——这里返回占位视图
+	// （id=0），旧客户端把 id=0 传给 /chat 时由上游建会话并通过 session
+	// 事件回传真实 id。
+	if !svc.Configured() {
+		resp.Fail(ctx, c, apperrors.New(apperrors.CodeServiceUnavailable,
+			"AI is not configured (set AI_SERVICE_BASE_URL)"))
+		return
+	}
 	resp.Success(c, map[string]any{"session": map[string]any{
 		"id": 0, "title": strings.TrimSpace(req.Title), "project_id": req.ProjectID,
 		"created_at": nowRFC3339(), "updated_at": nowRFC3339(),
