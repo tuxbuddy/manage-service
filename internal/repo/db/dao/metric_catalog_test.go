@@ -113,7 +113,7 @@ func explainPlan(t *testing.T, gormDB *gorm.DB, sql string, args ...any) string 
 	if err != nil {
 		t.Fatalf("explain: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	cols, err := rows.Columns()
 	if err != nil {
 		t.Fatalf("explain columns: %v", err)

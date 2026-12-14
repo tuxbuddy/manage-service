@@ -246,7 +246,7 @@ type AggregateRow struct {
 func (r *MetricRepository) bucketExpr() string {
 	name := ""
 	if r.db != nil && r.db.Dialector != nil {
-		name = r.db.Dialector.Name()
+		name = r.db.Name() // QF1008: Dialector 为嵌入字段,直接方法集
 	}
 	switch name {
 	case "mysql":
