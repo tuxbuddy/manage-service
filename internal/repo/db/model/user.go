@@ -17,15 +17,19 @@ const (
 
 // User 控制台用户。
 type User struct {
-	ID           uint64    `gorm:"primaryKey" json:"id"`
-	Username     string    `gorm:"uniqueIndex;size:64;not null" json:"username"`
-	PasswordHash string    `gorm:"size:255;not null" json:"-"`
-	Email        string    `gorm:"size:255" json:"email"`
-	DisplayName  string    `gorm:"size:128" json:"display_name"`
-	IsSuperAdmin bool      `gorm:"not null;default:false" json:"is_super_admin"`
-	Status       int8      `gorm:"not null;default:1" json:"status"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           uint64 `gorm:"primaryKey" json:"id"`
+	Username     string `gorm:"uniqueIndex;size:64;not null" json:"username"`
+	PasswordHash string `gorm:"size:255;not null" json:"-"`
+	Email        string `gorm:"size:255" json:"email"`
+	DisplayName  string `gorm:"size:128" json:"display_name"`
+	IsSuperAdmin bool   `gorm:"not null;default:false" json:"is_super_admin"`
+	Status       int8   `gorm:"not null;default:1" json:"status"`
+	// OIDCSub 统一身份绑定（issue #23 判据 4）：IdP 的 subject。本地账号
+	// 为空；OIDC 首次 JIT 建户或按 email 匹配登录时写入，back-channel
+	// 登出联动按此定位用户（sub 绑定优先，email 匹配兜底建联）。
+	OIDCSub   string    `gorm:"size:255;index;column:oidc_sub" json:"oidc_sub,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func (User) TableName() string {

@@ -90,6 +90,8 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	parityhttp.RegisterServiceAccounts(h)
 	// 出站变更事件面（issue #18）：订阅管理、投递记录与 SSE 流。
 	parityhttp.RegisterEvents(h)
+	// OIDC RP 单点登录（issue #23）：status/login/callback/back-channel 登出。
+	parityhttp.RegisterOIDC(h)
 	// 旧 tRPC 契约兼容入口（/trpc.manage.* 与 /trpc.ocmanager.* 双前缀）。
 	legacytrpc.Register(h)
 

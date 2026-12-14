@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 362,
+    "total": 366,
     "by_source": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 260
+      "parity": 264
     },
     "by_contract": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 46,
-      "manual": 260
+      "manual": 264
     },
     "by_domain": {
       "agent": 11,
@@ -36,6 +36,7 @@
       "infra": 6,
       "instance": 32,
       "metric": 13,
+      "oidc": 4,
       "openapi": 2,
       "ops": 8,
       "org": 10,
@@ -55,13 +56,13 @@
     "by_auth": {
       "agent-token": 19,
       "node-token": 6,
-      "public": 17,
+      "public": 21,
       "trpc-token": 42,
       "user": 278
     },
     "by_risk": {
-      "admin": 24,
-      "read": 157,
+      "admin": 25,
+      "read": 160,
       "write": 181
     }
   },
@@ -1238,6 +1239,58 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/auth.Me"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/oidc/backchannel-logout",
+      "domain": "oidc",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "public",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCBackChannelLogout"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/oidc/callback",
+      "domain": "oidc",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCCallback"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/oidc/login",
+      "domain": "oidc",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCLogin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/oidc/status",
+      "domain": "oidc",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCStatus"
     },
     {
       "method": "POST",

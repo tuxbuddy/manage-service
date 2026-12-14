@@ -38,6 +38,25 @@ func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*m
 	return &user, nil
 }
 
+// GetByOIDCSub 按统一身份 subject 取用户（OIDC 登录绑定 / 登出联动）。
+func (r *UserRepository) GetByOIDCSub(ctx context.Context, sub string) (*model.User, error) {
+	var user model.User
+	if err := r.db.WithContext(ctx).Where("oidc_sub = ?", sub).First(&user).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+// GetByEmail 按邮箱取用户（OIDC 按 email 匹配本地账号，issue #23 判据 4）。
+func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*model.User, error) {
+	var user model.User
+	if err := r.db.WithContext(ctx).Where("email = ?", email).
+		Order("id ASC").First(&user).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
 func (r *UserRepository) UpdatePassword(ctx context.Context, id uint64, passwordHash string) error {
 	return r.db.WithContext(ctx).Model(&model.User{}).Where("id = ?", id).
 		Update("password_hash", passwordHash).Error

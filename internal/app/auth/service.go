@@ -11,10 +11,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/oekit/concurrency/ratelimit"
 	"github.com/oekit/pkg/cache"
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/oauth2"
 	"gorm.io/gorm"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
@@ -64,6 +66,13 @@ type Service struct {
 	// serviceAccounts 服务账号（API Key）仓储（issue #17）：签发/吊销/
 	// 轮换与请求鉴权共用同一句柄（见 serviceaccount.go）。
 	serviceAccounts *dao.ServiceAccountRepository
+	// oidc OIDC RP 登录配置与 discovery 缓存（issue #23，见 oidc.go）。
+	oidc         conf.AuthOIDCConfig
+	oidcMu       sync.Mutex
+	oidcProvider *oidc.Provider // 惰性 discovery 缓存（见 oidcStack）
+	oidcOAuth    *oauth2.Config // provider.Endpoint 推导的交换配置
+	// oidcStates state/nonce/PKCE 一次性存储（10 分钟 TTL，单次消费）。
+	oidcStates *oidcStateStore
 }
 
 // NewService 构造服务；密钥与有效期来自 conf.GlobalConfig.Auth。
@@ -108,6 +117,8 @@ func NewService() *Service {
 		sessions:        newSessionStore(),
 		revocations:     newRevocationStore(),
 		serviceAccounts: dao.NewServiceAccountRepository(),
+		oidc:            cfg.OIDC,
+		oidcStates:      newOIDCStateStore(),
 		lockout: ratelimit.NewLockout(ratelimit.LockoutConfig{
 			Window:       window,
 			Threshold:    threshold,
@@ -270,7 +281,9 @@ func (s *Service) issue(ctx context.Context, user *model.User, source string) (s
 		return "", TokenMeta{}, err
 	}
 	meta := TokenMeta{JTI: jti, Src: source}
-	if source == TokenSourceLogin {
+	// 登录与 OIDC 签发的持久令牌入批量吊销索引（登出联动/改密/禁用枚举）；
+	// cookie 来源为逐请求现签、客户端不持有，不入索引。
+	if source == TokenSourceLogin || source == TokenSourceOIDC {
 		s.revocations.register(ctx, jti, user.ID, expiresAt)
 	}
 	return token, meta, nil

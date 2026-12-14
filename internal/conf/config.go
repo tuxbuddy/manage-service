@@ -334,6 +334,38 @@ type AuthConfig struct {
 	// Cookie 会话（issue #3 / manage-frontend#3 后端配套）：HttpOnly Cookie +
 	// CSRF 双提交。默认关闭，前端切 VITE_AUTH_MODE=cookie 时由部署侧打开。
 	Cookie AuthCookieConfig
+	// OIDC RP 单点登录（issue #23）：平台统一身份接入；缺省关闭
+	// （AUTH_OIDC_ENABLED 未开 = 登录面零变化，本地口令回落不受影响）。
+	OIDC AuthOIDCConfig
+}
+
+// AuthOIDCConfig OIDC RP 登录（authorization code + PKCE）。
+// 对应 AUTH_OIDC_* 环境变量。
+type AuthOIDCConfig struct {
+	// Enabled 总开关；缺省 false。对应 AUTH_OIDC_ENABLED。
+	Enabled bool
+	// IssuerURL IdP issuer（discovery 文档 = issuer + /.well-known/openid-configuration）。
+	// 对应 AUTH_OIDC_ISSUER_URL。
+	IssuerURL string
+	// ClientID / ClientSecret RP 凭据。对应 AUTH_OIDC_CLIENT_ID / _SECRET。
+	ClientID     string
+	ClientSecret string
+	// RedirectURL 回调地址（须与 IdP 侧登记一致）。对应 AUTH_OIDC_REDIRECT_URL。
+	RedirectURL string
+	// Scopes 授权范围；缺省 openid,profile,email。对应 AUTH_OIDC_SCOPES。
+	Scopes []string
+	// EmailClaim 取邮箱的 claim 名（本地账号按 email 匹配绑定）；缺省 email。
+	// 对应 AUTH_OIDC_EMAIL_CLAIM。
+	EmailClaim string
+	// AdminClaim 角色映射：该 claim 命中即超级管理员；缺省空 = 关闭
+	// （一律按普通成员 JIT 建户，只升不降）。对应 AUTH_OIDC_ADMIN_CLAIM。
+	AdminClaim string
+	// AdminClaimValue claim 值匹配目标；空 = claim 存在即命中
+	// （字符串相等或数组包含）。对应 AUTH_OIDC_ADMIN_CLAIM_VALUE。
+	AdminClaimValue string
+	// LoginRedirectURL 登录成功后浏览器跳转目标；缺省 "/"。
+	// 对应 AUTH_OIDC_LOGIN_REDIRECT。
+	LoginRedirectURL string
 }
 
 // AuthCookieConfig 控制台 Cookie 会话（不透明会话 ID + 服务端存储，可吊销）。
@@ -677,6 +709,18 @@ func Load() (*Config, error) {
 				MaxHours:        config.GetIntWithDefault("AUTH_COOKIE_MAX_HOURS", fileDefaults.authCookieMaxHours),
 				CSRFEnabled:     parseBoolDefault("AUTH_COOKIE_CSRF_ENABLED", fileDefaults.authCookieCSRFEnabled),
 				CSRFExemptPaths: splitCSVDefault("AUTH_COOKIE_CSRF_EXEMPT", fileDefaults.authCookieCSRFExempt),
+			},
+			OIDC: AuthOIDCConfig{
+				Enabled:          parseBoolDefault("AUTH_OIDC_ENABLED", false),
+				IssuerURL:        config.Get("AUTH_OIDC_ISSUER_URL"),
+				ClientID:         config.Get("AUTH_OIDC_CLIENT_ID"),
+				ClientSecret:     config.Get("AUTH_OIDC_CLIENT_SECRET"),
+				RedirectURL:      config.Get("AUTH_OIDC_REDIRECT_URL"),
+				Scopes:           splitCSVDefault("AUTH_OIDC_SCOPES", "openid,profile,email"),
+				EmailClaim:       config.GetStringWithDefault("AUTH_OIDC_EMAIL_CLAIM", "email"),
+				AdminClaim:       config.Get("AUTH_OIDC_ADMIN_CLAIM"),
+				AdminClaimValue:  config.Get("AUTH_OIDC_ADMIN_CLAIM_VALUE"),
+				LoginRedirectURL: config.GetStringWithDefault("AUTH_OIDC_LOGIN_REDIRECT", "/"),
 			},
 		},
 		Repository: RepositoryConfig{

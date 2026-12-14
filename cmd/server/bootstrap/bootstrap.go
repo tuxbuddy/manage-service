@@ -179,7 +179,11 @@ func Run() error {
 				"/api/v1/auth/logout",
 				"/api/v1/agent-ca/crl", "/api/v1/agent-ca/cert",
 				// 机读 API 契约公开发布（issue #16）：消费方免凭据拉取做对账。
-				"/api/v1/openapi.json", "/api/v1/openapi/docs":
+				"/api/v1/openapi.json", "/api/v1/openapi/docs",
+				// OIDC 登录面（issue #23）：跳转/回调/登出联动均为公开端点
+				// （回调的安全性由 state 单次消费 + PKCE + nonce 保证）。
+				"/api/v1/auth/oidc/status", "/api/v1/auth/oidc/login",
+				"/api/v1/auth/oidc/callback", "/api/v1/auth/oidc/backchannel-logout":
 				return true
 			}
 			// 已发布仓库的只读文件面：节点按 URL 直接拉取（不经过控制台鉴权）

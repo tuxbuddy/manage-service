@@ -141,22 +141,38 @@ type sessionRecord struct {
 type sessionStore struct {
 	mu       sync.Mutex
 	sessions map[string]*sessionRecord
-	created  int // Create 计数，用于按节奏顺带清扫
+	// byUser 是 userID → sessionID 反向索引：back-channel 登出联动
+	// （issue #23 判据 3）按用户整批吊销会话，无索引就得全表扫。
+	byUser  map[uint64]map[string]struct{}
+	created int // Create 计数，用于按节奏顺带清扫
 }
 
 func newSessionStore() *sessionStore {
-	return &sessionStore{sessions: make(map[string]*sessionRecord)}
+	return &sessionStore{
+		sessions: make(map[string]*sessionRecord),
+		byUser:   make(map[uint64]map[string]struct{}),
+	}
 }
 
 func (st *sessionStore) add(rec *sessionRecord, sweep func()) {
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	if st.sessions == nil {
 		st.sessions = make(map[string]*sessionRecord)
 	}
+	if st.byUser == nil {
+		st.byUser = make(map[uint64]map[string]struct{})
+	}
 	st.sessions[rec.id] = rec
+	if st.byUser[rec.userID] == nil {
+		st.byUser[rec.userID] = make(map[string]struct{})
+	}
+	st.byUser[rec.userID][rec.id] = struct{}{}
 	st.created++
-	if st.created%sessionSweepEvery == 0 || len(st.sessions) >= maxLiveSessions {
+	needSweep := st.created%sessionSweepEvery == 0 || len(st.sessions) >= maxLiveSessions
+	st.mu.Unlock()
+	// 清扫在锁外调用：sweep 自己加锁，嵌套加锁会死锁（原实现持锁调
+	// sweep，第 256 次 CreateSession 必挂——顺手修掉）。
+	if needSweep {
 		sweep()
 	}
 }
@@ -184,7 +200,22 @@ func (st *sessionStore) touch(id string, now time.Time) {
 func (st *sessionStore) del(id string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	st.delLocked(id)
+}
+
+// delLocked 删除会话并同步反向索引（调用方须已持 st.mu）。
+func (st *sessionStore) delLocked(id string) {
+	rec, ok := st.sessions[id]
+	if !ok {
+		return
+	}
 	delete(st.sessions, id)
+	if set, ok := st.byUser[rec.userID]; ok {
+		delete(set, id)
+		if len(set) == 0 {
+			delete(st.byUser, rec.userID)
+		}
+	}
 }
 
 // randomToken 生成 32 字节随机数的 URL-safe Base64（无填充）：仅含
@@ -282,13 +313,32 @@ func (s *Service) RevokeSession(sid string) {
 	s.sessions.del(sid)
 }
 
+// RevokeUserSessions 整批吊销某用户名下全部服务端会话（OIDC back-channel
+// 登出联动，issue #23 判据 3：平台侧登出 → manage 侧会话同步失效）。
+// 返回吊销数量。
+func (s *Service) RevokeUserSessions(userID uint64) int {
+	if userID == 0 {
+		return 0
+	}
+	s.sessions.mu.Lock()
+	ids := make([]string, 0, 4)
+	for id := range s.sessions.byUser[userID] {
+		ids = append(ids, id)
+	}
+	s.sessions.mu.Unlock()
+	for _, id := range ids {
+		s.sessions.del(id)
+	}
+	return len(ids)
+}
+
 // sweepExpiredSessions 清扫已过期会话（Create 达到节奏或会话数软上限时触发）。
 func (s *Service) sweepExpiredSessions(now time.Time) {
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
 	for id, rec := range s.sessions.sessions {
 		if now.Sub(rec.createdAt) > s.cookie.maxAbs || now.Sub(rec.lastSeen) > s.cookie.idle {
-			delete(s.sessions.sessions, id)
+			s.sessions.delLocked(id)
 		}
 	}
 }
