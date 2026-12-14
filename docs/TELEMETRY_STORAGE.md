@@ -130,7 +130,7 @@ CREATE TABLE IF NOT EXISTS <db>.bpf_histogram_buckets (
     observed_at  DateTime64(3),
     ingested_at  DateTime64(3)
 ) ENGINE = MergeTree ORDER BY (agent_id, kind, observed_at)
-TTL observed_at + INTERVAL 720 HOUR;   -- 保留周期随配置调整（ALTER … MODIFY TTL）
+TTL toDateTime(observed_at) + INTERVAL 720 HOUR;   -- 保留周期随配置调整（ALTER … MODIFY TTL）
 
 -- 内核事件（长期分析面）
 CREATE TABLE IF NOT EXISTS <db>.bpf_kernel_events (
@@ -147,12 +147,14 @@ CREATE TABLE IF NOT EXISTS <db>.bpf_kernel_events (
     observed_at  DateTime64(3),
     ingested_at  DateTime64(3)
 ) ENGINE = ReplacingMergeTree ORDER BY (event_id, observed_at)
-TTL observed_at + INTERVAL 720 HOUR;   -- 同上
+TTL toDateTime(observed_at) + INTERVAL 720 HOUR;   -- 同上
 ```
 
 镜像写入为 **best-effort**（逐桶镜像一批次）；ClickHouse 不可用时**不阻断主链路**，关系库仍是权威近期面。
 
-**保留周期（TTL）**：两张镜像表建表即带表级 TTL，表达式 `observed_at + INTERVAL <retention_hours> HOUR`——按 `observed_at` 过期，与关系库删除列（`observed_at < cutoff`）**同列同语义**；保留周期与关系库同源同参（`bpf_telemetry.retention_hours`，缺省 720 小时 = 30 天），`<= 0` 时与关系库同语义禁用（`REMOVE TTL`）。
+**保留周期（TTL）**：两张镜像表建表即带表级 TTL，表达式 `toDateTime(observed_at) + INTERVAL <retention_hours> HOUR`——按 `observed_at` 过期，与关系库删除列（`observed_at < cutoff`）**同列同语义**；保留周期与关系库同源同参（`bpf_telemetry.retention_hours`，缺省 720 小时 = 30 天），`<= 0` 时与关系库同语义禁用（`REMOVE TTL`）。
+
+★ **必须显式 `toDateTime`**：ClickHouse 不接受结果为 `DateTime64` 的 TTL 表达式（`BAD_TTL_EXPRESSION`），直接写 `observed_at + INTERVAL …` 会让建表与 `MODIFY TTL` 双双失败——镜像面静默停用（best-effort 只记一条警告日志）。表级 TTL 只在后台 merge 时生效，确定性的清理路径是 `RunRetention` 的主动 `DELETE WHERE observed_at < '<cutoff>'`（时间戳必须带引号，否则同样是语法错误 ⇒ purge 静默失败、镜像表只增不减）。这两处均已在真实 ClickHouse 上验证（issue #49）。
 
 两点如实说明：
 
@@ -226,7 +228,20 @@ TTL observed_at + INTERVAL 720 HOUR;   -- 同上
 | 加三层 rollup，原始层仍 30 天 | 55.3 亿 | 13.8 亿 | 8.3 亿 | 1.4 亿 | 78.8 亿 | **+43%（反而变大）** |
 | 原始层缩到 7 天 + 三层 rollup | 12.9 亿 | 13.8 亿 | 8.3 亿 | 1.4 亿 | 36.4 亿 | **−34%，且历史覆盖从 30 天扩到 180 天** |
 
-（总量行与摘要行量级小一个数量级，未计入上表；单行字节数随索引与行宽变化，上表只给行数口径，**不作采购规格**。真实环境占用对比见 §9 G2 的后续单。）
+（总量行与摘要行量级小一个数量级，未计入上表；单行字节数随索引与行宽变化，上表只给行数口径，**不作采购规格**。）
+
+**真实环境实测**（issue #52，真实 MySQL 8.0：2 小时 × 15s 节奏 × 32 个 le 槽位 = 480 批，覆盖完整 1m / 5m / 1h 桶）：
+
+| 层 | 实测行数 | 实测速率（行 / 节点·小时） | §4.4 模型 | 偏差 |
+|---|---|---|---|---|
+| raw | 15,360 | 7,680 | 7,680 | 0% |
+| rollup_1m | 3,960 | 1,980 | 1,980 | 0% |
+| rollup_5m | 792 | 396 | 396 | 0% |
+| rollup_1h | 66 | 33 | 33 | 0% |
+
+三档组合按**实测速率**投影：**加三层（原始层仍 720h）= +42%**（模型 +43%）；**原始层缩到 168h + 三层 = −32.8%**（模型 −34%）——差异来自 rollup 层每个时间桶多一行**总量哨兵**（`le = -1`，占 rollup 行数 1/33，上表模型未计）。⇒ 上表的 −34% 是未计哨兵行的口径，实测口径为 −32.8%，相差 1.2 个百分点。
+
+字节口径在 InnoDB 上按扩展（extent）分配，小样本下两张表都落在 ~4 MiB 量级，**不可直接互比** ⇒ 容量对比以**行数口径**为准。原始层与 rollup 层在桶边界对齐窗口上的 P50 / P95 / P99 实测**完全一致**（真实环境同批断言）。
 
 ★ **推荐生产组合**：`BPF_RETENTION_HOURS=168`（原始层 7 天）+ 三层 rollup 默认值 —— 近期查询走原始层，长期查询走 rollup 层。**默认配置未改**（原始层仍 720h），切换属运维显式决策。
 
@@ -295,7 +310,7 @@ TTL observed_at + INTERVAL 720 HOUR;   -- 同上
 | 编号 | 缺口 | 跟踪单 |
 |---|---|---|
 | G1 | ~~ClickHouse 镜像表无 TTL / purge，长期只增不减~~ → **已解决**（表级 TTL + 周期 purge，commit 52bb88d） | [manage-service#43](https://github.com/tuxbuddy/manage-service/issues/43) ✅ |
-| G2 | ~~无存储层 rollup，仅查询期分桶；原始桶长期全量留存~~ → **已解决**（1m/5m/1h 三层 + 保留期驱动选层 + 粒度标注 + 分层清理，commit 8d90da5；容量收益前提与推荐组合见 §4.4） | [manage-service#44](https://github.com/tuxbuddy/manage-service/issues/44) ✅ |
+| G2 | ~~无存储层 rollup，仅查询期分桶；原始桶长期全量留存~~ → **已解决**（1m/5m/1h 三层 + 保留期驱动选层 + 粒度标注 + 分层清理，commit 8d90da5；容量收益前提与推荐组合见 §4.4，真实环境行数与分位一致性实测见 §4.4 实测表） | [manage-service#44](https://github.com/tuxbuddy/manage-service/issues/44) ✅ |
 | G3 | ~~合并前未校验各节点桶边界一致性，可静默错并~~ → **已解决**（稀疏尾桶按样本结转后合并，曲线单调；桶集合与总量不自洽时显式拒绝合并） | [manage-service#46](https://github.com/tuxbuddy/manage-service/issues/46) ✅ |
 | G4 | ~~缺判别性用例；摘要行/桶行截断口径不一致，分母可能被低估~~ → **已解决**（分布与分母同源 + 截断语义统一 + `truncated` 标注 + 判别性用例带红绿验证） | [manage-service#45](https://github.com/tuxbuddy/manage-service/issues/45) ✅ |
 | G5 | ~~进程级 Top-K 与 Profiling 制品的存储归属未落地~~ → **制品侧已解决**（CAS 落盘 + 归属/过期口径 + 保留期清理 + 孤儿上传会话清理，schema 见 §2.5、TTL 见 §3）；**Top-K 侧存储归属已定、实现未落地**（§1 / §7 标注未落地 + 高基数上限口径） | [manage-service#53](https://github.com/tuxbuddy/manage-service/issues/53) ✅（Top-K 实现面 → [manage-service#54](https://github.com/tuxbuddy/manage-service/issues/54)） |

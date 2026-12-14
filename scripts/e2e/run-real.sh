@@ -27,6 +27,12 @@ go test ./internal/app/integration -run TestMySQLControlPlaneIntegration -v
 echo "== Legacy MySQL migration reads =="
 go test ./cmd/migrate-legacy -run TestMySQLLegacySourceReads -v
 
+echo "== ClickHouse bpf 镜像 TTL / purge（#49）=="
+go test ./internal/app/bpftelemetry -run TestClickHouseMirrorRealEnvTTLAndPurge -v
+
+echo "== MySQL rollup 真实环境占用与分位一致性（#52）=="
+go test ./internal/app/bpftelemetry -run TestRollupRealEnvOccupancyAndQuantiles -v
+
 echo "== rpmkeys signature =="
 bash scripts/e2e/make-rpm-fixture.sh
 rpm_file=$(ls deploy/e2e/rpm-fixture/*.rpm | head -1)
