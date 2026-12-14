@@ -186,7 +186,7 @@ func TestAuditIPIPv6Source(t *testing.T) {
 	perform := func(xff string, conn network.Conn) (ip, forwarded string) {
 		// 等本请求的行落库（请求前基线 +1，避免前一用例行满足条件的竞态）。
 		before := auditRowCount()
-		ctx := h.Engine.NewContext()
+		ctx := h.NewContext()
 		var r protocol.Request
 		r.SetRequestURI("/api/v1/favorites")
 		r.Header.SetMethod(http.MethodPost)
@@ -197,7 +197,7 @@ func TestAuditIPIPv6Source(t *testing.T) {
 		r.CopyTo(&ctx.Request)
 		ctx.SetClientIPFunc(clientIPFunc)
 		ctx.SetConn(conn)
-		h.Engine.ServeHTTP(context.Background(), ctx)
+		h.ServeHTTP(context.Background(), ctx)
 		for _, row := range waitForAuditRows(t, before+1) {
 			if row.ForwardedFor == xff {
 				return row.IP, row.ForwardedFor
