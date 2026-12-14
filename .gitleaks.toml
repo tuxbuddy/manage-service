@@ -7,6 +7,12 @@
 #   - scripts/e2e/legacy-trpc.sh:85 同类，X-Register-Token 为 e2e 固定测试令牌。
 #   豁免按路径（paths）而非按规则全局关闭：只放过 e2e 脚本目录，
 #   仓内其它位置命中照常红。新增 e2e 脚本如再触发，走 PR 评审追加路径。
+#
+# ===== 后续新增豁免 =====
+#   - 2026-12-14 commit cc66f7e（#36 rpcx 发现梯子）：trace-xyz-789 ——
+#     服务端 trace 中间件测试的 trace_id 假值，generic-api-key 误报。
+#     该提交使 main 的 secret-scan 判红（run 49278436922），本条按字面量
+#     豁免恢复绿灯；详见下方豁免 3。
 title = "manage-service gitleaks"
 
 [extend]
@@ -36,4 +42,26 @@ paths = [
 description = "服务账号测试夹具的假密钥前缀（历史 commit dfb9420；工作树已改为非凭据形态）"
 regexes = [
     '''msk_ab12cd34''',
+]
+
+# ===== 豁免 3：trace id 测试夹具的假值（2026-12-14）=====
+#
+# 背景：commit cc66f7e（#36 rpcx 发现梯子）的服务端 trace 中间件测试里写了
+# 字面量
+#   "trace-xyz-789"
+# 作为 trace_id 夹具值（metainfo.WithPersistentValue(ctx, TraceIDMetaKey, ...)）。
+# 它不是凭据——trace id 是每请求随机生成的关联标识，这里是测试固定的假值；
+# 但通用规则 generic-api-key 把「键值对里的长字符串字面量」也纳入命中，
+# 于是 main 的 secret-scan 判红（run 49278436922，177 commits 中 1 处命中，
+# 定位到该行）。
+#
+# 为什么按字面量豁免而不是按路径豁免：路径豁免会让该测试文件里**将来**出现的
+# 真凭据也不再被拦；字面量豁免只放过这一个已知假值，其它位置照常红。
+#
+# 该字面量只存在于历史 commit——gitleaks 扫全量 git 历史，已推送的 commit
+# 无法就地改写。
+[[allowlists]]
+description = "rpcx trace 中间件测试的 trace_id 假值（历史 commit cc66f7e）"
+regexes = [
+    '''trace-xyz-789''',
 ]
