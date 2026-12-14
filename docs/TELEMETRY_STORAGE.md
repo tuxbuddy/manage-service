@@ -1,6 +1,6 @@
 # 遥测存储设计（System Telemetry Storage Design）
 
-> 状态：Proposed（ADR-0002 待组织级评审 L3 过审；本仓实现已按本文口径运行，缺口项见 §9）
+> 状态：生效中（[ADR-0002](https://github.com/TuxBuddy/TuxBuddy/blob/main/docs/ADRs/ADR-0002-unified-system-telemetry-storage.md) 已于 2026-12-14 通过组织级 L3 评审 → **Accepted**，评审记录 [TuxBuddy#27](https://github.com/tuxbuddy/TuxBuddy/issues/27)；本仓实现已按本文口径运行，缺口项见 §9）
 > 日期：2026-12-14 · 关联：[TuxBuddy/TuxBuddy#12](https://github.com/tuxbuddy/TuxBuddy/issues/12)（Epic：统一遥测存储）、[manage-service#42](https://github.com/tuxbuddy/manage-service/issues/42)、[manage-service#53](https://github.com/tuxbuddy/manage-service/issues/53)（§9 G5 制品侧）、[manage-service#54](https://github.com/tuxbuddy/manage-service/issues/54)（§9 G5 Top-K 侧）、[ADR-0002](https://github.com/TuxBuddy/TuxBuddy/blob/main/docs/ADRs/ADR-0002-unified-system-telemetry-storage.md)
 > 适用：manage-service（控制面遥测面）· manage-agent（采集与补发面）
 
