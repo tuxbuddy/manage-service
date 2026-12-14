@@ -54,6 +54,9 @@ type Config struct {
 	CORSAllowOrigins []string `yaml:"cors_allow_origins"`
 	// Tracing OTLP 导出；Endpoint 空 = 只装本地 provider。
 	Tracing TracingConfig `yaml:"tracing"`
+	// OTelExport 指标与内核事件的 OpenTelemetry 语义导出（issue #39）；
+	// 缺省关闭（Enabled=false），开启才拉起导出协程。
+	OTelExport OTelExportConfig `yaml:"otel_export"`
 	// ClickHouse 可选指标存储；URL 为空时使用关系库。
 	ClickHouse ClickHouseConfig `yaml:"clickhouse"`
 	// AI 会话附件本地兼容存储（issue #4 收敛后 manage-service 不再维护
@@ -594,6 +597,26 @@ type IdempotencyConfig struct {
 	RetentionHours int `yaml:"retention_hours"`
 }
 
+// OTelExportConfig 控制指标（metric_samples）与内核事件（bpf_kernel_events）
+// 的 OpenTelemetry 语义导出（issue #39，映射表见 docs/OTEL_EXPORT.md）。
+// 缺省关闭：Enabled=false 时 bootstrap 不拉起任何导出协程（零行为变化）。
+type OTelExportConfig struct {
+	// Enabled 总开关；缺省 false（关闭）。
+	Enabled bool `yaml:"enabled"`
+	// Endpoint OTLP/HTTP 端点基址（不带 /v1/metrics、/v1/logs 路径）；
+	// 缺省 http://127.0.0.1:4318（OTLP/HTTP 标准本地端口）。
+	Endpoint string `yaml:"endpoint"`
+	// IntervalSec 导出周期（秒）；缺省 30。
+	IntervalSec int `yaml:"interval_sec"`
+	// BatchSize 单个 OTLP 请求的最大行数（指标点 / 日志记录）；缺省 500。
+	BatchSize int `yaml:"batch_size"`
+	// QueueSize 有界发送队列深度（以批为单位）；队列满即丢弃该批并计数
+	//（背压口径，见 internal/app/otelexport）；缺省 8。
+	QueueSize int `yaml:"queue_size"`
+	// TimeoutSec 单次 OTLP HTTP 请求超时（秒）；缺省 10。
+	TimeoutSec int `yaml:"timeout_sec"`
+}
+
 // VerifyConfig 修复效果验证任务的窗口与 worker 节奏（issue #31）。
 type VerifyConfig struct {
 	// WorkerIntervalSec worker 采样轮询间隔（秒），缺省 15。
@@ -883,6 +906,16 @@ func Load() (*Config, error) {
 			Protocol:   config.GetStringWithDefault("TRACING_PROTOCOL", "grpc"),
 			Insecure:   parseBoolDefault("TRACING_INSECURE", true),
 			SampleRate: parseFloatDefault("TRACING_SAMPLE_RATE", 1.0),
+		},
+		// OTel 语义导出（issue #39）：缺省关闭（Enabled=false），显式
+		// OTEL_EXPORT_ENABLED=true 才生效。
+		OTelExport: OTelExportConfig{
+			Enabled:     parseBoolDefault("OTEL_EXPORT_ENABLED", false),
+			Endpoint:    config.GetStringWithDefault("OTEL_EXPORT_ENDPOINT", "http://127.0.0.1:4318"),
+			IntervalSec: config.GetIntWithDefault("OTEL_EXPORT_INTERVAL_SEC", 30),
+			BatchSize:   config.GetIntWithDefault("OTEL_EXPORT_BATCH_SIZE", 500),
+			QueueSize:   config.GetIntWithDefault("OTEL_EXPORT_QUEUE_SIZE", 8),
+			TimeoutSec:  config.GetIntWithDefault("OTEL_EXPORT_TIMEOUT_SEC", 10),
 		},
 		AI: AIConfig{
 			AttachmentDir:            config.GetStringWithDefault("AI_ATTACHMENT_DIR", "./data/ai-attachments"),

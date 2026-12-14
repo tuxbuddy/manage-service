@@ -387,3 +387,31 @@ func (r *BPFTelemetryRepository) DeleteOrphanHistogramBuckets(ctx context.Contex
 		"DELETE FROM bpf_histogram_buckets WHERE sample_id NOT IN " +
 			"(SELECT id FROM bpf_histogram_samples)").Error
 }
+
+// MaxKernelEventID 返回内核事件表的最大自增 id（无行时为 0）；OTel 导出
+// 游标初始化用（issue #39：只增量拉取启动后的新事件，不回填历史）。
+func (r *BPFTelemetryRepository) MaxKernelEventID(ctx context.Context) (uint64, error) {
+	var id *uint64
+	if err := r.db.WithContext(ctx).Model(&model.BPFKernelEvent{}).
+		Select("MAX(id)").Scan(&id).Error; err != nil {
+		return 0, err
+	}
+	if id == nil {
+		return 0, nil
+	}
+	return *id, nil
+}
+
+// ListKernelEventsAfterID 按自增 id 游标升序取新内核事件（OTel 导出面
+// 增量拉取，issue #39）：`id > afterID`、limit 截断（缺省 1000，上限 10000）。
+func (r *BPFTelemetryRepository) ListKernelEventsAfterID(ctx context.Context,
+	afterID uint64, limit int,
+) ([]*model.BPFKernelEvent, error) {
+	if limit <= 0 || limit > 10000 {
+		limit = 1000
+	}
+	var rows []*model.BPFKernelEvent
+	err := r.db.WithContext(ctx).Where("id > ?", afterID).
+		Order("id ASC").Limit(limit).Find(&rows).Error
+	return rows, err
+}

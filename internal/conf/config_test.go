@@ -326,3 +326,51 @@ agent:
 		t.Fatalf("env 0 must disable token TTL, got %d", GlobalConfig.Agent.TokenTTLHours)
 	}
 }
+
+// OTel 语义导出（issue #39）：**缺省关闭**（Enabled=false，零行为变化）；
+// OTEL_EXPORT_* env 显式开启并覆盖参数，缺省值齐全。
+func TestLoadOTelExportConfig(t *testing.T) {
+	os.Unsetenv("OTEL_EXPORT_ENABLED")
+	os.Unsetenv("OTEL_EXPORT_ENDPOINT")
+	os.Unsetenv("OTEL_EXPORT_INTERVAL_SEC")
+	os.Unsetenv("OTEL_EXPORT_BATCH_SIZE")
+	os.Unsetenv("OTEL_EXPORT_QUEUE_SIZE")
+	os.Unsetenv("OTEL_EXPORT_TIMEOUT_SEC")
+	if err := Init(); err != nil {
+		t.Fatalf("Init 失败: %v", err)
+	}
+	if GlobalConfig.OTelExport.Enabled {
+		t.Fatal("OTel 导出缺省必须关闭（开关缺省 OFF，零行为变化）")
+	}
+	if GlobalConfig.OTelExport.Endpoint != "http://127.0.0.1:4318" {
+		t.Fatalf("endpoint 缺省 = %q, want http://127.0.0.1:4318",
+			GlobalConfig.OTelExport.Endpoint)
+	}
+	if GlobalConfig.OTelExport.IntervalSec != 30 ||
+		GlobalConfig.OTelExport.BatchSize != 500 ||
+		GlobalConfig.OTelExport.QueueSize != 8 ||
+		GlobalConfig.OTelExport.TimeoutSec != 10 {
+		t.Fatalf("缺省参数 = %+v, want 30/500/8/10", GlobalConfig.OTelExport)
+	}
+
+	t.Setenv("OTEL_EXPORT_ENABLED", "true")
+	t.Setenv("OTEL_EXPORT_ENDPOINT", "http://collector:4318")
+	t.Setenv("OTEL_EXPORT_INTERVAL_SEC", "15")
+	t.Setenv("OTEL_EXPORT_QUEUE_SIZE", "2")
+	if err := Init(); err != nil {
+		t.Fatalf("Init(开启) 失败: %v", err)
+	}
+	cfg := GlobalConfig.OTelExport
+	if !cfg.Enabled || cfg.Endpoint != "http://collector:4318" ||
+		cfg.IntervalSec != 15 || cfg.QueueSize != 2 {
+		t.Fatalf("env 覆盖未生效: %+v", cfg)
+	}
+
+	t.Setenv("OTEL_EXPORT_ENABLED", "false")
+	if err := Init(); err != nil {
+		t.Fatalf("Init(关闭) 失败: %v", err)
+	}
+	if GlobalConfig.OTelExport.Enabled {
+		t.Fatal("OTEL_EXPORT_ENABLED=false 必须生效")
+	}
+}

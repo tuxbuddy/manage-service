@@ -44,6 +44,7 @@ import (
 	eventapp "github.com/tuxbuddy/manage-service/internal/app/event"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	opsapp "github.com/tuxbuddy/manage-service/internal/app/ops"
+	otelexport "github.com/tuxbuddy/manage-service/internal/app/otelexport"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
 	appservices "github.com/tuxbuddy/manage-service/internal/app/services"
@@ -432,6 +433,12 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	async.GoSafeLabeled("metric-retention", func() { metricsvc.NewService().RunRetention(app.Context(), cfg.Metric.RetentionHours, logger) })
 	// bpf 遥测保留期（issue #8）：直方图/内核事件过期行清理。
 	async.GoSafeLabeled("bpf-telemetry-retention", func() { bpftelemetry.NewService().RunRetention(app.Context(), logger) })
+	// OTel 语义导出（issue #39）：缺省关闭（OTEL_EXPORT_ENABLED=false →
+	// New 返回 nil，不拉起任何协程，零行为变化）；开启后周期导出指标与
+	// 内核事件（有界队列 + 丢弃计数，背压不反压摄取/查询路径）。
+	if exp := otelexport.New(cfg.OTelExport); exp != nil {
+		async.GoSafeLabeled("otel-exporter", func() { exp.Run(app.Context()) })
+	}
 	// 制品保留期（issue #53）：过期制品（行 + CAS 文件）、停滞的分片上传会话、
 	// 崩溃残留的临时文件。人工上传的运维物料不带过期时刻，不在清理范围。
 	async.GoSafeLabeled("artifact-retention", func() { artifactapp.NewService().RunRetention(app.Context(), logger) })

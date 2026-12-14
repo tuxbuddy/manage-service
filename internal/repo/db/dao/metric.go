@@ -90,3 +90,29 @@ func (r *MetricRepository) DeleteBefore(ctx context.Context, cutoff time.Time) (
 	result := r.db.WithContext(ctx).Where("ts < ?", cutoff).Delete(&model.MetricSample{})
 	return result.RowsAffected, result.Error
 }
+
+// MaxID 返回采样点表的最大自增 id（无行时为 0）；OTel 导出游标初始化用
+// （issue #39：导出面只增量拉取启动后的新行，不回填历史）。
+func (r *MetricRepository) MaxID(ctx context.Context) (uint64, error) {
+	var id *uint64
+	if err := r.db.WithContext(ctx).Model(&model.MetricSample{}).
+		Select("MAX(id)").Scan(&id).Error; err != nil {
+		return 0, err
+	}
+	if id == nil {
+		return 0, nil
+	}
+	return *id, nil
+}
+
+// ListAfterID 按自增 id 游标升序取新采样点（OTel 导出面增量拉取，
+// issue #39）：`id > afterID`、limit 截断（缺省 1000，上限 10000）。
+func (r *MetricRepository) ListAfterID(ctx context.Context, afterID uint64, limit int) ([]*model.MetricSample, error) {
+	if limit <= 0 || limit > 10000 {
+		limit = 1000
+	}
+	var rows []*model.MetricSample
+	err := r.db.WithContext(ctx).Where("id > ?", afterID).
+		Order("id ASC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
