@@ -39,8 +39,8 @@ const (
 // (event_id, subscription_id) 一行——event_id 幂等，重放不产生重复行；
 // attempts / last_error / last_status 支撑失败列表与重试计数。
 type EventDelivery struct {
-	ID       uint64 `gorm:"primaryKey" json:"id"`
-	EventID   string `gorm:"size:64;not null;uniqueIndex:uk_event_delivery_sub" json:"event_id"`
+	ID      uint64 `gorm:"primaryKey" json:"id"`
+	EventID string `gorm:"size:64;not null;uniqueIndex:uk_event_delivery_sub" json:"event_id"`
 	// SubscriptionID 与 EventID 联合唯一（同事件对多订阅各投一行）。
 	SubscriptionID uint64 `gorm:"not null;uniqueIndex:uk_event_delivery_sub;index" json:"subscription_id"`
 	EventType      string `gorm:"size:64;not null;index" json:"event_type"`
@@ -55,7 +55,7 @@ type EventDelivery struct {
 	// LastError 最近一次失败原因（截断存储）。
 	LastError string `gorm:"size:512" json:"last_error"`
 	// LastStatus 最近一次 HTTP 状态码（2xx 记 200；无响应记 0）。
-	LastStatus int        `gorm:"not null;default:0" json:"last_status"`
+	LastStatus  int        `gorm:"not null;default:0" json:"last_status"`
 	DeliveredAt *time.Time `json:"delivered_at,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
