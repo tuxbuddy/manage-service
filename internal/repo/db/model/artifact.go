@@ -20,7 +20,12 @@ type Artifact struct {
 	Source string `gorm:"size:16;not null;default:operator" json:"source"`
 	// ExpiresAt 制品过期时刻（issue #53）：过期后由清理器删除「行 + CAS 文件」。
 	// nil = 永不过期（人工上传的运维物料）；节点诊断制品带过期时刻。
-	ExpiresAt   *time.Time `gorm:"index" json:"expires_at,omitempty"`
+	ExpiresAt *time.Time `gorm:"index" json:"expires_at,omitempty"`
+	// ProjectID 物料归属项目（issue #75 跨部门隔离）：
+	//   - 非 0：只有该项目成员（与超管）可见可下载；
+	//   - 0：未指定项目（历史数据 / 未传 project_id 的上传）——仅创建者与
+	//     超管可见，不再全局共享。
+	ProjectID   uint64     `gorm:"not null;default:0;index" json:"project_id"`
 	CreatedBy   uint64     `gorm:"not null;default:0" json:"created_by"`
 	CreatedName string     `gorm:"size:64" json:"created_name"`
 	CreatedAt   time.Time  `json:"created_at"`
@@ -30,13 +35,16 @@ func (Artifact) TableName() string { return "artifacts" }
 
 // ArtifactUpload 分片上传会话。
 type ArtifactUpload struct {
-	ID          uint64    `gorm:"primaryKey" json:"id"`
-	Name        string    `gorm:"size:255" json:"name"`
-	Filename    string    `gorm:"size:255" json:"filename"`
-	Size        int64     `gorm:"not null" json:"size"`
-	ChunkSize   int64     `gorm:"not null" json:"chunk_size"`
-	TotalChunks int       `gorm:"not null" json:"total_chunks"`
-	Status      string    `gorm:"size:16;not null;index" json:"status"`
+	ID          uint64 `gorm:"primaryKey" json:"id"`
+	Name        string `gorm:"size:255" json:"name"`
+	Filename    string `gorm:"size:255" json:"filename"`
+	Size        int64  `gorm:"not null" json:"size"`
+	ChunkSize   int64  `gorm:"not null" json:"chunk_size"`
+	TotalChunks int    `gorm:"not null" json:"total_chunks"`
+	Status      string `gorm:"size:16;not null;index" json:"status"`
+	// ProjectID 会话归属项目（issue #75）：begin 时校验成员资格并落行，
+	// complete 时写进产物行——分片上传与单请求上传的项目口径一致。
+	ProjectID   uint64    `gorm:"not null;default:0" json:"project_id"`
 	CreatedBy   uint64    `gorm:"not null;default:0" json:"created_by"`
 	CreatedName string    `gorm:"size:64" json:"created_name"`
 	CreatedAt   time.Time `json:"created_at"`

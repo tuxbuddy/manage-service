@@ -39,11 +39,42 @@ func (r *ArtifactRepository) GetBySHA256(ctx context.Context, sha string) (*mode
 	return &artifact, nil
 }
 
-func (r *ArtifactRepository) List(ctx context.Context, page, pageSize int, keyword string) ([]*model.Artifact, int64, error) {
+// ArtifactScope 物料列表的数据范围（issue #75 跨部门隔离）。
+// 三种互斥视角，按优先级：ProjectID 显式过滤 > All 超管全量 > 可见集合兜底。
+type ArtifactScope struct {
+	// All 超管视角：不过滤（ProjectID 非 0 时仍按项目过滤）。
+	All bool
+	// ProjectID 显式项目过滤（0 = 不指定）。
+	ProjectID uint64
+	// VisibleProjects 普通用户可见（成员）项目集合。
+	VisibleProjects []uint64
+	// UserID 兜底可见性：project_id=0 的行仅创建者可见。
+	UserID uint64
+}
+
+func (r *ArtifactRepository) List(ctx context.Context, page, pageSize int, keyword string,
+	scope ArtifactScope,
+) ([]*model.Artifact, int64, error) {
 	query := r.db.WithContext(ctx).Model(&model.Artifact{})
 	if keyword != "" {
 		like := "%" + keyword + "%"
-		query = query.Where("name LIKE ? OR filename LIKE ? OR sha256 LIKE ?", like, like, like)
+		// 显式括号：与下方 scope 条件（含 OR）组合时保持优先级。
+		query = query.Where("(name LIKE ? OR filename LIKE ? OR sha256 LIKE ?)", like, like, like)
+	}
+	switch {
+	case scope.ProjectID != 0:
+		query = query.Where("project_id = ?", scope.ProjectID)
+	case scope.All:
+		// 超管全量。
+	default:
+		// 成员项目 ∪ 自己上传的未指定项目行；括号防与 keyword 条件的 OR 串接。
+		if len(scope.VisibleProjects) > 0 {
+			query = query.Where(
+				"(project_id IN ? OR (project_id = 0 AND created_by = ?))",
+				scope.VisibleProjects, scope.UserID)
+		} else {
+			query = query.Where("project_id = 0 AND created_by = ?", scope.UserID)
+		}
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {

@@ -491,7 +491,9 @@ func (b *bridge) handleUploadFinish(ctx context.Context, conn net.Conn, frame *p
 	if name == "" {
 		name = "agent-file"
 	}
-	artifact, err := appservices.Get().Artifact.Save(ctx, &model.User{Username: "legacy-tcp-agent"},
+	// 旧协议 file_put 无部门上下文：project_id=0（未指定项目，issue #75 口径
+	// 下仅超管可见）。
+	artifact, err := appservices.Get().Artifact.Save(ctx, &model.User{Username: "legacy-tcp-agent"}, 0,
 		name, name, "application/octet-stream", bytes.NewReader(buf.Bytes()), int64(buf.Len()))
 	if err != nil {
 		_ = writeFrame(conn, frame.SeqID, protocol.TypeArtifactPutFinishResp,

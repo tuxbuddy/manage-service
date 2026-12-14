@@ -5321,6 +5321,10 @@
           "name": {
             "type": "string"
           },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
           "sha256": {
             "type": "string"
           },
@@ -5341,6 +5345,7 @@
           "size",
           "content_type",
           "source",
+          "project_id",
           "created_by",
           "created_name",
           "created_at"
@@ -5374,6 +5379,10 @@
           "name": {
             "type": "string"
           },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
           "size": {
             "format": "int64",
             "type": "integer"
@@ -5397,6 +5406,7 @@
           "chunk_size",
           "total_chunks",
           "status",
+          "project_id",
           "created_by",
           "created_name",
           "created_at",
@@ -13239,6 +13249,7 @@
     },
     "/api/v1/artifacts": {
       "get": {
+        "description": "listArtifacts 物料列表（issue #75 跨部门隔离）：project_id 显式过滤先做\n项目成员资格校验（非成员 403 no permission for project，与项目级接口同\n口径）；不传按操作者可见项目集合回落，不再返回全局物料。",
         "operationId": "get_api_v1_artifacts",
         "responses": {
           "200": {
@@ -13306,6 +13317,7 @@
             "bearerAuth": []
           }
         ],
+        "summary": "listArtifacts 物料列表（issue #75 跨部门隔离）：project_id 显式过滤先做",
         "tags": [
           "artifact"
         ],
@@ -13390,6 +13402,10 @@
                   "name": {
                     "type": "string"
                   },
+                  "project_id": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
                   "size": {
                     "format": "int64",
                     "type": "integer"
@@ -13399,7 +13415,8 @@
                   "name",
                   "filename",
                   "size",
-                  "chunk_size"
+                  "chunk_size",
+                  "project_id"
                 ],
                 "type": "object"
               }
@@ -13901,6 +13918,7 @@
     },
     "/api/v1/artifacts/{artifact_id}/download": {
       "get": {
+        "description": "downloadArtifact 直连下载（issue #75 期望 2）：与列表同数据范围——\n过滤了列表也挡不住直连下载，跨部门 GET 一律 403。",
         "operationId": "get_api_v1_artifacts__artifact_id_download",
         "parameters": [
           {
@@ -13956,6 +13974,7 @@
             "bearerAuth": []
           }
         ],
+        "summary": "downloadArtifact 直连下载（issue #75 期望 2）：与列表同数据范围——",
         "tags": [
           "artifact"
         ],

@@ -14,6 +14,7 @@ import (
 
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -59,6 +60,16 @@ func pathInt(c *app.RequestContext, name string) (int, error) {
 
 func forbidden(message string) error {
 	return apperrors.Forbidden(message)
+}
+
+// queryProjectID 解析 project_id query 参数（issue #75 等项目过滤入口）：
+// 空 = 不指定（0）；非法值 400 project_id must be a positive integer。
+func queryProjectID(c *app.RequestContext) (uint64, error) {
+	raw := strings.TrimSpace(c.Query("project_id"))
+	if raw == "" {
+		return 0, nil
+	}
+	return ids.ParseProject(raw)
 }
 
 func queryInt(c *app.RequestContext, name string, fallback int) int {

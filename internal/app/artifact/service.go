@@ -16,6 +16,7 @@ import (
 
 	"gorm.io/gorm"
 
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
@@ -43,6 +44,11 @@ type Service struct {
 	chunkBytes  int64
 	retention   int
 	uploadGrace int
+	// projects 物料项目归属的成员资格校验（issue #75）：显式 project_id 的
+	// 上传/列表与项目级接口共用同一 deny 口径（projects.Get）。
+	projects *projectsvc.Service
+	// projectRepo 可见项目集合（列表兜底范围）。
+	projectRepo *dao.ProjectRepository
 }
 
 func NewService() *Service {
@@ -69,30 +75,41 @@ func NewService() *Service {
 	return &Service{
 		repo: dao.NewArtifactRepository(), root: root, maxBytes: maxBytes,
 		chunkBytes: chunkBytes, retention: retention, uploadGrace: uploadGrace,
+		projects: projectsvc.NewService(), projectRepo: dao.NewProjectRepository(),
 	}
 }
 
 // Save 保存一个完整文件（multipart / 单请求上传）——人工上传的运维物料，
 // 不设过期时刻（运维物料由使用方显式删除，保留期清理器不碰）。
-func (s *Service) Save(ctx context.Context, operator *model.User, name, filename, contentType string,
-	reader io.Reader, size int64,
+// projectID 归属项目（issue #75）：非 0 时校验操作者成员资格后落行。
+func (s *Service) Save(ctx context.Context, operator *model.User, projectID uint64,
+	name, filename, contentType string, reader io.Reader, size int64,
 ) (*model.Artifact, error) {
-	return s.save(ctx, operator, name, filename, contentType, reader, size, artifactSourceOperator)
+	return s.save(ctx, operator, projectID, name, filename, contentType, reader, size, artifactSourceOperator)
 }
 
 // SaveAgentArtifact 保存节点侧上传的制品（诊断 profiling 制品 / file_pull 物料）：
-// 建行即写过期时刻，由保留期清理器回收（issue #53）。
-func (s *Service) SaveAgentArtifact(ctx context.Context, operator *model.User, name, filename,
-	contentType string, reader io.Reader, size int64,
+// 建行即写过期时刻，由保留期清理器回收（issue #53）。projectID 由调用方从
+// agent 行取（节点归属项目可信，不再走操作者成员资格校验）。
+func (s *Service) SaveAgentArtifact(ctx context.Context, operator *model.User, projectID uint64,
+	name, filename, contentType string, reader io.Reader, size int64,
 ) (*model.Artifact, error) {
-	return s.save(ctx, operator, name, filename, contentType, reader, size, artifactSourceAgent)
+	return s.save(ctx, operator, projectID, name, filename, contentType, reader, size, artifactSourceAgent)
 }
 
-func (s *Service) save(ctx context.Context, operator *model.User, name, filename, contentType string,
-	reader io.Reader, size int64, source string,
+func (s *Service) save(ctx context.Context, operator *model.User, projectID uint64,
+	name, filename, contentType string, reader io.Reader, size int64, source string,
 ) (*model.Artifact, error) {
 	if operator == nil {
 		return nil, apperrors.Unauthorized("login required")
+	}
+	// 显式项目归属的成员资格校验（issue #75）：非成员 403 no permission for
+	// project、项目不存在 404——与 /projects/:id/* 级接口同口径。agent 来源
+	// （source=agent）的项目由节点行推导，跳过（合成操作者无成员关系）。
+	if source == artifactSourceOperator {
+		if err := s.requireProjectAccess(ctx, operator, projectID); err != nil {
+			return nil, err
+		}
 	}
 	if size > s.maxBytes {
 		return nil, apperrors.BadRequest("artifact is too large")
@@ -152,7 +169,7 @@ func (s *Service) save(ctx context.Context, operator *model.User, name, filename
 		Name: strings.TrimSpace(name), Filename: strings.TrimSpace(filename),
 		MD5: md5Hex, SHA256: shaHex, Size: written, ContentType: contentType,
 		StoragePath: storagePath, CreatedBy: operator.ID, CreatedName: operator.Username,
-		CreatedAt: now, Source: source,
+		CreatedAt: now, Source: source, ProjectID: projectID,
 	}
 	// 过期时刻（issue #53）：只有节点侧制品带过期时刻（保留期 <= 0 表示不自动
 	// 清理，过期时刻留空，清理器跳过）；人工运维物料不自动过期。
@@ -179,9 +196,88 @@ func (s *Service) Get(ctx context.Context, id uint64) (*model.Artifact, error) {
 	return artifact, nil
 }
 
-func (s *Service) List(ctx context.Context, page, pageSize int, keyword string) ([]*model.Artifact, int64, int, int, error) {
+// GetFor 读取单个物料并校验数据范围（issue #75）：详情/下载与列表同口径，
+// 跨部门直连 GET /artifacts/:id 与 /download 一律 403（不存在仍 404）。
+func (s *Service) GetFor(ctx context.Context, operator *model.User, id uint64) (*model.Artifact, error) {
+	artifact, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireVisible(ctx, operator, artifact); err != nil {
+		return nil, err
+	}
+	return artifact, nil
+}
+
+// requireProjectAccess 项目成员资格校验（issue #75）：projectID=0 放行
+// （未指定项目）；否则复用项目域 projects.Get——非成员 403 no permission
+// for project、项目不存在 404，与 /projects/:id/* 级接口逐字同口径。
+func (s *Service) requireProjectAccess(ctx context.Context, operator *model.User, projectID uint64) error {
+	if projectID == 0 {
+		return nil
+	}
+	_, err := s.projects.Get(ctx, operator, projectID)
+	return err
+}
+
+// requireVisible 单物料可见性（issue #75）：
+//   - 超管全量；
+//   - project_id 非 0：项目成员可见；
+//   - project_id = 0（历史行 / 未指定项目）：仅创建者可见。
+func (s *Service) requireVisible(ctx context.Context, operator *model.User, artifact *model.Artifact) error {
+	if operator == nil {
+		return apperrors.Unauthorized("login required")
+	}
+	if operator.IsSuperAdmin {
+		return nil
+	}
+	if artifact.ProjectID == 0 {
+		if artifact.CreatedBy == operator.ID {
+			return nil
+		}
+		return apperrors.Forbidden("no permission for this artifact")
+	}
+	visible, err := s.projectRepo.ListProjectIDsForUser(ctx, operator.ID)
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	for _, id := range visible {
+		if id == artifact.ProjectID {
+			return nil
+		}
+	}
+	return apperrors.Forbidden("no permission for this artifact")
+}
+
+// List 按操作者数据范围分页列出物料（issue #75 跨部门隔离）：
+//   - projectID 非 0：先做项目成员资格校验（非成员 403），再按该项目过滤；
+//   - 超管不传：全量；
+//   - 普通用户不传：可见项目集合 ∪ 自己上传的未指定项目行（不再是全局）。
+func (s *Service) List(ctx context.Context, operator *model.User, projectID uint64,
+	page, pageSize int, keyword string,
+) ([]*model.Artifact, int64, int, int, error) {
+	if operator == nil {
+		return nil, 0, 0, 0, apperrors.Unauthorized("login required")
+	}
 	page, pageSize = paging.Normalize(page, pageSize, 20, 100)
-	rows, total, err := s.repo.List(ctx, page, pageSize, strings.TrimSpace(keyword))
+	scope := dao.ArtifactScope{}
+	switch {
+	case projectID != 0:
+		if err := s.requireProjectAccess(ctx, operator, projectID); err != nil {
+			return nil, 0, page, pageSize, err
+		}
+		scope.ProjectID = projectID
+	case operator.IsSuperAdmin:
+		scope.All = true
+	default:
+		visible, err := s.projectRepo.ListProjectIDsForUser(ctx, operator.ID)
+		if err != nil {
+			return nil, 0, page, pageSize, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+		}
+		scope.VisibleProjects = visible
+		scope.UserID = operator.ID
+	}
+	rows, total, err := s.repo.List(ctx, page, pageSize, strings.TrimSpace(keyword), scope)
 	if err != nil {
 		return nil, 0, page, pageSize, apperrors.Wrap(apperrors.CodeDBError, "list artifacts failed", err)
 	}
@@ -207,11 +303,16 @@ func (s *Service) Open(artifact *model.Artifact) (*os.File, error) {
 
 // ---- 分片上传 ----
 
-func (s *Service) BeginUpload(ctx context.Context, operator *model.User, name, filename string,
-	size, chunkSize int64,
+// BeginUpload 开启分片上传会话。projectID 归属项目（issue #75）：非 0 时
+// 校验成员资格并落进行话，complete 时写进产物行——与单请求上传同口径。
+func (s *Service) BeginUpload(ctx context.Context, operator *model.User, projectID uint64,
+	name, filename string, size, chunkSize int64,
 ) (*model.ArtifactUpload, error) {
 	if operator == nil {
 		return nil, apperrors.Unauthorized("login required")
+	}
+	if err := s.requireProjectAccess(ctx, operator, projectID); err != nil {
+		return nil, err
 	}
 	if size <= 0 || size > s.maxBytes {
 		return nil, apperrors.BadRequest("invalid artifact size")
@@ -226,6 +327,7 @@ func (s *Service) BeginUpload(ctx context.Context, operator *model.User, name, f
 	upload := &model.ArtifactUpload{
 		Name: strings.TrimSpace(name), Filename: strings.TrimSpace(filename), Size: size,
 		ChunkSize: chunkSize, TotalChunks: total, Status: uploadStatusOpen,
+		ProjectID: projectID,
 		CreatedBy: operator.ID, CreatedName: operator.Username, CreatedAt: time.Now().UTC(),
 	}
 	if err := s.repo.CreateUpload(ctx, upload); err != nil {
@@ -317,7 +419,7 @@ func (s *Service) CompleteUpload(ctx context.Context, operator *model.User, uplo
 	if name == "" {
 		name = upload.Name
 	}
-	artifact, err := s.Save(ctx, operator, name, upload.Filename, "", tmp, upload.Size)
+	artifact, err := s.Save(ctx, operator, upload.ProjectID, name, upload.Filename, "", tmp, upload.Size)
 	if err != nil {
 		return nil, err
 	}

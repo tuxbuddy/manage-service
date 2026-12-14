@@ -9,6 +9,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
+	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -48,7 +49,17 @@ func uploadArtifact(ctx context.Context, c *app.RequestContext) {
 	}
 	defer file.Close()
 	name := strings.TrimSpace(c.PostForm("name"))
-	artifact, err := S().Artifact.Save(ctx, user, name, header.Filename,
+	// 归属项目（issue #75）：可选 project_id 表单字段；服务层校验成员资格。
+	projectID := uint64(0)
+	if raw := strings.TrimSpace(c.PostForm("project_id")); raw != "" {
+		id, perr := ids.ParseProject(raw)
+		if perr != nil {
+			resp.Fail(ctx, c, perr)
+			return
+		}
+		projectID = id
+	}
+	artifact, err := S().Artifact.Save(ctx, user, projectID, name, header.Filename,
 		header.Header.Get("Content-Type"), file, header.Size)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -57,8 +68,20 @@ func uploadArtifact(ctx context.Context, c *app.RequestContext) {
 	resp.Success(c, map[string]any{"artifact": artifact})
 }
 
+// listArtifacts 物料列表（issue #75 跨部门隔离）：project_id 显式过滤先做
+// 项目成员资格校验（非成员 403 no permission for project，与项目级接口同
+// 口径）；不传按操作者可见项目集合回落，不再返回全局物料。
 func listArtifacts(ctx context.Context, c *app.RequestContext) {
-	rows, total, page, pageSize, err := S().Artifact.List(ctx,
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := queryProjectID(c)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	rows, total, page, pageSize, err := S().Artifact.List(ctx, user, projectID,
 		queryInt(c, "page", 1), queryInt(c, "page_size", 20), c.Query("keyword"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -68,12 +91,17 @@ func listArtifacts(ctx context.Context, c *app.RequestContext) {
 }
 
 func getArtifact(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
 	id, err := pathID(c, "artifact_id")
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	artifact, err := S().Artifact.Get(ctx, id)
+	// 详情与列表同数据范围（issue #75）：跨部门直连读取 403。
+	artifact, err := S().Artifact.GetFor(ctx, user, id)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -81,13 +109,19 @@ func getArtifact(ctx context.Context, c *app.RequestContext) {
 	resp.Success(c, map[string]any{"artifact": artifact})
 }
 
+// downloadArtifact 直连下载（issue #75 期望 2）：与列表同数据范围——
+// 过滤了列表也挡不住直连下载，跨部门 GET 一律 403。
 func downloadArtifact(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
 	id, err := pathID(c, "artifact_id")
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	artifact, err := S().Artifact.Get(ctx, id)
+	artifact, err := S().Artifact.GetFor(ctx, user, id)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -107,7 +141,8 @@ func deleteArtifact(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	artifact, err := S().Artifact.Get(ctx, id)
+	// 先做数据范围校验（issue #75），再保留「仅创建者或超管可删」的既有约束。
+	artifact, err := S().Artifact.GetFor(ctx, user, id)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -133,12 +168,14 @@ func beginArtifactUpload(ctx context.Context, c *app.RequestContext) {
 		Filename  string `json:"filename"`
 		Size      int64  `json:"size"`
 		ChunkSize int64  `json:"chunk_size"`
+		// ProjectID 归属项目（issue #75）：可选；服务层校验成员资格。
+		ProjectID uint64 `json:"project_id"`
 	}
 	if err := bindJSON(c, &req); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	upload, err := S().Artifact.BeginUpload(ctx, user, req.Name, req.Filename,
+	upload, err := S().Artifact.BeginUpload(ctx, user, req.ProjectID, req.Name, req.Filename,
 		req.Size, req.ChunkSize)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -272,9 +309,16 @@ func UploadAgentArtifact(ctx context.Context, c *app.RequestContext) {
 	name := strings.TrimSpace(c.PostForm("name"))
 	// 节点侧制品（诊断 profiling 制品 / file_pull 物料）带过期时刻，由保留期
 	// 清理器回收（issue #53）；人工上传的运维物料不带过期时刻。
+	// 归属项目取节点所属项目（issue #75）：节点侧上传天然落到该部门，
+	// 控制台侧按成员资格过滤可见。
+	agent, err := S().Agent.Get(ctx, agentID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
 	artifact, err := S().Artifact.SaveAgentArtifact(ctx,
 		&model.User{Username: "agent-" + strconv.FormatUint(agentID, 10)},
-		name, header.Filename, header.Header.Get("Content-Type"), file, header.Size)
+		agent.ProjectID, name, header.Filename, header.Header.Get("Content-Type"), file, header.Size)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

@@ -175,12 +175,12 @@ func TestArtifactCASAndChunkedUpload(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
 	svc := artifactsvc.NewService()
-	artifact, err := svc.Save(ctx, e.admin, "script", "run.sh", "text/plain",
+	artifact, err := svc.Save(ctx, e.admin, 0, "script", "run.sh", "text/plain",
 		bytes.NewReader([]byte("echo hi\n")), int64(len("echo hi\n")))
 	if err != nil || artifact.Size != 8 {
 		t.Fatalf("save = %+v err %v", artifact, err)
 	}
-	upload, err := svc.BeginUpload(ctx, e.admin, "chunked", "blob.bin", 10, 4)
+	upload, err := svc.BeginUpload(ctx, e.admin, 0, "chunked", "blob.bin", 10, 4)
 	if err != nil {
 		t.Fatalf("begin upload: %v", err)
 	}
