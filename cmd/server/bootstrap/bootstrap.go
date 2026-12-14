@@ -47,6 +47,7 @@ import (
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
 	appservices "github.com/tuxbuddy/manage-service/internal/app/services"
+	verifyapp "github.com/tuxbuddy/manage-service/internal/app/verify"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/pkg/coord"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
@@ -440,6 +441,11 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 		coord.Supervise(app.Context(),
 			coord.New("node-task-reaper", coord.LeaderTTL(time.Minute)), time.Minute,
 			func(ctx context.Context) { apprepo.Default().RunNodeTaskReaper(ctx, logger) })
+	})
+	// 修复效果验证 worker（issue #31，闭环第 8 阶段）：采基线 → 到点采
+	// 验证窗 → 判定落结构化证据。状态推进全 CAS，多副本并发安全（run-everywhere）。
+	async.GoSafeLabeled("verification-worker", func() {
+		verifyapp.NewService().RunWorker(app.Context(), logger)
 	})
 	// 仓库控制面租约清理（持有者崩溃后的过期残留行）。
 	async.GoSafeLabeled("repo-lease-reaper", func() { apprepo.Default().RunLeaseReaper(app.Context(), logger) })

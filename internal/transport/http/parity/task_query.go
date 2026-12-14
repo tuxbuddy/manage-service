@@ -60,8 +60,10 @@ func listTasks(ctx context.Context, c *app.RequestContext) {
 func taskPathIDs(c *app.RequestContext) (string, uint64, error) {
 	domain := normalizeTaskDomain(c.Param("domain"))
 	if domain != tasksvc.DomainCommand && domain != tasksvc.DomainOps &&
-		domain != tasksvc.DomainRepository && domain != tasksvc.DomainDiagnosis {
-		return "", 0, apperrors.BadRequest("domain must be command, ops, repository or diagnosis")
+		domain != tasksvc.DomainRepository && domain != tasksvc.DomainDiagnosis &&
+		domain != tasksvc.DomainVerification {
+		return "", 0, apperrors.BadRequest(
+			"domain must be command, ops, repository, diagnosis or verification")
 	}
 	id, err := pathID(c, "task_id")
 	if err != nil {

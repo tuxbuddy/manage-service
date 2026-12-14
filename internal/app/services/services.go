@@ -21,6 +21,7 @@ import (
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	resourcesvc "github.com/tuxbuddy/manage-service/internal/app/resource"
 	selfupdatesvc "github.com/tuxbuddy/manage-service/internal/app/selfupdate"
+	verifyapp "github.com/tuxbuddy/manage-service/internal/app/verify"
 	tasksvc "github.com/tuxbuddy/manage-service/internal/app/task"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 )
@@ -46,6 +47,8 @@ type Services struct {
 	SelfUpdate *selfupdatesvc.Service
 	// AgentRelease 是 agent 自助升级（self-update）的清单/制品发布面（M5 发布脚本闭环）。
 	AgentRelease *agentreleasesvc.Service
+	// Verify 修复效果验证任务（issue #31，闭环第 8 阶段）。
+	Verify *verifyapp.Service
 }
 
 var loaded *Services
@@ -70,6 +73,7 @@ func Init() {
 		Alert:        alertapp.NewService(),
 		SelfUpdate:   selfupdatesvc.NewService(),
 		AgentRelease: agentreleasesvc.NewService(),
+		Verify:       verifyapp.NewService(),
 	}
 	// bpf 遥测委托（issue #8）：插件数据入口按 data_type 分流后，41/42
 	// 条目交给 BPF 服务入库。插件入口（HTTP + 旧 TCP 帧）共用同一委托。

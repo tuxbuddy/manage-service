@@ -18,15 +18,22 @@ const (
 	StateCanceled  = "canceled"
 	// StateUnknown 控制面超时 ≠ 实际执行失败：节点可能已完成并产生副作用。
 	// 终态判定前必须先 Reconcile；对账「已完成」→ 收敛 Succeeded。
+	// 验证域的 inconclusive（数据缺失无法判定）也归入 unknown 口径：
+	// 非明确成败、需再次取证，语义同「待确认终态」。
 	StateUnknown = "unknown"
+	// StateInconclusive 验证域特有：数据缺失无法判定（issue #31）。
+	// 保留独立值供域内展示，统一状态集内按 StateUnknown 归一。
+	StateInconclusive = "inconclusive"
 )
 
-// Domain 四个执行域（diagnosis 为 issue #9 新增的远程内核诊断域）。
+// Domain 执行域（diagnosis 为 issue #9 新增；verification 为 issue #31
+// 新增的修复效果验证域）。
 const (
-	DomainCommand    = "command"
-	DomainOps        = "ops"
-	DomainRepository = "repository"
-	DomainDiagnosis  = "diagnosis"
+	DomainCommand      = "command"
+	DomainOps          = "ops"
+	DomainRepository   = "repository"
+	DomainDiagnosis    = "diagnosis"
+	DomainVerification = "verification"
 )
 
 // NormalizeState 把域内原始状态映射为统一状态。映射是只读投影，不改库：
@@ -52,10 +59,13 @@ func NormalizeState(domain, raw string) string {
 	case StateUnknown:
 		return StateUnknown
 	}
-	// 域内特有值兜底（如 ops 的 sent=已下发未回执）。
+	// 域内特有值兜底（如 ops 的 sent=已下发未回执；
+	// verification 的 inconclusive=数据缺失无法判定 → 归 unknown 待确认口径）。
 	switch raw {
 	case "sent":
 		return StateLeased
+	case StateInconclusive:
+		return StateUnknown
 	}
 	if raw == "" {
 		return StateUnknown

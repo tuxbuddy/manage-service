@@ -1,0 +1,560 @@
+package verify
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+)
+
+const (
+	maxListLimit = 100
+	// workerBatch 单轮处理上限（防洪峰：先到先得，下一轮继续）。
+	workerBatch = 50
+)
+
+// Service 修复效果验证任务控制面（issue #31）。
+type Service struct {
+	tasks    *dao.VerificationRepository
+	agents   *dao.AgentRepository
+	projects *projectsvc.Service
+	audit    *auditsvc.Service
+	plane    Plane
+	// now 时钟注入点（测试固定时间；缺省 UTC 真实时钟）。
+	now func() time.Time
+}
+
+// NewService 构造真实依赖（HTTP 面与 worker 共用）。
+func NewService() *Service {
+	return newService(NewDefaultPlane())
+}
+
+// newService 注入查询面（测试用假面）。
+func newService(plane Plane) *Service {
+	return &Service{
+		tasks:    dao.NewVerificationRepository(),
+		agents:   dao.NewAgentRepository(),
+		projects: projectsvc.NewService(),
+		audit:    auditsvc.NewService(),
+		plane:    plane,
+		now:      func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// CreateInput 创建验证任务入参。
+type CreateInput struct {
+	AgentID          uint64
+	CaseRef          string
+	DiagnosisTaskID  uint64
+	BaselineWindowSec int
+	VerifyWindowSec   int
+	VerifyAfterSec    int
+	Selectors         []Selector
+	Thresholds        []Threshold
+}
+
+// View 验证任务视图（解析 JSON 列）。
+type View struct {
+	ID                uint64       `json:"id"`
+	ProjectID         uint64       `json:"project_id"`
+	AgentID           uint64       `json:"agent_id"`
+	ResourceID        string       `json:"resource_id"`
+	CaseRef           string       `json:"case_ref,omitempty"`
+	DiagnosisTaskID   uint64       `json:"diagnosis_task_id,omitempty"`
+	Status            string       `json:"status"`
+	BaselineWindowSec int          `json:"baseline_window_sec"`
+	VerifyWindowSec   int          `json:"verify_window_sec"`
+	VerifyAfterSec    int          `json:"verify_after_sec"`
+	Selectors         []Selector   `json:"selectors"`
+	Thresholds        []Threshold  `json:"thresholds"`
+	BaselineAt        *time.Time   `json:"baseline_at,omitempty"`
+	VerifyAt          *time.Time   `json:"verify_at,omitempty"`
+	EvidenceID        string       `json:"evidence_id,omitempty"`
+	Evidence          *Evidence    `json:"evidence,omitempty"`
+	Message           string       `json:"message,omitempty"`
+	AttemptID         int          `json:"attempt_id"`
+	OperatorID        uint64       `json:"operator_id"`
+	OperatorName      string       `json:"operator_name"`
+	CreatedAt         time.Time    `json:"created_at"`
+	UpdatedAt         time.Time    `json:"updated_at"`
+	FinishedAt        *time.Time   `json:"finished_at,omitempty"`
+}
+
+// Create 创建验证任务：校验目标节点归属、选择器与阈值形态。
+func (s *Service) Create(ctx context.Context, operator *model.User,
+	projectID uint64, in CreateInput,
+) (*View, error) {
+	if operator == nil {
+		return nil, apperrors.Unauthorized("login required")
+	}
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	agent, err := s.agents.GetByID(ctx, in.AgentID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("agent not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if agent.ProjectID != projectID {
+		return nil, apperrors.BadRequest("agent does not belong to the project")
+	}
+	if len(in.Selectors) == 0 {
+		return nil, apperrors.BadRequest("at least one metric selector is required")
+	}
+	for _, sel := range in.Selectors {
+		if err := sel.Validate(); err != nil {
+			return nil, apperrors.BadRequest(err.Error())
+		}
+	}
+	if len(in.Thresholds) == 0 {
+		return nil, apperrors.BadRequest("at least one threshold is required")
+	}
+	known := map[string]bool{}
+	for _, sel := range in.Selectors {
+		known[sel.Key()] = true
+	}
+	for _, th := range in.Thresholds {
+		if err := th.Validate(); err != nil {
+			return nil, apperrors.BadRequest(err.Error())
+		}
+		if !known[th.Selector] {
+			return nil, apperrors.BadRequest(
+				fmt.Sprintf("threshold selector %q has no matching metric selector", th.Selector))
+		}
+	}
+
+	now := s.now()
+	row := &model.VerificationTask{
+		ProjectID: projectID, AgentID: in.AgentID, ResourceID: agent.AgentUUID,
+		CaseRef: strings.TrimSpace(in.CaseRef), DiagnosisTaskID: in.DiagnosisTaskID,
+		Status:             model.VerifyStatusPending,
+		BaselineWindowSec:  positiveOr(in.BaselineWindowSec, defaultBaselineWindowSec()),
+		VerifyWindowSec:    positiveOr(in.VerifyWindowSec, defaultVerifyWindowSec()),
+		VerifyAfterSec:     positiveOr(in.VerifyAfterSec, defaultVerifyAfterSec()),
+		SelectorsJSON:      marshalJSON(in.Selectors),
+		ThresholdsJSON:     marshalJSON(in.Thresholds),
+		AttemptID:          1,
+		OperatorID:         operator.ID,
+		OperatorName:       operatorName(operator),
+		CreatedAt:          now, UpdatedAt: now,
+	}
+	if err := s.tasks.Create(ctx, row); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "create verification task failed", err)
+	}
+	s.recordAudit(ctx, operator, row, model.SemanticVerificationCreate)
+	return s.toView(row), nil
+}
+
+// List 列出验证任务：超管全量，普通用户限自己参与的项目。
+func (s *Service) List(ctx context.Context, operator *model.User,
+	projectID uint64, status string, page, pageSize int,
+) ([]*View, int64, error) {
+	if operator == nil {
+		return nil, 0, apperrors.Unauthorized("login required")
+	}
+	var projectIDs []uint64 // nil = 不过滤（超管）
+	if projectID > 0 {
+		if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+			return nil, 0, err
+		}
+		projectIDs = []uint64{projectID}
+	} else if !operator.IsSuperAdmin {
+		ids, err := s.projects.ProjectIDsForUser(ctx, operator)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(ids) == 0 {
+			return []*View{}, 0, nil
+		}
+		projectIDs = ids
+	}
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > maxListLimit {
+		pageSize = maxListLimit
+	}
+	rows, total, err := s.tasks.List(ctx, projectIDs, status, page, pageSize)
+	if err != nil {
+		return nil, 0, apperrors.Wrap(apperrors.CodeDBError, "list verification tasks failed", err)
+	}
+	views := make([]*View, 0, len(rows))
+	for _, row := range rows {
+		views = append(views, s.toView(row))
+	}
+	return views, total, nil
+}
+
+// Get 单条详情（项目可见性与原生接口同规则）。
+func (s *Service) Get(ctx context.Context, operator *model.User, taskID uint64) (*View, error) {
+	row, err := s.load(ctx, operator, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return s.toView(row), nil
+}
+
+// Cancel 取消（仅 pending/running；终态幂等吸收返回原视图）。
+func (s *Service) Cancel(ctx context.Context, operator *model.User,
+	taskID uint64, message string,
+) (*View, error) {
+	row, err := s.load(ctx, operator, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if isVerifyTerminal(row.Status) {
+		return s.toView(row), nil
+	}
+	now := s.now()
+	ok, err := s.tasks.Cancel(ctx, taskID, truncate(message, 500), now)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "cancel verification task failed", err)
+	}
+	if !ok {
+		// 并发下已被别的路径终结：重读返回。
+		if row, err = s.load(ctx, operator, taskID); err != nil {
+			return nil, err
+		}
+		return s.toView(row), nil
+	}
+	s.recordAudit(ctx, operator, mustReload(ctx, s, taskID), model.SemanticVerificationCancel)
+	return s.Get(ctx, operator, taskID)
+}
+
+// Retry 失败/不确定后再次触发取证（闭环第 3 阶段，判据 3）：
+// 回到 pending、清空证据、attempt_id+1。
+func (s *Service) Retry(ctx context.Context, operator *model.User, taskID uint64,
+) (*View, error) {
+	row, err := s.load(ctx, operator, taskID)
+	if err != nil {
+		return nil, err
+	}
+	switch row.Status {
+	case model.VerifyStatusFailed, model.VerifyStatusInconclusive, model.VerifyStatusCanceled:
+	default:
+		return nil, apperrors.Conflict(
+			"only failed/inconclusive/canceled verification tasks can be retried")
+	}
+	ok, err := s.tasks.Retry(ctx, taskID, operator.ID, operatorName(operator), s.now())
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "retry verification task failed", err)
+	}
+	if !ok {
+		return nil, apperrors.Conflict("verification task state changed, reload and retry")
+	}
+	s.recordAudit(ctx, operator, mustReload(ctx, s, taskID), model.SemanticVerificationRetry)
+	return s.Get(ctx, operator, taskID)
+}
+
+// load 读取并校验项目可见性。
+func (s *Service) load(ctx context.Context, operator *model.User, taskID uint64,
+) (*model.VerificationTask, error) {
+	row, err := s.tasks.GetByID(ctx, taskID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("verification task not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if _, err := s.projects.Get(ctx, operator, row.ProjectID); err != nil {
+		return nil, err
+	}
+	return row, nil
+}
+
+// ---- worker（后台采样与判定）----
+
+// RunWorker 周期驱动验证任务：采基线 → 到点采验证窗 → 判定落证据。
+// 随 ctx 退出；状态推进全部 CAS（并发 worker 只有一个推进成功）。
+func (s *Service) RunWorker(ctx context.Context, logger interface {
+	Info(msg string, keysAndValues ...any)
+	Warn(msg string, keysAndValues ...any)
+}) {
+	interval := workerInterval()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := s.StepOnce(ctx); err != nil {
+				logger.Warn("verification worker step failed", "error", err.Error())
+			}
+		}
+	}
+}
+
+// StepOnce 单轮驱动（测试直接调用）：
+//  1. pending → 采基线窗 → running（设定验证采样时刻）；
+//  2. running 且到点 → 采验证窗 → 判定 → 终态 + 结构化证据。
+func (s *Service) StepOnce(ctx context.Context) error {
+	now := s.now()
+	pending, err := s.tasks.ListPending(ctx, workerBatch)
+	if err != nil {
+		return err
+	}
+	for _, row := range pending {
+		if err := s.sampleBaseline(ctx, row, now); err != nil {
+			return err // 查询面故障：本轮中止，下一轮重试（不误判为 inconclusive）
+		}
+	}
+	due, err := s.tasks.ListDueRunning(ctx, now, workerBatch)
+	if err != nil {
+		return err
+	}
+	for _, row := range due {
+		if err := s.sampleVerifyAndFinish(ctx, row, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sampleBaseline 采修复前基线窗并推进到 running（CAS）。
+func (s *Service) sampleBaseline(ctx context.Context, row *model.VerificationTask,
+	now time.Time,
+) error {
+	summaries, err := s.sample(ctx, row, row.BaselineWindowSec, now)
+	if err != nil {
+		return err
+	}
+	verifyAt := now.Add(time.Duration(row.VerifyAfterSec) * time.Second)
+	ok, err := s.tasks.MarkRunning(ctx, row.ID, marshalJSON(summaries), now, verifyAt)
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "mark verification running failed", err)
+	}
+	_ = ok // CAS 失败 = 并发 worker 已推进，跳过即可
+	return nil
+}
+
+// sampleVerifyAndFinish 采修复后验证窗并判定落证据（CAS 终态）。
+func (s *Service) sampleVerifyAndFinish(ctx context.Context, row *model.VerificationTask,
+	now time.Time,
+) error {
+	summaries, err := s.sample(ctx, row, row.VerifyWindowSec, now)
+	if err != nil {
+		return err
+	}
+	var before map[string]Summary
+	if err := json.Unmarshal([]byte(row.BaselineJSON), &before); err != nil {
+		before = map[string]Summary{}
+	}
+	thresholds, err := parseThresholds(row.ThresholdsJSON)
+	if err != nil {
+		return err
+	}
+	evidenceID := NewEvidenceID(row.ID, now)
+	evidence := Evaluate(evidenceID, now, thresholds, before, summaries)
+
+	status := model.VerifyStatusSucceeded
+	switch evidence.Verdict {
+	case VerdictFailed:
+		status = model.VerifyStatusFailed
+	case VerdictInconclusive:
+		status = model.VerifyStatusInconclusive
+	}
+	ok, err := s.tasks.Finish(ctx, row.ID, status, evidenceID,
+		marshalJSON(evidence), verdictMessage(evidence), now)
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "finish verification failed", err)
+	}
+	_ = ok // CAS 失败 = 并发 worker 已终结，跳过
+	return nil
+}
+
+// sample 按选择器逐个采窗口聚合；查询面错误向上返回（不吞）。
+func (s *Service) sample(ctx context.Context, row *model.VerificationTask,
+	windowSec int, now time.Time,
+) (map[string]Summary, error) {
+	selectors, err := parseSelectors(row.SelectorsJSON)
+	if err != nil {
+		return nil, err
+	}
+	from := now.Add(-time.Duration(windowSec) * time.Second)
+	out := make(map[string]Summary, len(selectors))
+	for _, sel := range selectors {
+		summary, _, err := s.plane.Aggregate(ctx, row.ProjectID, row.AgentID, sel, from, now)
+		if err != nil {
+			return nil, err
+		}
+		out[sel.Key()] = summary
+	}
+	return out, nil
+}
+
+// ---- 视图与解析 ----
+
+func (s *Service) toView(row *model.VerificationTask) *View {
+	view := &View{
+		ID: row.ID, ProjectID: row.ProjectID, AgentID: row.AgentID,
+		ResourceID: row.ResourceID, CaseRef: row.CaseRef,
+		DiagnosisTaskID: row.DiagnosisTaskID, Status: row.Status,
+		BaselineWindowSec: row.BaselineWindowSec, VerifyWindowSec: row.VerifyWindowSec,
+		VerifyAfterSec: row.VerifyAfterSec,
+		BaselineAt: row.BaselineAt, VerifyAt: row.VerifyAt,
+		EvidenceID: row.EvidenceID, Message: row.Message, AttemptID: row.AttemptID,
+		OperatorID: row.OperatorID, OperatorName: row.OperatorName,
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, FinishedAt: row.FinishedAt,
+	}
+	view.Selectors, _ = parseSelectors(row.SelectorsJSON)
+	view.Thresholds, _ = parseThresholds(row.ThresholdsJSON)
+	if row.EvidenceJSON != "" {
+		var ev Evidence
+		if err := json.Unmarshal([]byte(row.EvidenceJSON), &ev); err == nil {
+			view.Evidence = &ev
+		}
+	}
+	return view
+}
+
+// parseSelectors 解析选择器列（坏数据返回空切片不炸视图）。
+func parseSelectors(raw string) ([]Selector, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var out []Selector
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "selectors column corrupted", err)
+	}
+	return out, nil
+}
+
+// parseThresholds 解析阈值列。
+func parseThresholds(raw string) ([]Threshold, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var out []Threshold
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "thresholds column corrupted", err)
+	}
+	return out, nil
+}
+
+// isVerifyTerminal 终态判定。
+func isVerifyTerminal(status string) bool {
+	switch status {
+	case model.VerifyStatusSucceeded, model.VerifyStatusFailed,
+		model.VerifyStatusInconclusive, model.VerifyStatusCanceled:
+		return true
+	}
+	return false
+}
+
+// verdictMessage 证据 → 任务 message 摘要（控制台列表可读）。
+func verdictMessage(ev Evidence) string {
+	pass, fail, inconclusive := 0, 0, 0
+	for _, m := range ev.Metrics {
+		switch m.Verdict {
+		case VerdictPass:
+			pass++
+		case VerdictFail:
+			fail++
+		default:
+			inconclusive++
+		}
+	}
+	return fmt.Sprintf("verdict=%s pass=%d fail=%d inconclusive=%d evidence=%s",
+		ev.Verdict, pass, fail, inconclusive, ev.EvidenceID)
+}
+
+// recordAudit 写审计（语义动作 issue #33 分类学）。
+func (s *Service) recordAudit(ctx context.Context, operator *model.User,
+	row *model.VerificationTask, semantic string,
+) {
+	if s.audit == nil || row == nil {
+		return
+	}
+	entry := auditsvc.Entry{
+		UserID: row.OperatorID, Username: row.OperatorName,
+		Action: model.AuditActionWrite, Method: "POST",
+		Path: fmt.Sprintf("/api/v1/verification-tasks/%d", row.ID),
+		ModuleID: "verify", ResourceType: "verification_task",
+		ResourceID: fmt.Sprintf("%d", row.ID), Status: 200,
+		ActorType: model.ActorTypeUser, ActorID: fmt.Sprintf("%d", row.OperatorID),
+		SemanticAction: semantic,
+		Detail: fmt.Sprintf(`{"human":"%s verification task %d","project_id":%d,"agent_id":%d,"case_ref":%q}`,
+			semantic, row.ID, row.ProjectID, row.AgentID, row.CaseRef),
+	}
+	if operator != nil && operator.ID == 0 {
+		entry.ActorType = model.ActorTypeSystem
+		entry.ActorID = row.OperatorName
+	}
+	s.audit.Record(ctx, entry)
+}
+
+// mustReload 取取消后的最新行（审计用）。
+func mustReload(ctx context.Context, s *Service, taskID uint64) *model.VerificationTask {
+	row, err := s.tasks.GetByID(ctx, taskID)
+	if err != nil {
+		return nil
+	}
+	return row
+}
+
+// operatorName 展示名优先（与 diagnosis 域同口径）。
+func operatorName(user *model.User) string {
+	if user == nil {
+		return ""
+	}
+	if user.DisplayName != "" {
+		return user.DisplayName
+	}
+	return user.Username
+}
+
+// truncate 收敛到列宽。
+func truncate(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	return text[:limit]
+}
+
+// positiveOr 正值透传，否则取缺省。
+func positiveOr(v, fallback int) int {
+	if v > 0 {
+		return v
+	}
+	return fallback
+}
+
+// 默认窗口/间隔（conf 可覆盖，缺省见 conf.Verify）。
+func defaultBaselineWindowSec() int { return confValue(func(c conf.Config) int { return c.Verify.BaselineWindowSec }, 600) }
+func defaultVerifyWindowSec() int   { return confValue(func(c conf.Config) int { return c.Verify.VerifyWindowSec }, 600) }
+func defaultVerifyAfterSec() int    { return confValue(func(c conf.Config) int { return c.Verify.VerifyAfterSec }, 300) }
+func workerInterval() time.Duration {
+	sec := confValue(func(c conf.Config) int { return c.Verify.WorkerIntervalSec }, 15)
+	if sec < 1 {
+		sec = 1
+	}
+	return time.Duration(sec) * time.Second
+}
+
+// confValue 读全局配置（未装配时用缺省，测试安全）。
+func confValue(get func(conf.Config) int, fallback int) int {
+	if conf.GlobalConfig == nil {
+		return fallback
+	}
+	if v := get(*conf.GlobalConfig); v > 0 {
+		return v
+	}
+	return fallback
+}

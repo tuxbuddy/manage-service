@@ -36,6 +36,8 @@ type Config struct {
 	Idempotency IdempotencyConfig
 	// Coordination 周期入口多副本协调（issue #22）。
 	Coordination CoordinationConfig
+	// Verify 修复效果验证任务（issue #31）。
+	Verify VerifyConfig
 	ShutdownTimeout time.Duration
 	// CORSAllowOrigins 显式 Origin 白名单（issue #28）：空 = 不装配 CORS
 	// 中间件，跨域请求被浏览器明确拒绝；非空 = 按列表渲染
@@ -570,6 +572,18 @@ type IdempotencyConfig struct {
 	RetentionHours int
 }
 
+// VerifyConfig 修复效果验证任务的窗口与 worker 节奏（issue #31）。
+type VerifyConfig struct {
+	// WorkerIntervalSec worker 采样轮询间隔（秒），缺省 15。
+	WorkerIntervalSec int
+	// BaselineWindowSec 修复前基线回看窗口（秒），缺省 600。
+	BaselineWindowSec int
+	// VerifyWindowSec 修复后验证回看窗口（秒），缺省 600。
+	VerifyWindowSec int
+	// VerifyAfterSec 基线采样后延迟多久采验证窗（秒），缺省 300。
+	VerifyAfterSec int
+}
+
 // CoordinationConfig 周期入口（ticker）的多副本协调开关（issue #22）。
 type CoordinationConfig struct {
 	// Enabled 缺省 true：「创建副作用」类 ticker（告警评估 / 定时同步 /
@@ -833,6 +847,12 @@ func Load() (*Config, error) {
 		},
 		Coordination: CoordinationConfig{
 			Enabled: parseBoolDefault("COORDINATION_ENABLED", true),
+		},
+		Verify: VerifyConfig{
+			WorkerIntervalSec: config.GetIntWithDefault("VERIFY_WORKER_INTERVAL_SEC", 15),
+			BaselineWindowSec: config.GetIntWithDefault("VERIFY_BASELINE_WINDOW_SEC", 600),
+			VerifyWindowSec:   config.GetIntWithDefault("VERIFY_WINDOW_SEC", 600),
+			VerifyAfterSec:    config.GetIntWithDefault("VERIFY_AFTER_SEC", 300),
 		},
 		ShutdownTimeout:  config.ParseDuration(config.Get("SHUTDOWN_TIMEOUT"), 10*time.Second),
 		CORSAllowOrigins: splitCSV(config.Get("CORS_ALLOW_ORIGINS")),

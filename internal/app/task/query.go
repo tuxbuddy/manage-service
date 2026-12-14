@@ -19,22 +19,24 @@ import (
 
 // Service 统一任务查询服务（只读聚合 + 对账入口的装配点）。
 type Service struct {
-	actions   *dao.ActionRepository
-	ops       *dao.OpsTaskRepository
-	repoTasks *dao.TaskRepository
-	diagnosis *dao.DiagnosisRepository
-	agents    *dao.AgentRepository
-	projects  *projectsvc.Service
+	actions      *dao.ActionRepository
+	ops          *dao.OpsTaskRepository
+	repoTasks    *dao.TaskRepository
+	diagnosis    *dao.DiagnosisRepository
+	verification *dao.VerificationRepository
+	agents       *dao.AgentRepository
+	projects     *projectsvc.Service
 }
 
 func NewService() *Service {
 	return &Service{
-		actions:   dao.NewActionRepository(),
-		ops:       dao.NewOpsTaskRepository(),
-		repoTasks: dao.NewTaskRepository(),
-		diagnosis: dao.NewDiagnosisRepository(),
-		agents:    dao.NewAgentRepository(),
-		projects:  projectsvc.NewService(),
+		actions:      dao.NewActionRepository(),
+		ops:          dao.NewOpsTaskRepository(),
+		repoTasks:    dao.NewTaskRepository(),
+		diagnosis:    dao.NewDiagnosisRepository(),
+		verification: dao.NewVerificationRepository(),
+		agents:       dao.NewAgentRepository(),
+		projects:     projectsvc.NewService(),
 	}
 }
 
@@ -87,6 +89,13 @@ func (s *Service) List(ctx context.Context, operator *model.User, f Filter,
 		}
 		items = append(items, rows...)
 	}
+	if f.Domain == "" || f.Domain == DomainVerification {
+		rows, err := s.verification.ListUnified(ctx, projectIDs, f.Keyword, unifiedScanLimit)
+		if err != nil {
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "list verification tasks failed", err)
+		}
+		items = append(items, rows...)
+	}
 	// 归一化 + 过滤。
 	out := make([]*TaskItem, 0, len(items))
 	for _, item := range items {
@@ -129,8 +138,11 @@ func (s *Service) Get(ctx context.Context, operator *model.User, domain string, 
 		items, err = s.repoTasks.GetUnified(ctx, taskID)
 	case DomainDiagnosis:
 		items, err = s.diagnosis.GetUnified(ctx, taskID)
+	case DomainVerification:
+		items, err = s.verification.GetUnified(ctx, taskID)
 	default:
-		return nil, apperrors.BadRequest("domain must be command, ops, repository or diagnosis")
+		return nil, apperrors.BadRequest(
+			"domain must be command, ops, repository, diagnosis or verification")
 	}
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "get task failed", err)

@@ -75,6 +75,8 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	// 远程内核诊断任务面（issue #9）：白名单模板/创建/取消/对账 +
 	// 业务工具目录（ai-service 可发现）。
 	parityhttp.RegisterDiagnosis(h)
+	// 修复效果验证任务面（issue #31，闭环第 8 阶段）：创建/查询/取消/再次取证。
+	parityhttp.RegisterVerification(h)
 	// 统一资源解析面（issue #6）：稳定 resource_id → 资源对象。
 	parityhttp.RegisterResources(h)
 	// 内核异常告警面（issue #10）：规则 CRUD + 告警实例列表/确认/关闭。

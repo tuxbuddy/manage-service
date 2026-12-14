@@ -31,6 +31,9 @@ const (
 	SemanticUserResetPassword  = "user.reset_password"
 	SemanticAuthPasswordChange = "auth.password_change"
 	SemanticArtifactUpload     = "artifact.upload"
+	SemanticVerificationCreate = "verification.create"
+	SemanticVerificationCancel = "verification.cancel"
+	SemanticVerificationRetry  = "verification.retry"
 	SemanticUnknown            = "unknown"
 )
 
@@ -61,6 +64,9 @@ var semanticSet = map[string]bool{
 	SemanticUserResetPassword:  true,
 	SemanticAuthPasswordChange: true,
 	SemanticArtifactUpload:     true,
+	SemanticVerificationCreate: true,
+	SemanticVerificationCancel: true,
+	SemanticVerificationRetry:  true,
 	SemanticUnknown:            true,
 }
 

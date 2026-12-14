@@ -301,6 +301,12 @@ var semanticActionRoutes = map[string]auditSemanticRoute{
 		model.SemanticAlertAck, "alert_instance", "alert_id"},
 	"POST /api/v1/alerts/:alert_id/resolve": {
 		model.SemanticAlertResolve, "alert_instance", "alert_id"},
+	"POST /api/v1/projects/:project_id/verification-tasks": {
+		model.SemanticVerificationCreate, "verification_task", ""},
+	"POST /api/v1/verification-tasks/:task_id/cancel": {
+		model.SemanticVerificationCancel, "verification_task", "task_id"},
+	"POST /api/v1/verification-tasks/:task_id/retry": {
+		model.SemanticVerificationRetry, "verification_task", "task_id"},
 }
 
 // legacyToken 按旧 tRPC 兼容层的取法提取控制台 token：优先 X-Token，
