@@ -49,6 +49,7 @@ import (
 	appservices "github.com/tuxbuddy/manage-service/internal/app/services"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/redis"
 	authmw "github.com/tuxbuddy/manage-service/internal/transport/http/middleware"
 	parityhttp "github.com/tuxbuddy/manage-service/internal/transport/http/parity"
@@ -230,6 +231,13 @@ func Run() error {
 		// 需要在这里按同一规则解析用户后写审计（issue #5 验收第 3 条）。
 		h.Use(authmw.Audit(auditSvc, authSvc))
 
+		// 业务写接口幂等键（issue #29）：命令下发 / 运维任务创建重试 /
+		// 仓库任务重试取消——带 Idempotency-Key 的重复请求回放首次响应。
+		// 注册在鉴权之后（作用域需要操作者身份）、审计之内（回放同样留痕）。
+		h.Use(authmw.Idempotency(dao.NewIdempotencyRepository(), authmw.IdempotencyConfig{
+			Retention: time.Duration(cfg.Idempotency.RetentionHours) * time.Hour,
+		}))
+
 		// 全量业务路由（IDL + parity + 旧 tRPC + 文件镜像 + 健康/指标）：
 		// 与路由清单采集共用 RegisterMainRoutes（issue #13），保证 docs/routes.json
 		// 与真实注册一致。
@@ -403,6 +411,11 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	// 崩溃残留的临时文件。人工上传的运维物料不带过期时刻，不在清理范围。
 	async.GoSafeLabeled("artifact-retention", func() { artifactapp.NewService().RunRetention(app.Context(), logger) })
 	async.GoSafeLabeled("audit-retention", func() { auditSvc.RunRetention(app.Context(), cfg.Audit.RetentionDays, logger) })
+	// 幂等键记录 TTL 清理（issue #29）：过期行（含崩溃残留的 in-progress）
+	// 按保留期删除，过期后同键视为新请求。
+	async.GoSafeLabeled("idempotency-retention", func() {
+		runIdempotencyRetention(app.Context(), cfg, logger)
+	})
 	async.GoSafeLabeled("command-reaper", func() { commandSvc.RunReaper(app.Context()) })
 	async.GoSafeLabeled("ops-reaper", func() { opsapp.NewService().RunReaper(app.Context()) })
 	// 诊断任务收割（issue #9）：租约超时落 unknown 并在下次 Pull 派发卸载
@@ -427,6 +440,33 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 		threshold := time.Duration(cfg.Agent.OfflineThresholdSec) * time.Second
 		eventapp.Default().RunWatchers(app.Context(), cfg.Event, threshold)
 	})
+}
+
+// runIdempotencyRetention 每小时清理过期的幂等键记录（issue #29 判据：
+// 保留期 + TTL 后过期语义）。表只增不减会随批次下发无限增长。
+func runIdempotencyRetention(ctx context.Context, cfg *conf.Config, logger logx.Logger) {
+	retention := time.Duration(cfg.Idempotency.RetentionHours) * time.Hour
+	if retention <= 0 {
+		retention = 24 * time.Hour
+	}
+	store := dao.NewIdempotencyRepository()
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			deleted, err := store.DeleteExpired(ctx, time.Now().UTC())
+			if err != nil {
+				logger.Warn("idempotency retention failed", "error", err.Error())
+				continue
+			}
+			if deleted > 0 {
+				logger.Info("idempotency retention purged records", "rows", deleted)
+			}
+		}
+	}
 }
 
 // startCompatListeners 拉起存量协议兼容监听器：旧 TCP 帧（旧版 agent）与

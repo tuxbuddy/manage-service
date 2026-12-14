@@ -32,6 +32,8 @@ type Config struct {
 	BPFTelemetry    BPFTelemetryConfig
 	Audit           AuditConfig
 	Event           EventConfig
+	// Idempotency 业务写接口幂等键（issue #29）。
+	Idempotency IdempotencyConfig
 	ShutdownTimeout time.Duration
 	// CORSAllowOrigins 显式 Origin 白名单（issue #28）：空 = 不装配 CORS
 	// 中间件，跨域请求被浏览器明确拒绝；非空 = 按列表渲染
@@ -559,6 +561,13 @@ type TracingConfig struct {
 	SampleRate float64 // 0~1；>=1 或 0 均为全量
 }
 
+// IdempotencyConfig 业务写接口幂等键的保留语义（issue #29）。
+// 无键请求不受影响（旧行为）；带 Idempotency-Key 的请求按此配置回放/过期。
+type IdempotencyConfig struct {
+	// RetentionHours 完成记录保留小时数（缺省 24）：过期后同键视为新请求。
+	RetentionHours int
+}
+
 // Load 读取并校验配置；env 覆盖 YAML（12-factor）。
 // CONFIG_PATH 指向的 YAML 作为本地开发底，环境变量始终优先（core/config ApplyEnvOverlay 口径）。
 // GlobalConfig 供 CLI/测试/框架读取（Init 后有效）。
@@ -807,6 +816,9 @@ func Load() (*Config, error) {
 			WebhookTimeoutSec:     config.GetIntWithDefault("EVENT_WEBHOOK_TIMEOUT_SEC", 10),
 			AgentWatchIntervalSec: config.GetIntWithDefault("EVENT_AGENT_WATCH_INTERVAL_SEC", 30),
 			TaskWatchIntervalSec:  config.GetIntWithDefault("EVENT_TASK_WATCH_INTERVAL_SEC", 15),
+		},
+		Idempotency: IdempotencyConfig{
+			RetentionHours: config.GetIntWithDefault("IDEMPOTENCY_RETENTION_HOURS", 24),
 		},
 		ShutdownTimeout:  config.ParseDuration(config.Get("SHUTDOWN_TIMEOUT"), 10*time.Second),
 		CORSAllowOrigins: splitCSV(config.Get("CORS_ALLOW_ORIGINS")),

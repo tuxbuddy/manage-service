@@ -208,6 +208,7 @@ func schemaModels() []any {
 		&model.ServiceAccount{},
 		&model.EventSubscription{},
 		&model.EventDelivery{},
+		&model.IdempotencyRecord{},
 	}
 }
 
