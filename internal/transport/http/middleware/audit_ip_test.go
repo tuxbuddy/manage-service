@@ -101,6 +101,9 @@ func TestAuditIPNotSpoofableByForwardedHeaders(t *testing.T) {
 	// perform 构造 RequestContext 驱动引擎：remoteAddr 为空（对端零值）或
 	// 注入 fakeAddrConn（10.60.1.5 ∈ 可信网段）。
 	perform := func(xff, realIP string, conn network.Conn) (ip, forwarded string) {
+		// 记请求前的行数并等本请求的行落库：只等「任意 1 行」时，前一
+		// 用例的行已满足条件、本用例的行仍在异步队列，找行会竞态误判。
+		before := auditRowCount()
 		ctx := h.Engine.NewContext()
 		var r protocol.Request
 		r.SetRequestURI("/api/v1/favorites")
@@ -118,8 +121,7 @@ func TestAuditIPNotSpoofableByForwardedHeaders(t *testing.T) {
 			ctx.SetConn(conn)
 		}
 		h.Engine.ServeHTTP(context.Background(), ctx)
-		waitForAuditRows(t, 1)
-		for _, row := range waitForAuditRows(t, 1) {
+		for _, row := range waitForAuditRows(t, before+1) {
 			if row.ForwardedFor == xff && xff != "" {
 				return row.IP, row.ForwardedFor
 			}

@@ -793,8 +793,10 @@ func Load() (*Config, error) {
 			ReadTimeout:  config.GetIntWithDefault("SERVER_READ_TIMEOUT", 120),
 			WriteTimeout: config.GetIntWithDefault("SERVER_WRITE_TIMEOUT", 300),
 			// 可信代理网段（manage-service#64）：逗号分隔 CIDR 列表（如
-			// ingress/nginx Pod 网段）。空 = 不信任任何代理。
-			TrustedProxyCIDRs: splitCIDRs(config.GetStringWithDefault("SERVER_TRUSTED_PROXY_CIDRS", "")),
+			// ingress/nginx Pod 网段），env 优先、yaml server.trusted_proxy_cidrs
+			// 兜底。空 = 不信任任何代理。
+			TrustedProxyCIDRs: splitCIDRs(config.GetStringWithDefault("SERVER_TRUSTED_PROXY_CIDRS",
+				strings.Join(fileDefaults.serverTrustedProxyCIDRs, ","))),
 		},
 		RPC: RPCConfig{
 			// 默认关闭：RPC 面是服务间调用面，本地开发无需暴露。
@@ -1145,6 +1147,9 @@ type fileConfig struct {
 	Server struct {
 		Host string `yaml:"host"`
 		Port int    `yaml:"port"`
+		// TrustedProxyCIDRs 可信代理网段（manage-service#64，env
+		// SERVER_TRUSTED_PROXY_CIDRS 优先）。
+		TrustedProxyCIDRs []string `yaml:"trusted_proxy_cidrs"`
 	} `yaml:"server"`
 	RPC struct {
 		Enabled bool   `yaml:"enabled"`
@@ -1251,8 +1256,9 @@ type fileConfig struct {
 }
 
 var fileDefaults struct {
-	serverHost string
-	serverPort int
+	serverHost              string
+	serverPort              int
+	serverTrustedProxyCIDRs []string
 	// rpc* 对内 RPC 服务面缺省（env 优先，YAML 仅作兜底）。
 	rpcEnabled bool
 	rpcHost    string
@@ -1339,6 +1345,9 @@ func applyFileDefaults(f *fileConfig) {
 		fileDefaults.serverPort = f.Server.Port
 	} else {
 		fileDefaults.serverPort = 18080
+	}
+	if len(f.Server.TrustedProxyCIDRs) > 0 {
+		fileDefaults.serverTrustedProxyCIDRs = f.Server.TrustedProxyCIDRs
 	}
 	// rpc 段：显式 false 不可区分「未配置」，故用指针语义缺失即不覆盖缺省。
 	if f.RPC.Enabled {

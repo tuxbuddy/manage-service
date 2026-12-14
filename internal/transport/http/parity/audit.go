@@ -16,6 +16,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+	authmw "github.com/tuxbuddy/manage-service/internal/transport/http/middleware"
 )
 
 func RegisterAudit(h *server.Hertz) {
@@ -101,12 +102,30 @@ func listAuditLogs(ctx context.Context, c *app.RequestContext) {
 		if len(rows) > 0 {
 			next = rows[len(rows)-1].ID
 		}
-		resp.Success(c, map[string]any{"list": rows, "next_after_id": next})
+		resp.Success(c, map[string]any{"list": auditLogViews(rows), "next_after_id": next})
 		return
 	}
 	// 回显归一后的分页参数：此前直接把请求值写回，page_size=500 时响应写 500
 	// 而实际只返回 20 条，前端分页器会把总页数算错。
-	resp.Page(c, rows, total, page, pageSize)
+	resp.Page(c, auditLogViews(rows), total, page, pageSize)
+}
+
+// auditLogRow 审计列表行视图（issue #64 期望 5）：model 字段原样之外补
+// user_name 别名——此前操作人只有 username 键，按 user_name 读取的消费方
+// （操作记录页「操作人」列）恒为空。落库侧操作人本就有值（审计中间件从
+// RequireAuth 注入的登录用户取 Username），纯响应键名缺口，别名补齐。
+type auditLogRow struct {
+	model.AuditLog
+	UserName string `json:"user_name"`
+}
+
+// auditLogViews model 行 → 列表视图（user_name 别名）。
+func auditLogViews(rows []*model.AuditLog) []auditLogRow {
+	out := make([]auditLogRow, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, auditLogRow{AuditLog: *row, UserName: row.Username})
+	}
+	return out
 }
 
 // timePtr 把零值时间转成 nil（DAO 用 nil 表示「不限」），非零值取地址。
@@ -166,6 +185,7 @@ func recordBrowse(ctx context.Context, c *app.RequestContext) {
 		UserID: user.ID, Username: user.Username, Action: model.AuditActionBrowse,
 		Method: "BROWSE", Path: req.Path, ModuleID: req.ModuleID,
 		IP:           c.ClientIP(),
+		RemoteAddr:   authmw.RemoteAddrHost(c),
 		ForwardedFor: strings.TrimSpace(string(c.GetHeader("X-Forwarded-For"))),
 		UserAgent:    string(c.UserAgent()), Status: 200,
 		Detail:    fmt.Sprintf(`{"human":"browse %s","module_id":%q}`, req.Path, req.ModuleID),

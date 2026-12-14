@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -146,6 +147,10 @@ func Audit(svc *auditsvc.Service, auth *authsvc.Service) app.HandlerFunc {
 			UserID: user.ID, Username: user.Username, Action: action,
 			Method: method, Path: path, Status: c.Response.StatusCode(),
 			IP: c.ClientIP(),
+			// TCP 对端地址原样留档（#64 期望 2）：直连时与 IP 相同；经可信
+			// 代理时 IP 是转发链解析值、RemoteAddr 是最后一跳代理地址，
+			// 来源可回溯到代理链。
+			RemoteAddr: RemoteAddrHost(c),
 			// 转发链头原样留档（#64）：IP 列是可信解析结果，伪造的
 			// X-Forwarded-For 与之并排，事后可比对发现。
 			ForwardedFor: strings.TrimSpace(string(c.GetHeader("X-Forwarded-For"))),
@@ -174,6 +179,21 @@ func Audit(svc *auditsvc.Service, auth *authsvc.Service) app.HandlerFunc {
 			}
 		}
 	}
+}
+
+// RemoteAddrHost 取 TCP 对端地址的 host 部分（#64 期望 2）：IP 列存的是
+// 经可信代理裁决后的来源，RemoteAddr 恒为链路对端——直连两者相同，经可信
+// 代理时可回溯最后一跳。ut 无连接时为零值地址（0.0.0.0）。审计中间件与
+// parity 的 browse 留痕共用同一实现（单一取法，不留两份漂移副本）。
+func RemoteAddrHost(c *app.RequestContext) string {
+	addr := c.RemoteAddr()
+	if addr == nil {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(addr.String()); err == nil {
+		return host
+	}
+	return addr.String()
 }
 
 // tokenAuditDetail 拼装审计 Detail 的令牌字段（issue #33 判据 4：结构化

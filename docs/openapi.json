@@ -5469,92 +5469,6 @@
         ],
         "type": "object"
       },
-      "internal.repo.db.model.AuditLog": {
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "actor_id": {
-            "type": "string"
-          },
-          "actor_type": {
-            "type": "string"
-          },
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "detail": {
-            "type": "string"
-          },
-          "forwarded_for": {
-            "type": "string"
-          },
-          "id": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "ip": {
-            "type": "string"
-          },
-          "method": {
-            "type": "string"
-          },
-          "module_id": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "resource_id": {
-            "type": "string"
-          },
-          "resource_type": {
-            "type": "string"
-          },
-          "semantic_action": {
-            "type": "string"
-          },
-          "status": {
-            "type": "integer"
-          },
-          "user_agent": {
-            "type": "string"
-          },
-          "user_id": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "username": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "user_id",
-          "username",
-          "action",
-          "method",
-          "path",
-          "module_id",
-          "resource_type",
-          "resource_id",
-          "status",
-          "ip",
-          "forwarded_for",
-          "user_agent",
-          "detail",
-          "request_id",
-          "actor_type",
-          "actor_id",
-          "semantic_action",
-          "created_at"
-        ],
-        "type": "object"
-      },
       "internal.repo.db.model.BPFHistogramSample": {
         "properties": {
           "agent_id": {
@@ -7527,6 +7441,100 @@
           "business_level3",
           "department",
           "operation_product"
+        ],
+        "type": "object"
+      },
+      "internal.transport.http.parity.auditLogRow": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "actor_type": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "forwarded_for": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ip": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "module_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "remote_addr": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "resource_id": {
+            "type": "string"
+          },
+          "resource_type": {
+            "type": "string"
+          },
+          "semantic_action": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "user_agent": {
+            "type": "string"
+          },
+          "user_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "user_name": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "user_id",
+          "username",
+          "action",
+          "method",
+          "path",
+          "module_id",
+          "resource_type",
+          "resource_id",
+          "status",
+          "ip",
+          "remote_addr",
+          "forwarded_for",
+          "user_agent",
+          "detail",
+          "request_id",
+          "actor_type",
+          "actor_id",
+          "semantic_action",
+          "created_at",
+          "user_name"
         ],
         "type": "object"
       },
@@ -14148,7 +14156,7 @@
                       "properties": {
                         "list": {
                           "items": {
-                            "$ref": "#/components/schemas/internal.repo.db.model.AuditLog"
+                            "$ref": "#/components/schemas/internal.transport.http.parity.auditLogRow"
                           },
                           "type": "array"
                         },

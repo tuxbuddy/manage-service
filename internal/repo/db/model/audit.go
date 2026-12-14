@@ -41,6 +41,11 @@ type AuditLog struct {
 	ResourceID   string `gorm:"size:64" json:"resource_id"`
 	Status       int    `json:"status"`
 	IP           string `gorm:"size:64" json:"ip"`
+	// RemoteAddr 是 TCP 对端地址（host 部分，manage-service#64 期望 2）：
+	// 与 IP（经可信代理裁决后的来源）并排留档——直连场景两者相同；经可信
+	// 代理时 IP 是转发链解析值、RemoteAddr 是最后一跳代理地址，来源可回溯
+	// 到代理链。列表 API 原样透出。
+	RemoteAddr string `gorm:"size:64" json:"remote_addr"`
 	// ForwardedFor 原样保留请求携带的 X-Forwarded-For 头（manage-service#64）：
 	// IP 列取可信解析结果（可信代理网段外恒为 TCP 对端地址），转发链单独
 	// 留档——「直连地址 / 网关转发链」区分展示，伪造行为可事后比对发现。

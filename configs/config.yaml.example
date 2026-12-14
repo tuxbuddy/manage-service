@@ -4,6 +4,11 @@ server:
   mode: "debug"
   read_timeout: 120
   write_timeout: 300
+  # 可信代理网段（issue #64，env: SERVER_TRUSTED_PROXY_CIDRS，逗号分隔
+  # CIDR）：仅当连接来源落在这些网段时，X-Forwarded-For / X-Real-IP 才参与
+  # 审计来源解析；默认空 = 不信任任何代理，来源恒取 TCP 对端地址（客户端
+  # 自报头一律不采信）。控制台经 nginx/ingress 反代时配其 Pod/节点网段。
+  # trusted_proxy_cidrs: ["10.42.0.0/16"]
 
 # 对内 Kitex RPC 服务面（服务间调用面；对外仍是上面的 HTTP 面）
 # 端口口径：HTTP 18080 / RPC 9090。默认关闭 —— 本地开发无需暴露。

@@ -35,6 +35,9 @@ type Entry struct {
 	ResourceID   string
 	Status       int
 	IP           string
+	// RemoteAddr 是 TCP 对端地址 host（manage-service#64 期望 2）：与 IP
+	// （可信裁决后的来源）并排留档，直连时两者相同。
+	RemoteAddr string
 	// ForwardedFor 原样 X-Forwarded-For 头（manage-service#64）：IP 为可信
 	// 解析结果，转发链单独留档供溯源比对。
 	ForwardedFor string
@@ -123,7 +126,8 @@ func (s *Service) Record(ctx context.Context, entry Entry) {
 		UserID: entry.UserID, Username: entry.Username, Action: entry.Action,
 		Method: entry.Method, Path: truncate(entry.Path, 500), ModuleID: entry.ModuleID,
 		ResourceType: entry.ResourceType, ResourceID: entry.ResourceID, Status: entry.Status,
-		IP: entry.IP, ForwardedFor: truncate(entry.ForwardedFor, 256),
+		IP: entry.IP, RemoteAddr: truncate(entry.RemoteAddr, 64),
+		ForwardedFor: truncate(entry.ForwardedFor, 256),
 		UserAgent: truncate(entry.UserAgent, 500), Detail: entry.Detail,
 		RequestID:      resolveRequestID(ctx, entry.RequestID),
 		ActorType:      actorType,
