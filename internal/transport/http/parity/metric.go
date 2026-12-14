@@ -103,14 +103,16 @@ func aggregateMetrics(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	agentID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("agent_id")), 10, 64)
-	rows, err := S().Metric.Aggregate(ctx, user, metricsvc.Query{
+	rows, coverage, err := S().Metric.Aggregate(ctx, user, metricsvc.Query{
 		ProjectID: projectID, AgentID: agentID, Metric: c.Query("metric"), From: from, To: to,
 	}, queryInt(c, "step", 60), c.Query("agg"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	resp.Success(c, map[string]any{"list": rows})
+	// list 之外附带 coverage（issue #69）：窗口覆盖与截断标志显式化，
+	// 前端可据此画出「数据不完整」区间，禁止静默截断。
+	resp.Success(c, map[string]any{"list": rows, "coverage": coverage})
 }
 
 func metricTagValues(ctx context.Context, c *app.RequestContext) {

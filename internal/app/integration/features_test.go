@@ -33,7 +33,7 @@ func TestMetricAggregationTagsAndMeta(t *testing.T) {
 	if err := svc.Ingest(ctx, e.agent.ID, samples); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
-	points, err := svc.Aggregate(ctx, e.admin, metricsvc.Query{
+	points, coverage, err := svc.Aggregate(ctx, e.admin, metricsvc.Query{
 		ProjectID: e.project.ID, AgentID: e.agent.ID, Metric: "cpu_usage",
 		From: now.Add(-10 * time.Minute), To: now.Add(time.Minute),
 	}, 60, "avg")
@@ -42,6 +42,10 @@ func TestMetricAggregationTagsAndMeta(t *testing.T) {
 	}
 	if points[1].Avg != 20 || points[1].Count != 1 {
 		t.Fatalf("second bucket = %+v", points[1])
+	}
+	// 覆盖信息（issue #69）：3 个样本全部参与聚合、无截断。
+	if coverage.Truncated || coverage.SampledRows != 3 {
+		t.Fatalf("coverage = %+v, want sampled_rows=3 truncated=false", coverage)
 	}
 	values, err := svc.TagValues(ctx, e.admin, metricsvc.Query{
 		ProjectID: e.project.ID, AgentID: e.agent.ID, Metric: "cpu_usage",

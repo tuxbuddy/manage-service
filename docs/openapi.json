@@ -3029,6 +3029,32 @@
         ],
         "type": "object"
       },
+      "internal.app.metric.SeriesCoverage": {
+        "properties": {
+          "from": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sampled_rows": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "to": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "truncated",
+          "sampled_rows"
+        ],
+        "type": "object"
+      },
       "internal.app.metric.SeriesPoint": {
         "properties": {
           "avg": {
@@ -21147,6 +21173,9 @@
                     },
                     "data": {
                       "properties": {
+                        "coverage": {
+                          "$ref": "#/components/schemas/internal.app.metric.SeriesCoverage"
+                        },
                         "list": {
                           "items": {
                             "$ref": "#/components/schemas/internal.app.metric.SeriesPoint"

@@ -2,6 +2,7 @@ package dao
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -11,6 +12,13 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
+
+// MaxAggregateBuckets 单次序列聚合返回的时间桶上限（issue #69）。
+// 窗口/step 超过该值时保留最新桶并在响应里打 truncated 标志——绝不静默
+// 丢数据（旧实现 1 万行静默截断把 7 天图画成 4.7 小时即此问题）。
+// 20000 桶 ≈ 1.5MB JSON，常见组合完整返回（7d/60 = 10080、24h/30 = 2880）；
+// 更细的步长（如 7d/30 = 20160 桶）截掉最早一段并如实打标志。
+const MaxAggregateBuckets = 20000
 
 // MetricRepository 指标采样点。
 type MetricRepository struct {
@@ -204,7 +212,7 @@ func (r *MetricRepository) MaxID(ctx context.Context) (uint64, error) {
 }
 
 // ListAfterID 按自增 id 游标升序取新采样点（OTel 导出面增量拉取，
-// issue #39）：`id > afterID`、limit 截断（缺省 1000，上限 10000）。
+// issue #39：导出面只增量拉取启动后的新行，不回填历史）。
 func (r *MetricRepository) ListAfterID(ctx context.Context, afterID uint64, limit int) ([]*model.MetricSample, error) {
 	if limit <= 0 || limit > 10000 {
 		limit = 1000
@@ -213,4 +221,87 @@ func (r *MetricRepository) ListAfterID(ctx context.Context, afterID uint64, limi
 	err := r.db.WithContext(ctx).Where("id > ?", afterID).
 		Order("id ASC").Limit(limit).Find(&rows).Error
 	return rows, err
+}
+
+// AggregateRow 是 SQL 侧时间桶聚合的一行（issue #69 聚合下推）。
+// 一行 = 一个时间桶，字段与旧 Go 内存分桶的 SeriesPoint 一一对应。
+type AggregateRow struct {
+	Bucket int64   `gorm:"column:bucket"`
+	Avg    float64 `gorm:"column:avg_v"`
+	Min    float64 `gorm:"column:min_v"`
+	Max    float64 `gorm:"column:max_v"`
+	Sum    float64 `gorm:"column:sum_v"`
+	Cnt    int64   `gorm:"column:cnt"`
+}
+
+// bucketExpr 返回「ts → floor(epoch/step)*step 分桶」的方言表达式；
+// 表达式内两个 ? 依次绑定 step（除数、乘数）。方言差异只在 epoch 换算：
+//   - sqlite：时间列按原始文本存（gorm 写 ISO8601 带时区后缀），strftime
+//     折算 UTC epoch，与 Go 侧 time.Unix() 口径一致；整型/整型 = 截断除法，
+//     epoch 为正等价 floor。
+//   - mysql：UNIX_TIMESTAMP 按会话时区解读 DATETIME——与本仓库既有 ts 参数
+//     绑定同一前提（驱动 loc=Local 写入、会话时区归一，同机部署默认一致）。
+//     CAST AS SIGNED 钉死 BIGINT，扫描免 DECIMAL 小数串解析。
+//   - postgres：timestamptz 直接 EXTRACT EPOCH，无时区歧义。
+func (r *MetricRepository) bucketExpr() string {
+	name := ""
+	if r.db != nil && r.db.Dialector != nil {
+		name = r.db.Dialector.Name()
+	}
+	switch name {
+	case "mysql":
+		return "CAST(FLOOR(UNIX_TIMESTAMP(m.ts) / ?) AS SIGNED) * ?"
+	case "postgres":
+		return "CAST(FLOOR(EXTRACT(EPOCH FROM m.ts) / ?) AS bigint) * ?"
+	default:
+		return "CAST(strftime('%s', m.ts) AS INTEGER) / ? * ?"
+	}
+}
+
+// Aggregate 按时间桶在 SQL 侧聚合（issue #69：聚合下推）。
+//
+// 与旧实现的本质差异：旧路径把窗口内原始样本（ORDER BY ts DESC LIMIT 10000）
+// 全量搬进 Go 再分桶——宽窗口既慢（7d 16.4 万行 only 6% 进了结果）又静默
+// 截断；本方法只做 GROUP BY，返回行数 = 有数据的桶数（≤ 窗口/step），
+// 窗口内全部样本参与聚合，无行数上限截断。
+//
+// 顺序契约：bucket 降序 + LIMIT limit（调用方反转回升序；limit 截断时保留
+// 最新桶，与 Query 的「截断保留最新」一致，由 service 层加截断标志）。
+func (r *MetricRepository) Aggregate(ctx context.Context, projectID, agentID uint64, metric string,
+	from, to time.Time, stepSec, limit int,
+) ([]AggregateRow, error) {
+	if stepSec <= 0 {
+		return nil, fmt.Errorf("metric aggregate: step must be > 0")
+	}
+	if limit <= 0 {
+		limit = MaxAggregateBuckets + 1
+	}
+	query := r.db.WithContext(ctx).Table("metric_samples AS m").
+		Select(r.bucketExpr()+" AS bucket, AVG(m.value) AS avg_v, MIN(m.value) AS min_v, "+
+			"MAX(m.value) AS max_v, SUM(m.value) AS sum_v, COUNT(*) AS cnt",
+			stepSec, stepSec).
+		Joins("JOIN agents AS a ON a.id = m.agent_id").
+		Where("a.project_id = ?", projectID)
+	if agentID > 0 {
+		query = query.Where("m.agent_id = ?", agentID)
+	}
+	if metric != "" {
+		query = query.Where("m.metric = ?", metric)
+	}
+	if !from.IsZero() {
+		query = query.Where("m.ts >= ?", from)
+	}
+	if !to.IsZero() {
+		query = query.Where("m.ts <= ?", to)
+	}
+	var rows []AggregateRow
+	if err := query.Group("bucket").Order("bucket DESC").Limit(limit).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	// 反转回时间升序，保持对外的时间序契约。
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
+	return rows, nil
 }

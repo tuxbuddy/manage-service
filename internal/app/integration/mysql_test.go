@@ -93,12 +93,16 @@ func TestMySQLControlPlaneIntegration(t *testing.T) {
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("query metrics = %d err %v", len(rows), err)
 	}
-	points, err := metricSvc.Aggregate(ctx, admin, metricsvc.Query{
+	points, coverage, err := metricSvc.Aggregate(ctx, admin, metricsvc.Query{
 		ProjectID: project.ID, AgentID: agent.ID, Metric: "cpu_usage",
 		From: now.Add(-time.Minute), To: now.Add(time.Minute),
 	}, 60, "avg")
 	if err != nil || len(points) != 1 {
 		t.Fatalf("aggregate = %+v err %v", points, err)
+	}
+	// 覆盖信息（issue #69）：两样本同桶、全部参与、无截断。
+	if coverage.Truncated || coverage.SampledRows != 2 {
+		t.Fatalf("coverage = %+v, want sampled_rows=2 truncated=false", coverage)
 	}
 
 	opsSvc := opssvc.NewService()

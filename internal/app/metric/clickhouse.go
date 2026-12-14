@@ -17,6 +17,7 @@ import (
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/pkg/upstream"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
@@ -119,6 +120,69 @@ func (c *clickhouseStore) Query(ctx context.Context, agentIDs []uint64, metric s
 	if err != nil {
 		return nil, err
 	}
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
+	return rows, nil
+}
+
+// Aggregate 在 ClickHouse 侧按时间桶聚合（issue #69：与关系库路径同为
+// 聚合下推，只回桶不回原始样本）。桶 = intDiv(toUnixTimestamp64Second(ts), step)*step，
+// 与关系库 floor(epoch/step)*step 口径一致；limit 截断保留最新桶（DESC LIMIT），
+// 由 service 层反转并打截断标志。
+func (c *clickhouseStore) Aggregate(ctx context.Context, agentIDs []uint64, metric string,
+	from, to time.Time, stepSec, limit int,
+) ([]dao.AggregateRow, error) {
+	if len(agentIDs) == 0 {
+		return []dao.AggregateRow{}, nil
+	}
+	if stepSec <= 0 {
+		return nil, fmt.Errorf("metric aggregate: step must be > 0")
+	}
+	if limit <= 0 {
+		limit = dao.MaxAggregateBuckets + 1
+	}
+	where := []string{fmt.Sprintf("agent_id IN (%s)", joinUint64(agentIDs))}
+	if metric != "" {
+		where = append(where, "metric = "+chQuote(metric))
+	}
+	if !from.IsZero() {
+		where = append(where, "ts >= "+chTime(from))
+	}
+	if !to.IsZero() {
+		where = append(where, "ts <= "+chTime(to))
+	}
+	sql := fmt.Sprintf(
+		"SELECT intDiv(toUnixTimestamp64Second(ts), %d) * %d AS bucket, "+
+			"avg(value) AS avg_v, min(value) AS min_v, max(value) AS max_v, "+
+			"sum(value) AS sum_v, count() AS cnt "+
+			"FROM %s.%s WHERE %s GROUP BY bucket ORDER BY bucket DESC LIMIT %d FORMAT JSON",
+		stepSec, stepSec, c.database, c.table, strings.Join(where, " AND "), limit)
+	raw, err := c.exec(ctx, sql)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Data []struct {
+			Bucket int64   `json:"bucket"`
+			Avg    float64 `json:"avg_v"`
+			Min    float64 `json:"min_v"`
+			Max    float64 `json:"max_v"`
+			Sum    float64 `json:"sum_v"`
+			Cnt    int64   `json:"cnt"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	rows := make([]dao.AggregateRow, 0, len(payload.Data))
+	for _, item := range payload.Data {
+		rows = append(rows, dao.AggregateRow{
+			Bucket: item.Bucket, Avg: item.Avg, Min: item.Min, Max: item.Max,
+			Sum: item.Sum, Cnt: item.Cnt,
+		})
+	}
+	// 反转回时间升序，与关系库路径一致。
 	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
 		rows[i], rows[j] = rows[j], rows[i]
 	}

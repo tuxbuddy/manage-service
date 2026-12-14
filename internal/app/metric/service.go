@@ -23,6 +23,29 @@ import (
 
 const maxBatch = 5000
 
+// ===== issue #69：指标读并发闸 =====
+
+// maxConcurrentMetricReads 指标读查询（原始点/聚合/序列/最新值/指标名）的
+// 进程内并发上限。宽窗口聚合曾把进程 CPU 打满、连带饿死主键查询（实测
+// GET /agents/3 探针 13ms → 3215ms）；聚合下推 SQL 后单请求成本大降，但
+// 监控页多图并发 + 突发重试仍需闸门兜底：超出的请求排队等待（ctx 取消
+// 即放弃），写路径与轻量主键查询不经过此闸，不受排队影响。
+const maxConcurrentMetricReads = 8
+
+var metricReadGate = make(chan struct{}, maxConcurrentMetricReads)
+
+// acquireMetricRead 获取一个指标读槽位；ctx 取消/超时时立即返回错误，
+// 不再排队。返回的 release 幂等性由调用方 defer 保证（每请求恰好一次）。
+func acquireMetricRead(ctx context.Context) (func(), error) {
+	select {
+	case metricReadGate <- struct{}{}:
+		return func() { <-metricReadGate }, nil
+	case <-ctx.Done():
+		return nil, apperrors.Wrap(apperrors.CodeInternalError,
+			"metric read canceled", ctx.Err())
+	}
+}
+
 type Service struct {
 	metrics  *dao.MetricRepository
 	agents   *dao.AgentRepository
@@ -184,27 +207,43 @@ type Query struct {
 	Limit     int
 }
 
-func (s *Service) Query(ctx context.Context, operator *model.User, q Query) ([]*model.MetricSample, error) {
+// authorizeQuery 校验操作者对项目/节点的查询权限（Query 与 Aggregate 共用）。
+func (s *Service) authorizeQuery(ctx context.Context, operator *model.User, q Query) error {
 	if _, err := s.projects.Get(ctx, operator, q.ProjectID); err != nil {
-		return nil, err
+		return err
 	}
 	if q.AgentID > 0 {
 		agent, err := s.agents.GetByID(ctx, q.AgentID)
 		if err != nil {
-			return nil, apperrors.NotFound("agent not found")
+			return apperrors.NotFound("agent not found")
 		}
 		if agent.ProjectID != q.ProjectID {
-			return nil, apperrors.BadRequest("agent does not belong to the project")
+			return apperrors.BadRequest("agent does not belong to the project")
 		}
+	}
+	return nil
+}
+
+// Query 按操作者权限读取原始采样点（issue #69）：授权后委托存储分支。
+func (s *Service) Query(ctx context.Context, operator *model.User, q Query) ([]*model.MetricSample, error) {
+	if err := s.authorizeQuery(ctx, operator, q); err != nil {
+		return nil, err
 	}
 	return s.QuerySamples(ctx, q.ProjectID, q.AgentID, q.Metric, q.From, q.To, q.Limit)
 }
 
 // QuerySamples 按指标面**选层**读取：ClickHouse 启用时按项目节点集合查
 // 镜像面，否则查关系库——与 Query 同一个存储分支（同面消费者复用）。
+// issue #69：读并发闸挂在存储分支上，一切原始样本读取（含同面复用方）
+// 都排队限流，突发并发不再打满进程。
 func (s *Service) QuerySamples(ctx context.Context, projectID, agentID uint64,
 	metric string, from, to time.Time, limit int,
 ) ([]*model.MetricSample, error) {
+	release, err := acquireMetricRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if s.ch != nil {
 		agentIDs, err := s.projectAgentIDs(ctx, projectID, agentID)
 		if err != nil {
@@ -234,6 +273,11 @@ func (s *Service) AgentSeries(ctx context.Context, agentIDs []uint64, metric str
 		return []*model.MetricSample{}, nil
 	}
 	metric = strings.TrimSpace(metric)
+	release, err := acquireMetricRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if s.ch != nil {
 		rows, err := s.ch.Query(ctx, agentIDs, metric, from, to, limit)
 		if err != nil {
@@ -253,7 +297,7 @@ func (s *Service) AgentSeries(ctx context.Context, agentIDs []uint64, metric str
 // 关系库路径：优先读 metric_catalog 维度表——唯一索引前缀点查，行数 = 项目
 // 指标基数，零采样表扫描（旧路径 JOIN 全表扫 294 万行 3.7s，监控页首屏被
 // 卡 4 秒）。维度表为空（未回填 / 新项目首轮）时兜底走旧查询并当场回填，
-// 下一轮请求即入快路径。
+// 下一轮请求即入快路径；兜底查询仍慢，因此同样经过指标读并发闸。
 func (s *Service) Names(ctx context.Context, operator *model.User, projectID uint64) ([]string, error) {
 	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
 		return nil, err
@@ -263,6 +307,11 @@ func (s *Service) Names(ctx context.Context, operator *model.User, projectID uin
 		if err != nil {
 			return nil, err
 		}
+		release, err := acquireMetricRead(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 		names, err := s.ch.Names(ctx, agentIDs)
 		if err != nil {
 			return nil, apperrors.Wrap(apperrors.CodeDBError, "list metric names failed", err)
@@ -273,7 +322,12 @@ func (s *Service) Names(ctx context.Context, operator *model.User, projectID uin
 	if catalogErr == nil && len(catalog) > 0 {
 		return catalog, nil
 	}
+	release, err := acquireMetricRead(ctx)
+	if err != nil {
+		return nil, err
+	}
 	names, err := s.metrics.Names(ctx, projectID)
+	release()
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list metric names failed", err)
 	}
@@ -296,6 +350,11 @@ func (s *Service) Latest(ctx context.Context, operator *model.User, agentID uint
 	if _, err := s.projects.Get(ctx, operator, agent.ProjectID); err != nil {
 		return nil, err
 	}
+	release, err := acquireMetricRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if s.ch != nil {
 		return s.ch.Latest(ctx, agentID)
 	}
@@ -378,62 +437,110 @@ type SeriesPoint struct {
 	Count  int     `json:"count"`
 }
 
+// SeriesCoverage 描述序列聚合结果的窗口覆盖情况（issue #69）。
+//
+// 旧实现静默截断（窗口内样本只取最新 1 万行、Go 内存分桶）导致「7 天」
+// 图实际只画了最近 4.7 小时且无任何标记，用户/告警据此判断趋势会全错。
+// 聚合下推 SQL 后窗口内样本全部参与聚合；仅当桶数超过 dao.MaxAggregateBuckets
+// 才截断（保留最新桶），此时 truncated=true 且 from 为实际返回的最早桶——
+// 前端据此即可画出「数据不完整」区间，禁止再出现静默截断。
+type SeriesCoverage struct {
+	// From 实际返回数据的最早时间桶（epoch 秒）；空结果为请求窗口起点。
+	From int64 `json:"from"`
+	// To 实际返回数据的最晚时间桶（epoch 秒）；空结果为请求窗口终点。
+	To int64 `json:"to"`
+	// Truncated 是否因桶数超上限只保留了最新一段（issue #69 判据）。
+	Truncated bool `json:"truncated"`
+	// SampledRows 参与聚合的原始样本行数（各桶 count 之和）。
+	SampledRows int64 `json:"sampled_rows"`
+}
+
 // Aggregate 在服务端按时间桶降采样；agg 支持 avg/min/max/sum/count。
-// 先走 Query 读取原始点（最多 10000），再在内存分桶，ClickHouse/关系库行为一致。
+//
+// issue #69 重构：分桶（GROUP BY floor(epoch/step)*step）下推到存储层——
+// 关系库走 SQL 聚合、ClickHouse 走 CH 聚合，返回行数 = 有数据的桶数
+// （≤ 窗口/step），窗口内全部样本参与，不再「取 1 万原始行进 Go 内存分桶」
+// （旧行为既慢——CPU 打满饿死主键查询——又静默截断）。结果附带
+// SeriesCoverage，截断语义显式化。
 func (s *Service) Aggregate(ctx context.Context, operator *model.User, q Query,
 	stepSec int, agg string,
-) ([]SeriesPoint, error) {
+) ([]SeriesPoint, SeriesCoverage, error) {
 	if stepSec < 5 {
 		stepSec = 60
-	}
-	q.Limit = 10000
-	rows, err := s.Query(ctx, operator, q)
-	if err != nil {
-		return nil, err
 	}
 	agg = strings.ToLower(strings.TrimSpace(agg))
 	if agg == "" {
 		agg = "avg"
 	}
-	buckets := map[int64][]float64{}
-	for _, row := range rows {
-		bucket := row.TS.Unix() / int64(stepSec) * int64(stepSec)
-		buckets[bucket] = append(buckets[bucket], row.Value)
+	// 窗口缺省回退「最近 24 小时」：旧行为空窗口取最新 1 万条原始样本
+	// （同样只覆盖近期），且窗口可计算才能核对覆盖范围。To 缺省为 now
+	//（上报面已把明显未来时间钳到 now，右边界取 now 不丢有效数据）。
+	if q.To.IsZero() {
+		q.To = time.Now().UTC()
 	}
-	keys := make([]int64, 0, len(buckets))
-	for key := range buckets {
-		keys = append(keys, key)
+	if q.From.IsZero() {
+		q.From = q.To.Add(-24 * time.Hour)
 	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
-	out := make([]SeriesPoint, 0, len(keys))
-	for _, bucket := range keys {
-		values := buckets[bucket]
-		point := SeriesPoint{Bucket: bucket, Count: len(values), Min: values[0], Max: values[0]}
-		sum := 0.0
-		for _, value := range values {
-			sum += value
-			if value < point.Min {
-				point.Min = value
-			}
-			if value > point.Max {
-				point.Max = value
-			}
+	coverage := SeriesCoverage{From: q.From.Unix(), To: q.To.Unix()}
+	if err := s.authorizeQuery(ctx, operator, q); err != nil {
+		return nil, coverage, err
+	}
+	release, err := acquireMetricRead(ctx)
+	if err != nil {
+		return nil, coverage, err
+	}
+	defer release()
+
+	// 多取 1 桶用于判定截断：SQL 端 DESC LIMIT，被截掉的最旧桶不进结果集。
+	limit := dao.MaxAggregateBuckets + 1
+	var rows []dao.AggregateRow
+	if s.ch != nil {
+		agentIDs, aerr := s.projectAgentIDs(ctx, q.ProjectID, q.AgentID)
+		if aerr != nil {
+			return nil, coverage, aerr
 		}
-		point.Sum = sum
-		point.Avg = sum / float64(len(values))
+		rows, err = s.ch.Aggregate(ctx, agentIDs, strings.TrimSpace(q.Metric),
+			q.From, q.To, stepSec, limit)
+	} else {
+		rows, err = s.metrics.Aggregate(ctx, q.ProjectID, q.AgentID, strings.TrimSpace(q.Metric),
+			q.From, q.To, stepSec, limit)
+	}
+	if err != nil {
+		return nil, coverage, apperrors.Wrap(apperrors.CodeDBError, "query metrics failed", err)
+	}
+	truncated := false
+	if len(rows) > dao.MaxAggregateBuckets {
+		// 保留最新桶（与 Query「截断保留最新」契约一致），并如实打标志。
+		rows = rows[len(rows)-dao.MaxAggregateBuckets:]
+		truncated = true
+	}
+	points := make([]SeriesPoint, 0, len(rows))
+	var sampled int64
+	for _, row := range rows {
+		point := SeriesPoint{
+			Bucket: row.Bucket, Avg: row.Avg, Min: row.Min, Max: row.Max,
+			Sum: row.Sum, Count: int(row.Cnt),
+		}
 		switch agg {
 		case "min":
 			point.Avg = point.Min
 		case "max":
 			point.Avg = point.Max
 		case "sum":
-			point.Avg = point.Sum
+			point.Avg = row.Sum
 		case "count":
-			point.Avg = float64(point.Count)
+			point.Avg = float64(row.Cnt)
 		}
-		out = append(out, point)
+		sampled += row.Cnt
+		points = append(points, point)
 	}
-	return out, nil
+	if len(points) > 0 {
+		coverage.From = points[0].Bucket
+		coverage.To = points[len(points)-1].Bucket
+	}
+	coverage.Truncated = truncated
+	coverage.SampledRows = sampled
+	return points, coverage, nil
 }
 
 // TagValues 返回某指标在时间窗口内出现过的 tag 值集合。
