@@ -15,8 +15,8 @@ import (
 	"github.com/oekit/logx"
 	ekitmetrics "github.com/oekit/metrics"
 	"github.com/oekit/middleware/hmw"
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/oekit/tracing/traceid"
+	"github.com/prometheus/client_golang/prometheus"
 
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"

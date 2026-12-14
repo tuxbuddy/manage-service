@@ -54,9 +54,9 @@ func newService(plane Plane) *Service {
 
 // CreateInput 创建验证任务入参。
 type CreateInput struct {
-	AgentID          uint64
-	CaseRef          string
-	DiagnosisTaskID  uint64
+	AgentID           uint64
+	CaseRef           string
+	DiagnosisTaskID   uint64
 	BaselineWindowSec int
 	VerifyWindowSec   int
 	VerifyAfterSec    int
@@ -66,29 +66,29 @@ type CreateInput struct {
 
 // View 验证任务视图（解析 JSON 列）。
 type View struct {
-	ID                uint64       `json:"id"`
-	ProjectID         uint64       `json:"project_id"`
-	AgentID           uint64       `json:"agent_id"`
-	ResourceID        string       `json:"resource_id"`
-	CaseRef           string       `json:"case_ref,omitempty"`
-	DiagnosisTaskID   uint64       `json:"diagnosis_task_id,omitempty"`
-	Status            string       `json:"status"`
-	BaselineWindowSec int          `json:"baseline_window_sec"`
-	VerifyWindowSec   int          `json:"verify_window_sec"`
-	VerifyAfterSec    int          `json:"verify_after_sec"`
-	Selectors         []Selector   `json:"selectors"`
-	Thresholds        []Threshold  `json:"thresholds"`
-	BaselineAt        *time.Time   `json:"baseline_at,omitempty"`
-	VerifyAt          *time.Time   `json:"verify_at,omitempty"`
-	EvidenceID        string       `json:"evidence_id,omitempty"`
-	Evidence          *Evidence    `json:"evidence,omitempty"`
-	Message           string       `json:"message,omitempty"`
-	AttemptID         int          `json:"attempt_id"`
-	OperatorID        uint64       `json:"operator_id"`
-	OperatorName      string       `json:"operator_name"`
-	CreatedAt         time.Time    `json:"created_at"`
-	UpdatedAt         time.Time    `json:"updated_at"`
-	FinishedAt        *time.Time   `json:"finished_at,omitempty"`
+	ID                uint64      `json:"id"`
+	ProjectID         uint64      `json:"project_id"`
+	AgentID           uint64      `json:"agent_id"`
+	ResourceID        string      `json:"resource_id"`
+	CaseRef           string      `json:"case_ref,omitempty"`
+	DiagnosisTaskID   uint64      `json:"diagnosis_task_id,omitempty"`
+	Status            string      `json:"status"`
+	BaselineWindowSec int         `json:"baseline_window_sec"`
+	VerifyWindowSec   int         `json:"verify_window_sec"`
+	VerifyAfterSec    int         `json:"verify_after_sec"`
+	Selectors         []Selector  `json:"selectors"`
+	Thresholds        []Threshold `json:"thresholds"`
+	BaselineAt        *time.Time  `json:"baseline_at,omitempty"`
+	VerifyAt          *time.Time  `json:"verify_at,omitempty"`
+	EvidenceID        string      `json:"evidence_id,omitempty"`
+	Evidence          *Evidence   `json:"evidence,omitempty"`
+	Message           string      `json:"message,omitempty"`
+	AttemptID         int         `json:"attempt_id"`
+	OperatorID        uint64      `json:"operator_id"`
+	OperatorName      string      `json:"operator_name"`
+	CreatedAt         time.Time   `json:"created_at"`
+	UpdatedAt         time.Time   `json:"updated_at"`
+	FinishedAt        *time.Time  `json:"finished_at,omitempty"`
 }
 
 // Create 创建验证任务：校验目标节点归属、选择器与阈值形态。
@@ -140,16 +140,16 @@ func (s *Service) Create(ctx context.Context, operator *model.User,
 	row := &model.VerificationTask{
 		ProjectID: projectID, AgentID: in.AgentID, ResourceID: agent.AgentUUID,
 		CaseRef: strings.TrimSpace(in.CaseRef), DiagnosisTaskID: in.DiagnosisTaskID,
-		Status:             model.VerifyStatusPending,
-		BaselineWindowSec:  positiveOr(in.BaselineWindowSec, defaultBaselineWindowSec()),
-		VerifyWindowSec:    positiveOr(in.VerifyWindowSec, defaultVerifyWindowSec()),
-		VerifyAfterSec:     positiveOr(in.VerifyAfterSec, defaultVerifyAfterSec()),
-		SelectorsJSON:      marshalJSON(in.Selectors),
-		ThresholdsJSON:     marshalJSON(in.Thresholds),
-		AttemptID:          1,
-		OperatorID:         operator.ID,
-		OperatorName:       operatorName(operator),
-		CreatedAt:          now, UpdatedAt: now,
+		Status:            model.VerifyStatusPending,
+		BaselineWindowSec: positiveOr(in.BaselineWindowSec, defaultBaselineWindowSec()),
+		VerifyWindowSec:   positiveOr(in.VerifyWindowSec, defaultVerifyWindowSec()),
+		VerifyAfterSec:    positiveOr(in.VerifyAfterSec, defaultVerifyAfterSec()),
+		SelectorsJSON:     marshalJSON(in.Selectors),
+		ThresholdsJSON:    marshalJSON(in.Thresholds),
+		AttemptID:         1,
+		OperatorID:        operator.ID,
+		OperatorName:      operatorName(operator),
+		CreatedAt:         now, UpdatedAt: now,
 	}
 	if err := s.tasks.Create(ctx, row); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create verification task failed", err)
@@ -408,7 +408,7 @@ func (s *Service) toView(row *model.VerificationTask) *View {
 		DiagnosisTaskID: row.DiagnosisTaskID, Status: row.Status,
 		BaselineWindowSec: row.BaselineWindowSec, VerifyWindowSec: row.VerifyWindowSec,
 		VerifyAfterSec: row.VerifyAfterSec,
-		BaselineAt: row.BaselineAt, VerifyAt: row.VerifyAt,
+		BaselineAt:     row.BaselineAt, VerifyAt: row.VerifyAt,
 		EvidenceID: row.EvidenceID, Message: row.Message, AttemptID: row.AttemptID,
 		OperatorID: row.OperatorID, OperatorName: row.OperatorName,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, FinishedAt: row.FinishedAt,
@@ -485,7 +485,7 @@ func (s *Service) recordAudit(ctx context.Context, operator *model.User,
 	entry := auditsvc.Entry{
 		UserID: row.OperatorID, Username: row.OperatorName,
 		Action: model.AuditActionWrite, Method: "POST",
-		Path: fmt.Sprintf("/api/v1/verification-tasks/%d", row.ID),
+		Path:     fmt.Sprintf("/api/v1/verification-tasks/%d", row.ID),
 		ModuleID: "verify", ResourceType: "verification_task",
 		ResourceID: fmt.Sprintf("%d", row.ID), Status: 200,
 		ActorType: model.ActorTypeUser, ActorID: fmt.Sprintf("%d", row.OperatorID),
@@ -537,9 +537,15 @@ func positiveOr(v, fallback int) int {
 }
 
 // 默认窗口/间隔（conf 可覆盖，缺省见 conf.Verify）。
-func defaultBaselineWindowSec() int { return confValue(func(c conf.Config) int { return c.Verify.BaselineWindowSec }, 600) }
-func defaultVerifyWindowSec() int   { return confValue(func(c conf.Config) int { return c.Verify.VerifyWindowSec }, 600) }
-func defaultVerifyAfterSec() int    { return confValue(func(c conf.Config) int { return c.Verify.VerifyAfterSec }, 300) }
+func defaultBaselineWindowSec() int {
+	return confValue(func(c conf.Config) int { return c.Verify.BaselineWindowSec }, 600)
+}
+func defaultVerifyWindowSec() int {
+	return confValue(func(c conf.Config) int { return c.Verify.VerifyWindowSec }, 600)
+}
+func defaultVerifyAfterSec() int {
+	return confValue(func(c conf.Config) int { return c.Verify.VerifyAfterSec }, 300)
+}
 func workerInterval() time.Duration {
 	sec := confValue(func(c conf.Config) int { return c.Verify.WorkerIntervalSec }, 15)
 	if sec < 1 {

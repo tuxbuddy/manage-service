@@ -25,14 +25,14 @@ func RegisterVerification(h *server.Hertz) {
 }
 
 type createVerificationReq struct {
-	AgentID           uint64                  `json:"agent_id"`
-	CaseRef           string                  `json:"case_ref"`
-	DiagnosisTaskID   uint64                  `json:"diagnosis_task_id"`
-	BaselineWindowSec int                     `json:"baseline_window_sec"`
-	VerifyWindowSec   int                     `json:"verify_window_sec"`
-	VerifyAfterSec    int                     `json:"verify_after_sec"`
-	Selectors         []verifyapp.Selector    `json:"selectors"`
-	Thresholds        []verifyapp.Threshold   `json:"thresholds"`
+	AgentID           uint64                `json:"agent_id"`
+	CaseRef           string                `json:"case_ref"`
+	DiagnosisTaskID   uint64                `json:"diagnosis_task_id"`
+	BaselineWindowSec int                   `json:"baseline_window_sec"`
+	VerifyWindowSec   int                   `json:"verify_window_sec"`
+	VerifyAfterSec    int                   `json:"verify_after_sec"`
+	Selectors         []verifyapp.Selector  `json:"selectors"`
+	Thresholds        []verifyapp.Threshold `json:"thresholds"`
 }
 
 func createVerificationTask(ctx context.Context, c *app.RequestContext) {
@@ -54,7 +54,7 @@ func createVerificationTask(ctx context.Context, c *app.RequestContext) {
 		AgentID: req.AgentID, CaseRef: req.CaseRef, DiagnosisTaskID: req.DiagnosisTaskID,
 		BaselineWindowSec: req.BaselineWindowSec, VerifyWindowSec: req.VerifyWindowSec,
 		VerifyAfterSec: req.VerifyAfterSec,
-		Selectors: req.Selectors, Thresholds: req.Thresholds,
+		Selectors:      req.Selectors, Thresholds: req.Thresholds,
 	})
 	if err != nil {
 		resp.Fail(ctx, c, err)

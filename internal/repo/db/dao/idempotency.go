@@ -91,13 +91,13 @@ func (r *IdempotencyRepository) Begin(ctx context.Context, scope IdemScope, requ
 		result := r.db.WithContext(ctx).Model(&model.IdempotencyRecord{}).
 			Where("id = ? AND expires_at < ?", existing.ID, now).
 			Updates(map[string]any{
-				"status":               model.IdemStatusInProgress,
-				"request_hash":         requestHash,
-				"response_status":      0,
-				"response_body":        "",
+				"status":                model.IdemStatusInProgress,
+				"request_hash":          requestHash,
+				"response_status":       0,
+				"response_body":         "",
 				"response_content_type": "",
-				"expires_at":           now.Add(lease),
-				"updated_at":           now,
+				"expires_at":            now.Add(lease),
+				"updated_at":            now,
 			})
 		if result.Error != nil {
 			return nil, false, result.Error

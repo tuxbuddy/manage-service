@@ -30,19 +30,19 @@ const (
 //     高危动作可枚举查询；
 //   - detail：结构化 JSON，保留 human 可读字段（机器侧可解析）。
 type AuditLog struct {
-	ID           uint64    `gorm:"primaryKey" json:"id"`
-	UserID       uint64    `gorm:"not null;default:0;index" json:"user_id"`
-	Username     string    `gorm:"size:64;index" json:"username"`
-	Action       string    `gorm:"size:16;not null;index" json:"action"`
-	Method       string    `gorm:"size:8" json:"method"`
-	Path         string    `gorm:"size:512;index" json:"path"`
-	ModuleID     string    `gorm:"size:64" json:"module_id"`
-	ResourceType string    `gorm:"size:64" json:"resource_type"`
-	ResourceID   string    `gorm:"size:64" json:"resource_id"`
-	Status       int       `json:"status"`
-	IP           string    `gorm:"size:64" json:"ip"`
-	UserAgent    string    `gorm:"size:512" json:"user_agent"`
-	Detail       string    `gorm:"type:text" json:"detail"`
+	ID           uint64 `gorm:"primaryKey" json:"id"`
+	UserID       uint64 `gorm:"not null;default:0;index" json:"user_id"`
+	Username     string `gorm:"size:64;index" json:"username"`
+	Action       string `gorm:"size:16;not null;index" json:"action"`
+	Method       string `gorm:"size:8" json:"method"`
+	Path         string `gorm:"size:512;index" json:"path"`
+	ModuleID     string `gorm:"size:64" json:"module_id"`
+	ResourceType string `gorm:"size:64" json:"resource_type"`
+	ResourceID   string `gorm:"size:64" json:"resource_id"`
+	Status       int    `json:"status"`
+	IP           string `gorm:"size:64" json:"ip"`
+	UserAgent    string `gorm:"size:512" json:"user_agent"`
+	Detail       string `gorm:"type:text" json:"detail"`
 	// RequestID 请求标识（issue #33）：HTTP 面 = X-Request-Id 或 trace_id
 	// （与平台 trace 打通）；系统动作由 Record 兜底生成，保证行行可用。
 	RequestID string `gorm:"size:64;index" json:"request_id"`

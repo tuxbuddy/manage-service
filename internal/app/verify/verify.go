@@ -1,7 +1,7 @@
 // Package verify 实现修复效果验证任务（issue #31，闭环第 8 阶段「验证」）：
 // 绑定「验证窗口 + 对比指标集」，修复完成后自动复采对比，产出结构化
 // Evidence（前后指标摘要 + 逐指标 delta 判定），回填诊断链供 AI 效果确认
-//（与 TuxBuddy#16「修复后复采指标验证」闭环一致）。
+// （与 TuxBuddy#16「修复后复采指标验证」闭环一致）。
 //
 // 与 incident case（ai-service）的关联仅存 case_ref 字符串（跨仓不建外键）。
 package verify
@@ -175,17 +175,17 @@ type MetricEvidence struct {
 
 // Evidence 结构化验证证据（判据 2：验证结论 100% 引用 evidence_id）。
 type Evidence struct {
-	EvidenceID string    `json:"evidence_id"`
+	EvidenceID  string    `json:"evidence_id"`
 	GeneratedAt time.Time `json:"generated_at"`
 	// Verdict 总判定：succeeded / failed / inconclusive。
-	Verdict string          `json:"verdict"`
+	Verdict string           `json:"verdict"`
 	Metrics []MetricEvidence `json:"metrics"`
 }
 
 // 总判定值（与 model.VerifyStatus* 同名）。
 const (
-	VerdictSucceeded    = "succeeded"
-	VerdictFailed       = "failed"
+	VerdictSucceeded     = "succeeded"
+	VerdictFailed        = "failed"
 	VerdictInconclusive2 = "inconclusive" //nolint:revive // 与 VerdictInconclusive 区分：总判定 vs 单指标
 )
 

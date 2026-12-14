@@ -83,8 +83,8 @@ func listAuditLogs(ctx context.Context, c *app.RequestContext) {
 		UserID: userID, Action: c.Query("action"), Path: c.Query("path"), Keyword: c.Query("keyword"),
 		From: timePtr(from), To: timePtr(to),
 		Page: page, PageSize: pageSize,
-		ActorType: strings.TrimSpace(c.Query("actor_type")),
-		ActorID:   strings.TrimSpace(c.Query("actor_id")),
+		ActorType:      strings.TrimSpace(c.Query("actor_type")),
+		ActorID:        strings.TrimSpace(c.Query("actor_id")),
 		SemanticAction: strings.TrimSpace(c.Query("semantic_action")),
 		HighRisk:       highRisk,
 		RequestID:      strings.TrimSpace(c.Query("request_id")),
@@ -150,7 +150,7 @@ func recordBrowse(ctx context.Context, c *app.RequestContext) {
 		UserID: user.ID, Username: user.Username, Action: model.AuditActionBrowse,
 		Method: "BROWSE", Path: req.Path, ModuleID: req.ModuleID,
 		IP: c.ClientIP(), UserAgent: string(c.UserAgent()), Status: 200,
-		Detail: fmt.Sprintf(`{"human":"browse %s","module_id":%q}`, req.Path, req.ModuleID),
+		Detail:    fmt.Sprintf(`{"human":"browse %s","module_id":%q}`, req.Path, req.ModuleID),
 		ActorType: model.ActorTypeUser, ActorID: strconv.FormatUint(user.ID, 10),
 	})
 	resp.Success(c, map[string]any{"ok": true})

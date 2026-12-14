@@ -63,11 +63,11 @@ type VerificationTask struct {
 	EvidenceJSON string `gorm:"type:text" json:"-"`
 	Message      string `gorm:"size:512" json:"message"`
 	// AttemptID 重试代次（失败/不确定后再次触发取证递增）。
-	AttemptID int `gorm:"not null;default:1" json:"attempt_id"`
-	OperatorID   uint64    `gorm:"not null;default:0" json:"operator_id"`
-	OperatorName string    `gorm:"size:64" json:"operator_name"`
-	CreatedAt    time.Time `gorm:"index" json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	AttemptID    int        `gorm:"not null;default:1" json:"attempt_id"`
+	OperatorID   uint64     `gorm:"not null;default:0" json:"operator_id"`
+	OperatorName string     `gorm:"size:64" json:"operator_name"`
+	CreatedAt    time.Time  `gorm:"index" json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 	FinishedAt   *time.Time `json:"finished_at,omitempty"`
 }
 

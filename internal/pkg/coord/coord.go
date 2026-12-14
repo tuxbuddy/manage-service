@@ -75,7 +75,7 @@ type Gate struct {
 	token   uint64
 	holding bool
 
-	now func() time.Time
+	now  func() time.Time
 	repo *dao.LeaderLeaseRepository
 }
 

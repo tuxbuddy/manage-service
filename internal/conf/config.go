@@ -16,28 +16,28 @@ type Config struct {
 	// RPC 对内 Kitex RPC 服务面配置（服务间调用面）。
 	RPC RPCConfig
 	// NNS 服务注册与发现配置。
-	NNS             NNSConfig
-	Database        DatabaseConfig
-	Redis           *RedisConfig
-	Log             LogConfig
-	App             AppConfig
-	Agent           AgentConfig
-	Auth            AuthConfig
-	Repository      RepositoryConfig
-	Artifact        ArtifactConfig
-	Release         ReleaseConfig
-	Command         CommandConfig
-	PluginData      PluginDataConfig
-	Metric          MetricConfig
-	BPFTelemetry    BPFTelemetryConfig
-	Audit           AuditConfig
-	Event           EventConfig
+	NNS          NNSConfig
+	Database     DatabaseConfig
+	Redis        *RedisConfig
+	Log          LogConfig
+	App          AppConfig
+	Agent        AgentConfig
+	Auth         AuthConfig
+	Repository   RepositoryConfig
+	Artifact     ArtifactConfig
+	Release      ReleaseConfig
+	Command      CommandConfig
+	PluginData   PluginDataConfig
+	Metric       MetricConfig
+	BPFTelemetry BPFTelemetryConfig
+	Audit        AuditConfig
+	Event        EventConfig
 	// Idempotency 业务写接口幂等键（issue #29）。
 	Idempotency IdempotencyConfig
 	// Coordination 周期入口多副本协调（issue #22）。
 	Coordination CoordinationConfig
 	// Verify 修复效果验证任务（issue #31）。
-	Verify VerifyConfig
+	Verify          VerifyConfig
 	ShutdownTimeout time.Duration
 	// CORSAllowOrigins 显式 Origin 白名单（issue #28）：空 = 不装配 CORS
 	// 中间件，跨域请求被浏览器明确拒绝；非空 = 按列表渲染

@@ -51,7 +51,7 @@ type fakeClock struct {
 	t time.Time
 }
 
-func (c *fakeClock) Now() time.Time      { return c.t }
+func (c *fakeClock) Now() time.Time          { return c.t }
 func (c *fakeClock) Advance(d time.Duration) { c.t = c.t.Add(d) }
 
 // planeScript 按「修复前/修复后」两段返回预设值的假查询面：
@@ -297,10 +297,10 @@ func TestVerifyCreateValidation(t *testing.T) {
 		{"no selectors", CreateInput{AgentID: agent.ID, Thresholds: testThresholds(10)}},
 		{"no thresholds", CreateInput{AgentID: agent.ID, Selectors: testSelectors()}},
 		{"bad agg", CreateInput{AgentID: agent.ID,
-			Selectors: []Selector{{Source: "metric", Name: "x", Agg: "median"}},
+			Selectors:  []Selector{{Source: "metric", Name: "x", Agg: "median"}},
 			Thresholds: testThresholds(10)}},
 		{"bpf avg unsupported", CreateInput{AgentID: agent.ID,
-			Selectors: []Selector{{Source: "bpf", Name: "latency", Agg: "avg"}},
+			Selectors:  []Selector{{Source: "bpf", Name: "latency", Agg: "avg"}},
 			Thresholds: []Threshold{{Selector: "bpf:latency:avg", Direction: "decrease", MinPct: 10}}}},
 		{"threshold not matched", CreateInput{AgentID: agent.ID, Selectors: testSelectors(),
 			Thresholds: []Threshold{{Selector: "metric:nope:avg", Direction: "decrease", MinPct: 10}}}},

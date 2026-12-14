@@ -31,8 +31,8 @@ type IdempotencyRecord struct {
 	Status string `gorm:"size:16;not null;index" json:"status"`
 	// ResponseStatus / ResponseBody / ResponseContentType 首次完成的响应快照，
 	// 回放时逐字节写出（判据：命中响应与首次一致）。
-	ResponseStatus     int    `gorm:"not null;default:0" json:"response_status"`
-	ResponseBody       string `gorm:"type:text" json:"-"`
+	ResponseStatus      int    `gorm:"not null;default:0" json:"response_status"`
+	ResponseBody        string `gorm:"type:text" json:"-"`
 	ResponseContentType string `gorm:"size:128" json:"response_content_type"`
 	// ExpiresAt 在途行 = 占位租约到期（崩溃接管依据）；完成行 = 保留期到期。
 	ExpiresAt time.Time `gorm:"not null;index" json:"expires_at"`

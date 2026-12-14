@@ -173,10 +173,10 @@ func TestSemanticActionNormalization(t *testing.T) {
 	}{
 		{"command.run", "command.run"},
 		{"  Certificate.Revoke ", "certificate.revoke"},
-		{"custom.thing", "custom.thing"},        // 点分扩展动作放行
-		{"weird action!", "unknown"},            // 非法形态归 unknown
-		{"nodot", "unknown"},                    // 非点分归 unknown
-		{"", ""},                                // 空串保留（不伪造）
+		{"custom.thing", "custom.thing"}, // 点分扩展动作放行
+		{"weird action!", "unknown"},     // 非法形态归 unknown
+		{"nodot", "unknown"},             // 非点分归 unknown
+		{"", ""},                         // 空串保留（不伪造）
 		{model.SemanticUnknown, "unknown"},
 	}
 	for _, c := range cases {

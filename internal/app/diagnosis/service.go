@@ -433,7 +433,7 @@ func (s *Service) CancelSystem(ctx context.Context, taskID uint64, actor, reason
 		return apperrors.Wrap(apperrors.CodeDBError, "cancel diagnosis task failed", err)
 	}
 	detail, _ := json.Marshal(map[string]any{
-		"human": fmt.Sprintf("auto-cancel diagnosis task %d by %s", taskID, actor),
+		"human":   fmt.Sprintf("auto-cancel diagnosis task %d by %s", taskID, actor),
 		"task_id": taskID, "actor": actor, "reason": reason, "result": "canceled_by_alert_resolve",
 	})
 	s.audit.Record(ctx, auditsvc.Entry{

@@ -21,8 +21,8 @@ import (
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	resourcesvc "github.com/tuxbuddy/manage-service/internal/app/resource"
 	selfupdatesvc "github.com/tuxbuddy/manage-service/internal/app/selfupdate"
-	verifyapp "github.com/tuxbuddy/manage-service/internal/app/verify"
 	tasksvc "github.com/tuxbuddy/manage-service/internal/app/task"
+	verifyapp "github.com/tuxbuddy/manage-service/internal/app/verify"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 )
 
