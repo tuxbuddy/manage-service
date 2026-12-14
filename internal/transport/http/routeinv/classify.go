@@ -32,6 +32,11 @@ func authFor(method, path string) string {
 		"/api/v1/auth/oidc/callback", "/api/v1/auth/oidc/backchannel-logout":
 		return AuthPublic
 	}
+	// 外部告警入站（issue #38）：与 bootstrap skip 同一规则——跳过控制台
+	// JWT，handler 内校验共享令牌（ALERT_INBOUND_TOKEN）。
+	if path == "/api/v1/integrations/alertmanager" || path == "/api/v1/integrations/prometheus" {
+		return AuthTokenInbound
+	}
 	// 已发布仓库的只读文件面：节点按 URL 直接拉取（不经过控制台鉴权）
 	if strings.HasPrefix(path, "/repo/") {
 		return AuthPublic

@@ -112,6 +112,19 @@ type AlertConfig struct {
 	WebhookTimeoutSec int `yaml:"webhook_timeout_sec"`
 	// RetentionDays 终态告警记录保留天数；0 表示不自动清理，缺省 180。
 	RetentionDays int `yaml:"retention_days"`
+	// InboundToken 外部告警入站共享令牌（issue #38，ALERT_INBOUND_TOKEN）：
+	// Alertmanager webhook / Prometheus 推送按此令牌鉴权（AM 无 JWT，用
+	// X-Inbound-Token 或 Authorization: Bearer）。空 = 入站端点禁用。
+	InboundToken string `yaml:"inbound_token"`
+	// InboundAutoDiag 外部告警允许自动诊断联动的第二道门（issue #38，
+	// ALERT_INBOUND_AUTODIAG，缺省 false）：与全局 ALERT_AUTODIAG_ENABLED
+	// 组成双门控（镜像内部规则的 全局开关 + 规则显式授权），高危模板、
+	// 节点准入与并发上限仍由诊断域既有门控把关。
+	InboundAutoDiag bool `yaml:"inbound_autodiag"`
+	// InboundProjectID 外部告警缺省归属项目（ALERT_INBOUND_PROJECT_ID，
+	// 0 = 未配置）：推送未携带 project_id 标签时回落到该项目；两者都缺
+	// 时该条告警被拒绝（拒绝原因回显在入站响应里）。
+	InboundProjectID uint64 `yaml:"inbound_project_id"`
 }
 
 // AIConfig 是会话附件的本地兼容存储配置（LLM/会话字段已随 #4 移除，
@@ -947,6 +960,9 @@ func Load() (*Config, error) {
 			WebhookURL:        strings.TrimRight(config.Get("ALERT_WEBHOOK_URL"), " "),
 			WebhookTimeoutSec: config.GetIntWithDefault("ALERT_WEBHOOK_TIMEOUT_SEC", 10),
 			RetentionDays:     config.GetIntWithDefault("ALERT_RETENTION_DAYS", 180),
+			InboundToken:      strings.TrimSpace(config.Get("ALERT_INBOUND_TOKEN")),
+			InboundAutoDiag:   parseBoolDefault("ALERT_INBOUND_AUTODIAG", false),
+			InboundProjectID:  uint64(config.GetIntWithDefault("ALERT_INBOUND_PROJECT_ID", 0)),
 		},
 		ClickHouse: ClickHouseConfig{
 			URL:      strings.TrimRight(config.Get("CLICKHOUSE_URL"), "/"),

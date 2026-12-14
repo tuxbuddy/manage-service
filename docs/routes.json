@@ -1,23 +1,24 @@
 {
   "summary": {
-    "total": 375,
+    "total": 377,
     "by_source": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 273
+      "parity": 275
     },
     "by_contract": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 46,
-      "manual": 273
+      "manual": 275
     },
     "by_domain": {
       "agent": 11,
       "agentca": 6,
       "ai": 20,
+      "alert_inbound": 2,
       "alerts": 9,
       "artifact": 12,
       "audit": 16,
@@ -57,6 +58,7 @@
     },
     "by_auth": {
       "agent-token": 20,
+      "inbound-token": 2,
       "node-token": 6,
       "public": 21,
       "trpc-token": 42,
@@ -65,7 +67,7 @@
     "by_risk": {
       "admin": 25,
       "read": 163,
-      "write": 187
+      "write": 189
     }
   },
   "routes": [
@@ -1761,6 +1763,32 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.quickSearchInstances"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/integrations/alertmanager",
+      "domain": "alert_inbound",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "inbound-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.inboundAlertmanager"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/integrations/prometheus",
+      "domain": "alert_inbound",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "inbound-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.inboundPrometheus"
     },
     {
       "method": "GET",

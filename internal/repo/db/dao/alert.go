@@ -115,6 +115,22 @@ func (r *AlertRepository) LatestInstance(ctx context.Context, ruleID, agentID ui
 	return &row, nil
 }
 
+// LatestOpenInstanceByFingerprint 同指纹开口告警（firing/diagnosing，倒序取
+// 最新）：外部告警幂等去重面（issue #38）——同指纹只更新不重建。
+func (r *AlertRepository) LatestOpenInstanceByFingerprint(ctx context.Context,
+	fingerprint string,
+) (*model.AlertInstance, error) {
+	var row model.AlertInstance
+	err := r.db.WithContext(ctx).
+		Where("fingerprint = ? AND state IN ?", fingerprint,
+			[]string{model.AlertStateFiring, model.AlertStateDiagnosing}).
+		Order("id DESC").First(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
 // ListInstances 项目维度告警列表（状态 / 节点过滤可选，倒序）。
 func (r *AlertRepository) ListInstances(ctx context.Context, projectID uint64,
 	state string, agentID uint64, limit, offset int,

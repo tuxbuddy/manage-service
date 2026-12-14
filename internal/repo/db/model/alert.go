@@ -25,6 +25,10 @@ const (
 	// issue #37）：窗口内按 Comparator 判定（above/below/growth），用于坏盘
 	// SMART 超阈、Pending 增长、kmsg IO error 突增、温度越界等规则。
 	AlertSourceMetric = "metric"
+	// AlertSourceExternal 外部平台入站告警（issue #38，Alertmanager / Prometheus
+	// 推送）：只作为告警实例的来源标注，不是规则触发源（规则校验仍只接受
+	// event/histogram/metric）。
+	AlertSourceExternal = "external"
 )
 
 // 指标规则比较符（source=metric 专用；其余触发源必须留空）。
@@ -128,6 +132,9 @@ type AlertInstance struct {
 	// evidence 记录（bpf_kernel_events 的 event_id + artifact_ref）与触发
 	// 该告警的指标样本（metric + value + ts），控制台详情按此回溯取证。
 	EvidenceJSON string `gorm:"type:text" json:"evidence,omitempty"`
+	// Fingerprint 外部告警幂等指纹（issue #38）：Alertmanager / Prometheus
+	// 推送按此去重——同指纹开口告警只更新不重建；内部规则告警恒为空。
+	Fingerprint string `gorm:"size:64;index" json:"fingerprint,omitempty"`
 	// NotifiedAt / NotifyError Webhook 通知结果（通知失败不吞告警，
 	// 错误留痕供排查；控制台告警列表始终可见）。
 	NotifiedAt  *time.Time `json:"notified_at,omitempty"`

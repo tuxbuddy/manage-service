@@ -8,6 +8,7 @@ var domainDescriptions = map[string]string{
 	"agentca":             "节点客户端证书签发 / 吊销 / CRL",
 	"ai":                  "AI 会话与仓库诊断分析（转发 ai-service）",
 	"alerts":              "内核异常告警规则与告警实例",
+	"alert_inbound":       "外部告警入站：Alertmanager webhook / Prometheus 推送（共享令牌鉴权）",
 	"artifact":            "物料（artifact）上传、分发与下载",
 	"audit":               "操作/浏览审计日志与菜单权限",
 	"auth":                "控制台认证：登录、登出、当前用户、OIDC 单点登录",

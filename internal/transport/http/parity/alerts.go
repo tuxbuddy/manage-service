@@ -28,6 +28,8 @@ func RegisterAlerts(h *server.Hertz) {
 	g.GET("/alerts/:alert_id", getAlert)
 	g.POST("/alerts/:alert_id/ack", ackAlert)
 	g.POST("/alerts/:alert_id/resolve", resolveAlert)
+	// 外部告警入站面（issue #38：共享令牌鉴权，见 alert_inbound.go）
+	RegisterAlertInbound(h)
 }
 
 func listAlertTemplateMappings(ctx context.Context, c *app.RequestContext) {

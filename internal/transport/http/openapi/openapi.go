@@ -158,6 +158,10 @@ func securitySchemes() map[string]any {
 			"type": "apiKey", "in": "header", "name": "X-Token",
 			"description": "旧 tRPC 兼容层令牌（也可放 Authorization: Bearer）",
 		},
+		"inboundTokenAuth": map[string]any{
+			"type": "apiKey", "in": "header", "name": "X-Inbound-Token",
+			"description": "外部告警入站共享令牌（ALERT_INBOUND_TOKEN，Alertmanager/Prometheus 推送；也可放 Authorization: Bearer）",
+		},
 	}
 }
 
@@ -172,6 +176,8 @@ func securityFor(auth string) []any {
 		return []any{map[string]any{"nodeTokenAuth": []any{}}}
 	case routeinv.AuthTokenTRPC:
 		return []any{map[string]any{"trpcTokenAuth": []any{}}}
+	case routeinv.AuthTokenInbound:
+		return []any{map[string]any{"inboundTokenAuth": []any{}}}
 	default: // AuthUser
 		return []any{map[string]any{"bearerAuth": []any{}}}
 	}

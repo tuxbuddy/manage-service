@@ -1,4 +1,4 @@
-# 内核异常告警与 L1→L2 自动限时诊断联动（issue #10 / #37）
+# 内核异常告警与 L1→L2 自动限时诊断联动（issue #10 / #37 / #38）
 
 - 更新日期：2026-12-14
 - 相关：本仓 #3（Task Domain）、#6（Resource Contract）、#8（bpf 遥测摄取）、
@@ -111,6 +111,9 @@
 | `ALERT_WEBHOOK_URL` | （空） | Webhook 通知地址；空 = 仅控制台 |
 | `ALERT_WEBHOOK_TIMEOUT_SEC` | 10 | 单次 Webhook 超时 |
 | `ALERT_RETENTION_DAYS` | 180 | 终态告警保留天数（0 = 不清理） |
+| `ALERT_INBOUND_TOKEN` | （空） | 外部告警入站共享令牌（issue #38）；空 = 入站端点禁用 |
+| `ALERT_INBOUND_AUTODIAG` | false | 外部告警自动诊断第二道门（与全局开关联用） |
+| `ALERT_INBOUND_PROJECT_ID` | 0 | 入站告警缺省归属项目（labels 无 project_id 时回落） |
 
 ## REST（控制台，JWT 鉴权）
 
@@ -147,6 +150,33 @@
 `source=metric` 时额外可用 `comparator`（`above` 缺省 / `below` / `growth`）
 与 `evidence_kind`（共享 bpf-event kind 表内的证据事件 kind，如 `disk.smart`）。
 
+## 外部告警入站（issue #38）
+
+Alertmanager webhook / Prometheus 推送经共享令牌鉴权进入闭环「发现」阶段，
+映射为 `source=external` 的统一告警实例（`rule_id=0`，`fingerprint` 幂等）：
+
+| 方法 | 路径 | 线格式 |
+|---|---|---|
+| POST | `/api/v1/integrations/alertmanager` | AM webhook（`status`/`alerts[]`/`labels`/`annotations`/`fingerprint`） |
+| POST | `/api/v1/integrations/prometheus` | Prometheus 推送（`alerts[]`；`fingerprint` 由 labels 计算，缺省 `firing`） |
+
+- **鉴权**：`X-Inbound-Token` 或 `Authorization: Bearer`，值 = `ALERT_INBOUND_TOKEN`；
+  令牌未配置 = 端点禁用（404）；不匹配 = 401。跳过控制台 JWT（bootstrap
+  RequireAuth skip 与 routeinv `inbound-token` 同一规则）。
+- **幂等**：同 `fingerprint` 开口告警只 `updated` 不重建；`resolved` 收敛开口
+  告警（联动中的诊断任务同步取消）；重复 `resolved` 幂等跳过。未携带
+  `fingerprint` 时由 labels 确定性计算（同 labels 必得同指纹）。
+- **绑定**：`labels.project_id` → `ALERT_INBOUND_PROJECT_ID` 缺省回落，两者
+  都缺则该条拒绝（原因回显）；节点绑定 `labels.agent_id` → `instance`/
+  `hostname` 匹配项目内节点，未绑定的告警仍入库但不联动
+  （抑制原因 `external_agent_unresolved`）。
+- **L1→L2**：双门控 = 全局 `ALERT_AUTODIAG_ENABLED` + 入站显式授权
+  `ALERT_INBOUND_AUTODIAG`（均缺省关）；模板取 `labels.template`（白名单
+  二次校验）或按 alertname 走缺省映射；高危拒绝 / 节点准入 / 并发上限与
+  内部规则同一套门控。
+- **来源标注**：`source=external` 区别于内部规则自产，审计动作
+  `ingest` / `resolve`（system 主体）。
+
 ## 与 ai-service 的衔接
 
 诊断任务完成后证据（内联 JSON / artifact_ref + sha256 + TTL）随
@@ -161,4 +191,6 @@
 （succeeded/failed/unknown）、Webhook 成败、规则 CRUD 校验与可见性；
 metric 规则族（above/below/growth 判定、证据充分性、evidence_kind 回溯、
 disk_health 样本经真实 plugindata 摄取链路 → metric_samples → 命中 →
-evidence 可查的端到端）。
+evidence 可查的端到端）；入站契约（令牌鉴权缺省禁用、AM/Prometheus 推送
+入库、fingerprint 幂等、resolved 收敛与联动门控）——
+`internal/transport/http/parity/alert_inbound_test.go` 覆盖 handler 层。
