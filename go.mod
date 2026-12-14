@@ -33,7 +33,7 @@ require (
 	github.com/oekit/pkg v0.82.0
 	github.com/oekit/redisx v0.20.2
 	github.com/oekit/registry v0.11.5
-	github.com/oekit/registry/nacos v0.4.1
+	github.com/oekit/registry/nacos v0.4.2
 	github.com/oekit/tracing v0.7.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/ulikunitz/xz v0.5.18
@@ -126,7 +126,7 @@ require (
 	github.com/ncruces/go-strftime v1.2.1 // indirect
 	github.com/oekit/authx v0.19.1 // indirect
 	github.com/oekit/core/transport/hertzbridge v0.1.2 // indirect
-	github.com/oekit/registry/nacosimpl v0.3.3 // indirect
+	github.com/oekit/registry/nacosimpl v0.3.4 // indirect
 	github.com/orcaman/concurrent-map v0.0.0-20210501183033-44dafcb38ecc // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
