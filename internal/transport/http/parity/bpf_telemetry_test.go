@@ -238,3 +238,57 @@ func TestBPFKernelEventsQueryAPI(t *testing.T) {
 		t.Fatalf("filtered list should be empty: %v", empty)
 	}
 }
+
+// TestBPFKernelEventsQueryByResourceID（manage-service#47 判据2 的 HTTP
+// 查询面）：cpu.throttling 节流证据按 resource_id + kind 查回，错误资源为空。
+func TestBPFKernelEventsQueryByResourceID(t *testing.T) {
+	h, token, agentID := newBPFHandlerEnv(t)
+	ctx := context.Background()
+	svc := bpfsvc.NewService()
+
+	raw := `{"schema":"bpf-event/v1","kind":"cpu.throttling","observed_at":"` +
+		rfc3339BPF(time.Now().UTC().Add(-time.Minute)) + `",` +
+		`"value":35.2,"unit":"percent","resource_id":"res-throttle-1",` +
+		`"labels":{"cgroup":"/kubepods/pod1/deadbeef","container_id":"deadbeef",` +
+		`"cgroup_version":"v2","nr_throttled_delta":"35"},` +
+		`"source":"manage-agent/os_monitor"}`
+	payload, err := plugindata.DecodeTyped(pluginDataShell("os_monitor",
+		plugindata.DataTypeBPFKernelEvent, raw))
+	if err != nil {
+		t.Fatalf("decode cpu.throttling: %v", err)
+	}
+	if _, err := svc.IngestTyped(ctx, agentID, payload); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+
+	code, out := bpfGet(h, token,
+		"/api/v1/projects/1/bpf/kernel-events?kind=cpu.throttling&resource_id=res-throttle-1")
+	if code != 200 {
+		t.Fatalf("events status = %d: %v", code, out)
+	}
+	list, _ := out["data"].(map[string]any)["list"].([]any)
+	if len(list) != 1 {
+		t.Fatalf("event list = %v, want 1", out)
+	}
+	row, _ := list[0].(map[string]any)
+	if row["kind"] != "cpu.throttling" || row["severity"] != "warning" ||
+		row["unit"] != "percent" || row["quality"] != "valid" {
+		t.Fatalf("event row = %v", row)
+	}
+	if v, _ := row["value"].(float64); v != 35.2 {
+		t.Fatalf("value = %v, want 35.2（rate）", row["value"])
+	}
+	if row["resource_id"] != "res-throttle-1" {
+		t.Fatalf("resource_id = %v", row["resource_id"])
+	}
+
+	// 其他 resource_id → 空列表。
+	code, empty := bpfGet(h, token,
+		"/api/v1/projects/1/bpf/kernel-events?kind=cpu.throttling&resource_id=res-other")
+	if code != 200 {
+		t.Fatalf("filtered status = %d", code)
+	}
+	if l, _ := empty["data"].(map[string]any)["list"].([]any); len(l) != 0 {
+		t.Fatalf("filtered list should be empty: %v", empty)
+	}
+}

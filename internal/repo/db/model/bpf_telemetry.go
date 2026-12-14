@@ -130,6 +130,10 @@ func DefaultBPFSeverity(kind string) string {
 		return "critical"
 	case "net.skb_drop", "net.tcp_retrans", "memory.direct_reclaim":
 		return "warning"
+	case "cpu.throttling":
+		// 节流即争用降级（业务慢但 CPU 不高）：与直接回收同级，供告警
+		// 规则按 severity 过滤与联动诊断链。
+		return "warning"
 	default:
 		return "info"
 	}

@@ -97,6 +97,8 @@ func (l diagnosisLink) CancelTask(ctx context.Context, taskID uint64, actor, rea
 //   - memory.*（oom / direct_reclaim）→ sched_offcpu（直接回收与分配停顿
 //     表现为阻塞栈，Off-CPU 分析可见回收路径）；
 //   - sched.*（runqlat）→ sched_offcpu（调度延迟即 runnable 但不上 CPU）；
+//   - cpu.*（throttling 节流）→ sched_offcpu：被限流的任务 runnable 却上不了
+//     CPU，与 Off-CPU 证据同链互补（manage-service#47 判据3）；
 //   - 其余未知类别 → sched_offcpu（风险最低的通用探针）。
 func defaultTemplateFor(kind string) string {
 	switch {
@@ -104,6 +106,8 @@ func defaultTemplateFor(kind string) string {
 		return model.DiagnosisTemplateNetPath
 	case strings.HasPrefix(kind, "blockio."):
 		return model.DiagnosisTemplateBlockIOSlow
+	case strings.HasPrefix(kind, "cpu."):
+		return model.DiagnosisTemplateSchedOffCPU
 	default:
 		// memory.* / sched.* 与未知类别统一走 Off-CPU。
 		return model.DiagnosisTemplateSchedOffCPU
@@ -118,6 +122,7 @@ func TemplateMappings() []map[string]string {
 		{"blockio.*", model.DiagnosisTemplateBlockIOSlow},
 		{"memory.*", model.DiagnosisTemplateSchedOffCPU},
 		{"sched.*", model.DiagnosisTemplateSchedOffCPU},
+		{"cpu.*", model.DiagnosisTemplateSchedOffCPU},
 		{"*（其余）", model.DiagnosisTemplateSchedOffCPU},
 	} {
 		out = append(out, map[string]string{"kind_prefix": m.prefix, "template": m.template})
