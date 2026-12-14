@@ -103,6 +103,9 @@ message ListAgentsReq {
     int32 page_size = 2 [(api.query) = "page_size"];
     string status = 3 [(api.query) = "status"];
     string keyword = 4 [(api.query) = "keyword"];
+    // 按项目过滤（issue #76）：非成员返回 403 no permission for project；
+    // 不传则按操作者可见项目集合过滤。生成注释见 handler ListAgents。
+    int64 project_id = 5 [(api.query) = "project_id"];
 }
 
 message ListAgentsResp {

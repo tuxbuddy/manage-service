@@ -16,6 +16,7 @@ import (
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	appauth "github.com/tuxbuddy/manage-service/internal/app/auth"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -199,8 +200,30 @@ func ListAgents(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	views, total, page, pageSize, err := appagent.NewService().ListFor(
-		ctx, user, int(req.Page), int(req.PageSize), req.Status, req.Keyword)
+	// project_id 过滤（issue #76）：显式指定项目时走项目级数据范围——
+	// 非成员 403 no permission for project（与 /projects/:id/instances、
+	// /projects/:id/metrics 同一 deny 口径），成员只返回该项目节点；
+	// 不传保持按操作者可见项目集合过滤（语义不变）。
+	// 注：project_id 字段已声明于 idl/http/agent.proto 的 ListAgentsReq，
+	// 待下次 hz 生成同步进 pb 模型；在此之前按 query 直读（hz 重新生成
+	// 后该直读仍成立，字段绑定只是多一层来源）。
+	var views []*appagent.View
+	var total int64
+	var page, pageSize int
+	var err error
+	if raw := strings.TrimSpace(c.Query("project_id")); raw != "" {
+		projectID, perr := ids.ParseProject(raw)
+		if perr != nil {
+			resp.Fail(ctx, c, perr)
+			return
+		}
+		views, total, page, pageSize, err = appagent.NewService().ListProjectFor(
+			ctx, user, projectID, int(req.Page), int(req.PageSize),
+			appagent.ListFilter{Status: req.Status, Keyword: req.Keyword})
+	} else {
+		views, total, page, pageSize, err = appagent.NewService().ListFor(
+			ctx, user, int(req.Page), int(req.PageSize), req.Status, req.Keyword)
+	}
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
