@@ -19,18 +19,28 @@ cli, err := rpcx.NewClient(opts...)
 | 符号 | 说明 |
 |---|---|
 | `DiscoveryName` | NNS 发现名（`manage-service-rpc`） |
-| `DefaultFallbackAddr` | 无 NNS 时的静态回退地址（`manage-service:9090`） |
+| `DefaultFallbackAddr` | 静态回退地址（`manage-service:9090`） |
 | `WithNNS` | 启用 NNS 服务发现（优先于静态回退） |
-| `WithFallbackAddr` | 设置静态回退地址 |
+| `WithFallbackAddr` | 设置静态回退地址（发现空/错时兜底） |
 | `WithRPCTimeout` | 覆盖 RPC 超时（缺省 60s） |
-| `WithTraceMiddleware` | 启用 trace_id 跨 Kitex 边界透传 |
+| `WithTraceMiddleware` | 显式表意 trace 透传（**缺省已开启**，见下） |
 | `NewClient` | 构造客户端 |
 
-## 发现链
+## 发现梯子
 
-NNS 开启时经 `oekit/kitex/nns/kitex` 的 resolver 按发现名取实例，
-降级链为：**静态 → mock → 缓存 → discoverer(singleflight) → 降级缓存**。
-未开启 NNS 时回退静态地址（`WithHostPorts`）。
+自上而下逐级降级、命中即止：
+
+1. **NNS 发现**（配了 `WithNNS` 时）：经 `oekit/kitex/nns/kitex` 的 resolver
+   按发现名取实例，NNS 内部再走 **静态 → mock → 缓存 → discoverer(singleflight)
+   → 降级缓存**；
+2. **静态回退**（NNS 结果为空或报错、且配了 `WithFallbackAddr` 时）：
+   `fallbackResolver` 兜底到配置地址直连；
+3. **静态直连**（没配 NNS 时）：直接按 `WithFallbackAddr` 拨号（`WithHostPorts`）。
+
+未配 NNS 也未配回退地址时 `NewOptions` 直接判错（构造期 fail-fast）。
+
+连接复用：`NewClient` 返回的 kitex 客户端持有连接池，**每个进程每个依赖
+只应构造一次并长期复用**——每请求新建会打爆对端连接数。
 
 ## 两个易踩的点
 
@@ -46,6 +56,10 @@ oekit hmw 产出的 trace_id 只在 HTTP 进程内有效，kitexotel suite 只�
 不传 X-Trace-Id —— 主链路 trace_id 会断在第一跳 RPC。
 故用 TTHeader 持久 metainfo（键 `x-trace-id`）把 trace_id 带过 Kitex 边界，
 两端做 OTel span 双源兜底（`ClientTraceMiddleware` / `ServerTraceMiddleware`）。
+**透传缺省开启**（`NewOptions` 的 `Trace` 默认 true）——平台消费方的接线
+只传 `WithFallbackAddr`/`WithNNS`，不传 trace 选项也要能带上 trace；
+`WithTraceMiddleware` 保留仅为显式表意。服务端恢复中间件由
+`internal/transport/rpcserver` 装配。
 
 ## 为什么不用平台共享库 fuxi_rpcx
 

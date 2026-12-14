@@ -169,3 +169,83 @@ var errFake = errors.New("fake resolve error")
 
 // clientOptionType 确保 client.Option 类型可用（编译期断言）。
 var _ = client.WithRPCTimeout
+
+// TestTraceDefaultOn trace_id 透传缺省开启（判据 4：平台消费方接线只传
+// WithFallbackAddr/WithNNS，不传 trace 选项也要能带上 trace）。
+func TestTraceDefaultOn(t *testing.T) {
+	o, err := NewOptions("dep:9090", time.Second)
+	if err != nil {
+		t.Fatalf("NewOptions: %v", err)
+	}
+	if !o.Trace {
+		t.Fatal("trace propagation must be default-on")
+	}
+}
+
+// TestFallbackResolverLadder 发现梯子的兜底判定：
+// 内层有实例 → 用内层；内层空/错 → 静态回退；无回退 → 原样上抛。
+func TestFallbackResolverLadder(t *testing.T) {
+	static := "10.0.0.9:9090"
+
+	// 1) 内层成功 → 内层结果原样返回（不被回退遮蔽）。
+	r := fallbackResolver{inner: fakeResolver{instances: []discovery.Instance{
+		fakeInstance{w: 7},
+	}}, fallback: static}
+	res, err := r.Resolve(context.Background(), "dep")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if len(res.Instances) != 1 || res.Instances[0].Weight() != 7 {
+		t.Fatalf("inner result must win, got %d instances", len(res.Instances))
+	}
+
+	// 2) 内层报错 → 静态回退命中（权重为正，避免 WRR 丢弃）。
+	r = fallbackResolver{inner: fakeResolver{err: errFake}, fallback: static}
+	res, err = r.Resolve(context.Background(), "dep")
+	if err != nil {
+		t.Fatalf("fallback must swallow inner error, got %v", err)
+	}
+	if len(res.Instances) != 1 {
+		t.Fatalf("fallback must return exactly 1 instance, got %d", len(res.Instances))
+	}
+	if got := res.Instances[0].Address().String(); got != static {
+		t.Fatalf("fallback addr = %q, want %q", got, static)
+	}
+	if w := res.Instances[0].Weight(); w <= 0 {
+		t.Fatalf("fallback weight = %d, must be positive", w)
+	}
+
+	// 3) 内层空结果 → 同样走静态回退。
+	r = fallbackResolver{inner: fakeResolver{}, fallback: static}
+	res, err = r.Resolve(context.Background(), "dep")
+	if err != nil {
+		t.Fatalf("resolve on empty inner: %v", err)
+	}
+	if len(res.Instances) != 1 {
+		t.Fatalf("empty inner must fall back, got %d instances", len(res.Instances))
+	}
+
+	// 4) 无静态回退 → 内层错误原样上抛（不吞错）。
+	r = fallbackResolver{inner: fakeResolver{err: errFake}}
+	if _, err := r.Resolve(context.Background(), "dep"); !errors.Is(err, errFake) {
+		t.Fatalf("error must propagate without fallback, got %v", err)
+	}
+}
+
+// TestResolverNamesUnique 包装层 Name 必须与内层及彼此不同 ——
+// kitex lbcache 按 resolver.Name() 全局去重 balancer 工厂，同名会把
+// 「不同 NNS 实例 / 不同回退配置」的两个客户端串到同一个 factory 上
+// （第二个客户端静默复用第一个的 resolver 实例，表现为跨客户端串端口）。
+func TestResolverNamesUnique(t *testing.T) {
+	inner := fakeResolver{}
+	w := weightResolver{inner: inner}
+	f := fallbackResolver{inner: w, fallback: "dep:9090"}
+
+	names := map[string]bool{}
+	for _, n := range []string{inner.Name(), w.Name(), f.Name()} {
+		if names[n] {
+			t.Fatalf("resolver name %q duplicated — lbcache factory would be shared", n)
+		}
+		names[n] = true
+	}
+}

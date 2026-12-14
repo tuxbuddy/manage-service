@@ -26,6 +26,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/transport/rpc"
 	"github.com/tuxbuddy/manage-service/kitex_gen/manageapi/manageservice"
+	"github.com/tuxbuddy/manage-service/rpcx"
 )
 
 // DiscoveryName RPC 实例的 NNS 发现名。
@@ -72,6 +73,10 @@ func New(opts Options) (*Server, error) {
 
 	svrOpts := []server.Option{
 		server.WithServiceAddr(listenAddr(cfg.RPC.Host, cfg.RPC.Port)),
+		// trace_id 跨 Kitex 边界透传的服务端半程（issue #36 判据 4）：
+		// 从 TTHeader 持久 metainfo 恢复 trace_id 进 ctx——缺了它，客户端
+		// ClientTraceMiddleware 下发的 trace_id 到边界即断，handler 拿不到。
+		server.WithMiddleware(rpcx.ServerTraceMiddleware()),
 	}
 	if cfg.RPC.Timeout > 0 {
 		svrOpts = append(svrOpts, server.WithReadWriteTimeout(time.Duration(cfg.RPC.Timeout)*time.Second))

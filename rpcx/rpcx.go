@@ -62,14 +62,20 @@ func WithRPCTimeout(d time.Duration) Option {
 	return func(o *Options) { o.RPCTimeout = d }
 }
 
-// WithTraceMiddleware 启用 trace_id 跨 Kitex 边界透传。
+// WithTraceMiddleware 显式启用 trace_id 跨 Kitex 边界透传。
+//
+// 透传自 v2 起**缺省开启**（对齐平台 rpcx 形态：消费方接线只传
+// WithFallbackAddr/WithNNS 也要能带上 trace——判据 4）。保留本选项仅为
+// 调用点显式表意与向后兼容。
 func WithTraceMiddleware() Option {
 	return func(o *Options) { o.Trace = true }
 }
 
 // NewOptions 汇总选项并校验：既无 NNS 又无回退地址时判错。
+//
+// Trace 缺省开启（见 [WithTraceMiddleware] 注释）。
 func NewOptions(defaultFallback string, defaultTimeout time.Duration, opts ...Option) (*Options, error) {
-	o := &Options{Fallback: defaultFallback, RPCTimeout: defaultTimeout}
+	o := &Options{Fallback: defaultFallback, RPCTimeout: defaultTimeout, Trace: true}
 	if o.RPCTimeout <= 0 {
 		o.RPCTimeout = DefaultRPCTimeout
 	}
@@ -123,10 +129,55 @@ func (r weightResolver) Diff(cacheKey string, prev, next discovery.Result) (disc
 	return r.inner.Diff(cacheKey, prev, next)
 }
 
-func (r weightResolver) Name() string { return r.inner.Name() }
+// Name 带 #weight 后缀：kitex lbcache 的工厂缓存按 resolver.Name() 全局去重
+// （进程内同名共享同一 factory 及其 resolver 实例）。透传内层名会让「包装层
+// 不同、内层同名」的两个客户端错误共享第一个 factory——第二个客户端的
+// NNS 实例与回退配置被静默忽略（跨测试/跨消费者串实例）。
+func (r weightResolver) Name() string { return r.inner.Name() + "#weight" }
+
+// fallbackResolver 是发现梯子的兜底层：内层发现（NNS）**空结果或报错**时
+// 回退到静态地址（FallbackAddr），保证「发现挂了还能按配置地址直连」。
+//
+// 梯子顺序（自上而下逐级降级，命中即止）：
+//  1. 内层发现成功且有实例 → 用内层结果（权重已由 weightResolver 归一）；
+//  2. 内层空/错 → 静态回退地址（Fallback 非空时）；
+//  3. 无静态回退 → 原样上抛内层错误 / 空结果（由 kitex 报 no more instance）。
+//
+// 静态实例 weight 用 [DefaultWeight]（>0），避免 WRR 丢弃。
+type fallbackResolver struct {
+	inner    discovery.Resolver
+	fallback string // host:port 静态回退地址（空 = 无第 2 级）
+}
+
+func (r fallbackResolver) Target(ctx context.Context, target rpcinfo.EndpointInfo) string {
+	return r.inner.Target(ctx, target)
+}
+
+func (r fallbackResolver) Resolve(ctx context.Context, desc string) (discovery.Result, error) {
+	res, err := r.inner.Resolve(ctx, desc)
+	if err == nil && len(res.Instances) > 0 {
+		return res, nil
+	}
+	if r.fallback != "" {
+		return discovery.Result{
+			Instances: []discovery.Instance{
+				discovery.NewInstance("tcp", r.fallback, DefaultWeight, nil),
+			},
+		}, nil
+	}
+	return res, err
+}
+
+func (r fallbackResolver) Diff(cacheKey string, prev, next discovery.Result) (discovery.Change, bool) {
+	return r.inner.Diff(cacheKey, prev, next)
+}
+
+// Name 带 #fallback 后缀——理由同 [weightResolver.Name]：lbcache 全局工厂
+// 按 Name 去重，包装层必须与内层及彼此区分，否则回退配置互相串。
+func (r fallbackResolver) Name() string { return r.inner.Name() + "#fallback" }
 
 // ClientOptions 组装 kitex client option：超时、连接超时、OTel trace 透传、
-// 可选 trace_id 中间件，以及 NNS 优先 / 静态回退的发现配置。
+// trace_id 中间件（缺省开），以及发现梯子（NNS 发现 → 静态回退 → 静态直连）。
 func ClientOptions(o *Options) []client.Option {
 	copts := []client.Option{
 		client.WithRPCTimeout(o.RPCTimeout),
@@ -137,11 +188,17 @@ func ClientOptions(o *Options) []client.Option {
 	if o.Trace {
 		copts = append(copts, client.WithMiddleware(ClientTraceMiddleware()))
 	}
-	if o.NNS != nil {
-		// NNS 优先：静态 → mock → 缓存 → discoverer(singleflight) → 降级缓存；
-		// 权重归一见 weightResolver。
+	switch {
+	case o.NNS != nil && o.Fallback != "":
+		// 发现梯子：NNS 发现（静态 → mock → 缓存 → discoverer → 降级缓存）
+		// 空/错再兜底静态地址；权重归一见 weightResolver。
+		copts = append(copts, client.WithResolver(fallbackResolver{
+			inner:    weightResolver{nnskitex.NewResolver(o.NNS)},
+			fallback: o.Fallback,
+		}))
+	case o.NNS != nil:
 		copts = append(copts, client.WithResolver(weightResolver{nnskitex.NewResolver(o.NNS)}))
-	} else if o.Fallback != "" {
+	case o.Fallback != "":
 		copts = append(copts, client.WithHostPorts(o.Fallback))
 	}
 	return copts
