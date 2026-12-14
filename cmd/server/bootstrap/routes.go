@@ -104,6 +104,14 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	health.RegisterHealthRoutes(h,
 		health.WithCheckers(health.NamedDBChecker("database", d.HealthDB)),
 	)
+	// 探针别名（issue #77 期望 3）：常见探针名统一公开且语义对齐——
+	// /healthz = 存活（同 /ping，不查依赖）、/readyz = 就绪（同 /health，
+	// 含 DB 检查）。此前 /healthz、/readyz 未注册：无凭据 401、带令牌 404，
+	// 与 /health 的公开行为不一致，误导运维探针配置。
+	h.GET("/healthz", health.PingHandler)
+	h.GET("/readyz", health.NewHealthHandler(
+		health.WithCheckers(health.NamedDBChecker("database", d.HealthDB)),
+	))
 
 	// Prometheus 抓取面
 	h.GET("/metrics", hzmetrics.MetricsHandler())

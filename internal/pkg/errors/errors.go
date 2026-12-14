@@ -24,6 +24,9 @@ const (
 	CodeServiceUnavailable = 1007
 	CodeTooManyRequests    = 1008
 	CodeDBError            = 1009
+	// CodeMethodNotAllowed 路由存在但方法不匹配（issue #77）：405 专用业务码，
+	// 让前端能把「方法写错」与「路径不存在」（CodeNotFound/404）区分开。
+	CodeMethodNotAllowed = 1010
 
 	CodeTemplateNotFound    = 2001
 	CodeTemplateCloneFailed = 2002
@@ -42,6 +45,7 @@ var codeMessages = map[int]string{
 	CodeServiceUnavailable:  "service unavailable",
 	CodeTooManyRequests:     "too many requests",
 	CodeDBError:             "database error",
+	CodeMethodNotAllowed:    "method not allowed",
 	CodeTemplateNotFound:    "template not found",
 	CodeTemplateCloneFailed: "template clone failed",
 	CodeGenerateFailed:      "generate failed",
@@ -63,6 +67,8 @@ func HTTPStatusOf(code int) int {
 		return 404
 	case CodeConflict:
 		return 409
+	case CodeMethodNotAllowed:
+		return 405
 	case CodeTooManyRequests:
 		return 429
 	case CodeServiceUnavailable:
@@ -128,6 +134,15 @@ func NotFound(message string) *ektErrors.BizError {
 		message = GetMessage(CodeNotFound)
 	}
 	return ektErrors.NewBizErrorWithStatus(CodeNotFound, 404, message)
+}
+
+// MethodNotAllowed 路由存在但 HTTP 方法不匹配（issue #77）：HTTP 405，
+// handler 需自行补 Allow 头（见 middleware.RegisterFallbackHandlers）。
+func MethodNotAllowed(message string) *ektErrors.BizError {
+	if message == "" {
+		message = GetMessage(CodeMethodNotAllowed)
+	}
+	return ektErrors.NewBizErrorWithStatus(CodeMethodNotAllowed, 405, message)
 }
 
 func Conflict(message string) *ektErrors.BizError {

@@ -63,3 +63,18 @@ CI 门禁 = `go test ./...`（`.github/workflows/ci.yml`），其中：
 兼容面），契约用通用对象 + `x-handler` 如实标注，消费方需要精确结构时按
 `x-handler` 查源码/IDL。提升路径：把动态 `map[string]any` 响应收敛为具名
 struct，或迁到 IDL（见 [`PARITY.md`](PARITY.md) 的 IDL 迁移缺口口径）。
+
+## 错误信封与探针路径（issue #77）
+
+业务接口与「路由层错误」共用同一套 JSON 信封 `{code, message, data, trace_id}`
+（`trace_id` 与响应头 `X-Request-Id` 同源）：
+
+| 场景 | HTTP | 业务码 | message |
+|---|---|---|---|
+| 未知路由（带凭据） | 404 | 1004 | `route not found` |
+| 方法不匹配（路由存在） | 405 + `Allow` 头 | 1010 | `method not allowed` |
+| 无凭据访问任意路径 | 401 | 1002 | `unauthorized`（鉴权先于路由） |
+
+探针路径全部免凭据公开：`/ping`、`/health`（就绪，含依赖检查）、`/healthz`
+（存活，同 `/ping`）、`/ready`、`/readyz`（同 `/health`）、`/live`、`/version`、
+`/buildVersion`、`/metrics`。

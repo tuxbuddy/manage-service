@@ -159,11 +159,14 @@ func Run() error {
 		h := server.New(append(hertzTransportOptions(cfg),
 			server.WithHostPorts(addr),
 			server.WithExitWaitTime(cfg.ShutdownTimeout),
+			// issue #77：方法不匹配走 405 + Allow（hertz 缺省把它也当 404）。
+			server.WithHandleMethodNotAllowed(true),
 			htrace.Option,
 		)...)
 
 		// 标准栈：TraceID → Recovery → AccessLog（DisableResponseWrap：resp 信封自管）
-		skip := []string{"/healthz", "/health", "/ping", "/buildVersion", "/metrics", "/ready", "/live"}
+		skip := []string{"/healthz", "/health", "/ping", "/buildVersion", "/metrics",
+			"/ready", "/readyz", "/live"}
 		h.Use(htrace.Middleware)
 		h.Use(mw.DefaultMiddleware(mw.StackConfig{
 			SkipPaths:           skip,
@@ -202,7 +205,10 @@ func Run() error {
 		h.Use(authmw.RequireAuth(authSvc, func(c *hertzapp.RequestContext) bool {
 			path := string(c.Path())
 			switch path {
-			case "/ping", "/health", "/buildVersion", "/ready", "/live", "/version", "/metrics", "/api/v1/auth/login",
+			// 探针全公开（issue #77 期望 3）：/health（就绪）与常见别名
+			// /readyz（就绪）、/healthz（存活）、/ping 同口径免凭据。
+			case "/ping", "/health", "/healthz", "/ready", "/readyz", "/buildVersion",
+				"/live", "/version", "/metrics", "/api/v1/auth/login",
 				// 登出幂等且无危险副作用：未登录调用也返回成功并尽力清 Cookie。
 				"/api/v1/auth/logout",
 				"/api/v1/agent-ca/crl", "/api/v1/agent-ca/cert",
@@ -275,6 +281,9 @@ func Run() error {
 			MaxPackageBytes: cfg.Repository.MaxPackageBytes,
 			HealthDB:        sqlDB,
 		})
+		// 未知路由 / 方法不匹配的统一 JSON 信封出口（issue #77）：
+		// 404 {code:1004,"route not found"} / 405 {code:1010} + Allow 头。
+		authmw.RegisterFallbackHandlers(h)
 		if strings.TrimSpace(cfg.Repository.SigningKeyFile) == "" {
 			logger.Warn("REPOSITORY_SIGNING_KEY_FILE is not set; published repository metadata will be unsigned")
 		}
@@ -620,6 +629,8 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 	base := append(hertzTransportOptions(cfg),
 		server.WithHostPorts(cfg.Agent.HTTPListenAddr),
 		server.WithExitWaitTime(cfg.ShutdownTimeout),
+		// issue #77：与主监听器同口径——方法不匹配回 405 + Allow。
+		server.WithHandleMethodNotAllowed(true),
 	)
 	var ah *server.Hertz
 	if tlsConfig != nil {
@@ -639,6 +650,8 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 
 	// agent 接入端点路由：与路由清单采集共用 RegisterAgentRoutes（issue #13）。
 	RegisterAgentRoutes(ah, sqlDB)
+	// 未知路由 / 方法不匹配的统一 JSON 信封出口（issue #77，与主监听器一致）。
+	authmw.RegisterFallbackHandlers(ah)
 	return ah, nil
 }
 

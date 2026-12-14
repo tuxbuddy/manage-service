@@ -1,16 +1,16 @@
 {
   "summary": {
-    "total": 377,
+    "total": 379,
     "by_source": {
       "idl": 52,
-      "infra": 4,
+      "infra": 6,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
       "parity": 275
     },
     "by_contract": {
       "idl": 52,
-      "infra": 4,
+      "infra": 6,
       "legacy-mirror": 46,
       "manual": 275
     },
@@ -34,7 +34,7 @@
       "events": 7,
       "favorite": 6,
       "health": 3,
-      "infra": 6,
+      "infra": 8,
       "instance": 32,
       "k8s": 1,
       "metric": 15,
@@ -60,13 +60,13 @@
       "agent-token": 20,
       "inbound-token": 2,
       "node-token": 6,
-      "public": 21,
+      "public": 23,
       "trpc-token": 42,
       "user": 286
     },
     "by_risk": {
       "admin": 25,
-      "read": 163,
+      "read": 165,
       "write": 189
     }
   },
@@ -4329,6 +4329,19 @@
     },
     {
       "method": "GET",
+      "path": "/healthz",
+      "domain": "infra",
+      "source": "infra",
+      "contract": "infra",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/oekit/hertz/health.PingHandler"
+    },
+    {
+      "method": "GET",
       "path": "/live",
       "domain": "health",
       "source": "idl",
@@ -4379,6 +4392,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/health.Readiness"
+    },
+    {
+      "method": "GET",
+      "path": "/readyz",
+      "domain": "infra",
+      "source": "infra",
+      "contract": "infra",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/oekit/hertz/health.NewHealthHandler.func1"
     },
     {
       "method": "GET",
