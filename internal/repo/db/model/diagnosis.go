@@ -46,6 +46,17 @@ const (
 	DiagnosisReportProbeUnload = "probe_unload"
 )
 
+// 创建时能力门禁结论（issue #74 期望 2，近似语义）：
+//   - DiagnosisCapabilityReported：节点插件清单含 ebpf_sensor（插件级聚合
+//     能力已上报；逐探针能力名——ebpf.oncpu 等——只在节点本地 sensor 清单，
+//     控制面不可见，由节点本地前置校验兜底，unsupported 时 failed 回传）；
+//   - DiagnosisCapabilityUnknown：节点从未上报插件清单（老版本 agent），
+//     能力未知，放行创建并在视图标注。
+const (
+	DiagnosisCapabilityReported = "reported"
+	DiagnosisCapabilityUnknown  = "unknown"
+)
+
 // DiagnosisTask 一次远程内核诊断任务（单节点单模板）。
 //
 // 探针生命周期约束：取消 / 租约超时后，节点必须在下次拉取时收到卸载
@@ -72,8 +83,11 @@ type DiagnosisTask struct {
 	// RequiredCapability 节点执行所需能力标记（关联 manage-agent#6）；
 	// 节点侧按自身能力本地把关，缺能力时按 failed 回传。
 	RequiredCapability string `gorm:"size:64" json:"required_capability"`
-	Summary            string `gorm:"size:255" json:"summary"`
-	Message            string `gorm:"size:512" json:"message"`
+	// CapabilityState 创建时能力门禁结论（issue #74，Capability* 常量）；
+	// 空串 = 模板无能力要求（历史行同形）。
+	CapabilityState string `gorm:"size:16" json:"capability_state"`
+	Summary         string `gorm:"size:255" json:"summary"`
+	Message         string `gorm:"size:512" json:"message"`
 	// ResultJSON 内联结构化证据（延迟分布摘要/Top 阻塞栈/异常事件），
 	// 有字节上限（conf.Diagnosis.MaxEvidenceBytes）；大体积火焰图走制品。
 	ResultJSON string `gorm:"column:result;type:text" json:"-"`

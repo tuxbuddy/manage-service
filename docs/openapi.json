@@ -2107,6 +2107,9 @@
           "attempt_id": {
             "type": "integer"
           },
+          "capability_state": {
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -2525,6 +2528,9 @@
       },
       "internal.app.instance.InventoryPlugin": {
         "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/internal.app.instance.InventoryPluginCapabilities"
+          },
           "cron": {
             "type": "string"
           },
@@ -2575,6 +2581,29 @@
           "pid",
           "last_message"
         ],
+        "type": "object"
+      },
+      "internal.app.instance.InventoryPluginCapabilities": {
+        "properties": {
+          "approval_required": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "risk_level": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "internal.app.instance.InventorySystemArg": {
@@ -6109,6 +6138,9 @@
           "agent_id": {
             "format": "int64",
             "type": "integer"
+          },
+          "capabilities_json": {
+            "type": "string"
           },
           "collected_at": {
             "format": "date-time",

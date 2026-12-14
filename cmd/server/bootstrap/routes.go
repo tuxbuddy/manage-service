@@ -78,7 +78,8 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	// agent 面诊断拉取/回报（manage-service#74）：agent 可能只连主监听器
 	// （控制台 + agent 接入共用），agent 面路由必须与 command-tasks 同构、
 	// 双监听器注册——只挂在 agent 专用监听器时，仅连主监听器的 agent 拉
-	// 诊断任务恒 404，任务永远 pending。
+	// 诊断任务恒 404，任务永远 pending。鉴权走既有 IsAgentEndpoint
+	// （/diagnosis-tasks 已在列）→ RequireAgentAuth。
 	h.GET("/api/v1/agents/:agent_id/diagnosis-tasks", parityhttp.PullAgentDiagnosisTasks)
 	h.POST("/api/v1/agents/:agent_id/diagnosis-tasks/:task_id/result", parityhttp.ReportAgentDiagnosisTask)
 	// 修复效果验证任务面（issue #31，闭环第 8 阶段）：创建/查询/取消/再次取证。

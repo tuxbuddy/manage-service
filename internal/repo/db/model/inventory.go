@@ -49,7 +49,13 @@ type InstancePlugin struct {
 	LastRunAt    *time.Time `json:"last_run_at,omitempty"`
 	LastExitCode *int       `json:"last_exit_code,omitempty"`
 	LastMessage  string     `gorm:"size:512" json:"last_message"`
-	CollectedAt  time.Time  `json:"collected_at"`
+	// CapabilitiesJSON 是插件级聚合能力声明（issue #6/74）原样 JSON：
+	// agent inventory 的 plugins[].capabilities 一直有上报（sdk.Capabilities
+	// 聚合形态，如 linux.ebpf.sensor），此前控制面不解析、收到即丢。落库后
+	// 诊断能力门禁（issue #74）可据此判断「节点是否声明了 eBPF sensor 插件」。
+	// 空串 = 老版本 agent 未报该字段。
+	CapabilitiesJSON string    `gorm:"column:capabilities_json;type:text" json:"capabilities_json,omitempty"`
+	CollectedAt      time.Time `json:"collected_at"`
 }
 
 func (InstancePlugin) TableName() string { return "instance_plugins" }

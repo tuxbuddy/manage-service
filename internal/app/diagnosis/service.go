@@ -115,10 +115,11 @@ func Templates() []Template {
 
 // Service 远程诊断任务控制面。
 type Service struct {
-	tasks    *dao.DiagnosisRepository
-	agents   *dao.AgentRepository
-	projects *projectsvc.Service
-	audit    *auditsvc.Service
+	tasks     *dao.DiagnosisRepository
+	agents    *dao.AgentRepository
+	inventory *dao.InventoryRepository
+	projects  *projectsvc.Service
+	audit     *auditsvc.Service
 
 	// NodeStateQuerier 节点侧状态查询钩子（统一对账框架 diagnosis 域实现）。
 	// nil = 只读控制面库（迟到回执/卸载确认检查）；manage-agent#3 Outbox
@@ -131,10 +132,11 @@ type NodeStateQuerier func(ctx context.Context, agentID, taskID uint64) (task.No
 
 func NewService() *Service {
 	return &Service{
-		tasks:    dao.NewDiagnosisRepository(),
-		agents:   dao.NewAgentRepository(),
-		projects: projectsvc.NewService(),
-		audit:    auditsvc.NewService(),
+		tasks:     dao.NewDiagnosisRepository(),
+		agents:    dao.NewAgentRepository(),
+		inventory: dao.NewInventoryRepository(),
+		projects:  projectsvc.NewService(),
+		audit:     auditsvc.NewService(),
 	}
 }
 
@@ -166,6 +168,12 @@ type View struct {
 	UnloadedAt      *time.Time   `json:"unloaded_at,omitempty"`
 	OperatorName    string       `json:"operator_name,omitempty"`
 	ApprovedByName  string       `json:"approved_by_name,omitempty"`
+	// CapabilityState 创建时能力门禁结论（issue #74 期望 2，model 的
+	// DiagnosisCapability* 常量）：reported = 节点插件清单含 ebpf_sensor
+	// （插件级聚合能力已上报；逐探针能力控制面不可见，由节点本地前置校验
+	// 兜底）；unknown = 节点未上报插件清单（老版本 agent），能力未知、
+	// 放行创建。空 = 模板无能力要求或历史行。
+	CapabilityState string       `json:"capability_state,omitempty"`
 	LeasedAt        *time.Time   `json:"leased_at,omitempty"`
 	StartedAt       *time.Time   `json:"started_at,omitempty"`
 	FinishedAt      *time.Time   `json:"finished_at,omitempty"`
@@ -253,7 +261,7 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 	if roleErr != nil {
 		return reject(roleErr)
 	}
-	tpl, agent, duration, verr := s.validateTarget(ctx, projectID, in)
+	tpl, agent, duration, capabilityState, verr := s.validateTarget(ctx, projectID, in)
 	if verr != nil {
 		return reject(verr)
 	}
@@ -315,6 +323,7 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 		DurationSec: duration, AttemptID: 1,
 		RiskLevel:          tpl.RiskLevel,
 		RequiredCapability: tpl.RequiredCapability,
+		CapabilityState:    capabilityState,
 		ApprovedByID:       approvedByID, ApprovedByName: approvedByName,
 		OperatorID: operator.ID, OperatorName: operatorName(operator),
 		Summary:   fmt.Sprintf("%s on agent %d for %ds", in.Template, in.AgentID, duration),
@@ -409,7 +418,7 @@ func (s *Service) GrantApproval(ctx context.Context, operator *model.User,
 		AgentID: in.AgentID, Template: in.Template,
 		DurationSec: in.DurationSec, Params: in.Params, Approved: true,
 	}
-	tpl, agent, duration, verr := s.validateTarget(ctx, projectID, create)
+	tpl, agent, duration, _, verr := s.validateTarget(ctx, projectID, create)
 	if verr != nil {
 		return reject(verr)
 	}
@@ -446,18 +455,19 @@ func (s *Service) GrantApproval(ctx context.Context, operator *model.User,
 	}, nil
 }
 
-// validateTarget 白名单模板、时长上限、参数形态与目标节点的基础校验
-// （人工入口 Create 与自动化入口 CreateSystem 共用；返回解析后的模板、
-// 节点行与封顶后的时长）。目标节点归属校验在调用方完成（人工路径允许
-// 超管跨项目，自动化路径已在共用校验内强校验同项目）。
+// validateTarget 白名单模板、时长上限、参数形态、目标节点与能力门禁的
+// 基础校验（人工入口 Create 与自动化入口 CreateSystem 共用；返回解析后的
+// 模板、节点行、封顶后的时长与能力门禁结论，结论随任务行落库）。
+// 目标节点归属校验在调用方完成（人工路径允许超管跨项目，自动化路径已在
+// 共用校验内强校验同项目）。
 func (s *Service) validateTarget(ctx context.Context, projectID uint64, in CreateInput,
-) (*Template, *model.Agent, int, error) {
+) (*Template, *model.Agent, int, string, error) {
 	in.Template = strings.ToLower(strings.TrimSpace(in.Template))
 	in.Params = bytes.TrimSpace(in.Params)
 	tplValue, valid := templates[in.Template]
 	tpl := &tplValue
 	if !valid {
-		return nil, nil, 0, apperrors.BadRequest(fmt.Sprintf(
+		return nil, nil, 0, "", apperrors.BadRequest(fmt.Sprintf(
 			"template %q is not in the diagnosis whitelist", in.Template))
 	}
 	duration := in.DurationSec
@@ -475,37 +485,86 @@ func (s *Service) validateTarget(ctx context.Context, projectID uint64, in Creat
 		maxDuration = 600
 	}
 	if duration > maxDuration {
-		return nil, nil, 0, apperrors.BadRequest(fmt.Sprintf(
+		return nil, nil, 0, "", apperrors.BadRequest(fmt.Sprintf(
 			"duration_sec %d exceeds template max %d", duration, maxDuration))
 	}
 	if len(in.Params) == 0 {
 		in.Params = json.RawMessage(`{}`)
 	}
 	if !isJSONObject(in.Params) {
-		return nil, nil, 0, apperrors.BadRequest("params must be a JSON object")
+		return nil, nil, 0, "", apperrors.BadRequest("params must be a JSON object")
 	}
 	if !json.Valid(in.Params) {
-		return nil, nil, 0, apperrors.BadRequest("params must be valid JSON")
+		return nil, nil, 0, "", apperrors.BadRequest("params must be valid JSON")
 	}
 	agent, err := s.agents.GetByID(ctx, in.AgentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil, 0, apperrors.NotFound(fmt.Sprintf("agent %d not found", in.AgentID))
+			return nil, nil, 0, "", apperrors.NotFound(fmt.Sprintf("agent %d not found", in.AgentID))
 		}
-		return nil, nil, 0, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+		return nil, nil, 0, "", apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
 	if agent.Status != model.AgentStatusAllowed {
-		return nil, nil, 0, apperrors.BadRequest(fmt.Sprintf("agent %d is blocked", in.AgentID))
+		return nil, nil, 0, "", apperrors.BadRequest(fmt.Sprintf("agent %d is blocked", in.AgentID))
 	}
 	if !agent.AgentInstalled {
-		return nil, nil, 0, apperrors.BadRequest(
+		return nil, nil, 0, "", apperrors.BadRequest(
 			fmt.Sprintf("agent %d has no agent installed", in.AgentID))
 	}
 	if agent.ProjectID != projectID {
-		return nil, nil, 0, apperrors.Forbidden(
+		return nil, nil, 0, "", apperrors.Forbidden(
 			fmt.Sprintf("agent %d does not belong to this project", in.AgentID))
 	}
-	return tpl, agent, duration, nil
+	capabilityState, cerr := s.capabilityGate(ctx, agent.ID, tpl)
+	if cerr != nil {
+		return nil, nil, 0, "", cerr
+	}
+	return tpl, agent, duration, capabilityState, nil
+}
+
+// diagnosisCapabilityPlugins 节点侧 eBPF 诊断能力的承载插件名（manage-agent
+// plugins/ebpf-sensor 清单 name: ebpf_sensor；历史上也出现过连字符形态）。
+var diagnosisCapabilityPlugins = map[string]bool{
+	"ebpf_sensor": true,
+	"ebpf-sensor": true,
+}
+
+// capabilityGate 创建时能力门禁（issue #74 期望 2，服务端可得的近似语义）。
+//
+// 真相源边界（manage-agent 侧只读探查结论，本仓无法改 agent 上报形态）：
+// 逐探针能力名（ebpf.oncpu / ebpf.offcpu / ebpf.blockio / ebpf.net）只在
+// 节点本地 sensor 清单（plugins/ebpf-sensor/ebpf_sensor.yml
+// capabilities.probes[].capability）与 localCapabilitySet 的内置退化表里，
+// inventory 载荷只带插件级聚合声明（sdk.Capabilities，如 linux.ebpf.sensor），
+// 不含逐探针名。因此控制面无法做逐能力精确判定，门禁按插件清单三态收敛：
+//   - 清单含 ebpf_sensor → 放行，结论 reported（插件在 = 能力声明在；
+//     精确把关由节点 required_capability 本地前置校验兜底，unsupported
+//     时按 failed 回传，控制面可查）；
+//   - 清单有插件但无 ebpf_sensor → 409 拒绝（节点确定不支持 eBPF 诊断，
+//     不再制造永远 pending 的任务）；
+//   - 无任何清单（老版本 agent 未上报）→ 放行，结论 unknown（能力未知，
+//     视图/响应标注，由 pending 超时兜底收场）。
+func (s *Service) capabilityGate(ctx context.Context, agentID uint64,
+	tpl *Template,
+) (string, error) {
+	if strings.TrimSpace(tpl.RequiredCapability) == "" {
+		return "", nil
+	}
+	plugins, err := s.inventory.ListPlugins(ctx, agentID)
+	if err != nil {
+		return "", apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if len(plugins) == 0 {
+		return model.DiagnosisCapabilityUnknown, nil
+	}
+	for _, plugin := range plugins {
+		if diagnosisCapabilityPlugins[strings.ToLower(strings.TrimSpace(plugin.Name))] {
+			return model.DiagnosisCapabilityReported, nil
+		}
+	}
+	return "", apperrors.Conflict(fmt.Sprintf(
+		"节点不支持模板 %s（需要能力 %s，节点上报的插件清单不含 ebpf_sensor，无法执行 eBPF 诊断）",
+		tpl.Name, tpl.RequiredCapability))
 }
 
 // CreateSystem 控制面自动化入口（告警 L1→L2 联动，issue #10）：
@@ -531,7 +590,7 @@ func (s *Service) CreateSystem(ctx context.Context, projectID uint64, in CreateI
 		s.audit.Record(ctx, entry)
 		return nil, err
 	}
-	tpl, agent, duration, verr := s.validateTarget(ctx, projectID, in)
+	tpl, agent, duration, capabilityState, verr := s.validateTarget(ctx, projectID, in)
 	if verr != nil {
 		return reject(verr)
 	}
@@ -551,6 +610,7 @@ func (s *Service) CreateSystem(ctx context.Context, projectID uint64, in CreateI
 		DurationSec: duration, AttemptID: 1,
 		RiskLevel:          tpl.RiskLevel,
 		RequiredCapability: tpl.RequiredCapability,
+		CapabilityState:    capabilityState,
 		ApprovedByID:       0, ApprovedByName: actor,
 		OperatorID: 0, OperatorName: actor,
 		Summary:   fmt.Sprintf("%s on agent %d for %ds (auto)", in.Template, in.AgentID, duration),
@@ -1126,6 +1186,7 @@ func (s *Service) toView(ctx context.Context, row *model.DiagnosisTask) (*View, 
 		ResourceID: row.ResourceID, Template: row.Template, Status: row.Status,
 		AttemptID: row.AttemptID, RiskLevel: row.RiskLevel,
 		RequiredCapability: row.RequiredCapability,
+		CapabilityState:    row.CapabilityState,
 		DurationSec:        row.DurationSec,
 		Params:             json.RawMessage(row.ParamsJSON),
 		Summary:            row.Summary, Message: row.Message,

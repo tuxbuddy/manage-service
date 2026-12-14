@@ -381,6 +381,22 @@ type InventoryPlugin struct {
 	LastRunAt    *time.Time `json:"last_run_at,omitempty"`
 	LastExitCode *int       `json:"last_exit_code,omitempty"`
 	LastMessage  string     `json:"last_message"`
+	// Capabilities 是插件级聚合能力声明（manage-agent sdk.Capabilities，
+	// issue #6）：agent 一直有上报，此前控制面未解析、收到即丢（issue #74
+	// 探查结论）。这里原样落库（序列化 JSON），逐探针能力名（ebpf.oncpu
+	// 等）只在节点本地 sensor 清单，不在此载荷内。
+	Capabilities *InventoryPluginCapabilities `json:"capabilities,omitempty"`
+}
+
+// InventoryPluginCapabilities 是 InventoryPlugin.Capabilities 的控制面侧
+// 镜像（对齐 manage-agent plugins/sdk.Capabilities 的关键字段子集）。
+type InventoryPluginCapabilities struct {
+	Name             string `json:"name,omitempty"`
+	Version          string `json:"version,omitempty"`
+	Provider         string `json:"provider,omitempty"`
+	RiskLevel        string `json:"risk_level,omitempty"`
+	ReadOnly         bool   `json:"read_only,omitempty"`
+	ApprovalRequired bool   `json:"approval_required,omitempty"`
 }
 
 type InventorySystemArg struct {
@@ -425,12 +441,20 @@ func (s *Service) ReplaceInventory(ctx context.Context, agentID uint64, in Inven
 		if strings.TrimSpace(item.Name) == "" {
 			continue
 		}
+		// 插件级聚合能力原样 JSON 落库（issue #74：此前收到即丢）；老版本
+		// agent 不报该字段时保持空串。
+		capabilitiesJSON := ""
+		if item.Capabilities != nil {
+			if raw, merr := json.Marshal(item.Capabilities); merr == nil {
+				capabilitiesJSON = string(raw)
+			}
+		}
 		plugins = append(plugins, model.InstancePlugin{
 			AgentID: agentID, Name: strings.TrimSpace(item.Name), Version: item.Version,
 			Status: item.Status, Description: item.Description, Enabled: item.Enabled,
 			Cron: item.Cron, RunOnBoot: item.RunOnBoot, Running: item.Running, PID: item.PID,
 			LastRunAt: item.LastRunAt, LastExitCode: item.LastExitCode, LastMessage: item.LastMessage,
-			CollectedAt: now,
+			CapabilitiesJSON: capabilitiesJSON, CollectedAt: now,
 		})
 	}
 	args := make([]model.InstanceSystemArg, 0, len(in.SystemArgs))

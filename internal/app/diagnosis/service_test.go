@@ -95,6 +95,10 @@ func TestCreateWhitelistAndAudit(t *testing.T) {
 		view.RequiredCapability != "ebpf.oncpu" {
 		t.Fatalf("risk/capability = %q/%q", view.RiskLevel, view.RequiredCapability)
 	}
+	// 节点未上报插件清单（setup 未造 inventory）⇒ 能力未知，放行并标注。
+	if view.CapabilityState != model.DiagnosisCapabilityUnknown {
+		t.Fatalf("capability_state = %q, want unknown", view.CapabilityState)
+	}
 	if auditCount(t, ctx, "") == 0 {
 		t.Fatal("create audit entry missing")
 	}
@@ -525,6 +529,125 @@ func TestRequiredCapabilityNodeRejectEndToEnd(t *testing.T) {
 		model.DiagnosisTaskFailed, "", 0)
 	if err != nil || total != 1 || len(views) != 1 || views[0].ID != view.ID {
 		t.Fatalf("list failed tasks = %d/%d err=%v", len(views), total, err)
+	}
+}
+
+// TestCapabilityGate issue #74 期望 2 的控制面端到端：创建时按节点插件清单
+// 做能力门禁（近似语义——逐探针能力名只在节点本地 sensor 清单，控制面以
+// 「插件清单是否含 ebpf_sensor」收敛三态）。
+//   - 清单有插件但无 ebpf_sensor → 409 拒绝，错误可读（不再制造永远
+//     pending 的任务），拒绝留痕审计；
+//   - 清单含 ebpf_sensor → 放行，capability_state=reported；
+//   - 无清单（老版本 agent）→ 放行，capability_state=unknown（视图标注）。
+func TestCapabilityGate(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	installPlugins := func(names ...string) {
+		plugins := make([]model.InstancePlugin, 0, len(names))
+		for _, name := range names {
+			plugins = append(plugins, model.InstancePlugin{AgentID: agent.ID, Name: name,
+				CapabilitiesJSON: `{"name":"linux.ebpf.sensor","risk_level":"high"}`,
+				CollectedAt:      now})
+		}
+		if err := dao.NewInventoryRepository().ReplacePlugins(ctx, agent.ID, plugins); err != nil {
+			t.Fatalf("replace plugins: %v", err)
+		}
+	}
+
+	// 1) 无清单（老版本 agent）：能力未知 → 放行 + unknown 标注（Get 可查）。
+	view, err := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateCPUProfile, Approved: true,
+	})
+	if err != nil {
+		t.Fatalf("create without inventory should pass as unknown: %v", err)
+	}
+	if view.CapabilityState != model.DiagnosisCapabilityUnknown {
+		t.Fatalf("capability_state = %q, want unknown", view.CapabilityState)
+	}
+
+	// 2) 清单有插件但不含 ebpf_sensor（如只装了 os_monitor）→ 409 拒绝。
+	installPlugins("os_monitor", "sysinfo_collector")
+	rejected, rerr := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateCPUProfile, Approved: true,
+	})
+	if rejected != nil || rerr == nil {
+		t.Fatalf("create without ebpf_sensor should be rejected, got %v/%v", rejected, rerr)
+	}
+	if !strings.Contains(rerr.Error(), "节点不支持模板 cpu_profile") ||
+		!strings.Contains(rerr.Error(), "ebpf.oncpu") {
+		t.Fatalf("reject message not readable: %v", rerr)
+	}
+	// 拒绝留痕（验收第 3 条口径：拒绝也要审计）。
+	if auditCount(t, ctx, "") < 2 {
+		t.Fatal("capability rejection audit entry missing")
+	}
+	// 高危模板的凭证签发走同一校验：能力不足在签发处即被拒（不烧凭证预算）。
+	if _, gerr := svc.GrantApproval(ctx, admin, project.ID, GrantInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateNetPath,
+		DurationSec: 60, Params: json.RawMessage(`{"iface":"eth0"}`),
+	}); gerr == nil || !strings.Contains(gerr.Error(), "节点不支持模板") {
+		t.Fatalf("grant without ebpf_sensor should be rejected, got %v", gerr)
+	}
+
+	// 3) 清单含 ebpf_sensor → 放行，capability_state=reported（近似结论随行落库）。
+	installPlugins("os_monitor", "ebpf_sensor")
+	view, err = svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateCPUProfile, Approved: true,
+	})
+	if err != nil {
+		t.Fatalf("create with ebpf_sensor: %v", err)
+	}
+	if view.CapabilityState != model.DiagnosisCapabilityReported {
+		t.Fatalf("capability_state = %q, want reported", view.CapabilityState)
+	}
+	got, err := svc.Get(ctx, admin, view.ID)
+	if err != nil || got.CapabilityState != model.DiagnosisCapabilityReported {
+		t.Fatalf("get capability_state = %+v err=%v", got, err)
+	}
+}
+
+// TestUnclaimedPendingTimeout issue #74 期望 3：pending 超过未领取窗口后由
+// reaper 收场为 failed + 可读原因（探针从未挂载，无副作用），用户不再无限
+// 等待。默认窗口 conf.Diagnosis.PendingTTLMinutes（缺省 60，setup 注入 1），
+// bootstrap.go 的 DiagnosisReaper 循环默认启用。
+func TestUnclaimedPendingTimeout(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+	view, err := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateCPUProfile, Approved: true,
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// 回溯 created_at 越过未领取窗口（1 分钟），避免真实等待。
+	if err := db.GetDB().Model(&model.DiagnosisTask{}).
+		Where("id = ?", view.ID).
+		Update("created_at", time.Now().UTC().Add(-2*time.Minute)).Error; err != nil {
+		t.Fatalf("backdate created_at: %v", err)
+	}
+	svc.ReapNow(ctx)
+	expired, err := svc.Get(ctx, admin, view.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if expired.Status != model.DiagnosisTaskFailed {
+		t.Fatalf("status = %q, want failed", expired.Status)
+	}
+	if !strings.Contains(expired.Message, "未在超时内领取") {
+		t.Fatalf("message = %q, want 未领取原因", expired.Message)
+	}
+	if expired.FinishedAt == nil {
+		t.Fatal("finished_at missing on reaped task")
+	}
+	// 未领取的任务不该出现在节点拉取队列（已终态）。
+	pulled, err := svc.Pull(ctx, agent.ID, 5)
+	if err != nil {
+		t.Fatalf("pull: %v", err)
+	}
+	if len(pulled.List) != 0 {
+		t.Fatalf("reaped task should not be pulled, got %+v", pulled.List)
 	}
 }
 
