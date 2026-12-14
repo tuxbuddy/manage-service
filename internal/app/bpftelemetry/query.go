@@ -30,6 +30,14 @@ type HistogramQuery struct {
 	Limit        int
 }
 
+// window 返回查询窗口长度（To-From）；未给定时按 0 处理（由选层逻辑决定走原始层）。
+func (q HistogramQuery) window() time.Duration {
+	if q.To.IsZero() || q.From.IsZero() {
+		return 0
+	}
+	return q.To.Sub(q.From)
+}
+
 // BucketPoint 是归并后的桶分布点（LE 升序；Count 为窗口内累计和）。
 type BucketPoint struct {
 	LE    float64 `json:"le"`
@@ -50,6 +58,72 @@ type HistogramDistribution struct {
 	P99           float64        `json:"p99"`
 	Buckets       []BucketPoint  `json:"buckets"`
 	QualityCounts map[string]int `json:"quality_counts,omitempty"`
+	// Granularity 标注本次结果的数据粒度：raw=原始层、1m/5m/1h=rollup 层。
+	// 长窗口查询走 rollup 层时，前端据此说明「这是降采样后的分布」。
+	Granularity string `json:"granularity,omitempty"`
+}
+
+// queryHistogramsFromRollup 从 rollup 层计算分布与分位。
+//
+// 口径与原始层一致：rollup 行存累计值，按 le 相加即得窗口内累计分布
+// （merged[kind][le] += count），分母取总量行（LE = model.RollupTotalLE）
+// 之和——与原始层的 TotalCount 之和等价。因此同一窗口下 rollup 层与
+// 原始层算出的 P50/P95/P99 应一致（差异仅来自原始层保留期外的批次）。
+//
+// rollup 层不含 summary 统计（min/max/sum/quality 分布），这些字段留空。
+func (s *Service) queryHistogramsFromRollup(ctx context.Context, operator *model.User,
+	q HistogramQuery, granularity string,
+) ([]*HistogramDistribution, error) {
+	agentIDs, err := s.projectAgentIDs(ctx, operator, q.ProjectID, q.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	if len(agentIDs) == 0 {
+		return []*HistogramDistribution{}, nil
+	}
+	// rollup 行按时间桶聚合，窗口与桶边界不对齐时取「与窗口相交」的桶：
+	// 下界向下取整到桶起点（否则会漏掉窗口起点所在的桶），上界保持原值
+	// （桶起点 <= To 即与窗口相交）。边缘桶因此可能含窗口外样本——这是
+	// 降采样的固有边界效应，窗口对齐桶边界时两层口径完全一致。
+	from := q.From
+	if !from.IsZero() {
+		from = rollupBucketStart(from, granularity)
+	}
+	rows, err := s.repo.ListRollupBuckets(ctx, dao.RollupFilter{
+		Granularity: granularity,
+		AgentIDs:    agentIDs, AgentID: q.AgentID, ResourceID: q.ResourceID,
+		Kind: q.Kind, From: from, To: q.To, Limit: rollupRowLimit,
+	})
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "query bpf histogram rollups failed", err)
+	}
+	merged := map[string]map[float64]uint64{}
+	totals := map[string]uint64{}
+	for _, row := range rows {
+		if _, ok := merged[row.Kind]; !ok {
+			merged[row.Kind] = map[float64]uint64{}
+		}
+		if row.LE == model.RollupTotalLE {
+			totals[row.Kind] += row.Count
+			continue
+		}
+		merged[row.Kind][row.LE] += row.Count
+	}
+	out := make([]*HistogramDistribution, 0, len(merged))
+	for kind, bucketsByLE := range merged {
+		dist := &HistogramDistribution{Kind: kind, Granularity: granularity}
+		for le, count := range bucketsByLE {
+			dist.Buckets = append(dist.Buckets, BucketPoint{LE: le, Count: count})
+		}
+		sort.Slice(dist.Buckets, func(i, j int) bool {
+			return dist.Buckets[i].LE < dist.Buckets[j].LE
+		})
+		dist.TotalCount = totals[kind]
+		dist.P50, dist.P95, dist.P99 = quantiles(dist.Buckets, dist.TotalCount)
+		out = append(out, dist)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Kind < out[j].Kind })
+	return out, nil
 }
 
 // EventQuery 内核事件列表查询条件。
@@ -100,6 +174,14 @@ func (s *Service) projectAgentIDs(ctx context.Context, operator *model.User,
 // 桶分布（验收第 2 条）。kind 为空时返回全部 kind 的分布。
 func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q HistogramQuery,
 ) ([]*HistogramDistribution, error) {
+	// 存储层 rollup（issue #44）：窗口超出原始层保留期时走 rollup 层。
+	// rollup 关闭时不选层——长窗口回落原始层，避免选到没有数据的层返回空结果。
+	if rollupEnabled() {
+		if granularity := selectRollupGranularity(q.window(), rawRetentionHours(),
+			rollupRetentionHours); granularity != "" {
+			return s.queryHistogramsFromRollup(ctx, operator, q, granularity)
+		}
+	}
 	agentIDs, err := s.projectAgentIDs(ctx, operator, q.ProjectID, q.AgentID)
 	if err != nil {
 		return nil, err
@@ -441,6 +523,25 @@ func (s *Service) RunRetention(ctx context.Context, logger interface {
 			// 时生效，滞后于保留期；此处主动 DELETE 让两层在同一周期收敛）。
 			if err := s.ch.purgeBefore(ctx, cutoff); err != nil {
 				logger.Warn("clickhouse bpf retention failed", "error", err.Error())
+			}
+			// rollup 分层清理：各层按自己的保留期独立清理（原始层缩短时
+			// 由 rollup 层承担长期留存，故不能用原始层 cutoff）。
+			for _, granularity := range rollupGranularities {
+				rollupHours := rollupRetentionHours(granularity)
+				if rollupHours <= 0 {
+					continue
+				}
+				rollupCutoff := time.Now().UTC().Add(-time.Duration(rollupHours) * time.Hour)
+				removed, err := s.repo.DeleteRollupsBefore(ctx, granularity, rollupCutoff)
+				if err != nil {
+					logger.Warn("bpf rollup retention failed",
+						"granularity", granularity, "error", err.Error())
+					continue
+				}
+				if removed > 0 {
+					logger.Info("bpf rollup retention cleaned",
+						"granularity", granularity, "rows", removed)
+				}
 			}
 			if removedSamples > 0 || removedEvents > 0 {
 				logger.Info("bpf telemetry retention cleaned",

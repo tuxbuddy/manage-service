@@ -36,6 +36,39 @@ type BPFHistogramSample struct {
 
 func (BPFHistogramSample) TableName() string { return "bpf_histogram_samples" }
 
+// BPFHistogramRollup 是直方图的存储层 rollup 行（issue #44）。
+//
+// 语义：rollup 存**累计值**而非增量——节点侧桶是累计直方图（count(le) = ≤ le
+// 的样本数），因此同一时间桶内跨批次按 le 直接相加，与原始层的跨节点合并
+// （merged[kind][le] += count）同构：无论走原始层还是 rollup 层，得到的分布
+// 语义完全一致，分位可直接用同一套 quantiles() 计算。
+//
+// LE = RollupTotalLE（-1）的行是「总量行」：count 存该时间桶内的总样本数
+// （Σ 批次 Summaries.Count），作为分位分母。分布行不能承担分母——同一批次
+// 的 total 在每个 le 行上都重复，直接求和会按 le 数量放大。
+//
+// 唯一键 (granularity, bucket_start, agent_id, resource_id, kind, le) 保证
+// 同桶重复上报按 count 累加（幂等由上游 event_id 去重保证：只有新插入的批次
+// 才写 rollup）。
+type BPFHistogramRollup struct {
+	ID          uint64    `gorm:"primaryKey" json:"id"`
+	Granularity string    `gorm:"size:8;not null;uniqueIndex:uq_bpf_rollup,priority:1;index:idx_bpf_rollup_query,priority:1" json:"granularity"`
+	BucketStart time.Time `gorm:"not null;uniqueIndex:uq_bpf_rollup,priority:2" json:"bucket_start"`
+	AgentID     uint64    `gorm:"not null;uniqueIndex:uq_bpf_rollup,priority:3;index:idx_bpf_rollup_query,priority:2" json:"agent_id"`
+	ResourceID  string    `gorm:"size:128;not null;uniqueIndex:uq_bpf_rollup,priority:4" json:"resource_id,omitempty"`
+	Kind        string    `gorm:"size:64;not null;uniqueIndex:uq_bpf_rollup,priority:5" json:"kind"`
+	LE          float64   `gorm:"not null;uniqueIndex:uq_bpf_rollup,priority:6" json:"le"`
+	Count       uint64    `gorm:"not null" json:"count"`
+	ObservedAt  time.Time `gorm:"not null;index:idx_bpf_rollup_query,priority:3" json:"observed_at"`
+	IngestedAt  time.Time `gorm:"not null" json:"ingested_at"`
+}
+
+func (BPFHistogramRollup) TableName() string { return "bpf_histogram_rollups" }
+
+// RollupTotalLE 是 rollup 总量行的哨兵 le（-1）。节点侧 le 恒为正（
+// BucketLE = 1 << slot），-1 不会与真实桶上界冲突。
+const RollupTotalLE = -1.0
+
 // BPFHistogramBucket 是直方图的逐桶展开行（le=桶上界，count=累计计数）。
 // 查询桶分布 / 分位数时按 sample 归并；ClickHouse 镜像表同构。
 type BPFHistogramBucket struct {

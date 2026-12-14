@@ -63,6 +63,90 @@ func (r *BPFTelemetryRepository) InsertKernelEvent(ctx context.Context,
 	return res.RowsAffected > 0, nil
 }
 
+// RollupFilter rollup 层查询条件（时间范围 + 维度）。
+type RollupFilter struct {
+	Granularity string
+	AgentIDs    []uint64
+	AgentID     uint64
+	ResourceID  string
+	Kind        string
+	From        time.Time
+	To          time.Time
+	Limit       int
+}
+
+// InsertRollups 写入 rollup 行；同一唯一键的 count 按累加合并（跨批次落到
+// 同一时间桶时需要累加）。
+func (r *BPFTelemetryRepository) InsertRollups(ctx context.Context,
+	rows []*model.BPFHistogramRollup,
+) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	conflict := clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "granularity"}, {Name: "bucket_start"}, {Name: "agent_id"},
+			{Name: "resource_id"}, {Name: "kind"}, {Name: "le"},
+		},
+		DoUpdates: clause.Assignments(map[string]any{
+			"count": gorm.Expr(rollupCountAddExpr(r.db.Dialector.Name())),
+		}),
+	}
+	return r.db.WithContext(ctx).Clauses(conflict).CreateInBatches(rows, 200).Error
+}
+
+// rollupCountAddExpr 返回「count + 新值」的 SQL 表达式（按方言拼装）：
+// MySQL 的 ON DUPLICATE KEY UPDATE 用 VALUES(col)，其余方言用 excluded.col。
+// 表达式内不绑参数（bind 参数无法承载 excluded/VALUES 引用）。
+func rollupCountAddExpr(dialect string) string {
+	if dialect == "mysql" {
+		return "count + VALUES(count)"
+	}
+	return "count + excluded.count"
+}
+
+// ListRollupBuckets 查询 rollup 分布行与总量行（按 observed_at 升序）。
+func (r *BPFTelemetryRepository) ListRollupBuckets(ctx context.Context, f RollupFilter,
+) ([]*model.BPFHistogramRollup, error) {
+	q := r.db.WithContext(ctx).Model(&model.BPFHistogramRollup{}).
+		Where("granularity = ?", f.Granularity)
+	if len(f.AgentIDs) > 0 {
+		q = q.Where("agent_id IN ?", f.AgentIDs)
+	} else if f.AgentID > 0 {
+		q = q.Where("agent_id = ?", f.AgentID)
+	}
+	if f.ResourceID != "" {
+		q = q.Where("resource_id = ?", f.ResourceID)
+	}
+	if f.Kind != "" {
+		q = q.Where("kind = ?", f.Kind)
+	}
+	if !f.From.IsZero() {
+		q = q.Where("observed_at >= ?", f.From)
+	}
+	if !f.To.IsZero() {
+		q = q.Where("observed_at <= ?", f.To)
+	}
+	if f.Limit > 0 {
+		q = q.Limit(f.Limit)
+	}
+	var rows []*model.BPFHistogramRollup
+	if err := q.Order("observed_at ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// DeleteRollupsBefore 删除某粒度层中早于 cutoff 的 rollup 行（分层保留期）。
+func (r *BPFTelemetryRepository) DeleteRollupsBefore(ctx context.Context, granularity string,
+	cutoff time.Time,
+) (int64, error) {
+	res := r.db.WithContext(ctx).
+		Where("granularity = ? AND observed_at < ?", granularity, cutoff).
+		Delete(&model.BPFHistogramRollup{})
+	return res.RowsAffected, res.Error
+}
+
 // HistogramFilter 直方图摘要查询条件（时间范围 + 标签维度）。
 type HistogramFilter struct {
 	AgentIDs   []uint64

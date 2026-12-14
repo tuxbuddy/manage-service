@@ -155,6 +155,7 @@ func schemaModels() []any {
 		&model.InstancePluginData{},
 		&model.BPFHistogramSample{},
 		&model.BPFHistogramBucket{},
+		&model.BPFHistogramRollup{},
 		&model.BPFKernelEvent{},
 		&model.AlertRule{},
 		&model.AlertInstance{},

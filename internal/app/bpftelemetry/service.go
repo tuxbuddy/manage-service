@@ -26,6 +26,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/oekit/logx"
 	ekitmetrics "github.com/oekit/metrics"
 
 	bpfevent "github.com/tuxbuddy/manage-service/internal/app/bpfevent"
@@ -201,6 +202,15 @@ func (s *Service) insertHistogram(ctx context.Context, agentID uint64, payload *
 	}
 	if err := s.repo.InsertHistogramBatches(ctx, buckets); err != nil {
 		return false, err
+	}
+	// 存储层 rollup（issue #44）：同批次写入 1m/5m/1h 三层，长窗口查询走
+	// rollup 层。失败只记日志——rollup 缺失只影响长窗口查询的粒度，不影响
+	// 原始层主链路（查询会回落到原始层）。
+	if rollupEnabled() {
+		rows := buildRollupRows(agentID, item.ResourceID, item.Kind, item, observed, now)
+		if err := s.repo.InsertRollups(ctx, rows); err != nil {
+			logx.Warn("bpf histogram rollup insert failed", "error", err.Error())
+		}
 	}
 	s.ch.mirrorHistogram(agentID, item, observed, now)
 	return true, nil

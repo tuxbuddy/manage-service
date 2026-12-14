@@ -495,6 +495,15 @@ type BPFTelemetryConfig struct {
 	// MaxItemsPerPayload 单批直方图/事件条数上限；缺省 1000（与节点侧
 	// 批量分片对齐，超出部分截断并计数）。
 	MaxItemsPerPayload int
+	// RollupEnabled 启用存储层降采样（issue #44）；缺省开启。关闭后只写
+	// 原始层，长窗口查询无 rollup 可用（退化为原始层查询）。
+	RollupEnabled bool
+	// Rollup1mRetentionHours 1 分钟粒度层保留小时数；缺省 720（30 天）。
+	Rollup1mRetentionHours int
+	// Rollup5mRetentionHours 5 分钟粒度层保留小时数；缺省 2160（90 天）。
+	Rollup5mRetentionHours int
+	// Rollup1hRetentionHours 1 小时粒度层保留小时数；缺省 4320（180 天）。
+	Rollup1hRetentionHours int
 }
 
 // CommandConfig 控制命令助手的超时、输出上限与等待下发时长。
@@ -631,6 +640,12 @@ func Load() (*Config, error) {
 		staticInstances = fileDefaults.nnsStatic
 	}
 
+	// 存储层降采样开关（issue #44）：缺省开启，env 可显式关闭。
+	rollupEnabled := true
+	if v, ok := config.GetBool("BPF_ROLLUP_ENABLED"); ok {
+		rollupEnabled = v
+	}
+
 	cfg := &Config{
 		Server: ServerConfig{
 			Host: config.GetStringWithDefault("SERVER_HOST", fileDefaults.serverHost),
@@ -763,9 +778,13 @@ func Load() (*Config, error) {
 			MaxPayloadBytes: parseInt64Default("PLUGIN_DATA_MAX_BYTES", fileDefaults.pluginDataMaxBytes),
 		},
 		BPFTelemetry: BPFTelemetryConfig{
-			HistoryWindowHours: config.GetIntWithDefault("BPF_HISTORY_WINDOW_HOURS", 24),
-			RetentionHours:     config.GetIntWithDefault("BPF_RETENTION_HOURS", 720),
-			MaxItemsPerPayload: config.GetIntWithDefault("BPF_MAX_ITEMS_PER_PAYLOAD", 1000),
+			HistoryWindowHours:     config.GetIntWithDefault("BPF_HISTORY_WINDOW_HOURS", 24),
+			RetentionHours:         config.GetIntWithDefault("BPF_RETENTION_HOURS", 720),
+			MaxItemsPerPayload:     config.GetIntWithDefault("BPF_MAX_ITEMS_PER_PAYLOAD", 1000),
+			RollupEnabled:          rollupEnabled,
+			Rollup1mRetentionHours: config.GetIntWithDefault("BPF_ROLLUP_1M_RETENTION_HOURS", 720),
+			Rollup5mRetentionHours: config.GetIntWithDefault("BPF_ROLLUP_5M_RETENTION_HOURS", 2160),
+			Rollup1hRetentionHours: config.GetIntWithDefault("BPF_ROLLUP_1H_RETENTION_HOURS", 4320),
 		},
 		Audit: AuditConfig{
 			ReadEnabled:   parseBoolDefault("AUDIT_READ_ENABLED", fileDefaults.auditReadEnabled),
