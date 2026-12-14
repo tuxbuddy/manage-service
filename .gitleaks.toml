@@ -37,3 +37,17 @@ description = "服务账号测试夹具的假密钥前缀（历史 commit dfb942
 regexes = [
     '''msk_ab12cd34''',
 ]
+
+# ===== 豁免 3：rpcx 链路追踪测试的假 trace id（2026-06-14 发现，6eca8bc 扫描）=====
+#
+# 背景：rpcx/trace_test.go:58 的中间件测试用字面量 "trace-xyz-789" 作为
+# 恢复断言的假 trace id，被 generic-api-key 误中（形态相似但确定是假值：
+# 真实 trace id 由链路中间件生成，测试值含字面 xyz）。
+#
+# 按字面量豁免（同豁免 2 的理由）：只放过这一个已知假值；该测试文件将来
+# 出现的真凭据照常红。
+[[allowlists]]
+description = "rpcx 链路追踪测试的假 trace id（trace_test.go 断言值）"
+regexes = [
+    '''trace-xyz-789''',
+]

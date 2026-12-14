@@ -71,7 +71,7 @@ func fingerprintOf(labels map[string]string) string {
 	sort.Strings(keys)
 	h := sha256.New()
 	for _, k := range keys {
-		fmt.Fprintf(h, "%s=%s\n", k, labels[k])
+		_, _ = fmt.Fprintf(h, "%s=%s\n", k, labels[k])
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
