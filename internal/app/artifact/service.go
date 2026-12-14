@@ -103,11 +103,12 @@ func (s *Service) save(ctx context.Context, operator *model.User, projectID uint
 	if operator == nil {
 		return nil, apperrors.Unauthorized("login required")
 	}
-	// 显式项目归属的成员资格校验（issue #75）：非成员 403 no permission for
-	// project、项目不存在 404——与 /projects/:id/* 级接口同口径。agent 来源
-	// （source=agent）的项目由节点行推导，跳过（合成操作者无成员关系）。
+	// 写权限校验（issue #79）：人工上传必须落在操作者有写权限的项目里
+	//（项目管理员/超管）；无 project_id 的全局库写入仅超管——任意登录
+	// 账号不得污染共享物料库。agent 来源（source=agent）的项目由节点行
+	// 推导，跳过（合成操作者无成员关系）。
 	if source == artifactSourceOperator {
-		if err := s.requireProjectAccess(ctx, operator, projectID); err != nil {
+		if err := s.requireUploadWrite(ctx, operator, projectID); err != nil {
 			return nil, err
 		}
 	}
@@ -196,8 +197,9 @@ func (s *Service) Get(ctx context.Context, id uint64) (*model.Artifact, error) {
 	return artifact, nil
 }
 
-// GetFor 读取单个物料并校验数据范围（issue #75）：详情/下载与列表同口径，
-// 跨部门直连 GET /artifacts/:id 与 /download 一律 403（不存在仍 404）。
+// GetFor 读取单个物料并校验数据范围（issue #75/#79）：详情/下载与列表
+// 同数据范围，跨部门直连 GET /artifacts/:id 与 /download 一律 404
+//（id 自增可遍历，越权不泄露存在性；不存在同形）。
 func (s *Service) GetFor(ctx context.Context, operator *model.User, id uint64) (*model.Artifact, error) {
 	artifact, err := s.Get(ctx, id)
 	if err != nil {
@@ -220,7 +222,28 @@ func (s *Service) requireProjectAccess(ctx context.Context, operator *model.User
 	return err
 }
 
-// requireVisible 单物料可见性（issue #75）：
+// requireUploadWrite 上传写权限（issue #79 期望 1）：
+//   - projectID=0（全局库）：仅超管可写，堵住「任意登录账号向全局物料库
+//     写入」；
+//   - projectID 非 0：项目管理员或超管（项目权限模型里 member 只读，
+//     写入面走 projects.RequireAdmin，与资产导入等写接口同口径）。
+//
+// 非成员 → 403 no permission for project；非管理员成员 → 403 project
+// admin required；缺 project_id 的普通用户 → 403（提示补 project_id）。
+func (s *Service) requireUploadWrite(ctx context.Context, operator *model.User, projectID uint64) error {
+	if operator == nil {
+		return apperrors.Unauthorized("login required")
+	}
+	if projectID == 0 {
+		if operator.IsSuperAdmin {
+			return nil
+		}
+		return apperrors.Forbidden("project_id is required unless super admin")
+	}
+	return s.projects.RequireAdmin(ctx, operator, projectID)
+}
+
+// requireVisible 单物料可见性（issue #75/#79）：
 //   - 超管全量；
 //   - project_id 非 0：项目成员可见；
 //   - project_id = 0（历史行 / 未指定项目）：仅创建者可见。
@@ -235,7 +258,7 @@ func (s *Service) requireVisible(ctx context.Context, operator *model.User, arti
 		if artifact.CreatedBy == operator.ID {
 			return nil
 		}
-		return apperrors.Forbidden("no permission for this artifact")
+		return apperrors.NotFound("artifact not found")
 	}
 	visible, err := s.projectRepo.ListProjectIDsForUser(ctx, operator.ID)
 	if err != nil {
@@ -246,7 +269,9 @@ func (s *Service) requireVisible(ctx context.Context, operator *model.User, arti
 			return nil
 		}
 	}
-	return apperrors.Forbidden("no permission for this artifact")
+	// 越权读（详情/下载共用）按 404 处理（issue #79）：id 自增可遍历，
+	// 403 会泄露「该 id 存在」——不泄露存在性，与缺货 404 同形。
+	return apperrors.NotFound("artifact not found")
 }
 
 // List 按操作者数据范围分页列出物料（issue #75 跨部门隔离）：
@@ -303,15 +328,16 @@ func (s *Service) Open(artifact *model.Artifact) (*os.File, error) {
 
 // ---- 分片上传 ----
 
-// BeginUpload 开启分片上传会话。projectID 归属项目（issue #75）：非 0 时
-// 校验成员资格并落进行话，complete 时写进产物行——与单请求上传同口径。
+// BeginUpload 开启分片上传会话（三件套 init）。projectID 归属项目
+//（issue #75/#79）：写权限校验（非成员/非管理员 403、普通用户缺
+// project_id 403）并落进行话，chunk/complete 复验，complete 写进产物行。
 func (s *Service) BeginUpload(ctx context.Context, operator *model.User, projectID uint64,
 	name, filename string, size, chunkSize int64,
 ) (*model.ArtifactUpload, error) {
 	if operator == nil {
 		return nil, apperrors.Unauthorized("login required")
 	}
-	if err := s.requireProjectAccess(ctx, operator, projectID); err != nil {
+	if err := s.requireUploadWrite(ctx, operator, projectID); err != nil {
 		return nil, err
 	}
 	if size <= 0 || size > s.maxBytes {
@@ -343,6 +369,11 @@ func (s *Service) PutChunk(ctx context.Context, operator *model.User, uploadID u
 ) (*model.ArtifactUpload, error) {
 	upload, err := s.loadUpload(ctx, operator, uploadID)
 	if err != nil {
+		return nil, err
+	}
+	// 三件套逐段复验写权限（issue #79）：init 后被移出项目/降权的会话
+	// 在 chunk 阶段即被拒绝。
+	if err := s.requireUploadWrite(ctx, operator, upload.ProjectID); err != nil {
 		return nil, err
 	}
 	if upload.Status != uploadStatusOpen {
@@ -378,6 +409,10 @@ func (s *Service) CompleteUpload(ctx context.Context, operator *model.User, uplo
 ) (*model.Artifact, error) {
 	upload, err := s.loadUpload(ctx, operator, uploadID)
 	if err != nil {
+		return nil, err
+	}
+	// complete 同样复验写权限（issue #79 期望 1：init/chunk/complete 三件套）。
+	if err := s.requireUploadWrite(ctx, operator, upload.ProjectID); err != nil {
 		return nil, err
 	}
 	if upload.Status != uploadStatusOpen {

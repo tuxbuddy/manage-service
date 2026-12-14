@@ -62,7 +62,7 @@ func TestSaveSetsExpiryByOwnership(t *testing.T) {
 	svc := setup(t)
 	ctx := context.Background()
 
-	agentArtifact, err := svc.SaveAgentArtifact(ctx, &model.User{Username: "agent-7"},
+	agentArtifact, err := svc.SaveAgentArtifact(ctx, &model.User{Username: "agent-7"}, 0,
 		"flamegraph", "cpu.svg", "image/svg+xml",
 		strings.NewReader("agent-bytes"), int64(len("agent-bytes")))
 	if err != nil {
@@ -78,7 +78,9 @@ func TestSaveSetsExpiryByOwnership(t *testing.T) {
 		t.Fatalf("expiry = %v, want ~%v", agentArtifact.ExpiresAt, want)
 	}
 
-	operatorArtifact, err := svc.Save(ctx, &model.User{ID: 42, Username: "alice"},
+	// 超管身份：本用例只验证过期语义，上传面写权限（issue #79）另有专测。
+	operatorArtifact, err := svc.Save(ctx,
+		&model.User{ID: 42, Username: "alice", IsSuperAdmin: true}, 0,
 		"upgrade", "pkg.tar.gz", "application/gzip",
 		strings.NewReader("operator-bytes"), int64(len("operator-bytes")))
 	if err != nil {

@@ -491,9 +491,12 @@ func (b *bridge) handleUploadFinish(ctx context.Context, conn net.Conn, frame *p
 	if name == "" {
 		name = "agent-file"
 	}
-	// 旧协议 file_put 无部门上下文：project_id=0（未指定项目，issue #75 口径
-	// 下仅超管可见）。
-	artifact, err := appservices.Get().Artifact.Save(ctx, &model.User{Username: "legacy-tcp-agent"}, 0,
+	// 旧协议 file_put 无部门上下文：project_id=0（issue #75 口径下仅超管
+	// 可见）。该通道已由 agent 协议凭据鉴权，视为可信内部写入——以超管
+	// 合成身份保持修复前的全局写入行为（issue #79 的写权限闸门只拦控制台
+	// 侧任意登录账号）。
+	artifact, err := appservices.Get().Artifact.Save(ctx,
+		&model.User{Username: "legacy-tcp-agent", IsSuperAdmin: true}, 0,
 		name, name, "application/octet-stream", bytes.NewReader(buf.Bytes()), int64(buf.Len()))
 	if err != nil {
 		_ = writeFrame(conn, frame.SeqID, protocol.TypeArtifactPutFinishResp,

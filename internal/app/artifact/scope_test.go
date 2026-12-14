@@ -1,5 +1,6 @@
-// scope_test.go issue #75：物料列表与单读的项目数据范围——跨部门隔离 +
-// 超管全量 + 未指定项目行仅创建者可见。
+// scope_test.go issue #75/#79：物料列表与单读的项目数据范围 + 上传写权限——
+// 跨部门隔离、越权读 404（不泄露存在性）、超管全量、未指定项目行仅创建者
+// 可见、上传必须有写权限（项目管理员/超管；全局库仅超管）。
 package artifact
 
 import (
@@ -34,11 +35,12 @@ func listIDs(rows []*model.Artifact) map[uint64]bool {
 	return ids
 }
 
-// TestListAndReadProjectScoping 三个部门视角的列表/单读范围（issue #75 判据）：
+// TestListAndReadProjectScoping 部门视角的列表/单读范围（issue #75 判据 +
+// issue #79 越权读 404）：
 //   - 项目 A 的物料不得出现在项目 B 的列表里；
 //   - 非成员按 project_id 读列表 = 403 no permission for project；
-//   - 跨项目直连读取（详情/下载共用 GetFor）= 403；
-//   - 超管全量；未指定项目（project_id=0）行仅创建者可见。
+//   - 跨项目直连读取（详情/下载共用 GetFor）= 404（id 可遍历，不泄露存在性）；
+//   - 超管全量；未指定项目（project_id=0）行仅创建者（超管）可见。
 func TestListAndReadProjectScoping(t *testing.T) {
 	svc := setup(t)
 	ctx := context.Background()
@@ -53,18 +55,25 @@ func TestListAndReadProjectScoping(t *testing.T) {
 		t.Fatalf("create dept-b: %v", err)
 	}
 
-	alice := &model.User{ID: 11, Username: "alice"} // 部门 A 成员
-	bob := &model.User{ID: 12, Username: "bob"}     // 部门 B 成员
+	alice := &model.User{ID: 11, Username: "alice"} // 部门 A 项目管理员（可上传）
+	bob := &model.User{ID: 12, Username: "bob"}     // 部门 B 项目管理员（可上传）
+	carol := &model.User{ID: 13, Username: "carol"} // 部门 A 只读成员（不可上传）
 	admin := &model.User{ID: 1, Username: "admin", IsSuperAdmin: true}
-	if err := prepo.AddMember(ctx, &model.ProjectMember{
-		ProjectID: deptA.ID, UserID: alice.ID, Role: model.ProjectRoleMember,
-	}); err != nil {
-		t.Fatalf("add alice: %v", err)
+	members := []struct {
+		user      *model.User
+		projectID uint64
+		role      string
+	}{
+		{alice, deptA.ID, model.ProjectRoleAdmin},
+		{bob, deptB.ID, model.ProjectRoleAdmin},
+		{carol, deptA.ID, model.ProjectRoleMember},
 	}
-	if err := prepo.AddMember(ctx, &model.ProjectMember{
-		ProjectID: deptB.ID, UserID: bob.ID, Role: model.ProjectRoleMember,
-	}); err != nil {
-		t.Fatalf("add bob: %v", err)
+	for _, m := range members {
+		if err := prepo.AddMember(ctx, &model.ProjectMember{
+			ProjectID: m.projectID, UserID: m.user.ID, Role: m.role,
+		}); err != nil {
+			t.Fatalf("add member %s: %v", m.user.Username, err)
+		}
 	}
 
 	save := func(operator *model.User, projectID uint64, name, payload string) *model.Artifact {
@@ -78,10 +87,9 @@ func TestListAndReadProjectScoping(t *testing.T) {
 	}
 	artA := save(alice, deptA.ID, "pkg-a", "bytes-a")
 	artB := save(bob, deptB.ID, "pkg-b", "bytes-b")
-	artG := save(alice, 0, "pkg-g", "bytes-g") // 未指定项目
+	artG := save(admin, 0, "pkg-g", "bytes-g") // 超管建的未指定项目行
 
-	// bob（部门 B）不传 project_id：只见本部门 + 自己的未指定项目行——
-	// 部门 A 的物料与 alice 的未指定项目行都不得出现。
+	// bob（部门 B）不传 project_id：只见本部门——部门 A 与全局行都不得出现。
 	rows, total, _, _, err := svc.List(ctx, bob, 0, 1, 50, "")
 	if err != nil {
 		t.Fatalf("bob list: %v", err)
@@ -95,17 +103,17 @@ func TestListAndReadProjectScoping(t *testing.T) {
 	_, _, _, _, err = svc.List(ctx, bob, deptA.ID, 1, 50, "")
 	assertCode(t, err, apperrors.CodeForbidden)
 
-	// alice 不传 project_id：本部门 + 自己的未指定项目行，不含部门 B。
+	// alice 不传 project_id：只有本部门行（全局行非她创建，不再出现）。
 	rows, total, _, _, err = svc.List(ctx, alice, 0, 1, 50, "")
 	if err != nil {
 		t.Fatalf("alice list: %v", err)
 	}
 	ids = listIDs(rows)
-	if total != 2 || !ids[artA.ID] || !ids[artG.ID] || ids[artB.ID] {
+	if total != 1 || !ids[artA.ID] || ids[artB.ID] || ids[artG.ID] {
 		t.Fatalf("alice list wrong scope: total=%d ids=%v", total, ids)
 	}
 
-	// alice 显式读部门 A：只有本部门行（未指定项目行不在项目过滤里）。
+	// alice 显式读部门 A：只有本部门行。
 	rows, total, _, _, err = svc.List(ctx, alice, deptA.ID, 1, 50, "")
 	if err != nil {
 		t.Fatalf("alice list project filter: %v", err)
@@ -124,22 +132,19 @@ func TestListAndReadProjectScoping(t *testing.T) {
 		t.Fatalf("admin list = %d rows, want 3", total)
 	}
 
-	// 跨项目直连读取（详情 / 下载共用 GetFor）：403，不存在仍 404。
+	// 跨项目直连读取（详情 / 下载共用 GetFor）：404 不泄露存在性（issue #79）。
 	if _, err := svc.GetFor(ctx, bob, artA.ID); err == nil {
 		t.Fatal("bob must not read dept-a artifact")
 	} else {
-		assertCode(t, err, apperrors.CodeForbidden)
+		assertCode(t, err, apperrors.CodeNotFound)
 	}
-	if _, err := svc.GetFor(ctx, bob, artG.ID); err == nil {
-		t.Fatal("bob must not read unassigned artifact of another creator")
+	// 全局行（创建者=超管）对普通用户同样 404。
+	if _, err := svc.GetFor(ctx, alice, artG.ID); err == nil {
+		t.Fatal("alice must not read superadmin's unassigned artifact")
 	} else {
-		assertCode(t, err, apperrors.CodeForbidden)
+		assertCode(t, err, apperrors.CodeNotFound)
 	}
-	// 创建者读自己的未指定项目行：放行。
-	if _, err := svc.GetFor(ctx, alice, artG.ID); err != nil {
-		t.Fatalf("creator read own unassigned artifact: %v", err)
-	}
-	// 部门成员读本部门行：放行。
+	// 项目成员读本部门行：放行。
 	if _, err := svc.GetFor(ctx, alice, artA.ID); err != nil {
 		t.Fatalf("member read own dept artifact: %v", err)
 	}
@@ -147,17 +152,32 @@ func TestListAndReadProjectScoping(t *testing.T) {
 	if _, err := svc.GetFor(ctx, admin, artA.ID); err != nil {
 		t.Fatalf("admin read: %v", err)
 	}
-	// 不存在的物料：404。
+	// 不存在的物料：404 同形（不区分「不存在」与「越权」）。
 	if _, err := svc.GetFor(ctx, admin, 424242); err == nil {
 		t.Fatal("missing artifact must 404")
 	} else {
 		assertCode(t, err, apperrors.CodeNotFound)
 	}
 
-	// 非成员上传到部门 A：403（成员资格校验在 save 路径上）。
+	// 上传写权限（issue #79）：
+	// 非成员写他人项目 → 403。
 	if _, err := svc.Save(ctx, bob, deptA.ID, "pkg-intrude", "x.bin",
 		"application/octet-stream", strings.NewReader("intrude"), 7); err == nil {
 		t.Fatal("bob must not upload into dept-a")
+	} else {
+		assertCode(t, err, apperrors.CodeForbidden)
+	}
+	// 只读成员写本项目 → 403（member 只读，写入面要项目管理员）。
+	if _, err := svc.Save(ctx, carol, deptA.ID, "pkg-readonly", "x.bin",
+		"application/octet-stream", strings.NewReader("ro"), 2); err == nil {
+		t.Fatal("read-only member must not upload into own project")
+	} else {
+		assertCode(t, err, apperrors.CodeForbidden)
+	}
+	// 普通用户写全局库（无 project_id）→ 403（issue #79 复现第 1 步）。
+	if _, err := svc.Save(ctx, alice, 0, "pkg-global", "x.bin",
+		"application/octet-stream", strings.NewReader("glob"), 4); err == nil {
+		t.Fatal("non-super-admin must not upload without project_id")
 	} else {
 		assertCode(t, err, apperrors.CodeForbidden)
 	}

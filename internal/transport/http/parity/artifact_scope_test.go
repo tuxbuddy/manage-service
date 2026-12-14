@@ -177,17 +177,18 @@ func TestArtifactScopeHTTP(t *testing.T) {
 		t.Fatalf("bob project list code = %d, want 1003", e.Code)
 	}
 
-	// 3) 跨项目详情 / 直连下载：403（过滤了列表也挡不住直连）。
+	// 3) 跨项目详情 / 直连下载：404 不泄露存在性（id 自增可遍历，
+	//    issue #79 期望 2；过滤了列表也挡不住直连）。
 	for _, tc := range []struct{ name, path string }{
 		{"detail", artPath},
 		{"download", downloadPath},
 	} {
 		status, body = doArt(t, env, "GET", tc.path, env.tokenBob)
-		if status != consts.StatusForbidden {
-			t.Fatalf("bob %s status = %d, want 403 (body=%s)", tc.name, status, body)
+		if status != consts.StatusNotFound {
+			t.Fatalf("bob %s status = %d, want 404 (body=%s)", tc.name, status, body)
 		}
-		if e := decodeArtEnvelope(t, body); e.Code != apperrors.CodeForbidden {
-			t.Fatalf("bob %s code = %d, want 1003", tc.name, e.Code)
+		if e := decodeArtEnvelope(t, body); e.Code != apperrors.CodeNotFound {
+			t.Fatalf("bob %s code = %d, want 1004", tc.name, e.Code)
 		}
 	}
 
@@ -203,5 +204,33 @@ func TestArtifactScopeHTTP(t *testing.T) {
 	}
 	if cd := string(w.Result().Header.Peek("Content-Disposition")); cd == "" {
 		t.Fatal("admin download missing Content-Disposition")
+	}
+
+	// 5) 上传三件套 init 写权限（issue #79 期望 1 / 判据 1）：
+	//    普通用户无 project_id（复现第 1 步）→ 403；指定他人项目 → 403；
+	//    项目管理员（超管代）→ 200。
+	beginBody := `{"filename":"pwn.sh","size":24}`
+	begin := func(token, body string) (int, []byte) {
+		t.Helper()
+		w := ut.PerformRequest(env.h.Engine, "POST", "/api/v1/artifacts/uploads",
+			&ut.Body{Body: strings.NewReader(body), Len: len(body)},
+			ut.Header{Key: "Authorization", Value: "Bearer " + token},
+			ut.Header{Key: "Content-Type", Value: "application/json"})
+		return w.Result().StatusCode(), w.Result().Body()
+	}
+	status, body = begin(env.tokenBob, beginBody)
+	if status != consts.StatusForbidden {
+		t.Fatalf("global upload by normal user status = %d, want 403 (body=%s)", status, body)
+	}
+	if e := decodeArtEnvelope(t, body); e.Code != apperrors.CodeForbidden {
+		t.Fatalf("global upload code = %d, want 1003", e.Code)
+	}
+	status, body = begin(env.tokenBob, `{"filename":"pwn.sh","size":24,"project_id":`+strconv.FormatUint(env.deptA, 10)+`}`)
+	if status != consts.StatusForbidden {
+		t.Fatalf("non-member init status = %d, want 403 (body=%s)", status, body)
+	}
+	status, body = begin(env.tokenAdm, `{"filename":"ok.sh","size":24,"project_id":`+strconv.FormatUint(env.deptA, 10)+`}`)
+	if status != consts.StatusOK {
+		t.Fatalf("admin init status = %d, want 200 (body=%s)", status, body)
 	}
 }
