@@ -28,15 +28,26 @@ const (
 	uploadStatusCompleted = "completed"
 )
 
+// 制品归属（issue #53）：
+const (
+	// artifactSourceOperator 人工上传的运维物料：不自动过期。
+	artifactSourceOperator = "operator"
+	// artifactSourceAgent 节点侧制品（诊断 profiling 制品 / file_pull 物料）：带过期时刻。
+	artifactSourceAgent = "agent"
+)
+
 type Service struct {
-	repo       *dao.ArtifactRepository
-	root       string
-	maxBytes   int64
-	chunkBytes int64
+	repo        *dao.ArtifactRepository
+	root        string
+	maxBytes    int64
+	chunkBytes  int64
+	retention   int
+	uploadGrace int
 }
 
 func NewService() *Service {
 	root, maxBytes, chunkBytes := "./data/artifacts", int64(2<<30), int64(8<<20)
+	retention, uploadGrace := 168, 24
 	if conf.GlobalConfig != nil {
 		if conf.GlobalConfig.Artifact.Root != "" {
 			root = conf.GlobalConfig.Artifact.Root
@@ -47,13 +58,38 @@ func NewService() *Service {
 		if conf.GlobalConfig.Artifact.ChunkBytes > 0 {
 			chunkBytes = conf.GlobalConfig.Artifact.ChunkBytes
 		}
+		// 0 = 显式关闭（制品不过期 / 不清理停滞会话），与其它保留期开关同语义。
+		if conf.GlobalConfig.Artifact.RetentionHours >= 0 {
+			retention = conf.GlobalConfig.Artifact.RetentionHours
+		}
+		if conf.GlobalConfig.Artifact.UploadGraceHours >= 0 {
+			uploadGrace = conf.GlobalConfig.Artifact.UploadGraceHours
+		}
 	}
-	return &Service{repo: dao.NewArtifactRepository(), root: root, maxBytes: maxBytes, chunkBytes: chunkBytes}
+	return &Service{
+		repo: dao.NewArtifactRepository(), root: root, maxBytes: maxBytes,
+		chunkBytes: chunkBytes, retention: retention, uploadGrace: uploadGrace,
+	}
 }
 
-// Save 保存一个完整文件（multipart / 单请求上传）。
+// Save 保存一个完整文件（multipart / 单请求上传）——人工上传的运维物料，
+// 不设过期时刻（运维物料由使用方显式删除，保留期清理器不碰）。
 func (s *Service) Save(ctx context.Context, operator *model.User, name, filename, contentType string,
 	reader io.Reader, size int64,
+) (*model.Artifact, error) {
+	return s.save(ctx, operator, name, filename, contentType, reader, size, artifactSourceOperator)
+}
+
+// SaveAgentArtifact 保存节点侧上传的制品（诊断 profiling 制品 / file_pull 物料）：
+// 建行即写过期时刻，由保留期清理器回收（issue #53）。
+func (s *Service) SaveAgentArtifact(ctx context.Context, operator *model.User, name, filename,
+	contentType string, reader io.Reader, size int64,
+) (*model.Artifact, error) {
+	return s.save(ctx, operator, name, filename, contentType, reader, size, artifactSourceAgent)
+}
+
+func (s *Service) save(ctx context.Context, operator *model.User, name, filename, contentType string,
+	reader io.Reader, size int64, source string,
 ) (*model.Artifact, error) {
 	if operator == nil {
 		return nil, apperrors.Unauthorized("login required")
@@ -98,6 +134,10 @@ func (s *Service) Save(ctx context.Context, operator *model.User, name, filename
 	if existing, err := s.repo.GetBySHA256(ctx, shaHex); err == nil && existing != nil {
 		_ = os.Remove(tmpPath)
 		cleanup = false
+		if err := s.reconcileOwnership(ctx, existing, source); err != nil {
+			return nil, apperrors.Wrap(apperrors.CodeDBError,
+				"reconcile artifact ownership failed", err)
+		}
 		return existing, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(storagePath), 0o755); err != nil {
@@ -107,11 +147,17 @@ func (s *Service) Save(ctx context.Context, operator *model.User, name, filename
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "move artifact failed", err)
 	}
 	cleanup = false
+	now := time.Now().UTC()
 	artifact := &model.Artifact{
 		Name: strings.TrimSpace(name), Filename: strings.TrimSpace(filename),
 		MD5: md5Hex, SHA256: shaHex, Size: written, ContentType: contentType,
 		StoragePath: storagePath, CreatedBy: operator.ID, CreatedName: operator.Username,
-		CreatedAt: time.Now().UTC(),
+		CreatedAt: now, Source: source,
+	}
+	// 过期时刻（issue #53）：只有节点侧制品带过期时刻（保留期 <= 0 表示不自动
+	// 清理，过期时刻留空，清理器跳过）；人工运维物料不自动过期。
+	if source == artifactSourceAgent {
+		artifact.ExpiresAt = s.expiryFrom(now)
 	}
 	if artifact.Name == "" {
 		artifact.Name = artifact.Filename
@@ -151,9 +197,7 @@ func (s *Service) Delete(ctx context.Context, id uint64) error {
 	if err := s.repo.Delete(ctx, id); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "delete artifact failed", err)
 	}
-	if _, err := s.repo.GetBySHA256(ctx, artifact.SHA256); err != nil {
-		_ = os.Remove(artifact.StoragePath)
-	}
+	s.removeCASIfUnreferenced(ctx, artifact)
 	return nil
 }
 
@@ -216,6 +260,12 @@ func (s *Service) PutChunk(ctx context.Context, operator *model.User, uploadID u
 		UploadID: upload.ID, Index: index, Size: int64(len(data)), Path: path,
 	}); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "save chunk failed", err)
+	}
+	// 推进会话的 updated_at：清理器据此判定「长时间没有新分片」的停滞会话
+	// （issue #53）。否则大文件分片上传跨过宽限窗口会被误判为孤儿。
+	if err := s.repo.UpdateUpload(ctx, upload.ID,
+		map[string]any{"updated_at": time.Now().UTC()}); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "touch upload failed", err)
 	}
 	return upload, nil
 }
@@ -314,4 +364,230 @@ func (s *Service) casPath(sha string) string {
 		return filepath.Join(s.root, "objects", sha)
 	}
 	return filepath.Join(s.root, "objects", sha[:2], sha)
+}
+
+// ---- 保留期与孤儿清理（issue #53）----
+
+// sweepResult 一次清理的计数（供日志与测试断言）。
+type sweepResult struct {
+	ArtifactsDeleted int
+	ArtifactsKept    int
+	UploadsDeleted   int
+	TempFilesRemoved int
+}
+
+func (r sweepResult) changed() bool {
+	return r.ArtifactsDeleted > 0 || r.UploadsDeleted > 0 || r.TempFilesRemoved > 0
+}
+
+// RunRetention 周期清理过期制品、停滞的上传会话与崩溃残留的临时文件（issue #53）：
+//   - 过期制品：删除「行 + CAS 文件」（文件可能被同 sha 的其它行共享，最后一条才删）；
+//   - 停滞会话：超过宽限时间没有新分片的上传会话 → 删除临时分片目录 + 会话行；
+//   - 临时文件：崩溃残留的 tmp 文件（上传中途进程挂掉，defer 没来得及清）。
+//
+// 保留期 <= 0 时只清会话与临时文件（制品永不过期）。
+func (s *Service) RunRetention(ctx context.Context, logger interface {
+	Info(msg string, args ...any)
+	Warn(msg string, args ...any)
+}) {
+	// 启动即清一次：崩溃留下的孤儿分片不必等满一个周期。
+	res, err := s.sweepOnce(ctx, time.Now().UTC())
+	if err != nil {
+		logger.Warn("artifact retention failed", "error", err.Error())
+	} else if res.changed() {
+		logger.Info("artifact retention cleaned",
+			"artifacts", res.ArtifactsDeleted, "artifacts_kept", res.ArtifactsKept,
+			"uploads", res.UploadsDeleted, "temp_files", res.TempFilesRemoved)
+	}
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			res, err := s.sweepOnce(ctx, time.Now().UTC())
+			if err != nil {
+				logger.Warn("artifact retention failed", "error", err.Error())
+				continue
+			}
+			if res.changed() {
+				logger.Info("artifact retention cleaned",
+					"artifacts", res.ArtifactsDeleted, "artifacts_kept", res.ArtifactsKept,
+					"uploads", res.UploadsDeleted, "temp_files", res.TempFilesRemoved)
+			}
+		}
+	}
+}
+
+// sweepOnce 执行一轮清理（issue #53）。
+func (s *Service) sweepOnce(ctx context.Context, now time.Time) (sweepResult, error) {
+	var res sweepResult
+	// 1) 过期制品：仍被诊断任务在下载保障窗口内引用的行跳过（不删行也不删文件）。
+	expired, err := s.repo.ListExpiredArtifacts(ctx, now)
+	if err != nil {
+		return res, fmt.Errorf("list expired artifacts: %w", err)
+	}
+	if len(expired) > 0 {
+		ids := make([]uint64, 0, len(expired))
+		for _, row := range expired {
+			ids = append(ids, row.ID)
+		}
+		live, err := s.liveDiagnosisRefs(ctx, ids, now)
+		if err != nil {
+			return res, fmt.Errorf("list diagnosis artifact refs: %w", err)
+		}
+		deletable := make([]uint64, 0, len(expired))
+		kept := map[uint64]bool{}
+		for _, row := range expired {
+			if live[row.ID] {
+				kept[row.ID] = true
+				res.ArtifactsKept++
+				continue
+			}
+			deletable = append(deletable, row.ID)
+		}
+		if len(deletable) > 0 {
+			// 先删行，再按引用计数删 CAS 文件（同 sha 仍有其它行时保留文件）。
+			if err := s.repo.DeleteArtifactsByIDs(ctx, deletable); err != nil {
+				return res, fmt.Errorf("delete expired artifacts: %w", err)
+			}
+			res.ArtifactsDeleted = len(deletable)
+			for _, row := range expired {
+				if kept[row.ID] {
+					continue
+				}
+				s.removeCASIfUnreferenced(ctx, row)
+			}
+		}
+	}
+	// 2) 停滞的上传会话 + 3) 崩溃残留的临时文件。
+	if s.uploadGrace > 0 {
+		cutoff := now.Add(-time.Duration(s.uploadGrace) * time.Hour)
+		stale, err := s.repo.ListStaleUploads(ctx, cutoff)
+		if err != nil {
+			return res, fmt.Errorf("list stale uploads: %w", err)
+		}
+		for _, upload := range stale {
+			_ = os.RemoveAll(s.uploadDir(upload.ID))
+			if err := s.repo.DeleteUpload(ctx, upload.ID); err != nil {
+				return res, fmt.Errorf("delete stale upload %d: %w", upload.ID, err)
+			}
+			res.UploadsDeleted++
+		}
+		res.TempFilesRemoved = s.removeStaleTempFiles(cutoff)
+	}
+	return res, nil
+}
+
+// liveDiagnosisRefs 返回仍在下载保障窗口内被诊断任务引用的制品 ID：
+// 诊断结果的 TTL 是「用户还能下载」的承诺（DIAGNOSIS_RESULT_TTL_HOURS），
+// 制品的保留期是「存储侧物理清理」，两者不同源时以更晚者为准。
+func (s *Service) liveDiagnosisRefs(ctx context.Context, ids []uint64,
+	now time.Time,
+) (map[uint64]bool, error) {
+	rows, err := s.repo.ListArtifactDiagnosisRefs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	live := map[uint64]bool{}
+	for _, task := range rows {
+		if task == nil || task.FinishedAt == nil || task.ArtifactTTLHours <= 0 {
+			continue
+		}
+		deadline := task.FinishedAt.Add(time.Duration(task.ArtifactTTLHours) * time.Hour)
+		if deadline.After(now) {
+			live[task.ArtifactID] = true
+		}
+	}
+	return live, nil
+}
+
+// removeCASIfUnreferenced 删除不再被任何行引用的 CAS 文件。
+// 查库失败时保守处理（保留文件）：宁可多占磁盘，不可把在用制品删掉。
+func (s *Service) removeCASIfUnreferenced(ctx context.Context, row *model.Artifact) {
+	if row == nil || row.StoragePath == "" {
+		return
+	}
+	_, err := s.repo.GetBySHA256(ctx, row.SHA256)
+	if err == nil {
+		return // 同 sha 还有其它行在用，保留文件
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return // 查库异常，保守保留
+	}
+	_ = os.Remove(row.StoragePath)
+}
+
+// removeStaleTempFiles 删除超过宽限时间的临时文件（崩溃残留）。
+func (s *Service) removeStaleTempFiles(before time.Time) int {
+	dir := filepath.Join(s.root, "tmp")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(before) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+// expiryFrom 计算节点侧制品的过期时刻；保留期 <= 0 表示不自动清理（返回 nil）。
+func (s *Service) expiryFrom(now time.Time) *time.Time {
+	if s.retention <= 0 {
+		return nil
+	}
+	expires := now.Add(time.Duration(s.retention) * time.Hour)
+	return &expires
+}
+
+// reconcileOwnership 对齐同 sha 复用行上的归属与过期语义（issue #53）：
+//   - 人工上传 → 转为 operator 归属并清空过期时刻（运维物料不自动过期）；
+//   - 节点上传 → 仅当该行本身是节点归属时刷新过期时刻（最近一次落地重新起算）；
+//     若该 sha 已被人工物料占用，则保留其永久属性，不夺走。
+func (s *Service) reconcileOwnership(ctx context.Context, existing *model.Artifact,
+	source string,
+) error {
+	if existing == nil {
+		return nil
+	}
+	switch source {
+	case artifactSourceOperator:
+		if existing.Source == artifactSourceOperator && existing.ExpiresAt == nil {
+			return nil
+		}
+		if err := s.repo.SetArtifactOwnership(ctx, existing.ID,
+			artifactSourceOperator, nil); err != nil {
+			return err
+		}
+		existing.Source = artifactSourceOperator
+		existing.ExpiresAt = nil
+	case artifactSourceAgent:
+		if existing.Source != artifactSourceAgent {
+			return nil // 人工物料：不夺走永久属性
+		}
+		expires := s.expiryFrom(time.Now().UTC())
+		if expires == nil {
+			return nil
+		}
+		if existing.ExpiresAt != nil && existing.ExpiresAt.After(*expires) {
+			return nil
+		}
+		if err := s.repo.SetArtifactOwnership(ctx, existing.ID,
+			artifactSourceAgent, expires); err != nil {
+			return err
+		}
+		existing.ExpiresAt = expires
+	}
+	return nil
 }

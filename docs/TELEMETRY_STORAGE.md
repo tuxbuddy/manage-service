@@ -1,7 +1,7 @@
 # 遥测存储设计（System Telemetry Storage Design）
 
 > 状态：Proposed（ADR-0002 待组织级评审 L3 过审；本仓实现已按本文口径运行，缺口项见 §9）
-> 日期：2026-12-14 · 关联：[TuxBuddy/TuxBuddy#12](https://github.com/tuxbuddy/TuxBuddy/issues/12)（Epic：统一遥测存储）、[manage-service#42](https://github.com/tuxbuddy/manage-service/issues/42)、[ADR-0002](https://github.com/TuxBuddy/TuxBuddy/blob/main/docs/ADRs/ADR-0002-unified-system-telemetry-storage.md)
+> 日期：2026-12-14 · 关联：[TuxBuddy/TuxBuddy#12](https://github.com/tuxbuddy/TuxBuddy/issues/12)（Epic：统一遥测存储）、[manage-service#42](https://github.com/tuxbuddy/manage-service/issues/42)、[manage-service#53](https://github.com/tuxbuddy/manage-service/issues/53)（§9 G5）、[ADR-0002](https://github.com/TuxBuddy/TuxBuddy/blob/main/docs/ADRs/ADR-0002-unified-system-telemetry-storage.md)
 > 适用：manage-service（控制面遥测面）· manage-agent（采集与补发面）
 
 本文定义 TuxBuddy 集中式系统观测平台的**遥测数据存储设计**：分层归属、schema、保留周期（TTL）、降采样、桶合并与分位口径、时间对齐、高基数控制与资源关联。
@@ -15,9 +15,9 @@
 | 主机与节点资产 | 关系库（PG / SQLite / MySQL） | 资产生命周期 | 已落地 |
 | 系统基础指标 | ClickHouse / 外部 Prometheus | 30–90 天 | 已落地 |
 | eBPF 延迟直方图 | 关系库（近期）+ ClickHouse（长期） | 7–30 天 | 已落地 |
-| 进程级 Top-K | ClickHouse | 7–30 天 | 见 §9 |
+| 进程级 Top-K | ClickHouse | 7–30 天 | 存储归属已定，**实现未落地**（采集面 / 存储面均无产出面，见 §9 G5） |
 | 内核异常事件 | 关系库（近期）+ ClickHouse（长期） | 30–180 天 | 已落地 |
-| Profiling 制品（火焰图/栈） | 文件 / 对象存储 | 7–30 天 | 见 §9 |
+| Profiling 制品（火焰图/栈） | 文件（本地 CAS，根目录 `ARTIFACT_ROOT`） | **168 小时（7 天）** | 已落地（CAS 落盘 + 元数据表 + 保留期清理，见 §2.5 / §3） |
 | 诊断结论与故障案例 | 关系库 | ≥180 天 | 部分落地 |
 | 审计记录 | 关系库 / ClickHouse | 按合规要求 | 已落地（audit 独立清理） |
 
@@ -27,6 +27,8 @@
 2. **高频内核事件、指标、直方图归 ClickHouse**——只增不改、不需要跨行事务；
 3. **火焰图、调用栈、大型诊断包归文件或对象存储**——关系库与 ClickHouse 都不适合大二进制体；
 4. 同一份遥测允许**关系库 + ClickHouse 双写**：关系库保近期可查（ClickHouse 未启用或离线时主链路不受影响），ClickHouse 保长期分析。
+
+> **Profiling 制品的落法**（§2.5 / §3 展开）：制品本体是**大二进制**，关系库与 ClickHouse 都不适合 ⇒ 落**本地文件的内容寻址存储**（CAS，路径 `objects/<sha[:2]>/<sha>`），元数据（文件名 / sha256 / 字节数 / 归属 / 过期时刻）落关系库 `artifacts` 表；同内容天然去重，文件按**引用计数**回收（最后一条元数据删除时才删文件）。节点侧制品（诊断 profiling 制品、file_pull 物料）建行即写过期时刻（默认 7 天）；人工上传的运维物料不自动过期。
 
 ## 2. Schema
 
@@ -92,7 +94,30 @@
 | `quality` / `reason` | string | 同上四态 + 原因 |
 | `observed_at` / `ingested_at` | time | 索引 priority 5 / — |
 
-### 2.5 ClickHouse 镜像表
+### 2.5 关系库：Profiling 制品表 `artifacts` / `artifact_uploads` / `artifact_chunks`
+
+制品本体落文件（CAS），关系库存**元数据 + 会话**，不存二进制本体。
+
+| 表 | 字段 | 说明 |
+|---|---|---|
+| `artifacts` | `id` PK | |
+| | `name` / `filename` / `content_type` | 展示用元信息 |
+| | `sha256`（index）/ `md5` | 内容寻址键；磁盘路径 `objects/<sha[:2]>/<sha>`，同内容天然去重 |
+| | `size` | 字节数 |
+| | `storage_path` | 磁盘路径（不外泄给客户端） |
+| | `source` | **归属**：`operator`（人工上传的运维物料，**不自动过期**）/ `agent`（节点侧制品：诊断 profiling 制品、file_pull 物料，**带过期时刻**）。同一 sha 被两种来源共享时 `operator` 优先（不夺走永久属性） |
+| | `expires_at`（index） | 过期时刻；`NULL` = 永不过期（人工物料）。节点侧制品建行即写 `now + ARTIFACT_RETENTION_HOURS` |
+| | `created_by` / `created_name` / `created_at` | 上传者与时刻 |
+| `artifact_uploads` | `id` / `name` / `filename` / `size` / `chunk_size` / `total_chunks` | 分片上传会话 |
+| | `status` | `open` / `completed` |
+| | `created_at` / `updated_at` | `updated_at` **每次收分片推进** ⇒ 停滞判定的依据（否则长上传会被误判为孤儿） |
+| `artifact_chunks` | `upload_id` + `index`（联合唯一）/ `size` / `path` | 已收分片 |
+
+**制品与遥测行的关联**：直方图 / 事件行的 `artifact_ref` 字段（`bpf_histogram_samples.artifact_ref`）指向制品；诊断任务的 `artifact_id` / `artifact_sha256` / `artifact_bytes` / `artifact_ttl_hours` 指向诊断结果所用的制品，控制面在回传时校验制品存在性与 sha 一致（不一致直接拒绝，见 `internal/app/diagnosis/service.go`）。
+
+**回收口径**：过期制品删「行 + CAS 文件」；同 sha 仍有其它行在用时**保留文件**（引用计数），只有最后一条元数据删除时才删；仍在诊断下载保障窗口内的制品**跳过本轮**（行与文件都不删）。
+
+### 2.6 ClickHouse 镜像表
 
 ```sql
 -- 直方图逐桶（长期分析面）
@@ -141,9 +166,18 @@ TTL observed_at + INTERVAL 720 HOUR;   -- 同上
 | 关系库 BPF 遥测（原始层） | `BPF_RETENTION_HOURS`（env） | **720 小时（30 天）** | `bpftelemetry.RunRetention` 每小时分批清理（`DeleteHistogramsBefore` / `DeleteEventsBefore`）；`<= 0` 表示不自动清理 |
 | 关系库 BPF rollup（1m/5m/1h 三层） | `BPF_ROLLUP_1M_RETENTION_HOURS` / `BPF_ROLLUP_5M_RETENTION_HOURS` / `BPF_ROLLUP_1H_RETENTION_HOURS`（env） | 720 / 2160 / 4320 小时（30 / 90 / 180 天） | 同一 `RunRetention` 周期内**按层独立**清理（`DeleteRollupsBefore`）；`<= 0` 该层不自动清理 |
 | 关系库插件数据 | `plugin_data.retention_hours` | **168 小时（7 天）** | `plugindata.RunRetention` 周期清理（`<= 0` 禁用） |
+| 关系库 Profiling 制品（节点侧） | `ARTIFACT_RETENTION_HOURS`（env） | **168 小时（7 天）** | `artifact.RunRetention` 周期清理：过期行 + CAS 文件（同 sha 仍有其它行时保留文件）；`0` 表示不自动清理 |
+| 关系库分片上传会话（孤儿） | `ARTIFACT_UPLOAD_GRACE_HOURS`（env） | **24 小时** | 同一清理器：停滞会话（`updated_at` 超期）→ 删临时分片目录 + 会话行；`0` 表示不清理 |
 | 关系库审计 | `audit.retention_days` | 按合规配置 | `audit.RunRetention` 每小时分批清理 |
 | 关系库告警实例 | `alert.retention_days` | 按配置 | 告警引擎评估周期内每小时清理一次 |
 | ClickHouse 镜像（bpf 遥测两张表） | **同源同参** `BPF_RETENTION_HOURS` | **720 小时（30 天）** | 表级 TTL（按 `observed_at`）+ `RunRetention` 周期主动 purge；配置变更经 `ALTER TABLE … MODIFY TTL` 生效 |
+
+制品的两个 TTL 不是同一口径，不混用：
+
+- **存储侧保留期** `ARTIFACT_RETENTION_HOURS`（缺省 168 小时）：节点侧制品建行即写 `expires_at = now + 保留期`，到期由 `artifact.RunRetention` 删除「行 + CAS 文件」；
+- **下载保障窗口** `DIAGNOSIS_RESULT_TTL_HOURS`（缺省 72 小时）：诊断结果侧的承诺——「用户在这个窗口内还能下载该制品」，记在诊断任务的 `artifact_ttl_hours` 上。
+
+两者不一致时（窗口 > 保留期）以**更晚者**为准：清理器删制品前先查诊断引用，仍在窗口内的制品**跳过本轮**（行与文件都不删），窗口过后下一轮才回收。查库异常时保守保留文件（宁可多占磁盘，不可删掉在用制品）。人工上传的运维物料**不带过期时刻**，不在自动清理范围。
 
 补发窗口（与 TTL 独立）：`bpf_telemetry.history_window_hours` 缺省 **24 小时**——`observed_at` 早于 `now - 窗口` 的补发批次按 `stale` 质量落库（**保留原始时间供审计取证**），不丢弃、不伪装为实时。
 
@@ -246,6 +280,8 @@ TTL observed_at + INTERVAL 720 HOUR;   -- 同上
 | 事件去重 | `event_id` 内容指纹 + 唯一索引，agent 重试与 spool 补发不产生重复行（亦避免重复告警） |
 | 节点侧关联基数 | CRI 解析器 `MaxEntries` 上限（8192），负缓存短 TTL，防止容器爆炸导致内存无界 |
 | 桶维度 | `le` 取值来自固定槽位（`1 << slot`），取值集合有界 |
+| 进程级 Top-K | 契约上限（设计已定，指标序列实现未落地，见 §9 G5）：维度基数取 `pid` / `comm` / `container` 三类，Top-N 条数上限随存储面落地时一并确定；节点侧已有的 Top-N 截断实现：offcpu 阻塞栈 `stackTopK = 16`（manage-agent `plugins/ebpf-sensor/internal/probes/offcpu/offcpu.go`，用例 `TestTopStacks`） |
+| 制品存储 | 内容寻址（sha256）去重：同内容只占一份磁盘；CAS 文件按**引用计数**回收（最后一条元数据删除时才删文件），不留孤儿文件 |
 
 ## 8. 资源关联
 
@@ -262,8 +298,8 @@ TTL observed_at + INTERVAL 720 HOUR;   -- 同上
 | G2 | ~~无存储层 rollup，仅查询期分桶；原始桶长期全量留存~~ → **已解决**（1m/5m/1h 三层 + 保留期驱动选层 + 粒度标注 + 分层清理，commit 8d90da5；容量收益前提与推荐组合见 §4.4） | [manage-service#44](https://github.com/tuxbuddy/manage-service/issues/44) ✅ |
 | G3 | ~~合并前未校验各节点桶边界一致性，可静默错并~~ → **已解决**（稀疏尾桶按样本结转后合并，曲线单调；桶集合与总量不自洽时显式拒绝合并） | [manage-service#46](https://github.com/tuxbuddy/manage-service/issues/46) ✅ |
 | G4 | ~~缺判别性用例；摘要行/桶行截断口径不一致，分母可能被低估~~ → **已解决**（分布与分母同源 + 截断语义统一 + `truncated` 标注 + 判别性用例带红绿验证） | [manage-service#45](https://github.com/tuxbuddy/manage-service/issues/45) ✅ |
-| G5 | 进程级 Top-K 与 Profiling 制品的存储归属未落地 | 见 Epic #12 |
-| G6 | 诊断结论与故障案例的 180 天保留未全量落实 | [ai-service#8](https://github.com/tuxbuddy/ai-service/issues/8)、[ai-service#9](https://github.com/tuxbuddy/ai-service/issues/9) |
+| G5 | ~~进程级 Top-K 与 Profiling 制品的存储归属未落地~~ → **制品侧已解决**（CAS 落盘 + 归属/过期口径 + 保留期清理 + 孤儿上传会话清理，schema 见 §2.5、TTL 见 §3）；**Top-K 侧存储归属已定、实现未落地**（§1 / §7 标注未落地 + 高基数上限口径） | [manage-service#53](https://github.com/tuxbuddy/manage-service/issues/53) ✅（Top-K 实现面 → [manage-service#54](https://github.com/tuxbuddy/manage-service/issues/54)） |
+| G6 | ~~诊断结论与故障案例的 180 天保留未全量落实~~ → **已解决**（ai-service 侧：保留期下限 180 天 + 清理器已接线；⚠️ 本行原指针 #8 / #9 指向的是「诊断结论结构化 / 故障集评测」主题，与 180 天保留无关，本次更正为真正跟踪该保留期的单） | [ai-service#7](https://github.com/tuxbuddy/ai-service/issues/7) ✅ |
 
 ## 10. 不做什么（边界）
 

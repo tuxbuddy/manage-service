@@ -1,0 +1,284 @@
+package artifact
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+)
+
+// setup 每用例独立内存库 + 临时制品根目录。
+func setup(t *testing.T) *Service {
+	t.Helper()
+	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
+		t.Fatalf("db init: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.AutoMigrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	old := conf.GlobalConfig
+	conf.GlobalConfig = &conf.Config{
+		Artifact: conf.ArtifactConfig{
+			Root: t.TempDir(), MaxBytes: 1 << 20, ChunkBytes: 1 << 16,
+			RetentionHours: 168, UploadGraceHours: 24,
+		},
+	}
+	t.Cleanup(func() { conf.GlobalConfig = old })
+	return NewService()
+}
+
+// expiredArtifact 造一行已过期的节点制品 + 对应 CAS 文件。
+func expiredArtifact(t *testing.T, svc *Service, sha string, expiry time.Time) *model.Artifact {
+	t.Helper()
+	path := filepath.Join(svc.root, "objects", sha[:2], sha)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir cas dir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("payload"), 0o644); err != nil {
+		t.Fatalf("write cas file: %v", err)
+	}
+	row := &model.Artifact{
+		Name: "flamegraph", Filename: "cpu.svg", SHA256: sha, Size: int64(len("payload")),
+		StoragePath: path, Source: artifactSourceAgent, ExpiresAt: &expiry,
+		CreatedAt: expiry.Add(-time.Hour),
+	}
+	if err := dao.NewArtifactRepository().Create(context.Background(), row); err != nil {
+		t.Fatalf("create artifact: %v", err)
+	}
+	return row
+}
+
+// TestSaveSetsExpiryByOwnership 归属决定是否带过期时刻：
+// 节点侧制品带过期时刻，人工运维物料不带。
+func TestSaveSetsExpiryByOwnership(t *testing.T) {
+	svc := setup(t)
+	ctx := context.Background()
+
+	agentArtifact, err := svc.SaveAgentArtifact(ctx, &model.User{Username: "agent-7"},
+		"flamegraph", "cpu.svg", "image/svg+xml",
+		strings.NewReader("agent-bytes"), int64(len("agent-bytes")))
+	if err != nil {
+		t.Fatalf("save agent artifact: %v", err)
+	}
+	if agentArtifact.Source != artifactSourceAgent {
+		t.Fatalf("agent artifact source = %q, want %q", agentArtifact.Source, artifactSourceAgent)
+	}
+	if agentArtifact.ExpiresAt == nil {
+		t.Fatal("agent artifact must carry an expiry")
+	}
+	if want := time.Now().UTC().Add(168 * time.Hour); agentArtifact.ExpiresAt.Sub(want).Abs() > time.Minute {
+		t.Fatalf("expiry = %v, want ~%v", agentArtifact.ExpiresAt, want)
+	}
+
+	operatorArtifact, err := svc.Save(ctx, &model.User{ID: 42, Username: "alice"},
+		"upgrade", "pkg.tar.gz", "application/gzip",
+		strings.NewReader("operator-bytes"), int64(len("operator-bytes")))
+	if err != nil {
+		t.Fatalf("save operator artifact: %v", err)
+	}
+	if operatorArtifact.Source != artifactSourceOperator {
+		t.Fatalf("operator artifact source = %q, want %q",
+			operatorArtifact.Source, artifactSourceOperator)
+	}
+	if operatorArtifact.ExpiresAt != nil {
+		t.Fatalf("operator material must not expire, got %v", operatorArtifact.ExpiresAt)
+	}
+}
+
+// TestSweepDeletesExpiredArtifactAndCASFile 过期制品的「行 + CAS 文件」都被删。
+func TestSweepDeletesExpiredArtifactAndCASFile(t *testing.T) {
+	svc := setup(t)
+	ctx := context.Background()
+	past := time.Now().UTC().Add(-time.Hour)
+	row := expiredArtifact(t, svc, "shaexpired01", past)
+
+	res, err := svc.sweepOnce(ctx, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if res.ArtifactsDeleted != 1 {
+		t.Fatalf("artifacts deleted = %d, want 1", res.ArtifactsDeleted)
+	}
+	if _, err := dao.NewArtifactRepository().GetByID(ctx, row.ID); err == nil {
+		t.Fatal("expired artifact row still present")
+	}
+	if _, err := os.Stat(row.StoragePath); !os.IsNotExist(err) {
+		t.Fatalf("cas file still present: %v", err)
+	}
+}
+
+// TestSweepKeepsArtifactSharedBySameSHA 同 sha 的 CAS 文件被多行共享时，
+// 删掉过期行后文件必须保留（引用计数）。
+func TestSweepKeepsArtifactSharedBySameSHA(t *testing.T) {
+	svc := setup(t)
+	ctx := context.Background()
+	past := time.Now().UTC().Add(-time.Hour)
+	row := expiredArtifact(t, svc, "shashared001", past)
+
+	// 同一 sha 的另一条仍在有效期内的人工物料。
+	keep := &model.Artifact{Name: "upgrade", Filename: "pkg.tar.gz", SHA256: row.SHA256,
+		Size: 7, StoragePath: row.StoragePath, Source: artifactSourceOperator,
+		CreatedAt: time.Now().UTC()}
+	if err := dao.NewArtifactRepository().Create(ctx, keep); err != nil {
+		t.Fatalf("create shared artifact: %v", err)
+	}
+
+	res, err := svc.sweepOnce(ctx, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if res.ArtifactsDeleted != 1 {
+		t.Fatalf("artifacts deleted = %d, want 1", res.ArtifactsDeleted)
+	}
+	if _, err := dao.NewArtifactRepository().GetByID(ctx, keep.ID); err != nil {
+		t.Fatalf("live artifact row removed: %v", err)
+	}
+	if _, err := os.Stat(row.StoragePath); err != nil {
+		t.Fatalf("shared cas file removed: %v", err)
+	}
+}
+
+// TestSweepRespectsDiagnosisDownloadWindow 诊断结果仍在下载保障窗口内时，
+// 制品不得被删；窗口过期后才可以回收。
+func TestSweepRespectsDiagnosisDownloadWindow(t *testing.T) {
+	svc := setup(t)
+	ctx := context.Background()
+	past := time.Now().UTC().Add(-time.Hour)
+	row := expiredArtifact(t, svc, "shadiag00001", past)
+
+	finished := time.Now().UTC()
+	task := &model.DiagnosisTask{
+		ProjectID: 1, AgentID: 1, Template: model.DiagnosisTemplateCPUProfile,
+		Status: model.DiagnosisTaskSucceeded, ArtifactID: row.ID, ArtifactTTLHours: 72,
+		FinishedAt: &finished, CreatedAt: finished,
+	}
+	if err := dao.NewDiagnosisRepository().Create(ctx, task); err != nil {
+		t.Fatalf("create diagnosis task: %v", err)
+	}
+
+	res, err := svc.sweepOnce(ctx, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if res.ArtifactsDeleted != 0 || res.ArtifactsKept != 1 {
+		t.Fatalf("deleted=%d kept=%d, want 0/1", res.ArtifactsDeleted, res.ArtifactsKept)
+	}
+	if _, err := dao.NewArtifactRepository().GetByID(ctx, row.ID); err != nil {
+		t.Fatalf("referenced artifact row removed: %v", err)
+	}
+	if _, err := os.Stat(row.StoragePath); err != nil {
+		t.Fatalf("referenced cas file removed: %v", err)
+	}
+
+	// 下载保障窗口已过（finished_at + ttl < now）→ 可回收。
+	stale := time.Now().UTC().Add(-100 * time.Hour)
+	if err := db.GetDB().Model(&model.DiagnosisTask{}).Where("id = ?", task.ID).
+		UpdateColumn("finished_at", stale).Error; err != nil {
+		t.Fatalf("age diagnosis task: %v", err)
+	}
+	res, err = svc.sweepOnce(ctx, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if res.ArtifactsDeleted != 1 {
+		t.Fatalf("artifacts deleted = %d, want 1", res.ArtifactsDeleted)
+	}
+	if _, err := os.Stat(row.StoragePath); !os.IsNotExist(err) {
+		t.Fatalf("cas file still present: %v", err)
+	}
+}
+
+// TestSweepRemovesStaleUploadSession 停滞的上传会话被回收：
+// 临时分片目录 + 会话行都删；新鲜的会话保留。
+func TestSweepRemovesStaleUploadSession(t *testing.T) {
+	svc := setup(t)
+	ctx := context.Background()
+	repo := dao.NewArtifactRepository()
+
+	stale := &model.ArtifactUpload{Name: "big", Filename: "big.bin", Size: 10,
+		ChunkSize: 5, TotalChunks: 2, Status: uploadStatusOpen,
+		CreatedAt: time.Now().UTC().Add(-48 * time.Hour)}
+	if err := repo.CreateUpload(ctx, stale); err != nil {
+		t.Fatalf("create stale upload: %v", err)
+	}
+	if err := os.MkdirAll(svc.uploadDir(stale.ID), 0o755); err != nil {
+		t.Fatalf("mkdir upload dir: %v", err)
+	}
+	chunkPath := filepath.Join(svc.uploadDir(stale.ID), "000000.part")
+	if err := os.WriteFile(chunkPath, []byte("chunk"), 0o644); err != nil {
+		t.Fatalf("write chunk: %v", err)
+	}
+
+	fresh := &model.ArtifactUpload{Name: "small", Filename: "small.bin", Size: 4,
+		ChunkSize: 4, TotalChunks: 1, Status: uploadStatusOpen, CreatedAt: time.Now().UTC()}
+	if err := repo.CreateUpload(ctx, fresh); err != nil {
+		t.Fatalf("create fresh upload: %v", err)
+	}
+
+	// 把停滞会话的 updated_at 推到宽限期之前。
+	if err := db.GetDB().Model(&model.ArtifactUpload{}).Where("id = ?", stale.ID).
+		UpdateColumn("updated_at", time.Now().UTC().Add(-48*time.Hour)).Error; err != nil {
+		t.Fatalf("age stale upload: %v", err)
+	}
+
+	res, err := svc.sweepOnce(ctx, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if res.UploadsDeleted != 1 {
+		t.Fatalf("uploads deleted = %d, want 1", res.UploadsDeleted)
+	}
+	if _, err := repo.GetUpload(ctx, stale.ID); err == nil {
+		t.Fatal("stale upload row still present")
+	}
+	if _, err := os.Stat(svc.uploadDir(stale.ID)); !os.IsNotExist(err) {
+		t.Fatalf("stale upload dir still present: %v", err)
+	}
+	if _, err := repo.GetUpload(ctx, fresh.ID); err != nil {
+		t.Fatalf("fresh upload removed: %v", err)
+	}
+}
+
+// TestSweepRemovesStaleTempFiles 崩溃残留的临时文件被清理，新文件保留。
+func TestSweepRemovesStaleTempFiles(t *testing.T) {
+	svc := setup(t)
+	ctx := context.Background()
+	tmpDir := filepath.Join(svc.root, "tmp")
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		t.Fatalf("mkdir tmp: %v", err)
+	}
+	old := filepath.Join(tmpDir, "upload-crashed")
+	if err := os.WriteFile(old, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write stale tmp: %v", err)
+	}
+	oldTime := time.Now().UTC().Add(-48 * time.Hour)
+	if err := os.Chtimes(old, oldTime, oldTime); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	fresh := filepath.Join(tmpDir, "upload-running")
+	if err := os.WriteFile(fresh, []byte("y"), 0o644); err != nil {
+		t.Fatalf("write fresh tmp: %v", err)
+	}
+
+	res, err := svc.sweepOnce(ctx, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if res.TempFilesRemoved != 1 {
+		t.Fatalf("temp files removed = %d, want 1", res.TempFilesRemoved)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("stale tmp file still present: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("fresh tmp file removed: %v", err)
+	}
+}

@@ -4778,6 +4778,10 @@
           "created_name": {
             "type": "string"
           },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "filename": {
             "type": "string"
           },
@@ -4797,6 +4801,9 @@
           "size": {
             "format": "int64",
             "type": "integer"
+          },
+          "source": {
+            "type": "string"
           }
         },
         "required": [
@@ -4807,6 +4814,7 @@
           "sha256",
           "size",
           "content_type",
+          "source",
           "created_by",
           "created_name",
           "created_at"

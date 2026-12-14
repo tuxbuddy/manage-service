@@ -2,6 +2,7 @@ package dao
 
 import (
 	"context"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -82,6 +83,60 @@ func (r *ArtifactRepository) PutChunk(ctx context.Context, chunk *model.Artifact
 func (r *ArtifactRepository) ListChunks(ctx context.Context, uploadID uint64) ([]*model.ArtifactChunk, error) {
 	var rows []*model.ArtifactChunk
 	err := r.db.WithContext(ctx).Where("upload_id = ?", uploadID).Order("`index` ASC").Find(&rows).Error
+	return rows, err
+}
+
+// ListExpiredArtifacts 返回已过期（expires_at < now）的制品行（issue #53）。
+// 只读：调用方先做「诊断引用保护」判定，再决定删除哪些行。
+func (r *ArtifactRepository) ListExpiredArtifacts(ctx context.Context,
+	now time.Time,
+) ([]*model.Artifact, error) {
+	var rows []*model.Artifact
+	err := r.db.WithContext(ctx).
+		Where("expires_at IS NOT NULL AND expires_at < ?", now).
+		Order("id ASC").Find(&rows).Error
+	return rows, err
+}
+
+// DeleteArtifactsByIDs 删除指定制品行（issue #53）。
+func (r *ArtifactRepository) DeleteArtifactsByIDs(ctx context.Context, ids []uint64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Delete(&model.Artifact{}, ids).Error
+}
+
+// SetArtifactOwnership 更新制品的归属与过期时刻（issue #53）：
+// expiresAt 为 nil 表示永不过期（人工运维物料）。
+func (r *ArtifactRepository) SetArtifactOwnership(ctx context.Context, id uint64,
+	source string, expiresAt *time.Time,
+) error {
+	return r.db.WithContext(ctx).Model(&model.Artifact{}).Where("id = ?", id).
+		Updates(map[string]any{"source": source, "expires_at": expiresAt}).Error
+}
+
+// ListArtifactDiagnosisRefs 返回引用了指定制品的诊断任务（issue #53）：
+// 用于「诊断下载保障窗口内不删制品」的引用保护。
+func (r *ArtifactRepository) ListArtifactDiagnosisRefs(ctx context.Context,
+	artifactIDs []uint64,
+) ([]*model.DiagnosisTask, error) {
+	if len(artifactIDs) == 0 {
+		return nil, nil
+	}
+	var rows []*model.DiagnosisTask
+	err := r.db.WithContext(ctx).Where("artifact_id IN ?", artifactIDs).Find(&rows).Error
+	return rows, err
+}
+
+// ListStaleUploads 返回超过宽限时间没有推进的分片上传会话（issue #53）：
+// 进程崩溃会留下「孤儿」会话——临时分片与行都占着磁盘。
+func (r *ArtifactRepository) ListStaleUploads(ctx context.Context,
+	before time.Time,
+) ([]*model.ArtifactUpload, error) {
+	var rows []*model.ArtifactUpload
+	err := r.db.WithContext(ctx).
+		Where("updated_at < ? AND status <> ?", before, "completed").
+		Order("id ASC").Find(&rows).Error
 	return rows, err
 }
 

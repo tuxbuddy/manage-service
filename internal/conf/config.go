@@ -439,6 +439,14 @@ type ArtifactConfig struct {
 	MaxBytes int64
 	// ChunkBytes 分片上传的默认分片大小；缺省 8 MiB。
 	ChunkBytes int64
+	// RetentionHours 节点侧制品的保留小时数（issue #53）：诊断 profiling 制品 /
+	// file_pull 物料过期后由清理器删除（行 + CAS 文件）。缺省 168（7 天）；
+	// 0 表示不自动清理（人工上传的运维物料本就不带过期时刻）。
+	RetentionHours int
+	// UploadGraceHours 分片上传会话的空闲宽限小时数（issue #53）：超过该时间
+	// 没有新分片的会话视为中断，清理其临时分片与行（孤儿制品）。缺省 24；
+	// 0 表示不清理停滞会话。
+	UploadGraceHours int
 }
 
 // DiagnosisConfig 远程内核诊断任务的执行约束（issue #9）。
@@ -755,9 +763,11 @@ func Load() (*Config, error) {
 			LocalWorkers:           config.GetIntWithDefault("REPOSITORY_LOCAL_WORKERS", fileDefaults.repoLocalWorkers),
 		},
 		Artifact: ArtifactConfig{
-			Root:       config.GetStringWithDefault("ARTIFACT_ROOT", "./data/artifacts"),
-			MaxBytes:   parseInt64Default("ARTIFACT_MAX_BYTES", 2<<30),
-			ChunkBytes: parseInt64Default("ARTIFACT_CHUNK_BYTES", 8<<20),
+			Root:             config.GetStringWithDefault("ARTIFACT_ROOT", "./data/artifacts"),
+			MaxBytes:         parseInt64Default("ARTIFACT_MAX_BYTES", 2<<30),
+			ChunkBytes:       parseInt64Default("ARTIFACT_CHUNK_BYTES", 8<<20),
+			RetentionHours:   config.GetIntWithDefault("ARTIFACT_RETENTION_HOURS", 168),
+			UploadGraceHours: config.GetIntWithDefault("ARTIFACT_UPLOAD_GRACE_HOURS", 24),
 		},
 		Release: ReleaseConfig{
 			Dir:              config.GetStringWithDefault("RELEASE_DIR", "./data/releases"),

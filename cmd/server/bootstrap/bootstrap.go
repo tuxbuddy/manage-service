@@ -36,6 +36,7 @@ import (
 	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
 	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
 	alertapp "github.com/tuxbuddy/manage-service/internal/app/alert"
+	artifactapp "github.com/tuxbuddy/manage-service/internal/app/artifact"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
@@ -398,6 +399,9 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	async.GoSafeLabeled("metric-retention", func() { metricsvc.NewService().RunRetention(app.Context(), cfg.Metric.RetentionHours, logger) })
 	// bpf 遥测保留期（issue #8）：直方图/内核事件过期行清理。
 	async.GoSafeLabeled("bpf-telemetry-retention", func() { bpftelemetry.NewService().RunRetention(app.Context(), logger) })
+	// 制品保留期（issue #53）：过期制品（行 + CAS 文件）、停滞的分片上传会话、
+	// 崩溃残留的临时文件。人工上传的运维物料不带过期时刻，不在清理范围。
+	async.GoSafeLabeled("artifact-retention", func() { artifactapp.NewService().RunRetention(app.Context(), logger) })
 	async.GoSafeLabeled("audit-retention", func() { auditSvc.RunRetention(app.Context(), cfg.Audit.RetentionDays, logger) })
 	async.GoSafeLabeled("command-reaper", func() { commandSvc.RunReaper(app.Context()) })
 	async.GoSafeLabeled("ops-reaper", func() { opsapp.NewService().RunReaper(app.Context()) })

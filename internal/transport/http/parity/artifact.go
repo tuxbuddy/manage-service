@@ -270,7 +270,9 @@ func UploadAgentArtifact(ctx context.Context, c *app.RequestContext) {
 	}
 	defer file.Close()
 	name := strings.TrimSpace(c.PostForm("name"))
-	artifact, err := S().Artifact.Save(ctx,
+	// 节点侧制品（诊断 profiling 制品 / file_pull 物料）带过期时刻，由保留期
+	// 清理器回收（issue #53）；人工上传的运维物料不带过期时刻。
+	artifact, err := S().Artifact.SaveAgentArtifact(ctx,
 		&model.User{Username: "agent-" + strconv.FormatUint(agentID, 10)},
 		name, header.Filename, header.Header.Get("Content-Type"), file, header.Size)
 	if err != nil {
