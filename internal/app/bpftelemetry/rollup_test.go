@@ -196,8 +196,8 @@ func TestRollupQueryMatchesRawQuantiles(t *testing.T) {
 	if err != nil || len(raw) != 1 {
 		t.Fatalf("raw dist = %d err=%v", len(raw), err)
 	}
-	if raw[0].Granularity != "" {
-		t.Fatalf("raw granularity = %q, want empty", raw[0].Granularity)
+	if raw[0].Granularity != GranularityRaw {
+		t.Fatalf("raw granularity = %q, want %q", raw[0].Granularity, GranularityRaw)
 	}
 	roll, err := svc.QueryHistograms(ctx, admin, HistogramQuery{
 		ProjectID: projectIDOf(t, agentID), Kind: "blockio.latency",
@@ -239,9 +239,9 @@ func TestRollupQueryMatchesRawQuantiles(t *testing.T) {
 	if err != nil || len(fallback) != 1 {
 		t.Fatalf("fallback dist = %d err=%v", len(fallback), err)
 	}
-	if fallback[0].Granularity != "" || fallback[0].TotalCount != 20 {
-		t.Fatalf("fallback = granularity %q total %d, want empty / 20",
-			fallback[0].Granularity, fallback[0].TotalCount)
+	if fallback[0].Granularity != GranularityRaw || fallback[0].TotalCount != 20 {
+		t.Fatalf("fallback = granularity %q total %d, want %q / 20",
+			fallback[0].Granularity, fallback[0].TotalCount, GranularityRaw)
 	}
 }
 

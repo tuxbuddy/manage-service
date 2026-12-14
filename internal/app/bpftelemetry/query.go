@@ -206,7 +206,8 @@ func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q H
 		dist, ok := byKind[sample.Kind]
 		if !ok {
 			dist = &HistogramDistribution{Kind: sample.Kind, Unit: sample.Unit,
-				Buckets: []BucketPoint{}, QualityCounts: map[string]int{}}
+				Granularity: GranularityRaw,
+				Buckets:     []BucketPoint{}, QualityCounts: map[string]int{}}
 			byKind[sample.Kind] = dist
 		}
 		dist.SampleCount++
