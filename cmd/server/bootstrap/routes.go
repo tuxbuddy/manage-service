@@ -83,6 +83,8 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	parityhttp.RegisterSelfUpdate(h)
 	// 机读 API 契约发布（issue #16）：OpenAPI JSON + 自包含文档页。
 	parityhttp.RegisterOpenAPI(h)
+	// 服务账号（API Key）管理面（issue #17）：签发/列表/吊销/轮换。
+	parityhttp.RegisterServiceAccounts(h)
 	// 旧 tRPC 契约兼容入口（/trpc.manage.* 与 /trpc.ocmanager.* 双前缀）。
 	legacytrpc.Register(h)
 

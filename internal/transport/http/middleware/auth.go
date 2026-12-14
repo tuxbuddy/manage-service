@@ -27,6 +27,13 @@ func RequireAuth(auth *authsvc.Service, skip func(c *app.RequestContext) bool) a
 		}
 		token, ok := BearerToken(string(c.GetHeader("Authorization")))
 		if !ok {
+			// 服务账号（issue #17）：无 Bearer 时接受 X-API-Key: msk_... 作为
+			// 机器面替代凭据（scope 校验 + 合成主体在 authenticateServiceAccount
+			// 内完成；失败已写响应并 Abort，不回落到 Cookie/401 文案）。
+			if apiKey := strings.TrimSpace(string(c.GetHeader(APIKeyHeader))); apiKey != "" {
+				authenticateServiceAccount(ctx, c, auth, apiKey)
+				return
+			}
 			// Cookie 会话兜底：仅在启用且确实携带会话 Cookie 时生效；两者皆无
 			// 时保持既有错误文案，storage 客户端 401 语义不变。
 			if sid := SessionCookieValue(c); sid != "" {

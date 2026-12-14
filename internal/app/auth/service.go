@@ -61,6 +61,9 @@ type Service struct {
 	// revocations JWT 吊销存储（issue #32）：登出黑名单 + 用户 jti 索引；
 	// 内存权威、Redis 可用时写穿共享（见 revocation.go）。
 	revocations *revocationStore
+	// serviceAccounts 服务账号（API Key）仓储（issue #17）：签发/吊销/
+	// 轮换与请求鉴权共用同一句柄（见 serviceaccount.go）。
+	serviceAccounts *dao.ServiceAccountRepository
 }
 
 // NewService 构造服务；密钥与有效期来自 conf.GlobalConfig.Auth。
@@ -96,14 +99,15 @@ func NewService() *Service {
 		duration = time.Duration(cfg.LoginLockoutDurationMinutes) * time.Minute
 	}
 	svc := &Service{
-		users:       dao.NewUserRepository(),
-		secret:      []byte(secret),
-		ttl:         ttl,
-		adminPwd:    adminPwd,
-		usingDevKey: usingDevKey,
-		cookie:      resolveCookieSettings(cfg.Cookie),
-		sessions:    newSessionStore(),
-		revocations: newRevocationStore(),
+		users:           dao.NewUserRepository(),
+		secret:          []byte(secret),
+		ttl:             ttl,
+		adminPwd:        adminPwd,
+		usingDevKey:     usingDevKey,
+		cookie:          resolveCookieSettings(cfg.Cookie),
+		sessions:        newSessionStore(),
+		revocations:     newRevocationStore(),
+		serviceAccounts: dao.NewServiceAccountRepository(),
 		lockout: ratelimit.NewLockout(ratelimit.LockoutConfig{
 			Window:       window,
 			Threshold:    threshold,

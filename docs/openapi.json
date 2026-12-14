@@ -1609,6 +1609,72 @@
         ],
         "type": "object"
       },
+      "internal.app.auth.ServiceAccountView": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "description": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "key_prefix": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "project_id",
+          "key_prefix",
+          "scopes",
+          "status",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "internal.app.auth.View": {
         "properties": {
           "created_at": {
@@ -6985,7 +7051,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 347 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 88/197；GET query 参数 21/150；响应 data 逐字段声明 261/347。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 352 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 89/200；GET query 参数 21/152；响应 data 逐字段声明 266/352。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -6995,18 +7061,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         21,
-        150
+        152
       ],
-      "operations_total": 347,
+      "operations_total": 352,
       "request_body_typed": [
-        88,
-        197
+        89,
+        200
       ],
       "response_data_typed": [
-        261,
-        347
+        266,
+        352
       ],
-      "routes_total": 347,
+      "routes_total": 352,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -27573,6 +27639,408 @@
         "x-source": "parity"
       }
     },
+    "/api/v1/service-accounts": {
+      "get": {
+        "description": "ListServiceAccounts 处理 GET /api/v1/service-accounts：分页列出\n（只回前缀），支持 keyword 与 project_id 过滤。",
+        "operationId": "get_api_v1_service_accounts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "list": {
+                          "items": {
+                            "$ref": "#/components/schemas/internal.app.auth.ServiceAccountView"
+                          },
+                          "type": "array"
+                        },
+                        "page": {
+                          "type": "integer"
+                        },
+                        "page_size": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "format": "int64",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "list",
+                        "total",
+                        "page",
+                        "page_size"
+                      ],
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "ListServiceAccounts 处理 GET /api/v1/service-accounts：分页列出",
+        "tags": [
+          "serviceaccount"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ListServiceAccounts",
+        "x-risk": "read",
+        "x-source": "parity"
+      },
+      "post": {
+        "description": "CreateServiceAccount 处理 POST /api/v1/service-accounts：\n创建服务账号并**一次性**返回明文密钥（key 字段；此后无法再取回）。",
+        "operationId": "post_api_v1_service_accounts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "scopes": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "ttl_hours": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "name",
+                  "description",
+                  "project_id",
+                  "scopes",
+                  "ttl_hours"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "key_notice": {
+                          "type": "string"
+                        },
+                        "service_account": {
+                          "$ref": "#/components/schemas/internal.app.auth.ServiceAccountView"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "CreateServiceAccount 处理 POST /api/v1/service-accounts：",
+        "tags": [
+          "serviceaccount"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.CreateServiceAccount",
+        "x-risk": "admin",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/service-accounts/{id}": {
+      "get": {
+        "description": "GetServiceAccount 处理 GET /api/v1/service-accounts/:id。",
+        "operationId": "get_api_v1_service_accounts__id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "service_account": {
+                          "$ref": "#/components/schemas/internal.app.auth.ServiceAccountView"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "GetServiceAccount 处理 GET /api/v1/service-accounts/:id",
+        "tags": [
+          "serviceaccount"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.GetServiceAccount",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/service-accounts/{id}/revoke": {
+      "post": {
+        "description": "RevokeServiceAccount 处理 POST /api/v1/service-accounts/:id/revoke：\n即时吊销（幂等，重复吊销仍成功）。",
+        "operationId": "post_api_v1_service_accounts__id_revoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "RevokeServiceAccount 处理 POST /api/v1/service-accounts/:id/revoke：",
+        "tags": [
+          "serviceaccount"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RevokeServiceAccount",
+        "x-risk": "admin",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/service-accounts/{id}/rotate": {
+      "post": {
+        "description": "RotateServiceAccount 处理 POST /api/v1/service-accounts/:id/rotate：\n换发新密钥（旧明文立即失效），新明文同样只返回一次。",
+        "operationId": "post_api_v1_service_accounts__id_rotate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "key_notice": {
+                          "type": "string"
+                        },
+                        "service_account": {
+                          "$ref": "#/components/schemas/internal.app.auth.ServiceAccountView"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "RotateServiceAccount 处理 POST /api/v1/service-accounts/:id/rotate：",
+        "tags": [
+          "serviceaccount"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RotateServiceAccount",
+        "x-risk": "admin",
+        "x-source": "parity"
+      }
+    },
     "/api/v1/storage-nodes/{node_id}": {
       "delete": {
         "operationId": "delete_api_v1_storage_nodes__node_id",
@@ -31647,6 +32115,10 @@
     {
       "description": "节点自助升级：清单发布、事件上报、状态查询",
       "name": "selfupdate"
+    },
+    {
+      "description": "服务账号（API Key）：签发、吊销、轮换与查询",
+      "name": "serviceaccount"
     },
     {
       "description": "存储节点访问",
