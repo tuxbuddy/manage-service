@@ -46,6 +46,7 @@ const (
 	AuthTokenNode    = "node-token"    // repository-node 节点令牌（handler 内校验）
 	AuthTokenTRPC    = "trpc-token"    // 旧 tRPC 兼容层凭据（X-Token / Bearer）
 	AuthTokenInbound = "inbound-token" // 外部告警入站共享令牌（handler 内校验，issue #38）
+	AuthTokenMetrics = "metrics-token" // /metrics 抓取令牌（METRICS_TOKEN，issue #66）
 )
 
 // 风险级别取值。

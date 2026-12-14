@@ -408,7 +408,7 @@
 | user | 2 | legacy-mirror=2 |
 | verification | 5 | manual=5 |
 
-鉴权分布：agent-token=20 inbound-token=2 node-token=6 public=23 trpc-token=42 user=286 
+鉴权分布：agent-token=20 inbound-token=2 metrics-token=1 node-token=6 public=22 trpc-token=42 user=286 
 
 风险分布：admin=25 read=165 write=189 
 

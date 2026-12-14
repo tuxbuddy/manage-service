@@ -59,8 +59,9 @@
     "by_auth": {
       "agent-token": 20,
       "inbound-token": 2,
+      "metrics-token": 1,
       "node-token": 6,
-      "public": 23,
+      "public": 22,
       "trpc-token": 42,
       "user": 286
     },
@@ -4359,7 +4360,7 @@
       "domain": "infra",
       "source": "infra",
       "contract": "infra",
-      "auth": "public",
+      "auth": "metrics-token",
       "risk": "read",
       "listeners": [
         "main"

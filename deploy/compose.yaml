@@ -16,6 +16,9 @@ services:
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?set AUTH_JWT_SECRET}
       ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:?set ADMIN_INITIAL_PASSWORD}
       AGENT_REGISTER_TOKEN: ${AGENT_REGISTER_TOKEN:?set AGENT_REGISTER_TOKEN}
+      # /metrics 抓取令牌（issue #66）：留空 = /metrics 关闭（任何请求 401）；
+      # 配置后 Prometheus 用 Authorization: Bearer <token> 抓取。
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
     ports:
       - "18080:18080"
     volumes:

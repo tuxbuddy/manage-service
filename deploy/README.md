@@ -45,6 +45,10 @@ PLUGIN_DATA_MAX_BYTES=20971520
 # 默认只审计写操作；合规场景可开启控制台 GET 读审计
 AUDIT_READ_ENABLED=false
 
+# /metrics 抓取令牌（issue #66）：留空 = 端点关闭（未带凭据恒 401）；
+# 配置后 Prometheus scrape_configs: authorization.credentials=<token> 抓取
+# METRICS_TOKEN=
+
 # 安全响应头（issue #73）：缺省开启；CSP 先 Report-Only 观察一周再切 enforce
 # SECURITY_HEADERS_ENABLED=true
 # SECURITY_CSP_MODE=report-only   # report-only | enforce | off
@@ -90,7 +94,9 @@ curl -sI http://127.0.0.1:18080/ping \
 2. 替换 `/usr/local/bin/manage-service`。
 3. 生产：执行 `make migrate`（或 `MIGRATION_MODE=auto` 临时打开启动期迁移）；
    然后 `systemctl restart manage-service`（迁移失败 / schema 校验不过会拒绝启动）。
-4. 检查 `/ping`、`/api/v1/repositories`、`/metrics`。
+4. 检查 `/ping`、`/api/v1/repositories`；`/metrics` 需带
+   `Authorization: Bearer $METRICS_TOKEN`（issue #66：未配置令牌时任何
+   请求都返回 401，属预期）。
 
 发布不可变：`repos/<id>/current` 是软链；回滚二进制不会破坏已发布 revision。
 

@@ -214,6 +214,16 @@ func Run() error {
 			h.Use(corsHandler)
 		}
 
+		// /metrics 抓取鉴权（issue #66）：METRICS_TOKEN 缺省 = 端点关闭
+		//（未带凭据恒非 200，NodePort 外泄面收口）；配置后要求
+		// Authorization: Bearer <token>。/metrics 在 RequireAuth 豁免清单
+		// 里（抓取面不依赖控制台会话），由本中间件单独守门。
+		if strings.TrimSpace(cfg.Metrics.Token) == "" {
+			logger.Warn("METRICS_TOKEN is not set; /metrics is disabled " +
+				"(issue #66) — set METRICS_TOKEN to enable authenticated Prometheus scraping")
+		}
+		h.Use(authmw.MetricsAuth(cfg.Metrics.Token))
+
 		// 认证：登录 / 健康检查 / agent 接入端点之外的请求都要求 Bearer token
 		// 或 Cookie 会话（AUTH_COOKIE_ENABLED，见 RequireAuth）。
 		// agent 接入端点由 agent 协议鉴权（注册令牌 / 后续 mTLS）。

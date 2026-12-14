@@ -38,6 +38,8 @@ type Config struct {
 	Command      CommandConfig      `yaml:"command"`
 	PluginData   PluginDataConfig   `yaml:"plugin_data"`
 	Metric       MetricConfig       `yaml:"metric"`
+	// Metrics /metrics 抓取面鉴权（issue #66）：Token 空 = 端点关闭。
+	Metrics MetricsConfig `yaml:"metrics"`
 	BPFTelemetry BPFTelemetryConfig `yaml:"bpf_telemetry"`
 	Audit        AuditConfig        `yaml:"audit"`
 	Event        EventConfig        `yaml:"event"`
@@ -184,6 +186,14 @@ type SecurityConfig struct {
 	// HSTS 是否下发 Strict-Transport-Security（缺省 false）：生产通常由
 	// 网关终结 TLS 并下发 HSTS；后端直连 TLS 场景再打开。
 	HSTS bool `yaml:"hsts"`
+}
+
+// MetricsConfig 进程级 /metrics 抓取面（issue #66）。
+type MetricsConfig struct {
+	// Token Bearer 抓取令牌（METRICS_TOKEN）：空 = 端点关闭——任何请求
+	// 401（判据：未带凭据访问 /metrics 必须非 200）；非空 = 仅
+	// Authorization: Bearer <token> 可抓取。
+	Token string `yaml:"token"`
 }
 
 type ServerConfig struct {
@@ -896,6 +906,10 @@ func Load() (*Config, error) {
 		},
 		Metric: MetricConfig{
 			RetentionHours: config.GetIntWithDefault("METRIC_RETENTION_HOURS", fileDefaults.metricRetentionHours),
+		},
+		// issue #66：/metrics 抓取令牌，缺省空 = 端点关闭。
+		Metrics: MetricsConfig{
+			Token: config.Get("METRICS_TOKEN"),
 		},
 		PluginData: PluginDataConfig{
 			RetentionHours:  config.GetIntWithDefault("PLUGIN_DATA_RETENTION_HOURS", fileDefaults.pluginDataRetentionHours),

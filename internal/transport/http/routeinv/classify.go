@@ -21,8 +21,10 @@ import (
 func authFor(method, path string) string {
 	switch path {
 	// 探针别名与主监听器 RequireAuth skip 同一清单（issue #77）。
+	// 注：/metrics 不在此列——RequireAuth 豁免但由 METRICS_TOKEN 守门
+	//（issue #66），归 AuthTokenMetrics。
 	case "/ping", "/health", "/healthz", "/buildVersion", "/ready", "/readyz",
-		"/live", "/version", "/metrics",
+		"/live", "/version",
 		"/api/v1/auth/login",
 		// 登出幂等且无危险副作用：未登录调用也返回成功并尽力清 Cookie。
 		"/api/v1/auth/logout",
@@ -33,6 +35,11 @@ func authFor(method, path string) string {
 		"/api/v1/auth/oidc/status", "/api/v1/auth/oidc/login",
 		"/api/v1/auth/oidc/callback", "/api/v1/auth/oidc/backchannel-logout":
 		return AuthPublic
+	}
+	// /metrics 抓取面（issue #66）：RequireAuth 豁免 + METRICS_TOKEN Bearer
+	// 守门（缺省端点关闭），与 bootstrap MetricsAuth 逐字对齐。
+	if path == "/metrics" {
+		return AuthTokenMetrics
 	}
 	// 外部告警入站（issue #38）：与 bootstrap skip 同一规则——跳过控制台
 	// JWT，handler 内校验共享令牌（ALERT_INBOUND_TOKEN）。

@@ -356,6 +356,11 @@ func (a *api) scrapeMetrics() (queueSample, error) {
 	if err != nil {
 		return sample, err
 	}
+	// issue #66：/metrics 需 METRICS_TOKEN（Bearer）；未配置时端点关闭，
+	// 抓取拿不到样本（缺省 0），不影响压测本身。
+	if tok := strings.TrimSpace(os.Getenv("METRICS_TOKEN")); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return sample, err
