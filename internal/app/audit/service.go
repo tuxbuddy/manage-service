@@ -35,6 +35,9 @@ type Entry struct {
 	ResourceID   string
 	Status       int
 	IP           string
+	// ForwardedFor 原样 X-Forwarded-For 头（manage-service#64）：IP 为可信
+	// 解析结果，转发链单独留档供溯源比对。
+	ForwardedFor string
 	UserAgent    string
 	Detail       string
 	// RequestID 请求标识：HTTP 面由中间件解析（X-Request-Id > trace_id）后
@@ -120,7 +123,8 @@ func (s *Service) Record(ctx context.Context, entry Entry) {
 		UserID: entry.UserID, Username: entry.Username, Action: entry.Action,
 		Method: entry.Method, Path: truncate(entry.Path, 500), ModuleID: entry.ModuleID,
 		ResourceType: entry.ResourceType, ResourceID: entry.ResourceID, Status: entry.Status,
-		IP: entry.IP, UserAgent: truncate(entry.UserAgent, 500), Detail: entry.Detail,
+		IP: entry.IP, ForwardedFor: truncate(entry.ForwardedFor, 256),
+		UserAgent: truncate(entry.UserAgent, 500), Detail: entry.Detail,
 		RequestID:      resolveRequestID(ctx, entry.RequestID),
 		ActorType:      actorType,
 		ActorID:        resolveActorID(entry, actorType),

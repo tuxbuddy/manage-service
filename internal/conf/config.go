@@ -202,6 +202,11 @@ type ServerConfig struct {
 	Mode         string `yaml:"mode"`
 	ReadTimeout  int    `yaml:"read_timeout"`
 	WriteTimeout int    `yaml:"write_timeout"`
+	// TrustedProxyCIDRs 可信代理网段（manage-service#64）：仅当连接来源
+	// 落在这些网段时，X-Forwarded-For / X-Real-IP 才参与来源解析；默认
+	// 空 = 不信任任何代理，来源恒取 TCP 对端地址（客户端自报头一律
+	// 不采信，审计可溯源、不可伪造）。
+	TrustedProxyCIDRs []string `yaml:"trusted_proxy_cidrs"`
 }
 
 // RPCConfig 对内 Kitex RPC 服务面配置（服务间调用面，与对外 HTTP 面分离）。
@@ -787,6 +792,9 @@ func Load() (*Config, error) {
 			// 写窗口需覆盖大文件下载与 AI SSE（最长 120s），0 = 不限制。
 			ReadTimeout:  config.GetIntWithDefault("SERVER_READ_TIMEOUT", 120),
 			WriteTimeout: config.GetIntWithDefault("SERVER_WRITE_TIMEOUT", 300),
+			// 可信代理网段（manage-service#64）：逗号分隔 CIDR 列表（如
+			// ingress/nginx Pod 网段）。空 = 不信任任何代理。
+			TrustedProxyCIDRs: splitCIDRs(config.GetStringWithDefault("SERVER_TRUSTED_PROXY_CIDRS", "")),
 		},
 		RPC: RPCConfig{
 			// 默认关闭：RPC 面是服务间调用面，本地开发无需暴露。
@@ -1579,6 +1587,22 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// splitCIDRs 解析逗号分隔的 CIDR 列表（manage-service#64）；空段与非法
+// 项跳过（非法项留给启动校验/日志，不静默吞掉合法前缀）。
+func splitCIDRs(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // firstNonZero 取第一个非零整数。

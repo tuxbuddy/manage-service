@@ -145,7 +145,11 @@ func Audit(svc *auditsvc.Service, auth *authsvc.Service) app.HandlerFunc {
 		entry := auditsvc.Entry{
 			UserID: user.ID, Username: user.Username, Action: action,
 			Method: method, Path: path, Status: c.Response.StatusCode(),
-			IP: c.ClientIP(), UserAgent: string(c.UserAgent()),
+			IP: c.ClientIP(),
+			// 转发链头原样留档（#64）：IP 列是可信解析结果，伪造的
+			// X-Forwarded-For 与之并排，事后可比对发现。
+			ForwardedFor: strings.TrimSpace(string(c.GetHeader("X-Forwarded-For"))),
+			UserAgent:    string(c.UserAgent()),
 			// 令牌审计（issue #32 判据 5）：记录 jti 与签发来源，区分
 			// 「用哪一枚令牌 / 用户登录还是 cookie 现签」发起的操作。
 			Detail: tokenAuditDetail(ctx),

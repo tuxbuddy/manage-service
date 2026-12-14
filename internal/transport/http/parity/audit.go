@@ -165,7 +165,9 @@ func recordBrowse(ctx context.Context, c *app.RequestContext) {
 	S().Audit.Record(ctx, auditsvc.Entry{
 		UserID: user.ID, Username: user.Username, Action: model.AuditActionBrowse,
 		Method: "BROWSE", Path: req.Path, ModuleID: req.ModuleID,
-		IP: c.ClientIP(), UserAgent: string(c.UserAgent()), Status: 200,
+		IP:           c.ClientIP(),
+		ForwardedFor: strings.TrimSpace(string(c.GetHeader("X-Forwarded-For"))),
+		UserAgent:    string(c.UserAgent()), Status: 200,
 		Detail:    fmt.Sprintf(`{"human":"browse %s","module_id":%q}`, req.Path, req.ModuleID),
 		ActorType: model.ActorTypeUser, ActorID: strconv.FormatUint(user.ID, 10),
 	})

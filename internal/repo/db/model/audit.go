@@ -41,6 +41,10 @@ type AuditLog struct {
 	ResourceID   string `gorm:"size:64" json:"resource_id"`
 	Status       int    `json:"status"`
 	IP           string `gorm:"size:64" json:"ip"`
+	// ForwardedFor 原样保留请求携带的 X-Forwarded-For 头（manage-service#64）：
+	// IP 列取可信解析结果（可信代理网段外恒为 TCP 对端地址），转发链单独
+	// 留档——「直连地址 / 网关转发链」区分展示，伪造行为可事后比对发现。
+	ForwardedFor string `gorm:"size:256" json:"forwarded_for"`
 	UserAgent    string `gorm:"size:512" json:"user_agent"`
 	Detail       string `gorm:"type:text" json:"detail"`
 	// RequestID 请求标识（issue #33）：HTTP 面 = X-Request-Id 或 trace_id

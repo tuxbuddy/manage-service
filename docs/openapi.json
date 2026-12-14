@@ -5458,6 +5458,9 @@
           "detail": {
             "type": "string"
           },
+          "forwarded_for": {
+            "type": "string"
+          },
           "id": {
             "format": "int64",
             "type": "integer"
@@ -5512,6 +5515,7 @@
           "resource_id",
           "status",
           "ip",
+          "forwarded_for",
           "user_agent",
           "detail",
           "request_id",

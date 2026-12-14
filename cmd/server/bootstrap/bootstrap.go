@@ -163,6 +163,16 @@ func Run() error {
 			server.WithHandleMethodNotAllowed(true),
 			htrace.Option,
 		)...)
+		// 来源解析（manage-service#64）：Hertz 默认信任 0.0.0.0/0——任何
+		// 客户端可用 X-Forwarded-For / X-Real-IP 改写 ClientIP()，审计来源
+		// 不可采信。改为显式可信代理网段：连接来源落在网段内才采信转发链
+		// 头，其余一律取 TCP 对端地址。agent 专用监听器无代理层，可信网段
+		// 恒为空（来源恒为 TCP 对端）。
+		clientIPFunc := hertzapp.ClientIPWithOption(hertzapp.ClientIPOptions{
+			RemoteIPHeaders: []string{"X-Forwarded-For", "X-Real-IP"},
+			TrustedCIDRs:    parseTrustedProxyCIDRs(cfg.Server.TrustedProxyCIDRs),
+		})
+		h.SetClientIPFunc(clientIPFunc)
 
 		// 标准栈：TraceID → Recovery → AccessLog（DisableResponseWrap：resp 信封自管）
 		skip := []string{"/healthz", "/health", "/ping", "/buildVersion", "/metrics",
@@ -618,6 +628,21 @@ func startCompatListeners(app *oekibootstrap.App, cfg *conf.Config, logger logx.
 	return nil
 }
 
+// parseTrustedProxyCIDRs 把配置的网段列表解析为 CIDR（manage-service#64）；
+// 非法网段跳过并打告警（配置错误可见，不静默）。
+func parseTrustedProxyCIDRs(raws []string) []*net.IPNet {
+	var out []*net.IPNet
+	for _, raw := range raws {
+		_, cidr, err := net.ParseCIDR(strings.TrimSpace(raw))
+		if err != nil {
+			hlog.Errorf("bootstrap: invalid SERVER_TRUSTED_PROXY_CIDRS entry %q: %v", raw, err)
+			continue
+		}
+		out = append(out, cidr)
+	}
+	return out
+}
+
 // hertzTransportOptions 是主服务与 agent 监听共用的传输层限制。
 // 此前 ReadTimeout/WriteTimeout 配置从未生效（Hertz 默认读窗口 3 分钟、
 // 请求体上限 4MiB）——4MiB 会把物料分片上传（默认 8MiB）、插件数据
@@ -663,6 +688,11 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 	} else {
 		ah = server.New(base...)
 	}
+	// agent 专用监听器无代理层（直连节点），转发链头一律不采信（#64）。
+	ah.SetClientIPFunc(hertzapp.ClientIPWithOption(hertzapp.ClientIPOptions{
+		RemoteIPHeaders: []string{"X-Forwarded-For", "X-Real-IP"},
+		TrustedCIDRs:    nil,
+	}))
 	ah.Use(mw.DefaultMiddleware(mw.StackConfig{
 		SkipPaths:           []string{"/health", "/ping", "/buildVersion"},
 		DisableResponseWrap: true,
