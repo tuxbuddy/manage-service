@@ -12,7 +12,11 @@ import (
 )
 
 type Config struct {
-	Server          ServerConfig
+	Server ServerConfig
+	// RPC 对内 Kitex RPC 服务面配置（服务间调用面）。
+	RPC RPCConfig
+	// NNS 服务注册与发现配置。
+	NNS             NNSConfig
 	Database        DatabaseConfig
 	Redis           *RedisConfig
 	Log             LogConfig
@@ -133,6 +137,48 @@ type ServerConfig struct {
 	WriteTimeout int
 }
 
+// RPCConfig 对内 Kitex RPC 服务面配置（服务间调用面，与对外 HTTP 面分离）。
+//
+// 端口口径：集群内 RPC 统一 9090（HTTP 8080 另口）；端口为 0 时不启动 RPC 服务面
+// （本地开发默认关闭，生产建议显式开启）。
+type RPCConfig struct {
+	// Enabled 是否启用对内 RPC 服务面。
+	Enabled bool
+	// Host RPC 监听地址。
+	Host string
+	// Port RPC 监听端口（缺省 9090）。
+	Port int
+	// Timeout RPC 服务端处理超时（秒，0 = 不限制）。
+	Timeout int
+}
+
+// NNSConfig 服务注册与发现配置（oekit NNS 门面，provider = Nacos）。
+//
+// NNS 负责「注册自己 + 按名发现他人」；配置中心（Nacos dataId）不在本结构内
+// —— 两者是不同职责，见 registry/nacos 的配置源。
+type NNSConfig struct {
+	// Enabled 是否启用 NNS（关闭时仅用静态回退地址发现依赖）。
+	Enabled bool
+	// MockMode 本地开发模式：零 Nacos 依赖（发现走 mock）。
+	MockMode bool
+	// Namespace 注册中心命名空间（按环境隔离，如 dev / prod）。
+	Namespace string
+	// Group 注册中心分组（空 = DEFAULT_GROUP）。
+	Group string
+	// ServerAddr Nacos 地址（host:port）。
+	ServerAddr string
+	// DepServices 依赖服务名列表（启动时订阅其实例变更）。
+	DepServices []string
+	// StaticInstances 静态实例兜底（服务名 → 实例列表），注册中心不可用时降级使用。
+	StaticInstances map[string][]NNSInstanceConfig
+}
+
+// NNSInstanceConfig 静态实例项。
+type NNSInstanceConfig struct {
+	IP   string
+	Port uint64
+}
+
 type DatabaseConfig struct {
 	Driver   string
 	Host     string
@@ -141,6 +187,56 @@ type DatabaseConfig struct {
 	Password string
 	DBName   string
 	SSLMode  string
+}
+
+// parseNNSStaticInstances 解析静态实例兜底配置。
+//
+// 形态：NNS_STATIC_INSTANCES="svc-a=10.0.0.1:9090,10.0.0.2:9090;svc-b=10.0.0.3:9090"
+//
+//	—— 服务名=实例列表（逗号分隔），多服务用分号分隔。
+//
+// 解析失败（格式非法 / 端口缺失）的条目**跳过并保留其余**——静态实例只是
+// 注册中心不可用时的兜底，一条坏配置不应让整个进程起不来。
+func parseNNSStaticInstances(raw string) map[string][]NNSInstanceConfig {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	out := map[string][]NNSInstanceConfig{}
+	for _, svc := range strings.Split(raw, ";") {
+		svc = strings.TrimSpace(svc)
+		if svc == "" {
+			continue
+		}
+		name, insts, ok := strings.Cut(svc, "=")
+		name = strings.TrimSpace(name)
+		if !ok || name == "" {
+			continue
+		}
+		var list []NNSInstanceConfig
+		for _, item := range strings.Split(insts, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			host, portStr, ok := strings.Cut(item, ":")
+			if !ok || host == "" || portStr == "" {
+				continue
+			}
+			port, err := strconv.ParseUint(strings.TrimSpace(portStr), 10, 64)
+			if err != nil || port == 0 {
+				continue
+			}
+			list = append(list, NNSInstanceConfig{IP: strings.TrimSpace(host), Port: port})
+		}
+		if len(list) > 0 {
+			out[name] = list
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (c *DatabaseConfig) DSN() string {
@@ -464,6 +560,16 @@ func Load() (*Config, error) {
 		enabledRedis = v
 	}
 
+	// NNS 依赖服务列表与静态实例：env 优先，YAML 兜底。
+	depServices := splitCSV(config.Get("NNS_DEP_SERVICES"))
+	if len(depServices) == 0 {
+		depServices = fileDefaults.nnsDepServices
+	}
+	staticInstances := parseNNSStaticInstances(config.Get("NNS_STATIC_INSTANCES"))
+	if len(staticInstances) == 0 {
+		staticInstances = fileDefaults.nnsStatic
+	}
+
 	cfg := &Config{
 		Server: ServerConfig{
 			Host: config.GetStringWithDefault("SERVER_HOST", fileDefaults.serverHost),
@@ -473,6 +579,23 @@ func Load() (*Config, error) {
 			// 写窗口需覆盖大文件下载与 AI SSE（最长 120s），0 = 不限制。
 			ReadTimeout:  config.GetIntWithDefault("SERVER_READ_TIMEOUT", 120),
 			WriteTimeout: config.GetIntWithDefault("SERVER_WRITE_TIMEOUT", 300),
+		},
+		RPC: RPCConfig{
+			// 默认关闭：RPC 面是服务间调用面，本地开发无需暴露。
+			// 生产/集群环境用 RPC_ENABLED=true + RPC_PORT=9090 开启。
+			Enabled: getBoolWithDefault("RPC_ENABLED", fileDefaults.rpcEnabled),
+			Host:    config.GetStringWithDefault("RPC_HOST", firstNonEmpty(fileDefaults.rpcHost, "0.0.0.0")),
+			Port:    config.GetIntWithDefault("RPC_PORT", firstNonZero(fileDefaults.rpcPort, 9090)),
+			Timeout: config.GetIntWithDefault("RPC_TIMEOUT", fileDefaults.rpcTimeout),
+		},
+		NNS: NNSConfig{
+			Enabled:         getBoolWithDefault("NNS_ENABLED", fileDefaults.nnsEnabled),
+			MockMode:        getBoolWithDefault("NNS_MOCK_MODE", fileDefaults.nnsMockMode),
+			Namespace:       config.GetStringWithDefault("NNS_NAMESPACE", fileDefaults.nnsNamespace),
+			Group:           config.GetStringWithDefault("NNS_GROUP", fileDefaults.nnsGroup),
+			ServerAddr:      config.GetStringWithDefault("NNS_SERVER_ADDR", fileDefaults.nnsServerAddr),
+			DepServices:     depServices,
+			StaticInstances: staticInstances,
 		},
 		Database: DatabaseConfig{
 			Driver:   config.GetStringWithDefault("DB_DRIVER", fileDefaults.dbDriver),
@@ -709,6 +832,24 @@ type fileConfig struct {
 		Host string `yaml:"host"`
 		Port int    `yaml:"port"`
 	} `yaml:"server"`
+	RPC struct {
+		Enabled bool   `yaml:"enabled"`
+		Host    string `yaml:"host"`
+		Port    int    `yaml:"port"`
+		Timeout int    `yaml:"timeout"`
+	} `yaml:"rpc"`
+	NNS struct {
+		Enabled         bool     `yaml:"enabled"`
+		MockMode        bool     `yaml:"mock_mode"`
+		Namespace       string   `yaml:"namespace"`
+		Group           string   `yaml:"group"`
+		ServerAddr      string   `yaml:"server_addr"`
+		DepServices     []string `yaml:"dep_services"`
+		StaticInstances map[string][]struct {
+			IP   string `yaml:"ip"`
+			Port uint64 `yaml:"port"`
+		} `yaml:"static_instances"`
+	} `yaml:"nns"`
 	Database struct {
 		Driver   string `yaml:"driver"`
 		Host     string `yaml:"host"`
@@ -796,20 +937,33 @@ type fileConfig struct {
 }
 
 var fileDefaults struct {
-	serverHost    string
-	serverPort    int
-	dbDriver      string
-	dbHost        string
-	dbPort        int
-	dbUser        string
-	dbPassword    string
-	dbName        string
-	logLevel      string
-	appName       string
-	redisEnabled  bool
-	redisHost     string
-	redisPort     int
-	redisPassword string
+	serverHost string
+	serverPort int
+	// rpc* 对内 RPC 服务面缺省（env 优先，YAML 仅作兜底）。
+	rpcEnabled bool
+	rpcHost    string
+	rpcPort    int
+	rpcTimeout int
+	// nns* 服务注册发现缺省。
+	nnsEnabled     bool
+	nnsMockMode    bool
+	nnsNamespace   string
+	nnsGroup       string
+	nnsServerAddr  string
+	nnsDepServices []string
+	nnsStatic      map[string][]NNSInstanceConfig
+	dbDriver       string
+	dbHost         string
+	dbPort         int
+	dbUser         string
+	dbPassword     string
+	dbName         string
+	logLevel       string
+	appName        string
+	redisEnabled   bool
+	redisHost      string
+	redisPort      int
+	redisPassword  string
 	// agentOfflineThresholdSec 缺省 180 秒。
 	agentOfflineThresholdSec int
 	agentRegisterToken       string
@@ -871,6 +1025,52 @@ func applyFileDefaults(f *fileConfig) {
 		fileDefaults.serverPort = f.Server.Port
 	} else {
 		fileDefaults.serverPort = 18080
+	}
+	// rpc 段：显式 false 不可区分「未配置」，故用指针语义缺失即不覆盖缺省。
+	if f.RPC.Enabled {
+		fileDefaults.rpcEnabled = true
+	}
+	if f.RPC.Host != "" {
+		fileDefaults.rpcHost = f.RPC.Host
+	}
+	if f.RPC.Port != 0 {
+		fileDefaults.rpcPort = f.RPC.Port
+	}
+	if f.RPC.Timeout != 0 {
+		fileDefaults.rpcTimeout = f.RPC.Timeout
+	}
+	// nns 段：同上，enabled/mock_mode 只在显式 true 时置位。
+	if f.NNS.Enabled {
+		fileDefaults.nnsEnabled = true
+	}
+	if f.NNS.MockMode {
+		fileDefaults.nnsMockMode = true
+	}
+	if f.NNS.Namespace != "" {
+		fileDefaults.nnsNamespace = f.NNS.Namespace
+	}
+	if f.NNS.Group != "" {
+		fileDefaults.nnsGroup = f.NNS.Group
+	}
+	if f.NNS.ServerAddr != "" {
+		fileDefaults.nnsServerAddr = f.NNS.ServerAddr
+	}
+	if len(f.NNS.DepServices) > 0 {
+		fileDefaults.nnsDepServices = f.NNS.DepServices
+	}
+	if len(f.NNS.StaticInstances) > 0 {
+		static := map[string][]NNSInstanceConfig{}
+		for name, list := range f.NNS.StaticInstances {
+			for _, in := range list {
+				if in.IP == "" || in.Port == 0 {
+					continue
+				}
+				static[name] = append(static[name], NNSInstanceConfig{IP: in.IP, Port: in.Port})
+			}
+		}
+		if len(static) > 0 {
+			fileDefaults.nnsStatic = static
+		}
 	}
 	if f.Database.Driver != "" {
 		fileDefaults.dbDriver = f.Database.Driver
@@ -1063,6 +1263,37 @@ func splitHostPort(addr, defHost string, defPort int) (string, int) {
 		}
 	}
 	return host, port
+}
+
+// firstNonEmpty 取第一个非空字符串。
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// firstNonZero 取第一个非零整数。
+func firstNonZero(values ...int) int {
+	for _, v := range values {
+		if v != 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+// getBoolWithDefault 读取布尔配置（缺省走默认值）。
+//
+// oekit/core/config 只提供两值返回的 GetBool（key 不存在时 ok=false），
+// 本仓多处需要「缺省值」语义，故在 conf 层收口一处。
+func getBoolWithDefault(key string, def bool) bool {
+	if v, ok := config.GetBool(key); ok {
+		return v
+	}
+	return def
 }
 
 func splitCSV(s string) []string {

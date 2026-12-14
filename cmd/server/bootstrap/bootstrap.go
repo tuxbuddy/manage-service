@@ -13,7 +13,9 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"fmt"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 	oekibootstrap "github.com/oekit/bootstrap"
 	oekithz "github.com/oekit/hertz"
 	"github.com/oekit/hertz/hertzotel"
+	oekitkitex "github.com/oekit/kitex"
 	"github.com/oekit/logx"
 	ekitmetrics "github.com/oekit/metrics"
 	mw "github.com/oekit/middleware"
@@ -41,12 +44,14 @@ import (
 	opsapp "github.com/tuxbuddy/manage-service/internal/app/ops"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
+	appservices "github.com/tuxbuddy/manage-service/internal/app/services"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/redis"
 	authmw "github.com/tuxbuddy/manage-service/internal/transport/http/middleware"
 	parityhttp "github.com/tuxbuddy/manage-service/internal/transport/http/parity"
 	"github.com/tuxbuddy/manage-service/internal/transport/legacymetrics"
+	"github.com/tuxbuddy/manage-service/internal/transport/rpcserver"
 
 	"github.com/tuxbuddy/manage-service/internal/transport/legacytrpc/trpcwire"
 	tcpgw "github.com/tuxbuddy/manage-service/internal/transport/tcp"
@@ -266,11 +271,60 @@ func Run() error {
 			return err
 		}
 
+		// --- 对内 Kitex RPC 服务面（服务间调用；issue #19/#35）---
+		//
+		// 与对外 Hertz 面分端口：HTTP 8080 / RPC 9090（平台口径）。
+		// 发现名 manage-service-rpc，与 HTTP 发现名 manage-service 分离。
+		//
+		// 生命周期要点：
+		//   - 注册延迟到就绪门之后（RPC 端口探活可建连 → 才进注册中心），
+		//     避免「注册了但还连不上」的窗口；
+		//   - 关停序：反注册先于 server 关闭（app.AddResource 按逆序释放），
+		//     否则调用方会在关停窗口打到已死实例。
+		if cfg.RPC.Enabled {
+			rpcSrv, err := rpcserver.New(rpcserver.Options{
+				Config:   cfg,
+				Services: appservices.Get(),
+				Logger:   logger,
+			})
+			if err != nil {
+				logger.Error("init rpc server failed", logx.ErrKey, err)
+				return err
+			}
+			// 反注册：挂在 app 资源链上，先于 kitex server 关闭执行。
+			app.AddResourceTimeout("rpc-nns-deregister", 5*time.Second, func(ctx context.Context) error {
+				return rpcSrv.Deregister(ctx)
+			})
+			app.AddResourceTimeout("rpc-nns-close", 5*time.Second, func(ctx context.Context) error {
+				return rpcSrv.Stop(ctx)
+			})
+			oekitkitex.RunServer(app, "kitex-rpc", rpcSrv.Server(),
+				oekitkitex.WithOnReady(func(ctx context.Context) {
+					// 就绪门之后再注册进 NNS：此时 RPC 端口已可建连。
+					if err := rpcSrv.Register(ctx); err != nil {
+						logger.Error("rpc register to nns failed", logx.ErrKey, err)
+						return
+					}
+					logger.Info("rpc server ready", "addr", rpcAddrString(cfg))
+				}))
+		} else {
+			logger.Info("rpc service face is disabled (RPC_ENABLED not set)")
+		}
+
 		logger.Info("server starting", "addr", addr)
 		<-app.Context().Done()
 		logger.Info("server stopped")
 		return nil
 	})
+}
+
+// rpcAddrString 返回 RPC 监听地址的可读形态（仅日志用）。
+func rpcAddrString(cfg *conf.Config) string {
+	host := cfg.RPC.Host
+	if host == "" {
+		host = "0.0.0.0"
+	}
+	return net.JoinHostPort(host, strconv.Itoa(cfg.RPC.Port))
 }
 
 // svcDeps 数据层就绪后构造的领域服务集合（HTTP 中间件与后台 worker 共用）。

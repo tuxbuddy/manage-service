@@ -286,7 +286,10 @@ func TestScopeAllowsMatrix(t *testing.T) {
 
 // TestServiceAccountPrincipal 合成主体：审计以服务身份记录（判据 3）。
 func TestServiceAccountPrincipal(t *testing.T) {
-	sa := &model.ServiceAccount{ID: 42, Name: "fuxi", KeyPrefix: "msk_ab12cd34",
+	// KeyPrefix 用「非密钥形态」的占位串：真实前缀是 msk_ + 8 位 base64url，
+	// 直接写成看起来像凭据的字面量会被 secret 扫描（gitleaks generic-api-key）
+	// 当成泄漏而判红 —— 测试夹具不该长得像真凭据。
+	sa := &model.ServiceAccount{ID: 42, Name: "fuxi", KeyPrefix: "msk_TESTPFX1",
 		CreatedAt: time.Now()}
 	user, meta := ServiceAccountPrincipal(sa)
 	if user.Username != "svc:fuxi" {
@@ -295,7 +298,7 @@ func TestServiceAccountPrincipal(t *testing.T) {
 	if !user.IsSuperAdmin {
 		t.Fatal("合成主体应为 super admin 视图（scope 由中间件收敛）")
 	}
-	if meta.Src != TokenSourceAPIKey || meta.JTI != "msk_ab12cd34" {
+	if meta.Src != TokenSourceAPIKey || meta.JTI != "msk_TESTPFX1" {
 		t.Fatalf("meta = %+v", meta)
 	}
 	// ctx 装取。

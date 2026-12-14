@@ -12,8 +12,28 @@ title = "manage-service gitleaks"
 [extend]
 useDefault = true
 
-[allowlist]
+# ===== 豁免 1：e2e 脚本中的 curl shell 变量占位与固定测试令牌 =====
+# 见文件头基线说明；按路径豁免（只放过 e2e 脚本目录，仓内其它位置命中照常红）。
+[[allowlists]]
 description = "e2e 脚本中的 curl shell 变量占位与固定测试令牌（见文件头基线说明）"
 paths = [
     '''scripts/e2e/.*''',
+]
+
+# ===== 豁免 2：测试夹具里的服务账号密钥前缀（2026-12-14）=====
+#
+# 背景：commit dfb9420（#17 服务级凭据实现）的测试夹具里写了字面量
+#   msk_ab12cd34
+# 作为「可展示前缀」占位。它不是真实凭据（真实前缀是 msk_ + 43 位随机
+# base64url），但字面量形态与 API Key 相似，被通用规则 generic-api-key 命中。
+#
+# 为什么按字面量豁免而不是按路径豁免：路径豁免会让该测试文件里**将来**
+# 出现的真凭据也不再被拦；字面量豁免只放过这一个已知假值，其它位置照常红。
+#
+# 该字面量在当前工作树里已改为 msk_TESTPFX1（不再像凭据）；本条豁免只用于
+# 覆盖**历史 commit**——gitleaks 扫全量 git 历史，已推送的 commit 无法就地改写。
+[[allowlists]]
+description = "服务账号测试夹具的假密钥前缀（历史 commit dfb9420；工作树已改为非凭据形态）"
+regexes = [
+    '''msk_ab12cd34''',
 ]
