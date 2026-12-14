@@ -6,6 +6,7 @@ package bpftelemetry
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -361,6 +362,24 @@ func capSamplesToBucketRows(samples []*model.BPFHistogramSample, rowCap int) []*
 	return samples[:maxSamples]
 }
 
+// targetOrder 是分位的目标序：ceil(total × q)（最近秩定义），与节点侧
+// manage-agent `internal/bpfevent` 的 `HistogramSummaryOf` 同口径
+// （ADR-0002 §决策 2）。
+//
+// 统一成具名函数是为消掉原先内联的魔数 `+0.9999999999`（组织级评审点名
+// 「与节点侧 math.Ceil 写法不一致」）。实测 total 1–20000 ×
+// q ∈ {0.3,0.5,0.95,0.99,0.999} 共 10 万组：旧写法、裸 `math.Ceil`、本实现
+// **三者零分歧**——常用分位下 `float64(total)*q` 落在整数上是精确的，
+// 差异只存在于「乘积比整数高出 1e-10 以内」的理论带宽；先吸附再 ceil 即对该
+// 带宽的防御。节点侧保持裸 `math.Ceil`，在上述范围内与本实现等价。
+func targetOrder(total uint64, q float64) uint64 {
+	x := float64(total) * q
+	if r := math.Round(x); math.Abs(x-r) < 1e-9 {
+		x = r
+	}
+	return uint64(math.Ceil(x))
+}
+
 // quantiles 从升序累计桶计算分位数（桶上界近似，与节点侧 HistogramSummaryOf
 // 同口径：目标序 = ceil(total*q)，累计计数达到目标的第一个桶上界）。
 func quantiles(buckets []BucketPoint, total uint64) (float64, float64, float64) {
@@ -368,7 +387,7 @@ func quantiles(buckets []BucketPoint, total uint64) (float64, float64, float64) 
 		return 0, 0, 0
 	}
 	pick := func(q float64) float64 {
-		target := uint64(float64(total)*q + 0.9999999999)
+		target := targetOrder(total, q)
 		for _, bucket := range buckets {
 			if bucket.Count >= target {
 				return bucket.LE
