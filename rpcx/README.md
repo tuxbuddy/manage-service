@@ -7,7 +7,10 @@
 ```go
 import "github.com/tuxbuddy/manage-service/rpcx"
 
-opts := []rpcx.Option{rpcx.WithFallbackAddr("manage-service:9090")}
+opts := []rpcx.Option{
+    rpcx.WithFallbackAddr("manage-service:9090"),
+    rpcx.WithAPIKey(os.Getenv("MANAGE_API_KEY")), // 服务账号密钥（msk_...，issue #19）
+}
 if sc := nnsClient; sc != nil {
     opts = append(opts, rpcx.WithNNS(sc))
 }
@@ -24,6 +27,8 @@ cli, err := rpcx.NewClient(opts...)
 | `WithFallbackAddr` | 设置静态回退地址（发现空/错时兜底） |
 | `WithRPCTimeout` | 覆盖 RPC 超时（缺省 60s） |
 | `WithTraceMiddleware` | 显式表意 trace 透传（**缺省已开启**，见下） |
+| `WithAPIKey` | 携带服务账号密钥（`msk_...`）调用，注入 `x-api-key` metadata（见下） |
+| `APIKeyMetaKey` | 服务账号密钥的 metadata 键（`x-api-key`，与服务端单源） |
 | `NewClient` | 构造客户端 |
 
 ## 发现梯子
@@ -60,6 +65,15 @@ oekit hmw 产出的 trace_id 只在 HTTP 进程内有效，kitexotel suite 只�
 只传 `WithFallbackAddr`/`WithNNS`，不传 trace 选项也要能带上 trace；
 `WithTraceMiddleware` 保留仅为显式表意。服务端恢复中间件由
 `internal/transport/rpcserver` 装配。
+
+## 服务身份：x-api-key metadata
+
+服务间调用纪律（issue #19 判据 4）：调用链必须携带服务身份，**不复用人类 JWT**。
+`WithAPIKey` 把 #17 的服务账号密钥（`msk_...`，HTTP 控制面签发）逐调用写进
+TTHeader 持久 metainfo（键 `x-api-key`，与 HTTP 面 `X-API-Key` 同口径）；
+被调服务的 rpcserver 中间件按同一服务账号库校验（吊销/过期即时生效、scope
+比对），缺凭据的业务方法一律拒绝（探活 `Ping` 豁免）。
+密钥未设置时不注入 metadata——服务端按缺省拒绝，不会静默放行。
 
 ## 为什么不用平台共享库 fuxi_rpcx
 

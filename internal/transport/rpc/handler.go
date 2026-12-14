@@ -3,9 +3,11 @@
 // 服务间调用纪律：服务间一律 Kitex（本包），对外一律 Hertz（internal/transport/http）。
 // 消费方：fuxi 平台（CI/CD 与发布治理）。
 //
-// 鉴权模型：RPC 面为内网信任模型（k8s cluster 网络 + NetworkPolicy 边界），
-// 不做 HTTP 头鉴权；调用方即视为服务主体。本包把请求里的 operator 字段
-// 映射为一个「服务身份」用户（IsSuperAdmin），审计记录里 operator 落请求携带的值。
+// 鉴权模型（issue #19 判据 4）：服务身份由 rpcserver 的服务中间件校验并
+// 装载（x-api-key metadata → #17 服务账号库，不复用人类 JWT）；本包从 ctx
+// 取合成主体（svc:<name>）作为审计 operator，与 HTTP 面 UserFrom 同口径。
+// ctx 无主体（直接构造 handler 的单测 / 中间件豁免路径）时回落请求的
+// operator 字段，为空则记 rpc-service——保证审计非空可追。
 //
 // 领域逻辑不重写：一律调用 internal/app/services 里的既有领域服务（与 HTTP 面同实例），
 // 保证 RPC 面与 HTTP 面行为一致。
@@ -15,6 +17,7 @@ import (
 	"context"
 	"strings"
 
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
 	"github.com/tuxbuddy/manage-service/internal/app/services"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -36,13 +39,20 @@ func NewHandler(svc *services.Services) (*Handler, error) {
 	return &Handler{svc: svc}, nil
 }
 
-// serviceOperator 把 RPC 请求携带的 operator 映射为服务身份用户。
+// serviceOperator 解析本次调用的审计主体：
+//   - ctx 里有服务身份（rpcserver 中间件装载的 svc:<name> 合成主体）→ 用它——
+//     审计与 HTTP 面同口径（operator = 已认证身份，不是调用方自报的名字）；
+//   - 否则回落 fallback（请求 operator 字段）；再为空用 "rpc-service"，
+//     保证审计里非空可追。
 //
-// 内网信任模型下调用方即服务主体，故给超管数据范围（否则平台服务账号
-// 看不到任何节点 —— 领域服务的 scopeFor 按 operator 的项目成员关系过滤）。
-// operator 名为空时用 "rpc-service"，保证审计里非空可追。
-func serviceOperator(operator string) *model.User {
-	name := strings.TrimSpace(operator)
+// 回落路径给超管数据范围（否则平台服务账号看不到任何节点 —— 领域服务的
+// scopeFor 按 operator 的项目成员关系过滤）；服务身份本身 IsSuperAdmin=true
+// （权限边界由中间件的 scope 校验承担，issue #17 判据 2）。
+func serviceOperator(ctx context.Context, fallback string) *model.User {
+	if u, ok := authsvc.UserFrom(ctx); ok && u != nil {
+		return u
+	}
+	name := strings.TrimSpace(fallback)
 	if name == "" {
 		name = "rpc-service"
 	}
@@ -69,7 +79,7 @@ func (h *Handler) GetAgent(ctx context.Context, req *manageapi.GetAgentReq) (*ma
 	if req == nil || req.AgentId <= 0 {
 		return nil, apperrors.BadRequest("agent_id is required")
 	}
-	view, err := h.svc.Agent.GetFor(ctx, serviceOperator(""), uint64(req.AgentId))
+	view, err := h.svc.Agent.GetFor(ctx, serviceOperator(ctx, ""), uint64(req.AgentId))
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +91,7 @@ func (h *Handler) ListAgents(ctx context.Context, req *manageapi.ListAgentsReq) 
 	if req == nil {
 		return nil, apperrors.BadRequest("request is required")
 	}
-	views, total, _, _, err := h.svc.Agent.ListFor(ctx, serviceOperator(""),
+	views, total, _, _, err := h.svc.Agent.ListFor(ctx, serviceOperator(ctx, ""),
 		int(req.Page), int(req.PageSize), req.Status, req.Keyword)
 	if err != nil {
 		return nil, err
@@ -101,12 +111,15 @@ func (h *Handler) ListAgents(ctx context.Context, req *manageapi.ListAgentsReq) 
 
 // RunCommand 下发命令。
 //
-// operator 必填：审计要能追到发起方（RPC 面无 HTTP 登录态）。
+// 审计 operator：有服务身份（中间件装载的 svc:<name>）时以它为准——与
+// HTTP 面同口径（operator = 已认证身份）；无身份的直接调用路径回落请求的
+// operator 字段，此时必填（审计要能追到发起方）。
 func (h *Handler) RunCommand(ctx context.Context, req *manageapi.RunCommandReq) (*manageapi.RunCommandResp, error) {
 	if req == nil {
 		return nil, apperrors.BadRequest("request is required")
 	}
-	if strings.TrimSpace(req.Operator) == "" {
+	_, hasPrincipal := authsvc.UserFrom(ctx)
+	if !hasPrincipal && strings.TrimSpace(req.Operator) == "" {
 		return nil, apperrors.BadRequest("operator is required")
 	}
 	if req.ProjectId <= 0 {
@@ -115,7 +128,7 @@ func (h *Handler) RunCommand(ctx context.Context, req *manageapi.RunCommandReq) 
 	if req.CommandId <= 0 {
 		return nil, apperrors.BadRequest("command_id is required")
 	}
-	operator := serviceOperator(req.Operator)
+	operator := serviceOperator(ctx, req.Operator)
 	actions, err := h.svc.Command.Run(ctx, operator, uint64(req.ProjectId), uint64(req.CommandId),
 		toUint64Slice(req.AgentIds), req.Values)
 	if err != nil {
@@ -133,7 +146,7 @@ func (h *Handler) GetCommandAction(ctx context.Context, req *manageapi.GetComman
 	if req == nil || req.ActionId <= 0 {
 		return nil, apperrors.BadRequest("action_id is required")
 	}
-	action, err := h.svc.Command.GetAction(ctx, serviceOperator(""), uint64(req.ActionId))
+	action, err := h.svc.Command.GetAction(ctx, serviceOperator(ctx, ""), uint64(req.ActionId))
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +158,7 @@ func (h *Handler) GetRepository(ctx context.Context, req *manageapi.GetRepositor
 	if req == nil || req.RepositoryId <= 0 {
 		return nil, apperrors.BadRequest("repository_id is required")
 	}
-	view, err := repoapp.Default().Get(ctx, serviceOperator(""), uint64(req.RepositoryId))
+	view, err := repoapp.Default().Get(ctx, serviceOperator(ctx, ""), uint64(req.RepositoryId))
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +170,7 @@ func (h *Handler) ListRepositoryTask(ctx context.Context, req *manageapi.ListRep
 	if req == nil || req.RepositoryId <= 0 {
 		return nil, apperrors.BadRequest("repository_id is required")
 	}
-	tasks, total, _, _, err := repoapp.Default().ListTasks(ctx, serviceOperator(""),
+	tasks, total, _, _, err := repoapp.Default().ListTasks(ctx, serviceOperator(ctx, ""),
 		uint64(req.RepositoryId), int(req.Page), int(req.PageSize))
 	if err != nil {
 		return nil, err

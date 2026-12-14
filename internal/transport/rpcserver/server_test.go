@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	"github.com/tuxbuddy/manage-service/internal/app/services"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/kitex_gen/manageapi/manageservice"
@@ -39,6 +40,16 @@ func TestNewRequiresServices(t *testing.T) {
 	}
 }
 
+// TestNewRequiresAuth 认证域服务未注入时必须 fail-fast（issue #19 判据 4：
+// 服务身份中间件无凭据库则业务面要么全拒要么裸奔，构造期就要暴露）。
+func TestNewRequiresAuth(t *testing.T) {
+	services.Init()
+	cfg := &conf.Config{RPC: conf.RPCConfig{Enabled: true, Host: "127.0.0.1", Port: freePort(t)}}
+	if _, err := New(Options{Config: cfg, Services: services.Get()}); err == nil {
+		t.Fatal("New without auth service must fail fast")
+	}
+}
+
 // TestRPCServerEndToEnd 端到端：真实起 Kitex server，用真实客户端调 Ping。
 //
 // 判据：服务能起 → 客户端能连上 → 调用返回 pong → 关停后端口释放。
@@ -51,6 +62,8 @@ func TestRPCServerEndToEnd(t *testing.T) {
 			RPC: conf.RPCConfig{Enabled: true, Host: "127.0.0.1", Port: port},
 		},
 		Services: services.Get(),
+		// Ping 探活免鉴权，Auth 只需非 nil（不触库）。
+		Auth: authsvc.NewService(),
 	})
 	if err != nil {
 		t.Fatalf("new rpc server: %v", err)

@@ -22,6 +22,7 @@ import (
 	"github.com/oekit/registry"
 	nacospkg "github.com/oekit/registry/nacos"
 
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	"github.com/tuxbuddy/manage-service/internal/app/services"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/transport/rpc"
@@ -41,6 +42,9 @@ type Options struct {
 	Config *conf.Config
 	// Services 领域服务集合（与 HTTP 面同实例）。
 	Services *services.Services
+	// Auth 认证域服务（服务账号鉴权的唯一凭据库，与 HTTP 面同一实例；
+	// issue #19 判据 4）。必填——缺了它服务身份中间件无从校验。
+	Auth *authsvc.Service
 	// Logger 日志器。
 	Logger logx.Logger
 }
@@ -70,6 +74,11 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rpcserver: new handler: %w", err)
 	}
+	// 服务身份校验（issue #19 判据 4）依赖认证域服务——构造期 fail-fast，
+	// 不让「漏接 Auth」拖成运行期业务方法全 401 或更糟的 nil 解引用。
+	if opts.Auth == nil {
+		return nil, fmt.Errorf("rpcserver: auth service is required")
+	}
 
 	svrOpts := []server.Option{
 		server.WithServiceAddr(listenAddr(cfg.RPC.Host, cfg.RPC.Port)),
@@ -77,6 +86,9 @@ func New(opts Options) (*Server, error) {
 		// 从 TTHeader 持久 metainfo 恢复 trace_id 进 ctx——缺了它，客户端
 		// ClientTraceMiddleware 下发的 trace_id 到边界即断，handler 拿不到。
 		server.WithMiddleware(rpcx.ServerTraceMiddleware()),
+		// 服务身份校验（issue #19 判据 4）：x-api-key metadata → 服务账号库
+		// 常量时间比对 → 合成主体（svc:<name>）入 ctx；Ping 探活豁免。
+		server.WithMiddleware(ServiceAccountAuthMiddleware(opts.Auth)),
 	}
 	if cfg.RPC.Timeout > 0 {
 		svrOpts = append(svrOpts, server.WithReadWriteTimeout(time.Duration(cfg.RPC.Timeout)*time.Second))

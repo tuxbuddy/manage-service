@@ -334,7 +334,10 @@ func Run() error {
 			rpcSrv, err := rpcserver.New(rpcserver.Options{
 				Config:   cfg,
 				Services: appservices.Get(),
-				Logger:   logger,
+				// 服务身份校验（issue #19 判据 4）与 HTTP 面共用同一认证服务实例
+				// （服务账号库、缓存失效口径同源）。
+				Auth:   authSvc,
+				Logger: logger,
 			})
 			if err != nil {
 				logger.Error("init rpc server failed", logx.ErrKey, err)

@@ -6,6 +6,7 @@ RPC 处理器实现见 `internal/transport/rpc/`。
 ## 职责
 
 - 构造 Kitex server（端口来自配置，缺省 9090）；
+- 装配服务中间件：trace_id 恢复（issue #36）+ **服务身份校验**（`auth.go`，issue #19 判据 4）；
 - 构造 NNS 客户端（Nacos provider，`oekit/nns` + `oekit/nns/nacos`）；
 - 注册 / 反注册（就绪门之后注册；关停时先反注册）；
 - 关闭 NNS 客户端（kitex server 的关闭由 `oekit/kitex.RunServer` 托管）。
@@ -20,6 +21,7 @@ RPC 处理器实现见 `internal/transport/rpc/`。
 | 注册时机 | **就绪门之后**（RPC 端口探活可建连才进注册中心） |
 | 关停序 | 反注册 → 关闭 server → 关闭 NNS 客户端 |
 | 静态实例 | `WithStaticFallback`（注册中心优先、静态兜底） |
+| 服务身份 | metadata `x-api-key` → #17 服务账号库（与 HTTP 面同一 `Auth` 实例）；缺省拒绝，`Ping` 豁免，人类 JWT 显式拒绝（详见 `internal/transport/rpcserver/auth.go`） |
 
 ## 生命周期
 

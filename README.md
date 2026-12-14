@@ -125,14 +125,17 @@ manage-service/
 | 发现名 | `manage-service-rpc`（与 HTTP 发现名 `manage-service` 分离） |
 | 开关 | `RPC_ENABLED=true`（默认关闭，本地开发无需暴露） |
 | 服务发现 | oekit NNS 门面（`oekit/nns` + `oekit/nns/nacos`），注册延迟到就绪门之后，关停先反注册 |
-| 鉴权 | 内网信任模型（k8s 网络 + NetworkPolicy 边界）；调用方即服务主体，审计 operator 由请求字段携带 |
+| 鉴权 | 服务身份中间件（issue #19 判据 4）：metadata `x-api-key` 携带 #17 服务账号密钥（与 HTTP `X-API-Key` 同一 store/同一 scope 口径），**不复用人类 JWT**；缺凭据拒绝、探活 `Ping` 豁免；审计 operator 落合成主体 `svc:<name>` |
 
 客户端用法（被调方提供 `rpcx/` 包是平台纪律）：
 
 ```go
 import "github.com/tuxbuddy/manage-service/rpcx"
 
-opts := []rpcx.Option{rpcx.WithFallbackAddr("manage-service:9090")}
+opts := []rpcx.Option{
+    rpcx.WithFallbackAddr("manage-service:9090"),
+    rpcx.WithAPIKey(os.Getenv("MANAGE_API_KEY")), // 服务账号密钥（msk_...）
+}
 if sc := nnsClient; sc != nil {
     opts = append(opts, rpcx.WithNNS(sc))
 }

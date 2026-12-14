@@ -21,14 +21,23 @@ import (
 	"errors"
 	"time"
 
+	"github.com/bytedance/gopkg/cloud/metainfo"
 	"github.com/cloudwego/kitex/client"
 	"github.com/cloudwego/kitex/pkg/discovery"
+	"github.com/cloudwego/kitex/pkg/endpoint"
 	"github.com/cloudwego/kitex/pkg/rpcinfo"
 	nnskitex "github.com/oekit/kitex/nns/kitex"
 	kitexotel "github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel"
 	nnsclient "github.com/oekit/nns/client"
 	"github.com/oekit/registry"
 )
+
+// APIKeyMetaKey 服务账号密钥的 TTHeader metainfo 键（issue #19 判据 4）。
+//
+// 对齐 #17 的 HTTP 约定：HTTP 面走 X-API-Key 头，RPC 面走同名 metadata
+// （metainfo 键小写口径，与 x-trace-id 一致）。服务端校验中间件
+// internal/transport/rpcserver 读同一键——单源，两端不得各写各的。
+const APIKeyMetaKey = "x-api-key"
 
 // DefaultRPCTimeout 默认 RPC 超时。
 const DefaultRPCTimeout = 60 * time.Second
@@ -42,6 +51,9 @@ type Options struct {
 	Fallback   string
 	RPCTimeout time.Duration
 	Trace      bool
+	// APIKey 服务账号密钥（msk_...，issue #17）：非空时逐调用注入
+	// x-api-key metadata（见 [WithAPIKey]）。
+	APIKey string
 }
 
 // Option 客户端构造选项。
@@ -69,6 +81,29 @@ func WithRPCTimeout(d time.Duration) Option {
 // 调用点显式表意与向后兼容。
 func WithTraceMiddleware() Option {
 	return func(o *Options) { o.Trace = true }
+}
+
+// WithAPIKey 携带服务账号密钥（msk_...，issue #17）调用对内 RPC：
+// 每次调用把密钥写进 x-api-key TTHeader metainfo（键见 [APIKeyMetaKey]），
+// 由被调服务的 rpcserver 校验中间件比对同一服务账号库。
+//
+// 服务间调用纪律（issue #19 判据 4）：RPC 面只认服务账号，不复用人类 JWT。
+// 未设置时调用不带身份——服务端按缺省拒绝业务方法（Ping 探活豁免）。
+func WithAPIKey(key string) Option {
+	return func(o *Options) { o.APIKey = key }
+}
+
+// apiKeyMiddleware 出站中间件：把服务账号密钥写进持久 metainfo。
+// 空密钥原样放行（不写空值——空 metadata 等同未携带，服务端语义不变）。
+func apiKeyMiddleware(key string) endpoint.Middleware {
+	return func(next endpoint.Endpoint) endpoint.Endpoint {
+		return func(ctx context.Context, req, resp interface{}) error {
+			if key != "" {
+				ctx = metainfo.WithPersistentValue(ctx, APIKeyMetaKey, key)
+			}
+			return next(ctx, req, resp)
+		}
+	}
 }
 
 // NewOptions 汇总选项并校验：既无 NNS 又无回退地址时判错。
@@ -177,7 +212,8 @@ func (r fallbackResolver) Diff(cacheKey string, prev, next discovery.Result) (di
 func (r fallbackResolver) Name() string { return r.inner.Name() + "#fallback" }
 
 // ClientOptions 组装 kitex client option：超时、连接超时、OTel trace 透传、
-// trace_id 中间件（缺省开），以及发现梯子（NNS 发现 → 静态回退 → 静态直连）。
+// trace_id 中间件（缺省开）、服务账号密钥注入（配了 WithAPIKey 时），
+// 以及发现梯子（NNS 发现 → 静态回退 → 静态直连）。
 func ClientOptions(o *Options) []client.Option {
 	copts := []client.Option{
 		client.WithRPCTimeout(o.RPCTimeout),
@@ -187,6 +223,9 @@ func ClientOptions(o *Options) []client.Option {
 	}
 	if o.Trace {
 		copts = append(copts, client.WithMiddleware(ClientTraceMiddleware()))
+	}
+	if o.APIKey != "" {
+		copts = append(copts, client.WithMiddleware(apiKeyMiddleware(o.APIKey)))
 	}
 	switch {
 	case o.NNS != nil && o.Fallback != "":

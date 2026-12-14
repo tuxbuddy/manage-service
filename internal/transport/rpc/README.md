@@ -42,5 +42,23 @@ rpc/
 
 ## 鉴权模型
 
-RPC 面为**内网信任模型**（k8s cluster 网络 + NetworkPolicy 边界），不做 HTTP 头鉴权；
-调用方即视为服务主体。审计 operator 由请求字段显式携带 —— `RunCommand` 的 operator 字段**必填**。
+服务身份由 `internal/transport/rpcserver/auth.go` 的服务中间件校验（issue #19 判据 4）：
+
+- **凭据**：RPC metadata 键 `x-api-key` 携带 #17 服务账号密钥（`msk_...`），
+  与 HTTP 面 `X-API-Key` 同一 store、同一常量时间比对、同一拒绝文案
+  （invalid / revoked / expired）；
+- **人类 JWT 不收**：metadata 带 `authorization`（Bearer JWT）而无服务账号
+  密钥时返回指明「RPC 面不收人类 JWT」的 401——不复用人类 JWT；
+- **缺省拒绝**：未携带密钥的业务方法一律 401（文案指路 metadata 键）；
+  探活 `Ping` 豁免（探针不带凭据，与 HTTP 面健康检查 skip 同口径）。
+  与 agent 接入面「共享令牌未配置 = 开放模式」不同：服务账号面在 HTTP 上
+  本就没有开放模式，RPC 沿用同一约定——先经 HTTP 控制面签发，再带密钥调 RPC；
+- **scope**：`RunCommand` = write、其余业务方法 = read，比对走
+  `authsvc.ScopeAllows`（与 HTTP 端点风险同口径）；
+- **审计主体**：校验通过后装载合成主体 `svc:<name>`（+ TokenMeta
+  `src=api-key` / `jti=密钥前缀`）入 ctx；handler 从 ctx 取主体作审计
+  operator（与 HTTP 面 `UserFrom` 同口径），无主体的直接调用路径才回落
+  请求的 operator 字段（为空记 `rpc-service`）。
+
+对账测试见 `internal/transport/rpcserver/parity_test.go`（同一密钥两面都收、
+吊销两面同拒、节点查询结果逐字段等价）。

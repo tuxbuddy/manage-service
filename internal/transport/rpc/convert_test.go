@@ -1,10 +1,12 @@
 package rpc
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/tuxbuddy/manage-service/internal/app/agent"
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	"github.com/tuxbuddy/manage-service/internal/app/command"
 	"github.com/tuxbuddy/manage-service/internal/app/repository"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -163,17 +165,25 @@ func TestFormatTime(t *testing.T) {
 	}
 }
 
-// TestServiceOperator 服务身份必须是超管数据范围且名字非空。
+// TestServiceOperator 服务身份必须是超管数据范围且名字非空；
+// ctx 里有已认证主体时以主体为准（审计 = 已认证身份，issue #19 判据 4）。
 func TestServiceOperator(t *testing.T) {
-	op := serviceOperator("")
+	ctx := context.Background()
+	op := serviceOperator(ctx, "")
 	if op.Username != "rpc-service" {
 		t.Fatalf("username = %q, want rpc-service", op.Username)
 	}
 	if !op.IsSuperAdmin {
 		t.Fatal("service operator must have super-admin data scope")
 	}
-	op2 := serviceOperator("  fuxi-platform  ")
+	op2 := serviceOperator(ctx, "  fuxi-platform  ")
 	if op2.Username != "fuxi-platform" {
 		t.Fatalf("username = %q, want trimmed fuxi-platform", op2.Username)
+	}
+	// 已认证主体（svc:<name>）压过请求自报的 operator。
+	principal := &model.User{Username: "svc:fuxi-platform", IsSuperAdmin: true}
+	op3 := serviceOperator(authsvc.WithUser(ctx, principal), "claimed-by-caller")
+	if op3.Username != "svc:fuxi-platform" {
+		t.Fatalf("username = %q, want authenticated principal to win", op3.Username)
 	}
 }

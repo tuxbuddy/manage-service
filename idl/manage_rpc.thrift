@@ -6,8 +6,10 @@
 // 端口口径：集群内统一 RPC 9090（HTTP 8080 另口）。发现名 manage-service-rpc，
 // 与 HTTP 发现名 manage-service 分离（沿用平台口径：NNS 单端口模型，RPC 实例走独立元数据）。
 //
-// 鉴权模型：RPC 面为内网信任模型（k8s cluster 网络 + NetworkPolicy 边界），
-// 不做 HTTP 头鉴权；调用方即视为服务主体，审计 operator 由请求字段显式携带。
+// 鉴权模型（issue #19 判据 4）：调用链携带服务身份——RPC metadata 带 #17 的
+// 服务账号密钥（键 x-api-key，对齐 HTTP 面 X-API-Key），不复用人类 JWT；
+// 校验在 rpcserver 服务中间件（同一服务账号库、同一 scope 口径），审计
+// operator 落合成主体 svc:<name>。探活 Ping 豁免；缺凭据的业务方法拒绝。
 //
 // 生成：kitex -module github.com/tuxbuddy/manage-service idl/manage_rpc.thrift
 // （在 manage-service/ 目录执行；kitex_gen/ 为生成产物，勿手改）
