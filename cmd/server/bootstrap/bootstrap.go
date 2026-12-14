@@ -49,6 +49,7 @@ import (
 	appservices "github.com/tuxbuddy/manage-service/internal/app/services"
 	verifyapp "github.com/tuxbuddy/manage-service/internal/app/verify"
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/nacosconf"
 	"github.com/tuxbuddy/manage-service/internal/pkg/coord"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
@@ -76,6 +77,20 @@ func Run() error {
 	// hlog 桥接：Hertz 内建日志汇入 logx
 	hlog.SetSilentMode(true)
 	hlog.SetLogger(oekithz.NewLogger(logger))
+
+	// Nacos 配置面首读（issue #21 判据 3）：从 dataId 拉远程配置并把白名单
+	// 字段应用进 cfg。首读失败回落本地配置（env + CONFIG_PATH）并 warn，
+	// 不阻断启动——对齐 fuxi 行为。30s 上限兜住首读退避（缺省 3 次 × 2s 基数）。
+	if cfg.Nacos.ConfigEnabled {
+		readCtx, cancelRead := context.WithTimeout(context.Background(), 30*time.Second)
+		if applied, err := nacosconf.LoadRemote(readCtx, cfg); err != nil {
+			logger.Warn("nacos remote config first read failed; falling back to local config",
+				"dataId", cfg.Nacos.DataId, logx.ErrKey, err)
+		} else if len(applied) > 0 {
+			logger.Info("nacos remote config applied", "dataId", cfg.Nacos.DataId, "fields", applied)
+		}
+		cancelRead()
+	}
 
 	// 指标统一抓取面：app_build_info / go_* / process_* + 业务计数器
 	ekitmetrics.Init(cfg.App.Name)
@@ -108,6 +123,14 @@ func Run() error {
 		app.AddResourceTimeout("tracing", 5*time.Second, func(ctx context.Context) error {
 			return traceProv.Shutdown(ctx)
 		})
+
+		// Nacos 配置热更监听（issue #21 判据 3）：Listen 挂在 app 生命周期
+		// ctx 上，关停即摘除订阅。注册失败只 warn——热更失效但首读值继续
+		// 生效，不阻断启动。
+		if err := nacosconf.WatchRemote(app.Context(), cfg); err != nil {
+			logger.Warn("nacos config watch failed; hot reload disabled",
+				"dataId", cfg.Nacos.DataId, logx.ErrKey, err)
+		}
 
 		// --- 数据层（db/redis/种子数据 + 生命周期资源登记）---
 		sqlDB, svc, err := initDataLayer(app, cfg, logger)

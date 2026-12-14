@@ -1,0 +1,212 @@
+# Nacos 远程配置 dataId 模板（issue #21 配置面接入）
+#
+# ── dataId 命名口径（平台统一 <svc>[-prod].yaml）────────────────────────
+#   dev/test 环境 : manage-service.yaml
+#   prod 环境     : manage-service-prod.yaml   ← 少了 -prod 后缀启动 fail-fast
+# namespace / group 缺省复用注册面连接（NNS_NAMESPACE / NNS_GROUP），
+# 可用 NACOS_CONFIG_NAMESPACE / NACOS_CONFIG_GROUP 显式覆盖。
+#
+# ── 优先级（两层口径，详见 internal/conf/README.md）────────────────────
+#   NACOS_CONFIG_ENABLED=true  : Nacos 远程非零值 > 环境变量 > 本地 CONFIG_PATH YAML
+#   NACOS_CONFIG_ENABLED=false（缺省）: 环境变量 > 本地 CONFIG_PATH YAML（与接入前一致）
+#   连接参数（NACOS_CONFIG_* / NNS_SERVER_ADDR 等）永远只走环境变量——
+#   远程配置不能改「从哪读配置」（schema 上 nacos/nns 两节是 yaml:"-"）。
+#
+# ── 热更（Listen 推送）白名单：只有下列字段运行期生效 ──────────────────
+#   log.level, audit.read_enabled,
+#   alert.autodiag_enabled, alert.cooldown_sec, alert.node_concurrency,
+#   alert.global_concurrency, alert.webhook_url, alert.webhook_timeout_sec,
+#   alert.retention_days,
+#   diagnosis.default_duration_sec, diagnosis.max_duration_sec,
+#   diagnosis.max_evidence_bytes, diagnosis.result_ttl_hours,
+#   diagnosis.lease_grace_sec, diagnosis.pending_ttl_minutes
+#   其余键远程可以写、但进程忽略并打 warn（改了不生效，需重启）——
+#   DB/端口/监听地址/TLS/追踪端点等连接拓扑在启动期固化。
+#   alert.eval_interval_sec 也不在白名单：周期被评估引擎 ticker 与领导门
+#   租约/重试间隔两处消费，只热更一半会造成半生效状态。
+#
+# ── 敏感值（平台 check-nacos-configs 门禁判据）─────────────────────────
+#   密码/密钥一律不写进本文件：jwt_secret、admin_initial_password、
+#   oidc.client_secret、register_token、db/redis/clickhouse password、
+#   ai_service.token、signing_key_passphrase 等在 Go schema 上是 yaml:"-"，
+#   远程写了也不解析。敏感值只走环境变量 / 本地 CONFIG_PATH。
+
+server:
+  # 热更不生效（监听地址启动期固化）；仅作文档完整度保留
+  host: "0.0.0.0"
+  port: 18080
+  mode: "debug"
+  read_timeout: 120
+  write_timeout: 300
+
+log:
+  # ✅ 热更生效：DEBUG | INFO | WARN | ERROR | OFF
+  level: "info"
+
+audit:
+  # ✅ 热更生效：读审计开关（写审计恒开）
+  read_enabled: false
+
+alert:
+  # ✅ 热更生效（评估引擎/通知路径每轮现读）
+  autodiag_enabled: false
+  cooldown_sec: 1800
+  node_concurrency: 1
+  global_concurrency: 10
+  webhook_url: ""
+  webhook_timeout_sec: 10
+  retention_days: 180
+
+diagnosis:
+  # ✅ 热更生效（每个诊断任务构造时现读）
+  default_duration_sec: 60
+  max_duration_sec: 600
+  max_evidence_bytes: 262144
+  result_ttl_hours: 72
+  lease_grace_sec: 120
+  pending_ttl_minutes: 60
+
+# ── 以下各节仅供文档完整度：远程写入会被解析但不应用（启动期固化）──────
+database:
+  driver: "sqlite"
+  host: ""
+  port: 0
+  user: ""
+  db_name: "./data/app.db"
+  ssl_mode: "disable"
+  # password 不在此文件（yaml:"-"，只走 DB_PASSWORD）
+
+app:
+  name: "manage-service"
+  version: "1.0.0"
+
+agent:
+  offline_threshold_sec: 180
+  onetime_token_only: false
+  http_listen_addr: ""
+  tcp_listen_addr: ""
+  token_ttl_hours: 0
+
+auth:
+  token_ttl_hours: 24
+  login_lockout_threshold: 5
+  login_lockout_window_minutes: 10
+  login_lockout_duration_minutes: 15
+  cookie:
+    enabled: false
+    secure: "auto"
+    same_site: "lax"
+    idle_minutes: 30
+    max_hours: 12
+    csrf_enabled: true
+    csrf_exempt_paths:
+      - "/api/v1/auth/login"
+  oidc:
+    enabled: false
+    issuer_url: ""
+    client_id: ""
+    # client_secret 不在此文件（yaml:"-"）
+
+repository:
+  publish_root: "./data/publish"
+  public_base_url: ""
+  signing_key_file: ""
+  signing_key_name: "manage-service"
+  max_package_bytes: 2147483648
+  download_workers: 4
+  revision_keep: 10
+  lock_mode: "database"
+  local_workers: 2
+
+artifact:
+  root: "./data/artifacts"
+  max_bytes: 2147483648
+  chunk_bytes: 8388608
+  retention_hours: 168
+  upload_grace_hours: 24
+
+release:
+  dir: "./data/releases"
+  max_artifact_bytes: 536870912
+  max_manifest_bytes: 1048576
+
+command:
+  default_timeout_sec: 120
+  max_timeout_sec: 900
+  max_output_bytes: 262144
+  pending_ttl_minutes: 60
+
+plugin_data:
+  retention_hours: 168
+  max_payload_bytes: 20971520
+
+metric:
+  retention_hours: 720
+
+bpf_telemetry:
+  history_window_hours: 24
+  retention_hours: 720
+  max_items_per_payload: 1000
+  rollup_enabled: true
+  rollup_1m_retention_hours: 720
+  rollup_5m_retention_hours: 2160
+  rollup_1h_retention_hours: 4320
+
+event:
+  dispatch_interval_sec: 5
+  max_attempts: 8
+  retry_base_sec: 5
+  webhook_timeout_sec: 10
+  agent_watch_interval_sec: 30
+  task_watch_interval_sec: 15
+
+idempotency:
+  retention_hours: 24
+
+coordination:
+  enabled: true
+
+verify:
+  worker_interval_sec: 15
+  baseline_window_sec: 600
+  verify_window_sec: 600
+  verify_after_sec: 300
+
+rpc:
+  enabled: false
+  host: "0.0.0.0"
+  port: 9090
+  timeout: 0
+
+cors_allow_origins: []
+
+tracing:
+  endpoint: ""
+  protocol: "grpc"
+  insecure: true
+  sample_rate: 1.0
+
+clickhouse:
+  url: ""
+  database: "msg_etl"
+  table: "manage_metrics"
+  user: "default"
+  # password 不在此文件（yaml:"-"）
+
+ai:
+  attachment_dir: "./data/ai-attachments"
+  max_attachment_bytes: 20971520
+  max_attachments_per_message: 5
+  attachment_text_bytes: 65536
+  attachment_ttl_hours: 24
+
+ai_service:
+  base_url: ""
+  # token 不在此文件（yaml:"-"）
+  timeout_sec: 300
+  model: ""
+
+agent_release:
+  manifest_path: ""
+  manifest_url: ""
+  cache_ttl_sec: 60

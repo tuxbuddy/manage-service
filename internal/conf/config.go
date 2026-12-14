@@ -11,53 +11,66 @@ import (
 	"github.com/oekit/core/config"
 )
 
+// Config 是服务配置的运行时形态：env + 本地 YAML 构建，启用 Nacos 配置面
+// （NACOS_CONFIG_ENABLED，issue #21）后再叠加远程 dataId。
+//
+// yaml 标签定义远程 dataId 的 schema（snake_case，与 configs/config.yaml 同形，
+// 见 configs/nacos-config.yaml.example 模板）。敏感字段打 `yaml:"-"`：远程
+// 配置结构性无法覆盖密码/密钥（敏感值只走 env/本地，对齐平台
+// check-nacos-configs 门禁判据）。优先级：启用时 Nacos 非零值 > env > 本地
+// YAML；未启用时 env > 本地 YAML（与接入前一致，零行为变化）。
 type Config struct {
-	Server ServerConfig
+	Server ServerConfig `yaml:"server"`
 	// RPC 对内 Kitex RPC 服务面配置（服务间调用面）。
-	RPC RPCConfig
-	// NNS 服务注册与发现配置。
-	NNS          NNSConfig
-	Database     DatabaseConfig
-	Redis        *RedisConfig
-	Log          LogConfig
-	App          AppConfig
-	Agent        AgentConfig
-	Auth         AuthConfig
-	Repository   RepositoryConfig
-	Artifact     ArtifactConfig
-	Release      ReleaseConfig
-	Command      CommandConfig
-	PluginData   PluginDataConfig
-	Metric       MetricConfig
-	BPFTelemetry BPFTelemetryConfig
-	Audit        AuditConfig
-	Event        EventConfig
+	RPC RPCConfig `yaml:"rpc"`
+	// NNS 服务注册与发现配置。连接参数只走 env/本地（yaml:"-"：远程
+	// 配置不能改「从哪读注册中心」，issue #21 口径同 Nacos 连接参数）。
+	NNS          NNSConfig          `yaml:"-"`
+	Database     DatabaseConfig     `yaml:"database"`
+	Redis        *RedisConfig       `yaml:"redis"`
+	Log          LogConfig          `yaml:"log"`
+	App          AppConfig          `yaml:"app"`
+	Agent        AgentConfig        `yaml:"agent"`
+	Auth         AuthConfig         `yaml:"auth"`
+	Repository   RepositoryConfig   `yaml:"repository"`
+	Artifact     ArtifactConfig     `yaml:"artifact"`
+	Release      ReleaseConfig      `yaml:"release"`
+	Command      CommandConfig      `yaml:"command"`
+	PluginData   PluginDataConfig   `yaml:"plugin_data"`
+	Metric       MetricConfig       `yaml:"metric"`
+	BPFTelemetry BPFTelemetryConfig `yaml:"bpf_telemetry"`
+	Audit        AuditConfig        `yaml:"audit"`
+	Event        EventConfig        `yaml:"event"`
 	// Idempotency 业务写接口幂等键（issue #29）。
-	Idempotency IdempotencyConfig
+	Idempotency IdempotencyConfig `yaml:"idempotency"`
 	// Coordination 周期入口多副本协调（issue #22）。
-	Coordination CoordinationConfig
+	Coordination CoordinationConfig `yaml:"coordination"`
 	// Verify 修复效果验证任务（issue #31）。
-	Verify          VerifyConfig
-	ShutdownTimeout time.Duration
+	Verify          VerifyConfig  `yaml:"verify"`
+	ShutdownTimeout time.Duration `yaml:"-"`
 	// CORSAllowOrigins 显式 Origin 白名单（issue #28）：空 = 不装配 CORS
 	// 中间件，跨域请求被浏览器明确拒绝；非空 = 按列表渲染
 	// Access-Control-Allow-Origin。不再有「空 = ["*"]」的静默通配缺省。
-	CORSAllowOrigins []string
+	CORSAllowOrigins []string `yaml:"cors_allow_origins"`
 	// Tracing OTLP 导出；Endpoint 空 = 只装本地 provider。
-	Tracing TracingConfig
+	Tracing TracingConfig `yaml:"tracing"`
 	// ClickHouse 可选指标存储；URL 为空时使用关系库。
-	ClickHouse ClickHouseConfig
+	ClickHouse ClickHouseConfig `yaml:"clickhouse"`
 	// AI 会话附件本地兼容存储（issue #4 收敛后 manage-service 不再维护
 	// LLM 会话主链路，只保留存量附件的兼容读写与清扫）。
-	AI AIConfig
+	AI AIConfig `yaml:"ai"`
 	// AIService 上游 ai-service 地址与凭据（issue #4：AI 能力收敛）。
-	AIService AIServiceConfig
+	AIService AIServiceConfig `yaml:"ai_service"`
 	// Diagnosis 远程内核诊断任务执行约束（issue #9）。
-	Diagnosis DiagnosisConfig
+	Diagnosis DiagnosisConfig `yaml:"diagnosis"`
 	// Alert 内核异常告警规则与 L1→L2 自动诊断联动（issue #10）。
-	Alert AlertConfig
+	Alert AlertConfig `yaml:"alert"`
 	// AgentRelease agent 自助升级清单发布面（manage-agent#38 M4）。
-	AgentRelease AgentReleaseConfig
+	AgentRelease AgentReleaseConfig `yaml:"agent_release"`
+	// Nacos Nacos 配置面接入（issue #21 远程 dataId + 热更）。缺省零值 =
+	// 不接入，进程行为与接入前一致。连接参数只走 env/本地：远程配置不能
+	// 改「从哪读配置」（yaml:"-"）。
+	Nacos NacosConfig `yaml:"-"`
 }
 
 // AgentReleaseConfig 控制面侧 self-update 清单发布源（manage-agent#38 M4）。
@@ -66,51 +79,51 @@ type Config struct {
 // 控制面只做结构校验与转发，不重签、不改写。
 type AgentReleaseConfig struct {
 	// ManifestPath 静态预签名清单文件路径（与 ManifestURL 二选一）。
-	ManifestPath string
+	ManifestPath string `yaml:"manifest_path"`
 	// ManifestURL 上游发布存储 URL（按 CacheTTLSec 缓存回源）。
-	ManifestURL string
+	ManifestURL string `yaml:"manifest_url"`
 	// CacheTTLSec 清单源缓存秒数；缺省 60，0 = 每次请求回源。
-	CacheTTLSec int
+	CacheTTLSec int `yaml:"cache_ttl_sec"`
 }
 
 // AlertConfig 控制内核异常告警的评估节奏与自动诊断联动门控（issue #10）。
 type AlertConfig struct {
 	// EvalIntervalSec 评估周期（秒）；缺省 60。评估是纯关系库查询 +
 	// 有界内存归并，开销与规则数、项目内节点数线性相关。
-	EvalIntervalSec int
+	EvalIntervalSec int `yaml:"eval_interval_sec"`
 	// AutoDiagEnabled 自动诊断联动总开关（ALERT_AUTODIAG_ENABLED，缺省
 	// false）：关闭时规则命中只产生告警记录与建议，绝不自动下发诊断任务；
 	// 打开后仍要求规则显式 AutoDiagnose=true（双门控），高危模板始终拒绝。
-	AutoDiagEnabled bool
+	AutoDiagEnabled bool `yaml:"autodiag_enabled"`
 	// CooldownSec 同一规则 + 节点的缺省冷却窗口（秒）；缺省 1800。
 	// 规则级 CooldownSec > 0 时覆盖该值。
-	CooldownSec int
+	CooldownSec int `yaml:"cooldown_sec"`
 	// NodeConcurrency 单节点并发诊断上限；缺省 1。在途任务达到上限时
 	// 新触发只记告警与抑制原因，不排队不下发。
-	NodeConcurrency int
+	NodeConcurrency int `yaml:"node_concurrency"`
 	// GlobalConcurrency 全局并发诊断上限；缺省 10（诊断风暴保护）。
-	GlobalConcurrency int
+	GlobalConcurrency int `yaml:"global_concurrency"`
 	// WebhookURL 通用 Webhook 通知地址；空 = 仅控制台告警列表。
-	WebhookURL string
+	WebhookURL string `yaml:"webhook_url"`
 	// WebhookTimeoutSec 单次 Webhook 超时（秒）；缺省 10。
-	WebhookTimeoutSec int
+	WebhookTimeoutSec int `yaml:"webhook_timeout_sec"`
 	// RetentionDays 终态告警记录保留天数；0 表示不自动清理，缺省 180。
-	RetentionDays int
+	RetentionDays int `yaml:"retention_days"`
 }
 
 // AIConfig 是会话附件的本地兼容存储配置（LLM/会话字段已随 #4 移除，
 // 迁移映射见 docs/AI_CONVERGENCE.md）。
 type AIConfig struct {
 	// AttachmentDir 会话附件落盘目录；缺省 ./data/ai-attachments。
-	AttachmentDir string
+	AttachmentDir string `yaml:"attachment_dir"`
 	// MaxAttachmentBytes 单个附件上限；缺省 20 MiB。
-	MaxAttachmentBytes int64
+	MaxAttachmentBytes int64 `yaml:"max_attachment_bytes"`
 	// MaxAttachmentsPerMessage 单条消息最多附件数；缺省 5。
-	MaxAttachmentsPerMessage int
+	MaxAttachmentsPerMessage int `yaml:"max_attachments_per_message"`
 	// AttachmentTextBytes 单个附件注入对话上下文的最大字符数；缺省 64 KiB。
-	AttachmentTextBytes int64
+	AttachmentTextBytes int64 `yaml:"attachment_text_bytes"`
 	// AttachmentTTLHours 未发送附件的保留小时数；缺省 24。
-	AttachmentTTLHours int
+	AttachmentTTLHours int `yaml:"attachment_ttl_hours"`
 }
 
 // AIServiceConfig 是上游 ai-service 的接入配置（issue #4）。
@@ -118,31 +131,33 @@ type AIServiceConfig struct {
 	// BaseURL ai-service 地址（AI_SERVICE_BASE_URL）；空 = AI 能力未接入，
 	// 旧 /api/v1/ai 入口按「未配置」语义拒绝（与迁移前 AI_BASE_URL 空
 	// 的行为一致）。
-	BaseURL string
+	BaseURL string `yaml:"base_url"`
 	// Token 服务级令牌（AI_SERVICE_TOKEN，内部信任面）；空 = 透传控制台
 	// 用户 JWT（ai-service 与 manage-service 共用同一 HS256 密钥）。
-	Token string
+	// 敏感值只走 env/本地（yaml:"-"）。
+	Token string `yaml:"-"`
 	// TimeoutSec 单次请求/SSE 流超时；缺省 300（多轮工具编排耗时长）。
-	TimeoutSec int
+	TimeoutSec int `yaml:"timeout_sec"`
 	// Model 展示用模型名（GET /api/v1/ai/config、/models 兼容视图）。
-	Model string
+	Model string `yaml:"model"`
 }
 
 // ClickHouseConfig 是指标写入/查询的 ClickHouse HTTP 配置。
 type ClickHouseConfig struct {
-	URL      string
-	Database string
-	Table    string
-	User     string
-	Password string
+	URL      string `yaml:"url"`
+	Database string `yaml:"database"`
+	Table    string `yaml:"table"`
+	User     string `yaml:"user"`
+	// Password 敏感值只走 env/本地（yaml:"-"）。
+	Password string `yaml:"-"`
 }
 
 type ServerConfig struct {
-	Host         string
-	Port         int
-	Mode         string
-	ReadTimeout  int
-	WriteTimeout int
+	Host         string `yaml:"host"`
+	Port         int    `yaml:"port"`
+	Mode         string `yaml:"mode"`
+	ReadTimeout  int    `yaml:"read_timeout"`
+	WriteTimeout int    `yaml:"write_timeout"`
 }
 
 // RPCConfig 对内 Kitex RPC 服务面配置（服务间调用面，与对外 HTTP 面分离）。
@@ -151,13 +166,13 @@ type ServerConfig struct {
 // （本地开发默认关闭，生产建议显式开启）。
 type RPCConfig struct {
 	// Enabled 是否启用对内 RPC 服务面。
-	Enabled bool
+	Enabled bool `yaml:"enabled"`
 	// Host RPC 监听地址。
-	Host string
+	Host string `yaml:"host"`
 	// Port RPC 监听端口（缺省 9090）。
-	Port int
+	Port int `yaml:"port"`
 	// Timeout RPC 服务端处理超时（秒，0 = 不限制）。
-	Timeout int
+	Timeout int `yaml:"timeout"`
 }
 
 // NNSConfig 服务注册与发现配置（oekit NNS 门面，provider = Nacos）。
@@ -188,13 +203,14 @@ type NNSInstanceConfig struct {
 }
 
 type DatabaseConfig struct {
-	Driver   string
-	Host     string
-	Port     int
-	User     string
-	Password string
-	DBName   string
-	SSLMode  string
+	Driver string `yaml:"driver"`
+	Host   string `yaml:"host"`
+	Port   int    `yaml:"port"`
+	User   string `yaml:"user"`
+	// Password 敏感值只走 env/本地（yaml:"-"：远程 dataId 结构性无法覆盖）。
+	Password string `yaml:"-"`
+	DBName   string `yaml:"db_name"`
+	SSLMode  string `yaml:"ssl_mode"`
 }
 
 // parseNNSStaticInstances 解析静态实例兜底配置。
@@ -263,10 +279,11 @@ func (c *DatabaseConfig) DSN() string {
 }
 
 type RedisConfig struct {
-	Host     string
-	Port     int
-	Password string
-	DB       int
+	Host string `yaml:"host"`
+	Port int    `yaml:"port"`
+	// Password 敏感值只走 env/本地（yaml:"-"）。
+	Password string `yaml:"-"`
+	DB       int    `yaml:"db"`
 }
 
 func (c *RedisConfig) Addr() string {
@@ -274,104 +291,108 @@ func (c *RedisConfig) Addr() string {
 }
 
 type LogConfig struct {
-	Level      string
-	Filename   string
-	MaxSize    int
-	MaxBackups int
-	MaxAge     int
-	Compress   bool
+	Level      string `yaml:"level"`
+	Filename   string `yaml:"filename"`
+	MaxSize    int    `yaml:"max_size"`
+	MaxBackups int    `yaml:"max_backups"`
+	MaxAge     int    `yaml:"max_age"`
+	Compress   bool   `yaml:"compress"`
 }
 
 type AppConfig struct {
-	Name    string
-	Version string
+	Name    string `yaml:"name"`
+	Version string `yaml:"version"`
 }
 
 // AgentConfig 控制受管节点（agent）的在线判定与接入鉴权。
 type AgentConfig struct {
 	// OfflineThresholdSec 超过该秒数没有心跳即视为离线；缺省 180。
-	OfflineThresholdSec int
+	OfflineThresholdSec int `yaml:"offline_threshold_sec"`
 	// RegisterToken 共享注册令牌（Deprecated：注册场景请改用一次性注册令牌）。
 	// 非空时仍可用于存量 agent 的心跳等接入端点（X-Agent-Token）；注册路径是否
 	// 接受它由 OnetimeTokenOnly 决定（release 缺省拒绝，见下）。
-	RegisterToken string
+	// 敏感值只走 env/本地（yaml:"-"）。
+	RegisterToken string `yaml:"-"`
 	// OnetimeTokenOnly 为 true 时注册端点只接受一次性注册令牌（mrt_ 前缀），
 	// 共享令牌注册路径关闭——长期共享凭据泄露后无法像一次性令牌那样自然收敛。
 	// release 模式缺省 true，debug 缺省 false；AGENT_ONETIME_TOKEN_ONLY 显式覆盖。
-	OnetimeTokenOnly bool
+	OnetimeTokenOnly bool `yaml:"onetime_token_only"`
 	// HTTPListenAddr 非空时额外监听一个 agent 专用 HTTP(S) 端口（只暴露 agent 接入端点）。
-	HTTPListenAddr string
+	HTTPListenAddr string `yaml:"http_listen_addr"`
 	// TLSCertFile / TLSKeyFile 非空时 agent 监听器启用 TLS。
-	TLSCertFile string
-	TLSKeyFile  string
+	TLSCertFile string `yaml:"tls_cert_file"`
+	TLSKeyFile  string `yaml:"tls_key_file"`
 	// ClientCAFile 非空时启用客户端证书校验（mTLS）。
-	ClientCAFile string
+	ClientCAFile string `yaml:"client_ca_file"`
 	// RequireClientCert 为 true 时强制要求并校验客户端证书；否则仅在提供时校验。
-	RequireClientCert bool
+	RequireClientCert bool `yaml:"require_client_cert"`
 	// TCPListenAddr 非空时启动旧 TCP 帧协议监听器（兼容存量旧版 agent）。
-	TCPListenAddr string
+	TCPListenAddr string `yaml:"tcp_listen_addr"`
 	// TCPRequireCert 为 true 时旧 TCP 监听器强制客户端证书。
-	TCPRequireCert bool
+	TCPRequireCert bool `yaml:"tcp_require_cert"`
 	// MTLSCAFile / MTLSCAKeyFile 非空时，注册响应会为 agent 签发客户端证书（CN=agent_id）。
-	MTLSCAFile       string
-	MTLSCAKeyFile    string
-	MTLSCertTTLHours int
+	MTLSCAFile       string `yaml:"mtls_ca_file"`
+	MTLSCAKeyFile    string `yaml:"mtls_ca_key_file"`
+	MTLSCertTTLHours int    `yaml:"mtls_cert_ttl_hours"`
 	// TokenTTLHours per-agent 接入令牌（X-Agent-Token）有效期（小时）；
 	// 0 = 不过期（缺省，存量行为）。>0 时新注册/轮换的令牌写入过期时间，
 	// 到期后心跳等接入请求 401，节点需重新注册轮换——agent 侧自动轮换
 	// 未上线前缺省关闭，避免存量节点在 TTL 到点集体断连（issue #34）。
-	TokenTTLHours int
+	TokenTTLHours int `yaml:"token_ttl_hours"`
 }
 
 // AuthConfig 控制台登录与令牌。
 type AuthConfig struct {
 	// JWTSecret 签名密钥；为空时使用开发密钥并在启动时告警。
-	JWTSecret string
+	// 敏感值只走 env/本地（yaml:"-"）。
+	JWTSecret string `yaml:"-"`
 	// TokenTTLHours 令牌有效期（小时）；缺省 24。
-	TokenTTLHours int
+	TokenTTLHours int `yaml:"token_ttl_hours"`
 	// AdminInitialPassword 首次启动创建 admin 时的密码；为空时用 admin123 并告警。
-	AdminInitialPassword string
+	// 敏感值只走 env/本地（yaml:"-"）。
+	AdminInitialPassword string `yaml:"-"`
 	// LoginLockoutThreshold 登录防爆破：窗口内失败次数阈值；缺省 5，0 用缺省。
-	LoginLockoutThreshold int
+	LoginLockoutThreshold int `yaml:"login_lockout_threshold"`
 	// LoginLockoutWindowMinutes 失败计数滑窗（分钟）；缺省 10。
-	LoginLockoutWindowMinutes int
+	LoginLockoutWindowMinutes int `yaml:"login_lockout_window_minutes"`
 	// LoginLockoutDurationMinutes 触发后的锁定时长（分钟）；缺省 15。
-	LoginLockoutDurationMinutes int
+	LoginLockoutDurationMinutes int `yaml:"login_lockout_duration_minutes"`
 	// Cookie 会话（issue #3 / manage-frontend#3 后端配套）：HttpOnly Cookie +
 	// CSRF 双提交。默认关闭，前端切 VITE_AUTH_MODE=cookie 时由部署侧打开。
-	Cookie AuthCookieConfig
+	Cookie AuthCookieConfig `yaml:"cookie"`
 	// OIDC RP 单点登录（issue #23）：平台统一身份接入；缺省关闭
 	// （AUTH_OIDC_ENABLED 未开 = 登录面零变化，本地口令回落不受影响）。
-	OIDC AuthOIDCConfig
+	OIDC AuthOIDCConfig `yaml:"oidc"`
 }
 
 // AuthOIDCConfig OIDC RP 登录（authorization code + PKCE）。
 // 对应 AUTH_OIDC_* 环境变量。
 type AuthOIDCConfig struct {
 	// Enabled 总开关；缺省 false。对应 AUTH_OIDC_ENABLED。
-	Enabled bool
+	Enabled bool `yaml:"enabled"`
 	// IssuerURL IdP issuer（discovery 文档 = issuer + /.well-known/openid-configuration）。
 	// 对应 AUTH_OIDC_ISSUER_URL。
-	IssuerURL string
+	IssuerURL string `yaml:"issuer_url"`
 	// ClientID / ClientSecret RP 凭据。对应 AUTH_OIDC_CLIENT_ID / _SECRET。
-	ClientID     string
-	ClientSecret string
+	// ClientSecret 敏感值只走 env/本地（yaml:"-"，issue #21 判据 4）。
+	ClientID     string `yaml:"client_id"`
+	ClientSecret string `yaml:"-"`
 	// RedirectURL 回调地址（须与 IdP 侧登记一致）。对应 AUTH_OIDC_REDIRECT_URL。
-	RedirectURL string
+	RedirectURL string `yaml:"redirect_url"`
 	// Scopes 授权范围；缺省 openid,profile,email。对应 AUTH_OIDC_SCOPES。
-	Scopes []string
+	Scopes []string `yaml:"scopes"`
 	// EmailClaim 取邮箱的 claim 名（本地账号按 email 匹配绑定）；缺省 email。
 	// 对应 AUTH_OIDC_EMAIL_CLAIM。
-	EmailClaim string
+	EmailClaim string `yaml:"email_claim"`
 	// AdminClaim 角色映射：该 claim 命中即超级管理员；缺省空 = 关闭
 	// （一律按普通成员 JIT 建户，只升不降）。对应 AUTH_OIDC_ADMIN_CLAIM。
-	AdminClaim string
+	AdminClaim string `yaml:"admin_claim"`
 	// AdminClaimValue claim 值匹配目标；空 = claim 存在即命中
 	// （字符串相等或数组包含）。对应 AUTH_OIDC_ADMIN_CLAIM_VALUE。
-	AdminClaimValue string
+	AdminClaimValue string `yaml:"admin_claim_value"`
 	// LoginRedirectURL 登录成功后浏览器跳转目标；缺省 "/"。
 	// 对应 AUTH_OIDC_LOGIN_REDIRECT。
-	LoginRedirectURL string
+	LoginRedirectURL string `yaml:"login_redirect"`
 }
 
 // AuthCookieConfig 控制台 Cookie 会话（不透明会话 ID + 服务端存储，可吊销）。
@@ -379,123 +400,124 @@ type AuthOIDCConfig struct {
 type AuthCookieConfig struct {
 	// Enabled 登录签发会话 Cookie 且控制台鉴权接受会话 Cookie；缺省 false
 	// （storage 模式行为零变化）。对应 AUTH_COOKIE_ENABLED。
-	Enabled bool
+	Enabled bool `yaml:"enabled"`
 	// SecureMode 会话 Cookie 的 Secure 属性：auto（缺省，跟随请求 scheme：
 	// TLS 直连或 X-Forwarded-Proto=https 反代均视为 HTTPS）| always | never。
 	// 对应 AUTH_COOKIE_SECURE。
-	SecureMode string
+	SecureMode string `yaml:"secure"`
 	// SameSite 会话 Cookie 的 SameSite 属性：lax（缺省）| strict | none
 	// （none 会强制 Secure，否则现代浏览器丢弃 Cookie）。对应 AUTH_COOKIE_SAMESITE。
-	SameSite string
+	SameSite string `yaml:"same_site"`
 	// IdleMinutes 空闲滑动超时（分钟），超时即服务端吊销；缺省 30。
 	// 对应 AUTH_COOKIE_IDLE_MINUTES。
-	IdleMinutes int
+	IdleMinutes int `yaml:"idle_minutes"`
 	// MaxHours 绝对过期（小时，自登录起算），到点即服务端吊销；缺省 12。
 	// 同时是会话 Cookie 的浏览器侧 Max-Age。对应 AUTH_COOKIE_MAX_HOURS。
-	MaxHours int
+	MaxHours int `yaml:"max_hours"`
 	// CSRFEnabled 双提交校验开关：写方法校验 X-CSRF-Token 与 csrf_token
 	// Cookie、且与会话存储的令牌一致；缺省 true。对应 AUTH_COOKIE_CSRF_ENABLED。
-	CSRFEnabled bool
+	CSRFEnabled bool `yaml:"csrf_enabled"`
 	// CSRFExemptPaths CSRF 校验豁免路径（精确匹配，CSV）；缺省仅
 	// /api/v1/auth/login（登录本身无会话，天然在豁免面内）。对应
 	// AUTH_COOKIE_CSRF_EXEMPT。GET/HEAD/OPTIONS 一律豁免。
-	CSRFExemptPaths []string
+	CSRFExemptPaths []string `yaml:"csrf_exempt_paths"`
 }
 
 // RepositoryConfig 控制私有软件仓库的镜像存储、发布与 GPG 签名。
 type RepositoryConfig struct {
 	// PublishRoot 包体与发布版本的落盘根目录；缺省 ./data/publish。
-	PublishRoot string
+	PublishRoot string `yaml:"publish_root"`
 	// PublicBaseURL 节点访问控制面仓库的基地址（如 http://10.0.0.5:18080）；
 	// 为空时按请求的 scheme/host 推导，适合控制台手工复制配置的场景。
-	PublicBaseURL string
+	PublicBaseURL string `yaml:"public_base_url"`
 	// SigningKeyFile ASCII-armored OpenPGP 私钥路径；为空 = 发布不签名。
-	SigningKeyFile string
+	SigningKeyFile string `yaml:"signing_key_file"`
 	// SigningKeyPassphrase 私钥口令；明文私钥留空。
-	SigningKeyPassphrase string
+	// 敏感值只走 env/本地（yaml:"-"）。
+	SigningKeyPassphrase string `yaml:"-"`
 	// SigningKeyName 公钥名/密钥标识，用于 RPM-GPG-KEY-<name>；缺省 manage-service。
-	SigningKeyName string
+	SigningKeyName string `yaml:"signing_key_name"`
 	// MaxPackageBytes 单个包体上限；缺省 2 GiB。
-	MaxPackageBytes int64
+	MaxPackageBytes int64 `yaml:"max_package_bytes"`
 	// DownloadWorkers 同步时的并发下载数；缺省 4。
-	DownloadWorkers int
+	DownloadWorkers int `yaml:"download_workers"`
 	// RevisionKeep 自动保留最近多少个发布版本；0 表示关闭自动回收（缺省 10）。
-	RevisionKeep int
+	RevisionKeep int `yaml:"revision_keep"`
 	// NodeCAFile 远程仓库节点 HTTPS 的 CA 文件；为空时使用系统根证书。
-	NodeCAFile string
+	NodeCAFile string `yaml:"node_ca_file"`
 	// NodeClientCertFile / NodeClientKeyFile 访问远程仓库节点的 mTLS 客户端证书。
-	NodeClientCertFile string
-	NodeClientKeyFile  string
+	NodeClientCertFile string `yaml:"node_client_cert_file"`
+	NodeClientKeyFile  string `yaml:"node_client_key_file"`
 	// NodeInsecureSkipVerify 跳过远程节点证书校验（仅测试/自签临时环境）。
-	NodeInsecureSkipVerify bool
+	NodeInsecureSkipVerify bool `yaml:"node_insecure_skip_verify"`
 	// LockMode 仓库控制面互斥实现：database（缺省，数据库租约 + fencing token，
 	// 多副本安全）或 standalone（进程内 KeyedMutex，单副本部署省一次 DB 写）。
-	LockMode string
+	LockMode string `yaml:"lock_mode"`
 	// LocalWorkers 本地长任务执行池并发上限（issue #11）：本地存储仓库的
 	// sync/publish 在 API 进程内执行时的独立限流（与 DownloadWorkers 独立），
 	// 池满显式 429；缺省 2。
-	LocalWorkers int
+	LocalWorkers int `yaml:"local_workers"`
 }
 
 // ArtifactConfig 控制运维物料 CAS 存储。
 type ArtifactConfig struct {
 	// Root 物料落盘根目录；缺省 ./data/artifacts。
-	Root string
+	Root string `yaml:"root"`
 	// MaxBytes 单文件上限；缺省 2 GiB。
-	MaxBytes int64
+	MaxBytes int64 `yaml:"max_bytes"`
 	// ChunkBytes 分片上传的默认分片大小；缺省 8 MiB。
-	ChunkBytes int64
+	ChunkBytes int64 `yaml:"chunk_bytes"`
 	// RetentionHours 节点侧制品的保留小时数（issue #53）：诊断 profiling 制品 /
 	// file_pull 物料过期后由清理器删除（行 + CAS 文件）。缺省 168（7 天）；
 	// 0 表示不自动清理（人工上传的运维物料本就不带过期时刻）。
-	RetentionHours int
+	RetentionHours int `yaml:"retention_hours"`
 	// UploadGraceHours 分片上传会话的空闲宽限小时数（issue #53）：超过该时间
 	// 没有新分片的会话视为中断，清理其临时分片与行（孤儿制品）。缺省 24；
 	// 0 表示不清理停滞会话。
-	UploadGraceHours int
+	UploadGraceHours int `yaml:"upload_grace_hours"`
 }
 
 // DiagnosisConfig 远程内核诊断任务的执行约束（issue #9）。
 type DiagnosisConfig struct {
 	// DefaultDurationSec 采样时长缺省值；缺省 60。
-	DefaultDurationSec int
+	DefaultDurationSec int `yaml:"default_duration_sec"`
 	// MaxDurationSec 单次诊断时长上限（可配置）；缺省 600。
-	MaxDurationSec int
+	MaxDurationSec int `yaml:"max_duration_sec"`
 	// MaxEvidenceBytes 内联结构化证据的字节上限，超出要求走制品分片上传；
 	// 缺省 256 KiB（与命令 stdout 截断上限同量级）。
-	MaxEvidenceBytes int64
+	MaxEvidenceBytes int64 `yaml:"max_evidence_bytes"`
 	// ResultTTLHours 诊断制品（火焰图等）的下载保障窗口；缺省 72。
-	ResultTTLHours int
+	ResultTTLHours int `yaml:"result_ttl_hours"`
 	// LeaseGraceSec 租约收割宽限：领取后 duration+grace 内无回传即落
 	// unknown 并派发卸载指令；缺省 120。
-	LeaseGraceSec int
+	LeaseGraceSec int `yaml:"lease_grace_sec"`
 	// PendingTTLMinutes 未领取超时：创建后超过该窗口仍无人领取即失败
 	// （探针从未挂载，无副作用）；缺省 60。
-	PendingTTLMinutes int
+	PendingTTLMinutes int `yaml:"pending_ttl_minutes"`
 }
 
 // ReleaseConfig 是 agent 自助升级（self-update）的清单与制品发布面。
 type ReleaseConfig struct {
 	// Dir 存放 manifest-<channel>.json 与制品文件；缺省 ./data/releases。
-	Dir string
+	Dir string `yaml:"dir"`
 	// MaxArtifactBytes 单制品上限；缺省 512 MiB。
-	MaxArtifactBytes int64
+	MaxArtifactBytes int64 `yaml:"max_artifact_bytes"`
 	// MaxManifestBytes 清单上限；缺省 1 MiB。
-	MaxManifestBytes int64
+	MaxManifestBytes int64 `yaml:"max_manifest_bytes"`
 }
 
 // MetricConfig 控制节点指标采样点的保留策略。
 type MetricConfig struct {
 	// RetentionHours 采样点保留小时数；0 表示不自动清理，缺省 720（30 天）。
-	RetentionHours int
+	RetentionHours int `yaml:"retention_hours"`
 }
 
 // PluginDataConfig 控制旧 agent 插件数据（sysinfo_collector / os_monitor）的保留与上限。
 type PluginDataConfig struct {
 	// RetentionHours 插件数据保留小时数；0 表示不自动清理，缺省 168（7 天）。
-	RetentionHours int
+	RetentionHours int `yaml:"retention_hours"`
 	// MaxPayloadBytes 单次插件上报上限；缺省 20 MiB。
-	MaxPayloadBytes int64
+	MaxPayloadBytes int64 `yaml:"max_payload_bytes"`
 }
 
 // BPFTelemetryConfig 控制 bpf-event/v1 遥测（eBPF 直方图 / 内核事件）摄取（issue #8）。
@@ -503,85 +525,85 @@ type BPFTelemetryConfig struct {
 	// HistoryWindowHours 接受的历史补发窗口（小时）。observed_at 早于
 	// now-窗口 的批次按 stale 质量落库（保留原始时间，供审计取证）；
 	// 缺省 24h——节点断链后从磁盘 spool 补发的场景由该窗口覆盖。
-	HistoryWindowHours int
+	HistoryWindowHours int `yaml:"history_window_hours"`
 	// RetentionHours 直方图/事件保留小时数；0 表示不自动清理，缺省 720（30 天）。
-	RetentionHours int
+	RetentionHours int `yaml:"retention_hours"`
 	// MaxItemsPerPayload 单批直方图/事件条数上限；缺省 1000（与节点侧
 	// 批量分片对齐，超出部分截断并计数）。
-	MaxItemsPerPayload int
+	MaxItemsPerPayload int `yaml:"max_items_per_payload"`
 	// RollupEnabled 启用存储层降采样（issue #44）；缺省开启。关闭后只写
 	// 原始层，长窗口查询无 rollup 可用（退化为原始层查询）。
-	RollupEnabled bool
+	RollupEnabled bool `yaml:"rollup_enabled"`
 	// Rollup1mRetentionHours 1 分钟粒度层保留小时数；缺省 720（30 天）。
-	Rollup1mRetentionHours int
+	Rollup1mRetentionHours int `yaml:"rollup_1m_retention_hours"`
 	// Rollup5mRetentionHours 5 分钟粒度层保留小时数；缺省 2160（90 天）。
-	Rollup5mRetentionHours int
+	Rollup5mRetentionHours int `yaml:"rollup_5m_retention_hours"`
 	// Rollup1hRetentionHours 1 小时粒度层保留小时数；缺省 4320（180 天）。
-	Rollup1hRetentionHours int
+	Rollup1hRetentionHours int `yaml:"rollup_1h_retention_hours"`
 }
 
 // CommandConfig 控制命令助手的超时、输出上限与等待下发时长。
 type CommandConfig struct {
 	// DefaultTimeoutSec 新建自定义命令的默认超时；缺省 120。
-	DefaultTimeoutSec int
+	DefaultTimeoutSec int `yaml:"default_timeout_sec"`
 	// MaxTimeoutSec 单条命令允许的最大超时；缺省 900。
-	MaxTimeoutSec int
+	MaxTimeoutSec int `yaml:"max_timeout_sec"`
 	// MaxOutputBytes 单节点回传输出上限，超出截断；缺省 256 KiB。
-	MaxOutputBytes int64
+	MaxOutputBytes int64 `yaml:"max_output_bytes"`
 	// PendingTTLMinutes pending 记录等待 agent 拉取的最长时间；缺省 60。
-	PendingTTLMinutes int
+	PendingTTLMinutes int `yaml:"pending_ttl_minutes"`
 }
 
 // AuditConfig 控制操作审计。旧控制面还会记录每次读请求（visit_raw_logs）；
 // 新控制面默认只记写操作，读审计需显式开启。
 type AuditConfig struct {
-	ReadEnabled bool
+	ReadEnabled bool `yaml:"read_enabled"`
 	// RetentionDays 审计日志保留天数，超期由后台任务分批清理；
 	// 0 表示不自动清理（表会无限增长），缺省 180。
-	RetentionDays int
+	RetentionDays int `yaml:"retention_days"`
 }
 
 // EventConfig 出站变更事件（issue #18）：Webhook 投递与巡检间隔。
 // 对应 EVENT_* 环境变量（全部零值时运行侧取缺省，见 internal/app/event）。
 type EventConfig struct {
 	// DispatchIntervalSec 投递轮询间隔秒；缺省 5。
-	DispatchIntervalSec int
+	DispatchIntervalSec int `yaml:"dispatch_interval_sec"`
 	// MaxAttempts 单条投递最大尝试次数；缺省 8。
-	MaxAttempts int
+	MaxAttempts int `yaml:"max_attempts"`
 	// RetryBaseSec 重试退避基数秒（指数退避，封顶 15 分钟）；缺省 5。
-	RetryBaseSec int
+	RetryBaseSec int `yaml:"retry_base_sec"`
 	// WebhookTimeoutSec 单次 webhook HTTP 超时秒；缺省 10。
-	WebhookTimeoutSec int
+	WebhookTimeoutSec int `yaml:"webhook_timeout_sec"`
 	// AgentWatchIntervalSec 节点在线状态巡检间隔秒；缺省 30。
-	AgentWatchIntervalSec int
+	AgentWatchIntervalSec int `yaml:"agent_watch_interval_sec"`
 	// TaskWatchIntervalSec 任务终态巡检间隔秒；缺省 15。
-	TaskWatchIntervalSec int
+	TaskWatchIntervalSec int `yaml:"task_watch_interval_sec"`
 }
 
 type TracingConfig struct {
-	Endpoint   string  // 如 tempo.zeus.svc:4317（grpc）或 http://tempo:4318（http）
-	Protocol   string  // grpc（缺省）| http
-	Insecure   bool    // 集群内无证书通常 true
-	SampleRate float64 // 0~1；>=1 或 0 均为全量
+	Endpoint   string  `yaml:"endpoint"`    // 如 tempo.zeus.svc:4317（grpc）或 http://tempo:4318（http）
+	Protocol   string  `yaml:"protocol"`    // grpc（缺省）| http
+	Insecure   bool    `yaml:"insecure"`    // 集群内无证书通常 true
+	SampleRate float64 `yaml:"sample_rate"` // 0~1；>=1 或 0 均为全量
 }
 
 // IdempotencyConfig 业务写接口幂等键的保留语义（issue #29）。
 // 无键请求不受影响（旧行为）；带 Idempotency-Key 的请求按此配置回放/过期。
 type IdempotencyConfig struct {
 	// RetentionHours 完成记录保留小时数（缺省 24）：过期后同键视为新请求。
-	RetentionHours int
+	RetentionHours int `yaml:"retention_hours"`
 }
 
 // VerifyConfig 修复效果验证任务的窗口与 worker 节奏（issue #31）。
 type VerifyConfig struct {
 	// WorkerIntervalSec worker 采样轮询间隔（秒），缺省 15。
-	WorkerIntervalSec int
+	WorkerIntervalSec int `yaml:"worker_interval_sec"`
 	// BaselineWindowSec 修复前基线回看窗口（秒），缺省 600。
-	BaselineWindowSec int
+	BaselineWindowSec int `yaml:"baseline_window_sec"`
 	// VerifyWindowSec 修复后验证回看窗口（秒），缺省 600。
-	VerifyWindowSec int
+	VerifyWindowSec int `yaml:"verify_window_sec"`
 	// VerifyAfterSec 基线采样后延迟多久采验证窗（秒），缺省 300。
-	VerifyAfterSec int
+	VerifyAfterSec int `yaml:"verify_after_sec"`
 }
 
 // CoordinationConfig 周期入口（ticker）的多副本协调开关（issue #22）。
@@ -590,7 +612,7 @@ type CoordinationConfig struct {
 	// 节点任务 requeue）走 leader_leases 领导门，非 leader 副本跳过本轮；
 	// 关闭则全部副本各自执行（单副本回退语义）。
 	// 幂等清扫类 ticker 不受此开关影响（始终 run-everywhere）。
-	Enabled bool
+	Enabled bool `yaml:"enabled"`
 }
 
 // Load 读取并校验配置；env 覆盖 YAML（12-factor）。
@@ -905,6 +927,31 @@ func Load() (*Config, error) {
 			ManifestURL:  strings.TrimSpace(config.Get("AGENT_RELEASE_MANIFEST_URL")),
 			CacheTTLSec:  config.GetIntWithDefault("AGENT_RELEASE_CACHE_TTL_SEC", 60),
 		},
+		Nacos: NacosConfig{
+			// 配置面开关与 dataId（issue #21）：缺省关闭 = 零行为变化。
+			ConfigEnabled:     parseBoolDefault("NACOS_CONFIG_ENABLED", false),
+			Addr:              strings.TrimSpace(config.Get("NACOS_CONFIG_ADDR")),
+			Namespace:         strings.TrimSpace(config.Get("NACOS_CONFIG_NAMESPACE")),
+			Group:             strings.TrimSpace(config.Get("NACOS_CONFIG_GROUP")),
+			DataId:            strings.TrimSpace(config.Get("NACOS_CONFIG_DATA_ID")),
+			Username:          config.Get("NACOS_CONFIG_USERNAME"),
+			Password:          config.Get("NACOS_CONFIG_PASSWORD"),
+			Env:               strings.ToLower(strings.TrimSpace(config.Get("NACOS_ENV"))),
+			FirstReadAttempts: config.GetIntWithDefault("NACOS_FIRST_READ_ATTEMPTS", 0),
+		},
+	}
+
+	// Nacos 配置面连接参数（issue #21）：显式 NACOS_CONFIG_* 优先，缺省复用
+	// NNS 连接身份（同一 Nacos 服务端 / 命名空间 / 分组——注册面与配置面
+	// 共用一套连接口径，运维只配 NNS_* 也能开配置面）。
+	if cfg.Nacos.Addr == "" {
+		cfg.Nacos.Addr = cfg.NNS.ServerAddr
+	}
+	if cfg.Nacos.Namespace == "" {
+		cfg.Nacos.Namespace = cfg.NNS.Namespace
+	}
+	if cfg.Nacos.Group == "" {
+		cfg.Nacos.Group = cfg.NNS.Group
 	}
 
 	// OnetimeTokenOnly：AGENT_ONETIME_TOKEN_ONLY 显式指定优先；其次 YAML；
@@ -957,6 +1004,13 @@ func Load() (*Config, error) {
 	}
 	if cfg.App.Name == "" {
 		return nil, fmt.Errorf("config: APP_NAME 必填")
+	}
+	// Nacos 配置面（issue #21）：先按环境推导缺省（env → dataId 平台口径
+	// <svc>[-prod].yaml），再做接入面校验（开启必须给 Addr、prod 环境
+	// dataId 必须 -prod 后缀 fail-fast）。零值开关时两者皆 no-op。
+	cfg.Nacos.applyDefaults(cfg.App.Name, cfg.Server.Mode)
+	if err := cfg.Nacos.validate(); err != nil {
+		return nil, err
 	}
 	if err := validateProduction(cfg); err != nil {
 		return nil, err
