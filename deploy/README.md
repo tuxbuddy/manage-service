@@ -45,6 +45,11 @@ PLUGIN_DATA_MAX_BYTES=20971520
 # 默认只审计写操作；合规场景可开启控制台 GET 读审计
 AUDIT_READ_ENABLED=false
 
+# 安全响应头（issue #73）：缺省开启；CSP 先 Report-Only 观察一周再切 enforce
+# SECURITY_HEADERS_ENABLED=true
+# SECURITY_CSP_MODE=report-only   # report-only | enforce | off
+# SECURITY_HSTS_ENABLED=false     # 后端直连 TLS 时开启（网关终结则由网关下发）
+
 # 远程 repository-node 使用 HTTPS/mTLS 时（自签证书）
 # REPOSITORY_NODE_CA_FILE=/etc/manage-service/repo-node-ca.pem
 # REPOSITORY_NODE_CLIENT_CERT_FILE=/etc/manage-service/repo-node-client.crt
@@ -58,7 +63,16 @@ systemctl daemon-reload
 systemctl enable --now manage-service
 ```
 
-health：`GET /ping`；指标：`GET /metrics`。
+health：`GET /ping`；指标：`GET /metrics`（issue #66：需 `METRICS_TOKEN`）。
+
+部署自检（issue #73 判据 5）：断言安全头存在——
+
+```bash
+curl -sI http://127.0.0.1:18080/ping \
+  | grep -iE 'content-security-policy|x-content-type-options|referrer-policy|permissions-policy'
+# 四行都要有；CSP 缺省为 Content-Security-Policy-Report-Only，
+# SECURITY_CSP_MODE=enforce 后应出现 Content-Security-Policy。
+```
 
 ## 2. 数据库
 

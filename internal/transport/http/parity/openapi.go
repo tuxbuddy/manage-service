@@ -11,6 +11,10 @@ package parity
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"strings"
+	"sync"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -39,6 +43,34 @@ func OpenAPIDocs(ctx context.Context, c *app.RequestContext) {
 	c.SetContentType("text/html; charset=utf-8")
 	c.SetStatusCode(consts.StatusOK)
 	c.Response.SetBodyString(openapiDocsHTML)
+}
+
+// docsScript 文档页内联脚本 CSP 哈希的一次性计算载体（issue #73）。
+var docsScript struct {
+	sync.Once
+	hash string
+}
+
+// OpenAPIDocsScriptHash 返回文档页内联 <script> 正文的 CSP 哈希
+// （`sha256-<base64>`，不带引号）——全局 script-src 'self' 不含
+// unsafe-inline，自渲染的静态文档页靠该哈希放行。
+//
+// 运行时从 openapiDocsHTML 提取 script 正文计算：页面改了哈希自动跟上，
+// 不存在手写漂移。浏览器对内联脚本按原始字节算哈希；该段无 HTML 实体、
+// 无 </script> 序列，两侧字节一致。
+func OpenAPIDocsScriptHash() string {
+	docsScript.Do(func() {
+		const openTag, closeTag = "<script>", "</script>"
+		start := strings.Index(openapiDocsHTML, openTag)
+		end := strings.Index(openapiDocsHTML, closeTag)
+		if start < 0 || end < 0 || end <= start+len(openTag) {
+			return
+		}
+		body := openapiDocsHTML[start+len(openTag) : end]
+		sum := sha256.Sum256([]byte(body))
+		docsScript.hash = "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
+	})
+	return docsScript.hash
 }
 
 // openapiDocsHTML 契约浏览页模板（占位极少，内容全部来自 /openapi.json）。

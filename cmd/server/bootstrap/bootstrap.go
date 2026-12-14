@@ -168,6 +168,21 @@ func Run() error {
 		skip := []string{"/healthz", "/health", "/ping", "/buildVersion", "/metrics",
 			"/ready", "/readyz", "/live"}
 		h.Use(htrace.Middleware)
+		// 安全响应头（issue #73）：CSP 缺省 Report-Only 观察
+		//（SECURITY_CSP_MODE=report-only|enforce|off），nosniff /
+		// Referrer-Policy / Permissions-Policy 随总开关下发；文档页内联
+		// 脚本按运行时计算的 sha256 放行（全局 script-src 不含 unsafe-inline）。
+		secHeaders, err := authmw.NewSecurityHeaders(authmw.SecurityConfig{
+			Enabled:      cfg.Security.Enabled,
+			CSPMode:      cfg.Security.CSPMode,
+			HSTS:         cfg.Security.HSTS,
+			ScriptHashes: []string{parityhttp.OpenAPIDocsScriptHash()},
+		})
+		if err != nil {
+			logger.Error("invalid security headers config", logx.ErrKey, err)
+			return err
+		}
+		h.Use(secHeaders)
 		h.Use(mw.DefaultMiddleware(mw.StackConfig{
 			SkipPaths:           skip,
 			DisableResponseWrap: true,

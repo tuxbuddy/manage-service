@@ -52,6 +52,10 @@ type Config struct {
 	// 中间件，跨域请求被浏览器明确拒绝；非空 = 按列表渲染
 	// Access-Control-Allow-Origin。不再有「空 = ["*"]」的静默通配缺省。
 	CORSAllowOrigins []string `yaml:"cors_allow_origins"`
+	// Security 控制台安全响应头（issue #73）：CSP 缺省 Report-Only 上线
+	// 观察（一周后可切 enforce），nosniff / Referrer-Policy /
+	// Permissions-Policy 缺省随总开关下发。
+	Security SecurityConfig `yaml:"security"`
 	// Tracing OTLP 导出；Endpoint 空 = 只装本地 provider。
 	Tracing TracingConfig `yaml:"tracing"`
 	// OTelExport 指标与内核事件的 OpenTelemetry 语义导出（issue #39）；
@@ -166,6 +170,20 @@ type ClickHouseConfig struct {
 	User     string `yaml:"user"`
 	// Password 敏感值只走 env/本地（yaml:"-"）。
 	Password string `yaml:"-"`
+}
+
+// SecurityConfig 安全响应头配置（issue #73）。
+type SecurityConfig struct {
+	// Enabled 总开关（缺省 true）：关闭后不下发任何安全响应头。
+	Enabled bool `yaml:"enabled"`
+	// CSPMode Content-Security-Policy 模式：
+	//   - report-only（缺省）：下发 CSP-Report-Only，浏览器只告警不拦截；
+	//   - enforce：下发强制 CSP；
+	//   - off：不下发 CSP（其余安全头不受影响）。
+	CSPMode string `yaml:"csp_mode"`
+	// HSTS 是否下发 Strict-Transport-Security（缺省 false）：生产通常由
+	// 网关终结 TLS 并下发 HSTS；后端直连 TLS 场景再打开。
+	HSTS bool `yaml:"hsts"`
 }
 
 type ServerConfig struct {
@@ -918,6 +936,12 @@ func Load() (*Config, error) {
 		},
 		ShutdownTimeout:  config.ParseDuration(config.Get("SHUTDOWN_TIMEOUT"), 10*time.Second),
 		CORSAllowOrigins: splitCSV(config.Get("CORS_ALLOW_ORIGINS")),
+		// issue #73：安全头缺省开启、CSP 先 Report-Only 观察。
+		Security: SecurityConfig{
+			Enabled: parseBoolDefault("SECURITY_HEADERS_ENABLED", true),
+			CSPMode: config.GetStringWithDefault("SECURITY_CSP_MODE", "report-only"),
+			HSTS:    parseBoolDefault("SECURITY_HSTS_ENABLED", false),
+		},
 		Tracing: TracingConfig{
 			Endpoint:   config.Get("TRACING_ENDPOINT"),
 			Protocol:   config.GetStringWithDefault("TRACING_PROTOCOL", "grpc"),
