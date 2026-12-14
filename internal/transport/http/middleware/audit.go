@@ -2,6 +2,8 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,7 +14,9 @@ import (
 	"github.com/oekit/concurrency/async"
 	"github.com/oekit/logx"
 	ekitmetrics "github.com/oekit/metrics"
+	"github.com/oekit/middleware/hmw"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/oekit/tracing/traceid"
 
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
@@ -91,6 +95,10 @@ func registerAuditQueueMetrics() {
 // （issue #5 验收第 3 条），这里在放行前用同样的规则从 X-Token / Authorization
 // 解析用户并写入 ctx——解析失败（如登录、节点内部 RPC 无控制台 token）则
 // 与新协议一样不产生审计记录。
+//
+// issue #33：放行前解析 request_id（X-Request-Id > trace_id > 新生成）并
+// 注入 ctx——下游服务层审计（诊断/告警/自助升级）沿同一 ctx 取值，保证
+// 一次业务操作的审计行与平台侧 trace 用同一 request_id 关联。
 func Audit(svc *auditsvc.Service, auth *authsvc.Service) app.HandlerFunc {
 	startAuditWorkers(svc)
 	return func(ctx context.Context, c *app.RequestContext) {
@@ -116,6 +124,10 @@ func Audit(svc *auditsvc.Service, auth *authsvc.Service) app.HandlerFunc {
 				ctx = authsvc.WithTokenInfo(authsvc.WithUser(ctx, user), meta)
 			}
 		}
+		// issue #33：request_id 先解析再放行，业务 handler 与服务层审计
+		// 都从 ctx 取同一个值（判据 1：与平台 trace 打通）。
+		requestID := resolveRequestID(c)
+		ctx = auditsvc.WithRequestID(ctx, requestID)
 		c.Next(ctx)
 		user, ok := authsvc.UserFrom(ctx)
 		if !ok {
@@ -125,6 +137,11 @@ func Audit(svc *auditsvc.Service, auth *authsvc.Service) app.HandlerFunc {
 		if isRead {
 			action = model.AuditActionRead
 		}
+		semanticAction, resourceType, resourceParam := semanticActionFor(method, c.FullPath())
+		resourceID := ""
+		if resourceParam != "" {
+			resourceID = c.Param(resourceParam)
+		}
 		entry := auditsvc.Entry{
 			UserID: user.ID, Username: user.Username, Action: action,
 			Method: method, Path: path, Status: c.Response.StatusCode(),
@@ -132,6 +149,16 @@ func Audit(svc *auditsvc.Service, auth *authsvc.Service) app.HandlerFunc {
 			// 令牌审计（issue #32 判据 5）：记录 jti 与签发来源，区分
 			// 「用哪一枚令牌 / 用户登录还是 cookie 现签」发起的操作。
 			Detail: tokenAuditDetail(ctx),
+			// issue #33：HTTP 控制台请求的主体是登录用户（人机身份由
+			// 服务层调用点按 agent:/system 前缀另行标注）。
+			RequestID: requestID,
+			ActorType: model.ActorTypeUser,
+			ActorID:   strconv.FormatUint(user.ID, 10),
+			// 业务语义动作 + 变更对象：按路由模板归一（command.run /
+			// repository.publish…），未登记的路径留空不伪造。
+			SemanticAction: semanticAction,
+			ResourceType:   resourceType,
+			ResourceID:     resourceID,
 		}
 		// 异步落库（固定 worker + 有界队列），避免审计写放大拖慢主请求；
 		// 失败不影响业务。每 1024 条丢弃打一次告警。
@@ -145,18 +172,135 @@ func Audit(svc *auditsvc.Service, auth *authsvc.Service) app.HandlerFunc {
 	}
 }
 
-// tokenAuditDetail 拼装审计 Detail 的令牌字段："jti=<id> src=<source>"。
-// 无 jti 的存量令牌或未认证路径返回空（Detail 留空 = 与既有行为一致）。
+// tokenAuditDetail 拼装审计 Detail 的令牌字段（issue #33 判据 4：结构化
+// JSON + 保留 human 可读字段）。无 jti 的存量令牌或未认证路径返回空
+// （Detail 留空 = 与既有行为一致）。
 func tokenAuditDetail(ctx context.Context) string {
 	meta, ok := authsvc.TokenInfoFrom(ctx)
 	if !ok || meta.JTI == "" {
 		return ""
 	}
-	detail := "jti=" + meta.JTI
+	human := "jti=" + meta.JTI
 	if meta.Src != "" {
-		detail += " src=" + meta.Src
+		human += " src=" + meta.Src
 	}
-	return detail
+	payload := map[string]any{"human": human, "jti": meta.JTI}
+	if meta.Src != "" {
+		payload["src"] = meta.Src
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return human
+	}
+	return string(raw)
+}
+
+// validRequestID 沿用 hmw 的客户端 trace 白名单：非空、≤64、[0-9a-zA-Z-]。
+// 越界值不透传（防日志注入 / ID 伪造关联），由调用方重新生成。
+func validRequestID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// resolveRequestID 解析本次请求的 request_id（issue #33 判据 1）：
+//   - 客户端 X-Request-Id（白名单校验后回写响应头，与平台 trace 打通）；
+//   - 否则 hmw TraceID 中间件生成的 trace_id（X-Trace-Id）；
+//   - 都没有则新生成一个（保证审计行行可用）。
+func resolveRequestID(c *app.RequestContext) string {
+	requestID := ""
+	if raw := strings.TrimSpace(string(c.GetHeader("X-Request-Id"))); validRequestID(raw) {
+		requestID = raw
+	} else if traceID := hmw.FromRequestContext(c); validRequestID(traceID) {
+		requestID = traceID
+	} else {
+		requestID = traceid.NewID()
+	}
+	// 回写响应头：平台侧用响应的 X-Request-Id 关联本次审计与 trace。
+	c.Header("X-Request-Id", requestID)
+	return requestID
+}
+
+// auditSemanticRoute 一条受审计语义映射的路由：业务动作 + 变更对象
+// （判据 3：resource_type / resource_id 必填并与实际动作一致——从路径
+// 参数取值，创建类端点无 id 时留空由服务层补）。
+type auditSemanticRoute struct {
+	action       string
+	resourceType string
+	// resourceParam 取值用的路径参数名（如 task_id）；空 = 无对象 id。
+	resourceParam string
+}
+
+// semanticActionFor 按 method + 路由模板（FullPath，含 :param 占位）映射
+// 业务语义动作与变更对象。未登记的端点返回空——不伪造语义（Record 侧
+// 保留空值），服务层审计（诊断/告警/自助升级）在各自调用点显式标注。
+func semanticActionFor(method, fullPath string) (string, string, string) {
+	route, ok := semanticActionRoutes[method+" "+fullPath]
+	if !ok {
+		return "", "", ""
+	}
+	return route.action, route.resourceType, route.resourceParam
+}
+
+// semanticActionRoutes 受审计语义映射的路由（method + FullPath 模板）。
+// 覆盖 issue #33 点名的高危动作面 + 常用副作用写端点；新增映射在此登记。
+var semanticActionRoutes = map[string]auditSemanticRoute{
+	"POST /api/v1/projects/:project_id/commands/:command_id/run": {
+		model.SemanticCommandRun, "command", "command_id"},
+	"POST /api/v1/projects/:project_id/ops-tasks": {
+		model.SemanticOpsCreate, "ops_task", ""},
+	"POST /api/v1/ops-tasks/:task_id/retry": {
+		model.SemanticOpsRetry, "ops_task", "task_id"},
+	"POST /api/v1/ops-tasks/:task_id/cancel": {
+		model.SemanticOpsCancel, "ops_task", "task_id"},
+	"POST /api/v1/repositories/:repository_id/sync": {
+		model.SemanticRepositorySync, "repository", "repository_id"},
+	"POST /api/v1/repositories/:repository_id/publish": {
+		model.SemanticRepositoryPublish, "repository", "repository_id"},
+	"POST /api/v1/repositories/:repository_id/tasks/:task_id/retry": {
+		model.SemanticRepositoryRetry, "repository_task", "task_id"},
+	"POST /api/v1/repositories/:repository_id/tasks/:task_id/cancel": {
+		model.SemanticRepositoryCancel, "repository_task", "task_id"},
+	"POST /api/v1/repositories/:repository_id/storage-distributions": {
+		model.SemanticDistributionCreate, "repository", "repository_id"},
+	"POST /api/v1/agents/:agent_id/revoke-certificate": {
+		model.SemanticCertificateRevoke, "agent", "agent_id"},
+	"POST /api/v1/agents/:agent_id/cert-renew": {
+		model.SemanticCertificateRenew, "agent", "agent_id"},
+	"POST /api/v1/agents/:agent_id/revoke-token": {
+		model.SemanticAgentRevokeToken, "agent", "agent_id"},
+	"POST /api/v1/users/:user_id/revoke-tokens": {
+		model.SemanticUserRevokeTokens, "user", "user_id"},
+	"DELETE /api/v1/users/:user_id": {
+		model.SemanticUserDelete, "user", "user_id"},
+	"POST /api/v1/users/:user_id/password": {
+		model.SemanticUserResetPassword, "user", "user_id"},
+	"POST /api/v1/auth/password": {
+		model.SemanticAuthPasswordChange, "user", ""},
+	"POST /api/v1/artifacts": {
+		model.SemanticArtifactUpload, "artifact", ""},
+	"POST /api/v1/projects/:project_id/diagnosis-tasks": {
+		model.SemanticDiagnosisCreate, "diagnosis_task", ""},
+	"POST /api/v1/diagnosis-tasks/:task_id/cancel": {
+		model.SemanticDiagnosisCancel, "diagnosis_task", "task_id"},
+	"POST /api/v1/diagnosis-tasks/:task_id/reconcile": {
+		model.SemanticDiagnosisApprove, "diagnosis_task", "task_id"},
+	"POST /api/v1/projects/:project_id/alert-rules": {
+		model.SemanticAlertRuleCreate, "alert_rule", ""},
+	"DELETE /api/v1/alert-rules/:rule_id": {
+		model.SemanticAlertRuleDelete, "alert_rule", "rule_id"},
+	"POST /api/v1/alerts/:alert_id/ack": {
+		model.SemanticAlertAck, "alert_instance", "alert_id"},
+	"POST /api/v1/alerts/:alert_id/resolve": {
+		model.SemanticAlertResolve, "alert_instance", "alert_id"},
 }
 
 // legacyToken 按旧 tRPC 兼容层的取法提取控制台 token：优先 X-Token，

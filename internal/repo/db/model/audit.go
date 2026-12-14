@@ -2,14 +2,33 @@ package model
 
 import "time"
 
-// 审计动作类型。
+// 审计动作类型（粗粒度：浏览/读/写；业务语义见 SemanticAction）。
 const (
 	AuditActionBrowse = "browse"
 	AuditActionRead   = "read"
 	AuditActionWrite  = "write"
 )
 
+// 审计主体类型（issue #33：区分人机身份，供平台侧对账与策略）。
+const (
+	// ActorTypeUser 控制台人类用户（含旧 tRPC 兼容层的用户令牌）。
+	ActorTypeUser = "user"
+	// ActorTypeService 服务身份：agent 上报、服务账号、跨服务调用。
+	ActorTypeService = "service"
+	// ActorTypeSystem 系统动作：调度器、告警联动等进程内自动决策。
+	ActorTypeSystem = "system"
+)
+
 // AuditLog 操作/浏览日志。
+//
+// issue #33 扩展（新列由 AutoMigrate 增量补齐；历史行新列为空，不回填）：
+//   - request_id：与平台侧 trace 打通的请求标识——HTTP 面取 X-Request-Id
+//     或 trace_id，系统动作（无请求上下文）由 Record 兜底生成，行行可用；
+//   - actor_type / actor_id：人机身份（user/service/system）；服务身份记
+//     服务标识（agent:12 / alert-evaluator），不再伪装成 UserID=0 的假人；
+//   - semantic_action：业务语义动作（command.run / certificate.revoke…），
+//     高危动作可枚举查询；
+//   - detail：结构化 JSON，保留 human 可读字段（机器侧可解析）。
 type AuditLog struct {
 	ID           uint64    `gorm:"primaryKey" json:"id"`
 	UserID       uint64    `gorm:"not null;default:0;index" json:"user_id"`
@@ -24,7 +43,17 @@ type AuditLog struct {
 	IP           string    `gorm:"size:64" json:"ip"`
 	UserAgent    string    `gorm:"size:512" json:"user_agent"`
 	Detail       string    `gorm:"type:text" json:"detail"`
-	CreatedAt    time.Time `gorm:"index" json:"created_at"`
+	// RequestID 请求标识（issue #33）：HTTP 面 = X-Request-Id 或 trace_id
+	// （与平台 trace 打通）；系统动作由 Record 兜底生成，保证行行可用。
+	RequestID string `gorm:"size:64;index" json:"request_id"`
+	// ActorType 主体类型 user / service / system（ActorType* 常量）。
+	ActorType string `gorm:"size:16;index" json:"actor_type"`
+	// ActorID 主体标识：user 主体为用户 ID；service/system 主体为服务标识
+	// （agent:12 / alert-evaluator / scheduler）。
+	ActorID string `gorm:"size:64;index" json:"actor_id"`
+	// SemanticAction 业务语义动作（NormalizeSemanticAction 归一后落库）。
+	SemanticAction string    `gorm:"size:64;index" json:"semantic_action"`
+	CreatedAt      time.Time `gorm:"index" json:"created_at"`
 }
 
 func (AuditLog) TableName() string { return "audit_logs" }

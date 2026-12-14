@@ -3,6 +3,7 @@ package audit
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 
 	"github.com/oekit/pkg/stringx"
+	"github.com/oekit/tracing/traceid"
 )
 
 type Service struct {
@@ -21,6 +23,7 @@ func NewService() *Service {
 	return &Service{repo: dao.NewAuditRepository()}
 }
 
+// Entry 审计条目（issue #33 扩展 request_id / 服务身份 / 业务语义动作）。
 type Entry struct {
 	UserID       uint64
 	Username     string
@@ -34,18 +37,95 @@ type Entry struct {
 	IP           string
 	UserAgent    string
 	Detail       string
+	// RequestID 请求标识：HTTP 面由中间件解析（X-Request-Id > trace_id）后
+	// 注入 ctx；留空时 Record 从 ctx 兜底，仍取不到则生成。
+	RequestID string
+	// ActorType 主体类型 user / service / system；留空时按 Username/UserID
+	// 推导（agent:* 前缀 → service，UserID>0 → user，其余 → system）。
+	ActorType string
+	// ActorID 主体标识：user 主体为用户 ID；服务/系统主体为服务标识。
+	ActorID string
+	// SemanticAction 业务语义动作（command.run / certificate.revoke…），
+	// 留空表示该条目没有业务语义（不伪造）；非空时按白名单归一。
+	SemanticAction string
+}
+
+// requestIDKey 审计 request_id 的 context 键（HTTP 中间件注入，服务层
+// Record 兜底读取；与 trace_id 分键，避免覆盖链路追踪语义）。
+type requestIDKey struct{}
+
+// WithRequestID 把解析好的 request_id 注入 ctx，供下游服务层审计取用。
+func WithRequestID(ctx context.Context, requestID string) context.Context {
+	return context.WithValue(ctx, requestIDKey{}, requestID)
+}
+
+// RequestIDFrom 取出中间件注入的 request_id；未注入返回空串。
+func RequestIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	return id
+}
+
+// resolveRequestID 解析审计行的 request_id：显式注入 > trace_id >
+// 新生成（系统动作无请求上下文时也保证行行可用）。
+func resolveRequestID(ctx context.Context, explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if id := RequestIDFrom(ctx); id != "" {
+		return id
+	}
+	if id := traceid.FromContext(ctx); id != "" {
+		return id
+	}
+	return traceid.NewID()
+}
+
+// resolveActorType 推导主体类型（调用方显式指定优先）：
+// agent:* 用户名 = agent 上报（service）；有用户 ID = 人类用户；其余 = 系统。
+func resolveActorType(entry Entry) string {
+	if entry.ActorType != "" {
+		return entry.ActorType
+	}
+	switch {
+	case entry.UserID > 0:
+		return model.ActorTypeUser
+	case strings.HasPrefix(entry.Username, "agent:"):
+		return model.ActorTypeService
+	default:
+		return model.ActorTypeSystem
+	}
+}
+
+// resolveActorID 推导主体标识：user 主体用用户 ID，服务/系统主体用
+// 服务标识（agent:12 / alert-evaluator）。
+func resolveActorID(entry Entry, actorType string) string {
+	if entry.ActorID != "" {
+		return entry.ActorID
+	}
+	if actorType == model.ActorTypeUser {
+		return strconv.FormatUint(entry.UserID, 10)
+	}
+	if entry.Username != "" {
+		return entry.Username
+	}
+	return model.ActorTypeSystem
 }
 
 func (s *Service) Record(ctx context.Context, entry Entry) {
 	if entry.Action == "" {
 		entry.Action = model.AuditActionWrite
 	}
+	actorType := resolveActorType(entry)
 	_ = s.repo.Create(ctx, &model.AuditLog{
 		UserID: entry.UserID, Username: entry.Username, Action: entry.Action,
 		Method: entry.Method, Path: truncate(entry.Path, 500), ModuleID: entry.ModuleID,
 		ResourceType: entry.ResourceType, ResourceID: entry.ResourceID, Status: entry.Status,
 		IP: entry.IP, UserAgent: truncate(entry.UserAgent, 500), Detail: entry.Detail,
-		CreatedAt: time.Now().UTC(),
+		RequestID:      resolveRequestID(ctx, entry.RequestID),
+		ActorType:      actorType,
+		ActorID:        resolveActorID(entry, actorType),
+		SemanticAction: model.NormalizeSemanticAction(entry.SemanticAction),
+		CreatedAt:      time.Now().UTC(),
 	})
 }
 
@@ -86,6 +166,17 @@ type Filter struct {
 	To       *time.Time
 	Page     int
 	PageSize int
+	// 以下为 issue #33 查询扩展：按主体 / 语义动作 / 请求标识过滤。
+	ActorType string
+	ActorID   string
+	// SemanticAction 精确匹配语义动作；HighRisk=true 时改按高危动作集
+	// IN 过滤（判据 2：高危动作可枚举查询）。
+	SemanticAction string
+	HighRisk       bool
+	RequestID      string
+	// AfterID 游标翻页：返回 id < AfterID 的行（id DESC 全序，判据 5）；
+	// 0 = 不启用，走 page/page_size 偏移翻页。
+	AfterID uint64
 }
 
 func (s *Service) List(ctx context.Context, operator *model.User, filter Filter) ([]*model.AuditLog, int64, error) {
@@ -95,6 +186,9 @@ func (s *Service) List(ctx context.Context, operator *model.User, filter Filter)
 	return s.repo.List(ctx, dao.AuditFilter{
 		UserID: filter.UserID, Action: filter.Action, Path: filter.Path, Keyword: filter.Keyword,
 		From: filter.From, To: filter.To, Page: filter.Page, PageSize: filter.PageSize,
+		ActorType: filter.ActorType, ActorID: filter.ActorID,
+		SemanticAction: filter.SemanticAction, HighRisk: filter.HighRisk,
+		RequestID: filter.RequestID, AfterID: filter.AfterID,
 	})
 }
 

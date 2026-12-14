@@ -32,6 +32,17 @@ type AuditFilter struct {
 	To       *time.Time
 	Page     int
 	PageSize int
+	// 以下为 issue #33 查询扩展：按主体 / 语义动作 / 请求标识过滤。
+	ActorType string
+	ActorID   string
+	// SemanticAction 精确匹配语义动作；HighRisk=true 时改按高危动作集
+	// IN 过滤（判据 2：高危动作可枚举查询）。
+	SemanticAction string
+	HighRisk       bool
+	RequestID      string
+	// AfterID 游标翻页：只返回 id < AfterID 的行（id DESC 稳定全序，
+	// 判据 5）；0 = 偏移翻页。
+	AfterID uint64
 }
 
 func (r *AuditRepository) List(ctx context.Context, filter AuditFilter) ([]*model.AuditLog, int64, error) {
@@ -55,9 +66,28 @@ func (r *AuditRepository) List(ctx context.Context, filter AuditFilter) ([]*mode
 	if filter.To != nil {
 		query = query.Where("created_at <= ?", *filter.To)
 	}
+	// issue #33：主体 / 语义动作 / 请求标识过滤。
+	if filter.ActorType != "" {
+		query = query.Where("actor_type = ?", filter.ActorType)
+	}
+	if filter.ActorID != "" {
+		query = query.Where("actor_id = ?", filter.ActorID)
+	}
+	if filter.HighRisk {
+		query = query.Where("semantic_action IN ?", model.HighRiskSemanticActions())
+	} else if filter.SemanticAction != "" {
+		query = query.Where("semantic_action = ?", filter.SemanticAction)
+	}
+	if filter.RequestID != "" {
+		query = query.Where("request_id = ?", filter.RequestID)
+	}
+	// total 按过滤条件（不含游标推进）统计，游标模式下语义为「剩余总数」。
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
+	}
+	if filter.AfterID > 0 {
+		query = query.Where("id < ?", filter.AfterID)
 	}
 	page, pageSize := filter.Page, filter.PageSize
 	if page <= 0 {
@@ -71,7 +101,12 @@ func (r *AuditRepository) List(ctx context.Context, filter AuditFilter) ([]*mode
 		pageSize = 200
 	}
 	var rows []*model.AuditLog
-	err := query.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error
+	// 稳定全序：id DESC（主键唯一 tiebreaker，判据 5）。
+	query = query.Order("id DESC")
+	if filter.AfterID == 0 {
+		query = query.Offset((page - 1) * pageSize)
+	}
+	err := query.Limit(pageSize).Find(&rows).Error
 	return rows, total, err
 }
 

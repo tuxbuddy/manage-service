@@ -333,6 +333,8 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, events []Event) (*
 		byEvent[r.Event]++
 	}
 	detail, _ := json.Marshal(map[string]any{
+		"human": fmt.Sprintf("agent %d self-update events: accepted=%d duplicates=%d rejected=%d",
+			agentID, result.Accepted, result.Duplicates, len(result.Rejected)),
 		"accepted": result.Accepted, "duplicates": result.Duplicates,
 		"rejected": len(result.Rejected), "by_event": byEvent,
 	})
@@ -342,6 +344,9 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, events []Event) (*
 		Path: "/api/v1/agents/self-update-events", ModuleID: "selfupdate",
 		ResourceType: "agent", ResourceID: strconv.FormatUint(agentID, 10),
 		Status: 200, Detail: string(detail),
+		// issue #33：agent 上报 = 服务身份（不再是 UserID=0 的假人）。
+		ActorType: model.ActorTypeService, ActorID: "agent:" + strconv.FormatUint(agentID, 10),
+		SemanticAction: model.SemanticAgentSelfUpdate,
 	})
 	return result, nil
 }

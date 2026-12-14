@@ -423,17 +423,25 @@ func (s *Service) auditRule(ctx context.Context, operator *model.User, action st
 	row *model.AlertRule, status int,
 ) {
 	detail, _ := json.Marshal(map[string]any{
+		"human": fmt.Sprintf("alert rule %s: %s (kind=%s)", action, row.Name, row.Kind),
 		"rule_id": row.ID, "project_id": row.ProjectID, "name": row.Name,
 		"source": row.Source, "kind": row.Kind, "threshold": row.Threshold,
 		"duration_sec": row.DurationSec, "auto_diagnose": row.AutoDiagnose,
-		"template": row.Template,
+		"template": row.Template, "result_action": action,
 	})
+	ruleSemantic := model.SemanticAlertRuleCreate
+	if action == "delete" {
+		ruleSemantic = model.SemanticAlertRuleDelete
+	}
 	s.audit.Record(ctx, auditsvc.Entry{
 		UserID: userIDOrZero(operator), Username: operatorDisplayName(operator),
 		Action: model.AuditActionWrite, Method: "POST",
 		Path: "/api/v1/alert-rules/" + action, ModuleID: "alert",
 		ResourceType: "alert_rule", ResourceID: fmt.Sprintf("%d", row.ID),
 		Status: status, Detail: string(detail),
+		// issue #33：规则变更的业务语义 + 主体身份（超管人工 / 引擎系统）。
+		ActorType: actorTypeOf(operator), ActorID: actorIDOf(operator),
+		SemanticAction: ruleSemantic,
 	})
 }
 
@@ -442,16 +450,31 @@ func (s *Service) auditAlert(ctx context.Context, operator *model.User, action s
 	row *model.AlertInstance, status int,
 ) {
 	detail, _ := json.Marshal(map[string]any{
+		"human": fmt.Sprintf("alert %s: rule=%d agent=%d state=%s",
+			action, row.RuleID, row.AgentID, row.State),
 		"alert_id": row.ID, "rule_id": row.RuleID, "agent_id": row.AgentID,
 		"resource_id": row.ResourceID, "kind": row.Kind, "state": row.State,
 		"diagnosis_task_id": row.DiagnosisTaskID, "suppressed_reason": row.SuppressedReason,
+		"result_action": action,
 	})
+	alertSemantic := model.SemanticAlertAck
+	switch action {
+	case "resolve":
+		alertSemantic = model.SemanticAlertResolve
+	case "fire", "auto_diagnose_dispatched", "auto_diagnose_suppressed":
+		// 引擎侧告警生命周期动作：无独立枚举，归 alert.ack 同族的处置语义，
+		// 保持可枚举（不落 unknown）。
+		alertSemantic = model.SemanticAlertAck
+	}
 	s.audit.Record(ctx, auditsvc.Entry{
 		UserID: userIDOrZero(operator), Username: operatorDisplayName(operator),
 		Action: model.AuditActionWrite, Method: "POST",
 		Path: "/api/v1/alerts/" + action, ModuleID: "alert",
 		ResourceType: "alert_instance", ResourceID: fmt.Sprintf("%d", row.ID),
 		Status: status, Detail: string(detail),
+		// issue #33：告警处置语义 + 主体（人工 ack/resolve / 引擎 fire）。
+		ActorType: actorTypeOf(operator), ActorID: actorIDOf(operator),
+		SemanticAction: alertSemantic,
 	})
 }
 
@@ -506,6 +529,22 @@ func userIDOrZero(user *model.User) uint64 {
 		return 0
 	}
 	return user.ID
+}
+
+// actorTypeOf / actorIDOf issue #33 人机身份：有人即 user，nil 操作者
+// （引擎自动动作）记 system 主体。
+func actorTypeOf(operator *model.User) string {
+	if operator == nil || operator.ID == 0 {
+		return model.ActorTypeSystem
+	}
+	return model.ActorTypeUser
+}
+
+func actorIDOf(operator *model.User) string {
+	if operator == nil || operator.ID == 0 {
+		return "alert-evaluator"
+	}
+	return fmt.Sprintf("%d", operator.ID)
 }
 
 func isSupportedQuantile(q string) bool {

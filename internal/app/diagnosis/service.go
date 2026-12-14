@@ -433,6 +433,7 @@ func (s *Service) CancelSystem(ctx context.Context, taskID uint64, actor, reason
 		return apperrors.Wrap(apperrors.CodeDBError, "cancel diagnosis task failed", err)
 	}
 	detail, _ := json.Marshal(map[string]any{
+		"human": fmt.Sprintf("auto-cancel diagnosis task %d by %s", taskID, actor),
 		"task_id": taskID, "actor": actor, "reason": reason, "result": "canceled_by_alert_resolve",
 	})
 	s.audit.Record(ctx, auditsvc.Entry{
@@ -440,6 +441,9 @@ func (s *Service) CancelSystem(ctx context.Context, taskID uint64, actor, reason
 		Method: "POST", Path: "/api/v1/alerts/auto-diagnosis/cancel",
 		ModuleID: "diagnosis", ResourceType: "diagnosis_task",
 		ResourceID: fmt.Sprintf("%d", taskID), Status: 200, Detail: string(detail),
+		// issue #33：联动取消是告警引擎的系统动作，主体记服务标识。
+		ActorType: model.ActorTypeSystem, ActorID: actor,
+		SemanticAction: model.SemanticDiagnosisCancel,
 	})
 	return nil
 }
@@ -459,17 +463,30 @@ func (s *Service) auditEntry(operator *model.User, projectID uint64, in CreateIn
 	result string, taskID uint64,
 ) auditsvc.Entry {
 	detail, _ := json.Marshal(map[string]any{
+		"human": fmt.Sprintf("diagnosis %s: template=%s agent=%d result=%s",
+			operatorName(operator), in.Template, in.AgentID, result),
 		"project_id": projectID, "agent_id": in.AgentID, "template": in.Template,
 		"duration_sec": in.DurationSec, "params": in.Params,
 		"approved": in.Approved, "result": result,
 	})
-	return auditsvc.Entry{
+	entry := auditsvc.Entry{
 		UserID: operator.ID, Username: operatorName(operator), Action: model.AuditActionWrite,
 		Method: "POST", Path: "/api/v1/projects/" + fmt.Sprint(projectID) + "/diagnosis-tasks",
 		ModuleID: "diagnosis", ResourceType: "diagnosis_task",
 		ResourceID: fmt.Sprintf("%d", taskID),
 		Detail:     string(detail),
+		// issue #33：业务语义动作 + 人机身份。人工入口 = user；自动化
+		// 入口（CreateSystem）传入 system 用户，Record 按 UserID=0 归 system。
+		SemanticAction: model.SemanticDiagnosisCreate,
 	}
+	if operator.ID > 0 {
+		entry.ActorType = model.ActorTypeUser
+		entry.ActorID = fmt.Sprintf("%d", operator.ID)
+	} else {
+		entry.ActorType = model.ActorTypeSystem
+		entry.ActorID = operator.Username
+	}
+	return entry
 }
 
 // Get 单条详情（项目可见性）。
@@ -543,8 +560,10 @@ func (s *Service) Cancel(ctx context.Context, operator *model.User, taskID uint6
 		Method: "POST", Path: fmt.Sprintf("/api/v1/diagnosis-tasks/%d/cancel", taskID),
 		ModuleID: "diagnosis", ResourceType: "diagnosis_task",
 		ResourceID: fmt.Sprintf("%d", taskID), Status: 200,
-		Detail: fmt.Sprintf(`{"template":%q,"agent_id":%d,"prev_status":%q}`,
-			row.Template, row.AgentID, row.Status),
+		Detail: fmt.Sprintf(`{"human":"cancel diagnosis task %d","template":%q,"agent_id":%d,"prev_status":%q}`,
+			taskID, row.Template, row.AgentID, row.Status),
+		ActorType: model.ActorTypeUser, ActorID: fmt.Sprintf("%d", operator.ID),
+		SemanticAction: model.SemanticDiagnosisCancel,
 	})
 	return s.Get(ctx, operator, taskID)
 }

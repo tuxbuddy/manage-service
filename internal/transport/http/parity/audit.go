@@ -2,6 +2,8 @@ package parity
 
 import (
 	"context"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,15 +63,45 @@ func listAuditLogs(ctx context.Context, c *app.RequestContext) {
 		resp.BadRequest(c, "to must be unix seconds or RFC3339")
 		return
 	}
+	// issue #33：主体 / 语义动作 / 请求标识过滤 + 游标翻页（after_id，
+	// id DESC 稳定全序）。high_risk=1 按高危动作集过滤（判据 2）。
+	afterID := uint64(0)
+	if raw := strings.TrimSpace(c.Query("after_id")); raw != "" {
+		id, err := strconvParseUint(raw)
+		if err != nil {
+			resp.BadRequest(c, "after_id must be a positive integer")
+			return
+		}
+		afterID = id
+	}
+	highRisk := strings.TrimSpace(c.Query("high_risk")) == "1" ||
+		strings.EqualFold(strings.TrimSpace(c.Query("high_risk")), "true")
+
 	page, pageSize := auditPaging(c)
 	svc := S().Audit
 	rows, total, err := svc.List(ctx, user, auditsvc.Filter{
 		UserID: userID, Action: c.Query("action"), Path: c.Query("path"), Keyword: c.Query("keyword"),
 		From: timePtr(from), To: timePtr(to),
 		Page: page, PageSize: pageSize,
+		ActorType: strings.TrimSpace(c.Query("actor_type")),
+		ActorID:   strings.TrimSpace(c.Query("actor_id")),
+		SemanticAction: strings.TrimSpace(c.Query("semantic_action")),
+		HighRisk:       highRisk,
+		RequestID:      strings.TrimSpace(c.Query("request_id")),
+		AfterID:        afterID,
 	})
 	if err != nil {
 		resp.Fail(ctx, c, err)
+		return
+	}
+	// 游标模式：返回剩余行 + next_after_id（下一页取 id < 最小 id），
+	// 不回 page/total（游标语义下 total 是剩余总数，混排会误导前端）。
+	if afterID > 0 {
+		next := uint64(0)
+		if len(rows) > 0 {
+			next = rows[len(rows)-1].ID
+		}
+		resp.Success(c, map[string]any{"list": rows, "next_after_id": next})
 		return
 	}
 	// 回显归一后的分页参数：此前直接把请求值写回，page_size=500 时响应写 500
@@ -118,6 +150,8 @@ func recordBrowse(ctx context.Context, c *app.RequestContext) {
 		UserID: user.ID, Username: user.Username, Action: model.AuditActionBrowse,
 		Method: "BROWSE", Path: req.Path, ModuleID: req.ModuleID,
 		IP: c.ClientIP(), UserAgent: string(c.UserAgent()), Status: 200,
+		Detail: fmt.Sprintf(`{"human":"browse %s","module_id":%q}`, req.Path, req.ModuleID),
+		ActorType: model.ActorTypeUser, ActorID: strconv.FormatUint(user.ID, 10),
 	})
 	resp.Success(c, map[string]any{"ok": true})
 }
