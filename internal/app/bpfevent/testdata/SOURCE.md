@@ -1,10 +1,14 @@
 # 黄金向量来源
 
-自 manage-agent（tuxbuddy/manage-agent internal/bpfevent/testdata/bpf-event-vectors.json）
-同步；上游真相源是 tuxbuddy/system-monitor
-docs/superpowers/specs/2026-12-12-bpf-event-vectors.json（commit e4fe1217e4aae9b7bcf65b2bd39c7584ae143a9c，
-sha256 67ad09f19695a63777e0a806e4698ba99f7cd2f6d953b3b5388bf9448f30b74c，
-同步日期 2026-12-13）。
+本文件由 `scripts/sync-bpf-event-vectors.sh` 自动生成，请勿手改。
 
-manage-service 摄取侧（internal/app/bpfevent）与节点侧、Rust 侧必须对同一份
-向量给出一致判定与相同错误码。勿手改；契约更新时重新同步。
+| 项 | 值 |
+| --- | --- |
+| 来源仓库 | tuxbuddy/system-monitor |
+| 来源路径 | docs/superpowers/specs/2026-12-12-bpf-event-vectors.json |
+| 来源 commit | 64508a37d872bdc04101dd27a96ce75272cc97f2 |
+| 引用 | main |
+| sha256 | 8dbe2a0e0fb0404a2e5778b0503e4dc729edc66026ecdb41b6c6939db7010367 |
+| 同步日期 | 2026-12-14T04:42:03Z |
+
+Rust 侧同名实现：`crates/monitor-core/src/probeschema.rs`（错误码必须逐字一致）。
