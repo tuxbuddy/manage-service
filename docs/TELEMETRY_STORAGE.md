@@ -62,7 +62,23 @@
 | `count` | uint64 | 该桶累计计数 |
 | `observed_at` / `ingested_at` | time | 索引 priority 4 / — |
 
-### 2.3 关系库：内核事件 `bpf_kernel_events`
+### 2.3 关系库：存储层 rollup 行 `bpf_histogram_rollups`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `granularity` | string(8) | 层标识：`1m` / `5m` / `1h`；唯一键 priority 1 |
+| `bucket_start` | time | 时间桶起点（UTC，观测时间向下取整）；唯一键 priority 2 |
+| `agent_id` | uint64 | 唯一键 priority 3 |
+| `resource_id` | string(128) | 唯一键 priority 4；空表示主机级 |
+| `kind` | string(64) | 唯一键 priority 5 |
+| `le` | float64 | 桶上界；`le = -1` 为**总量行**哨兵；唯一键 priority 6 |
+| `count` | uint64 | 该桶累计计数（总量行 = 该时间桶总样本数） |
+| `observed_at` | time | = `bucket_start`；索引 `idx_bpf_rollup_query` priority 3 |
+| `ingested_at` | time | 服务端入库时间 |
+
+唯一键 `uq_bpf_rollup (granularity, bucket_start, agent_id, resource_id, kind, le)`：同一时间桶的重复上报按 `count` **累加**（`ON CONFLICT … DO UPDATE SET count = count + excluded.count`；MySQL 用 `VALUES(count)`）。批次级幂等由上游 `event_id` 唯一索引保证——只有新插入的批次才写 rollup。
+
+### 2.4 关系库：内核事件 `bpf_kernel_events`
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -75,7 +91,7 @@
 | `quality` / `reason` | string | 同上四态 + 原因 |
 | `observed_at` / `ingested_at` | time | 索引 priority 5 / — |
 
-### 2.4 ClickHouse 镜像表
+### 2.5 ClickHouse 镜像表
 
 ```sql
 -- 直方图逐桶（长期分析面）
@@ -121,11 +137,12 @@ TTL observed_at + INTERVAL 720 HOUR;   -- 同上
 
 | 存储 | 配置项 | 默认 | 清理机制 |
 |---|---|---|---|
-| 关系库 BPF 遥测 | `bpf_telemetry.retention_hours` | **720 小时（30 天）** | `bpftelemetry.RunRetention` 每小时分批清理（`DeleteHistogramsBefore` / `DeleteEventsBefore`）；`<= 0` 表示不自动清理 |
+| 关系库 BPF 遥测（原始层） | `BPF_RETENTION_HOURS`（env） | **720 小时（30 天）** | `bpftelemetry.RunRetention` 每小时分批清理（`DeleteHistogramsBefore` / `DeleteEventsBefore`）；`<= 0` 表示不自动清理 |
+| 关系库 BPF rollup（1m/5m/1h 三层） | `BPF_ROLLUP_1M_RETENTION_HOURS` / `BPF_ROLLUP_5M_RETENTION_HOURS` / `BPF_ROLLUP_1H_RETENTION_HOURS`（env） | 720 / 2160 / 4320 小时（30 / 90 / 180 天） | 同一 `RunRetention` 周期内**按层独立**清理（`DeleteRollupsBefore`）；`<= 0` 该层不自动清理 |
 | 关系库插件数据 | `plugin_data.retention_hours` | **168 小时（7 天）** | `plugindata.RunRetention` 周期清理（`<= 0` 禁用） |
 | 关系库审计 | `audit.retention_days` | 按合规配置 | `audit.RunRetention` 每小时分批清理 |
 | 关系库告警实例 | `alert.retention_days` | 按配置 | 告警引擎评估周期内每小时清理一次 |
-| ClickHouse 镜像（bpf 遥测两张表） | **同源同参** `bpf_telemetry.retention_hours` | **720 小时（30 天）** | 表级 TTL（按 `observed_at`）+ `RunRetention` 周期主动 purge；配置变更经 `ALTER TABLE … MODIFY TTL` 生效 |
+| ClickHouse 镜像（bpf 遥测两张表） | **同源同参** `BPF_RETENTION_HOURS` | **720 小时（30 天）** | 表级 TTL（按 `observed_at`）+ `RunRetention` 周期主动 purge；配置变更经 `ALTER TABLE … MODIFY TTL` 生效 |
 
 补发窗口（与 TTL 独立）：`bpf_telemetry.history_window_hours` 缺省 **24 小时**——`observed_at` 早于 `now - 窗口` 的补发批次按 `stale` 质量落库（**保留原始时间供审计取证**），不丢弃、不伪装为实时。
 
@@ -133,18 +150,49 @@ TTL observed_at + INTERVAL 720 HOUR;   -- 同上
 
 ## 4. 降采样
 
-**现状**：仅**查询期**降采样——服务端按时间桶在内存中聚合后返回（`internal/app/metric/service.go`）。
+**存储层 rollup 已落地**（manage-service#44，commit 8d90da5）：原始层之外并行写入 1m / 5m / 1h 三层汇总行，长窗口查询自动选层并在响应中标注数据粒度。查询期降采样（`internal/app/metric/service.go`）仍然保留——两者口径一致，rollup 层不替代查询期聚合。
 
-**目标形态**（存储层 rollup，本期未实现，缺口 G2）：
+### 4.1 分层与保留期
 
-| 层 | 粒度 | 保留 |
-|---|---|---|
-| raw | 原始桶 | 7 天（直方图）/ 30 天（事件） |
-| rollup_1m | 1 分钟 | 30 天 |
-| rollup_5m | 5 分钟 | 90 天 |
-| rollup_1h | 1 小时 | 180 天 |
+| 层 | 粒度 | 配置项（env） | 默认保留 |
+|---|---|---|---|
+| raw | 原始桶 | `BPF_RETENTION_HOURS` | 720 小时（30 天） |
+| rollup_1m | 1 分钟 | `BPF_ROLLUP_1M_RETENTION_HOURS` | 720 小时（30 天） |
+| rollup_5m | 5 分钟 | `BPF_ROLLUP_5M_RETENTION_HOURS` | 2160 小时（90 天） |
+| rollup_1h | 1 小时 | `BPF_ROLLUP_1H_RETENTION_HOURS` | 4320 小时（180 天） |
 
-约束：rollup 层与 raw 层**桶边界必须一致**（同一 `le` 集合），否则合并时错并（见 §5.3）。查询在足够长窗口时自动选层，并在响应中标注**数据粒度**，避免用户把 1h 粒度的 P99 当作实时值。
+`BPF_ROLLUP_ENABLED` 控制开关（缺省开）。关闭后只写原始层，长窗口查询回落原始层（不退化为空结果）。
+
+### 4.2 口径一致性（与原始层同构）
+
+- **存累计值而非增量**：节点侧桶是累计直方图（`count(le)` = ≤ le 的样本数），同一时间桶内跨批次按 `le` 直接相加，与原始层的跨节点合并 `merged[kind][le] += count` **同构** ⇒ 两层用同一套 `quantiles()` 算分位，结果一致；
+- **分母用哨兵行**：`le = -1` 的行存该时间桶的总样本数（Σ 批次 `Summaries.Count`）。分布行不能承担分母——同一批次的 total 在每个 le 行上重复，直接求和会按 le 数量放大；
+- **桶边界一致**：rollup 层沿用节点侧同一 `le` 集合（`BucketLE = 1 << slot`），**不重新分桶**，满足 §5.3 的合并前置条件；
+- **回归背书**：`internal/app/bpftelemetry/rollup_test.go` 的 `TestRollupQueryMatchesRawQuantiles` 断言同一批数据在原始层与 rollup 层的总量、桶分布、P50/P95/P99 **完全一致**。
+
+### 4.3 写入与选层
+
+- **写入**：直方图批次入库成功后，同批写三层（1m / 5m / 1h）。写入失败只记日志、**不阻断摄取主链路**（查询可回落原始层）；
+- **选层**（`selectRollupGranularity`）：窗口落在原始层保留期内 → 走原始层（粒度最细、含 summary 统计）；否则取**保留期能覆盖整个窗口的最细层**；没有任何一层覆盖窗口 → 取保留期最长的层（此时结果只覆盖该层保留期内的数据，仍优于回落到保留期更短的原始层）；
+- **粒度标注**：响应 `HistogramDistribution.granularity` 取值 `raw` / `1m` / `5m` / `1h`，避免用户把 1h 粒度的 P99 当作实时值；
+- **窗口对齐**：rollup 行按时间桶聚合，查询取「与窗口相交」的桶（下界向下取整到桶起点）。窗口与桶边界不对齐时，边缘桶可能含窗口外样本——这是降采样的固有边界效应；**窗口对齐桶边界时两层口径完全一致**；
+- **分层清理**：各层按自己的保留期独立清理（`RunRetention` → `DeleteRollupsBefore`），与原始层保留期互不干扰（原始层缩短后由 rollup 层承担长期留存）。
+
+⚠️ rollup 层**不修复** §5.3 的 G3（le 集合一致性）与 G4（截断口径/分母低估）——它继承同一套合并语义与同样的行数上限（rollup 查询行数上限 20000，与原始层桶行同量级）。
+
+### 4.4 容量收益（可量化）
+
+**前提：容量收益来自「原始层缩短 + rollup 承担长期」，不是「加 rollup」本身。** 行数模型（假设：1000 节点、上报周期 15s、每批 32 个 le 槽位 ⇒ 576 万批/日 ⇒ 原始层 1.84 亿桶行/日）：
+
+| 方案 | raw | 1m | 5m | 1h | 合计行数 | 相对现状 |
+|---|---|---|---|---|---|---|
+| 现状（仅原始层，30 天） | 55.3 亿 | — | — | — | **55.3 亿** | 基准 |
+| 加三层 rollup，原始层仍 30 天 | 55.3 亿 | 13.8 亿 | 8.3 亿 | 1.4 亿 | 78.8 亿 | **+43%（反而变大）** |
+| 原始层缩到 7 天 + 三层 rollup | 12.9 亿 | 13.8 亿 | 8.3 亿 | 1.4 亿 | 36.4 亿 | **−34%，且历史覆盖从 30 天扩到 180 天** |
+
+（总量行与摘要行量级小一个数量级，未计入上表；单行字节数随索引与行宽变化，上表只给行数口径，**不作采购规格**。真实环境占用对比见 §9 G2 的后续单。）
+
+★ **推荐生产组合**：`BPF_RETENTION_HOURS=168`（原始层 7 天）+ 三层 rollup 默认值 —— 近期查询走原始层，长期查询走 rollup 层。**默认配置未改**（原始层仍 720h），切换属运维显式决策。
 
 节点侧不做降采样（`manage-agent/docs/metrics.md`）：降采样决策集中在控制面，避免多节点口径分裂。
 
@@ -202,7 +250,7 @@ TTL observed_at + INTERVAL 720 HOUR;   -- 同上
 | 编号 | 缺口 | 跟踪单 |
 |---|---|---|
 | G1 | ~~ClickHouse 镜像表无 TTL / purge，长期只增不减~~ → **已解决**（表级 TTL + 周期 purge，commit 52bb88d） | [manage-service#43](https://github.com/tuxbuddy/manage-service/issues/43) ✅ |
-| G2 | 无存储层 rollup，仅查询期分桶；原始桶长期全量留存 | [manage-service#44](https://github.com/tuxbuddy/manage-service/issues/44) |
+| G2 | ~~无存储层 rollup，仅查询期分桶；原始桶长期全量留存~~ → **已解决**（1m/5m/1h 三层 + 保留期驱动选层 + 粒度标注 + 分层清理，commit 8d90da5；容量收益前提与推荐组合见 §4.4） | [manage-service#44](https://github.com/tuxbuddy/manage-service/issues/44) ✅ |
 | G3 | 合并前未校验各节点桶边界一致性，可静默错并 | [manage-service#46](https://github.com/tuxbuddy/manage-service/issues/46) |
 | G4 | 缺判别性用例；摘要行/桶行截断口径不一致，分母可能被低估 | [manage-service#45](https://github.com/tuxbuddy/manage-service/issues/45) |
 | G5 | 进程级 Top-K 与 Profiling 制品的存储归属未落地 | 见 Epic #12 |
