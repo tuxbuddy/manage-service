@@ -87,7 +87,8 @@ CREATE TABLE IF NOT EXISTS <db>.bpf_histogram_buckets (
     count        UInt64,
     observed_at  DateTime64(3),
     ingested_at  DateTime64(3)
-) ENGINE = MergeTree ORDER BY (agent_id, kind, observed_at);
+) ENGINE = MergeTree ORDER BY (agent_id, kind, observed_at)
+TTL observed_at + INTERVAL 720 HOUR;   -- 保留周期随配置调整（ALTER … MODIFY TTL）
 
 -- 内核事件（长期分析面）
 CREATE TABLE IF NOT EXISTS <db>.bpf_kernel_events (
@@ -103,10 +104,18 @@ CREATE TABLE IF NOT EXISTS <db>.bpf_kernel_events (
     reason       String,
     observed_at  DateTime64(3),
     ingested_at  DateTime64(3)
-) ENGINE = ReplacingMergeTree ORDER BY (event_id, observed_at);
+) ENGINE = ReplacingMergeTree ORDER BY (event_id, observed_at)
+TTL observed_at + INTERVAL 720 HOUR;   -- 同上
 ```
 
 镜像写入为 **best-effort**（逐桶镜像一批次）；ClickHouse 不可用时**不阻断主链路**，关系库仍是权威近期面。
+
+**保留周期（TTL）**：两张镜像表建表即带表级 TTL，表达式 `observed_at + INTERVAL <retention_hours> HOUR`——按 `observed_at` 过期，与关系库删除列（`observed_at < cutoff`）**同列同语义**；保留周期与关系库同源同参（`bpf_telemetry.retention_hours`，缺省 720 小时 = 30 天），`<= 0` 时与关系库同语义禁用（`REMOVE TTL`）。
+
+两点如实说明：
+
+1. `CREATE TABLE IF NOT EXISTS` 不会修改已存在表的 TTL，因此启动时额外执行 `ALTER TABLE … MODIFY TTL`——**配置变更对老表同样生效**；ALTER 失败只记日志（镜像面是 best-effort，不因 TTL 应用失败而整体不可用）；
+2. 表级 TTL **只在后台 merge 时生效**，实际清理滞后于保留期；因此 `RunRetention` 在同一周期、同一切片时间上对镜像表主动 `ALTER TABLE … DELETE WHERE observed_at < cutoff`，让关系库与镜像在同一周期收敛。
 
 ## 3. 保留周期（TTL）
 
@@ -116,7 +125,7 @@ CREATE TABLE IF NOT EXISTS <db>.bpf_kernel_events (
 | 关系库插件数据 | `plugin_data.retention_hours` | **168 小时（7 天）** | `plugindata.RunRetention` 周期清理（`<= 0` 禁用） |
 | 关系库审计 | `audit.retention_days` | 按合规配置 | `audit.RunRetention` 每小时分批清理 |
 | 关系库告警实例 | `alert.retention_days` | 按配置 | 告警引擎评估周期内每小时清理一次 |
-| ClickHouse 镜像 | **同源** | — | ⚠️ **当前未实现 TTL / purge**（缺口 G1） |
+| ClickHouse 镜像（bpf 遥测两张表） | **同源同参** `bpf_telemetry.retention_hours` | **720 小时（30 天）** | 表级 TTL（按 `observed_at`）+ `RunRetention` 周期主动 purge；配置变更经 `ALTER TABLE … MODIFY TTL` 生效 |
 
 补发窗口（与 TTL 独立）：`bpf_telemetry.history_window_hours` 缺省 **24 小时**——`observed_at` 早于 `now - 窗口` 的补发批次按 `stale` 质量落库（**保留原始时间供审计取证**），不丢弃、不伪装为实时。
 
@@ -192,7 +201,7 @@ CREATE TABLE IF NOT EXISTS <db>.bpf_kernel_events (
 
 | 编号 | 缺口 | 跟踪单 |
 |---|---|---|
-| G1 | ClickHouse 镜像表无 TTL / purge，长期只增不减 | [manage-service#43](https://github.com/tuxbuddy/manage-service/issues/43) |
+| G1 | ~~ClickHouse 镜像表无 TTL / purge，长期只增不减~~ → **已解决**（表级 TTL + 周期 purge，commit 52bb88d） | [manage-service#43](https://github.com/tuxbuddy/manage-service/issues/43) ✅ |
 | G2 | 无存储层 rollup，仅查询期分桶；原始桶长期全量留存 | [manage-service#44](https://github.com/tuxbuddy/manage-service/issues/44) |
 | G3 | 合并前未校验各节点桶边界一致性，可静默错并 | [manage-service#46](https://github.com/tuxbuddy/manage-service/issues/46) |
 | G4 | 缺判别性用例；摘要行/桶行截断口径不一致，分母可能被低估 | [manage-service#45](https://github.com/tuxbuddy/manage-service/issues/45) |
