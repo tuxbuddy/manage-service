@@ -5,6 +5,32 @@ server:
   read_timeout: 120
   write_timeout: 300
 
+# 对内 Kitex RPC 服务面（服务间调用面；对外仍是上面的 HTTP 面）
+# 端口口径：HTTP 18080 / RPC 9090。默认关闭 —— 本地开发无需暴露。
+# env 优先：RPC_ENABLED / RPC_HOST / RPC_PORT / RPC_TIMEOUT
+rpc:
+  enabled: false
+  host: "0.0.0.0"
+  port: 9090
+  timeout: 0
+
+# NNS 服务注册与发现（oekit NNS 门面，provider = Nacos）
+# 职责：注册自己 + 按名发现他人（配置中心不在此段，见 registry/nacos 配置源）。
+# env 优先：NNS_ENABLED / NNS_MOCK_MODE / NNS_NAMESPACE / NNS_GROUP /
+#           NNS_SERVER_ADDR / NNS_DEP_SERVICES / NNS_STATIC_INSTANCES
+nns:
+  enabled: false
+  # 本地开发：零 Nacos 依赖（发现走 mock 通道）
+  mock_mode: false
+  # 命名空间按环境隔离（dev / prod）
+  namespace: ""
+  group: ""
+  server_addr: ""
+  # 依赖服务名列表（启动时订阅其实例变更）
+  dep_services: []
+  # 静态实例兜底：注册中心不可用时使用（注册中心优先、静态兜底）
+  static_instances: {}
+
 database:
   driver: "sqlite"
   # SQLite 配置：文件路径或 ":memory:" 表示内存数据库

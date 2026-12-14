@@ -86,13 +86,20 @@ manage-service/
 ├── configs/                    # 本地配置（env 优先，CONFIG_PATH 可覆盖）
 ├── idl/                        # API 定义（hz 注解）
 │   ├── api/api.proto           # hz 的 HTTP 注解扩展
-│   └── http/                   # 业务 API（agent.proto / health.proto / common.proto）
+│   ├── http/                   # 业务 API（agent.proto / health.proto / common.proto）
+│   └── manage_rpc.thrift       # 对内 RPC 契约（Kitex/Thrift）
 ├── gen/http/                   # hz 生成：router / handler / model（不要手改 router 与 model）
+├── kitex_gen/                  # kitex 生成：对内 RPC 的 model / client / server（勿手改）
 ├── internal/
 │   ├── app/agent/              # 应用层：注册、心跳、查询、状态（含在线判定）
 │   ├── conf/                   # 配置加载与校验
 │   ├── pkg/{errors,resp}/      # BizError 载体与统一响应信封
-│   └── repo/db/                # gormx + SQLite/MySQL/PG；model / dao / 迁移
+│   ├── repo/db/                # gormx + SQLite/MySQL/PG；model / dao / 迁移
+│   └── transport/
+│       ├── http/               # 对外 Hertz 面
+│       ├── rpc/                # 对内 Kitex 面：handler（复用 HTTP 面同一批领域服务）
+│       └── rpcserver/          # 对内 RPC 服务面装配 + NNS 注册发现
+├── rpcx/                       # 对内 RPC 客户端适配（NNS 发现 / 静态回退 / trace 透传）
 ├── scripts/gen.sh              # hz 代码生成封装
 └── Makefile                    # build / run / test / gen-http-update / tools-install
 ```
@@ -104,6 +111,37 @@ manage-service/
 - **生成代码边界**：`gen/http/router` 与 `gen/http/model` 由 hz 维护；handler 由 hz 生成骨架后填业务逻辑（重跑 `gen-http-update` 不会覆盖已有 handler）。
 - **健康探针**：`/ping`（存活）、`/health`（依赖检查，含 DB）、`/buildVersion` 由 oekit 注册；`/ready`、`/live`、`/version` 见 `idl/http/health.proto`；`/metrics` 为 Prometheus 抓取面。
 
+### 对内 RPC 服务面（服务间调用）
+
+服务间调用一律 Kitex（本仓 `internal/transport/rpc` + `rpcx/`），对外一律 Hertz
+（`internal/transport/http`）。两套传输**共用同一批领域服务实例**
+（`internal/app/services`），领域逻辑不重复实现。
+
+| 项 | 口径 |
+|---|---|
+| 契约 | `idl/manage_rpc.thrift`（namespace `manageapi`） |
+| 生成 | `kitex -module github.com/tuxbuddy/manage-service -service ManageService idl/manage_rpc.thrift` → `kitex_gen/` |
+| 端口 | RPC 9090（HTTP 另口，默认 18080） |
+| 发现名 | `manage-service-rpc`（与 HTTP 发现名 `manage-service` 分离） |
+| 开关 | `RPC_ENABLED=true`（默认关闭，本地开发无需暴露） |
+| 服务发现 | oekit NNS 门面（`oekit/nns` + `oekit/nns/nacos`），注册延迟到就绪门之后，关停先反注册 |
+| 鉴权 | 内网信任模型（k8s 网络 + NetworkPolicy 边界）；调用方即服务主体，审计 operator 由请求字段携带 |
+
+客户端用法（被调方提供 `rpcx/` 包是平台纪律）：
+
+```go
+import "github.com/tuxbuddy/manage-service/rpcx"
+
+opts := []rpcx.Option{rpcx.WithFallbackAddr("manage-service:9090")}
+if sc := nnsClient; sc != nil {
+    opts = append(opts, rpcx.WithNNS(sc))
+}
+cli, err := rpcx.NewClient(opts...)
+```
+
+NNS 开启后按发现名发现实例（降级链：静态 → mock → 缓存 → discoverer → 降级缓存）；
+未开启时回退静态地址。客户端侧还做**零权重归一**（NNS 无权重字段，而 kitex WRR
+会丢弃零权重实例）与 **trace_id 跨 Kitex 边界透传**（TTHeader 持久 metainfo）。
 ## 快速开始
 
 ```bash
