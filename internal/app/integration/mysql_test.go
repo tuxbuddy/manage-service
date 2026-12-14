@@ -68,7 +68,9 @@ func TestMySQLControlPlaneIntegration(t *testing.T) {
 		&model.ProjectMember{UserID: admin.ID, Role: model.ProjectRoleAdmin}); err != nil {
 		t.Fatalf("create project: %v", err)
 	}
-	now := time.Now().UTC()
+	// truncate 到分钟:两采样(now / now+1s)必须落进同一 60s 聚合桶,
+	// 否则 now 恰逢 :59 时跨桶得 2 点,1/60 概率误红(存量 flake)。
+	now := time.Now().UTC().Truncate(time.Minute)
 	agent := &model.Agent{AgentUUID: "mysql-agent-" + suffix, ProjectID: project.ID,
 		Hostname: "mysql-node", IP: "10.98.0.1", MAC: "02:98:00:00:00:01",
 		Status: model.AgentStatusAllowed, AgentInstalled: true,
