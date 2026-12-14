@@ -78,8 +78,8 @@ func TestEnsureTablesAppliesTTL(t *testing.T) {
 		t.Fatal("mirror is nil")
 	}
 
-	wantTTL := "TTL observed_at + INTERVAL 720 HOUR"
-	wantExpr := "observed_at + INTERVAL 720 HOUR"
+	wantTTL := "TTL toDateTime(observed_at) + INTERVAL 720 HOUR"
+	wantExpr := "toDateTime(observed_at) + INTERVAL 720 HOUR"
 	if !fake.has("CREATE TABLE IF NOT EXISTS telemetry_db.bpf_histogram_buckets") {
 		t.Error("missing bucket table create statement")
 	}
@@ -116,7 +116,7 @@ func TestEnsureTablesAppliesConfiguredRetention(t *testing.T) {
 	if err := mirror.ensureTables(context.Background()); err != nil {
 		t.Fatalf("ensureTables: %v", err)
 	}
-	if !fake.has("MODIFY TTL observed_at + INTERVAL 48 HOUR") {
+	if !fake.has("MODIFY TTL toDateTime(observed_at) + INTERVAL 48 HOUR") {
 		t.Errorf("configured retention not applied: %v", fake.queries())
 	}
 }
@@ -131,7 +131,7 @@ func TestEnsureTablesRemovesTTLWhenDisabled(t *testing.T) {
 	if _, err := newClickHouseMirror(srv.URL, "telemetry_db", "u", "p"); err != nil {
 		t.Fatalf("newClickHouseMirror: %v", err)
 	}
-	if fake.has("TTL observed_at + INTERVAL") {
+	if fake.has("TTL toDateTime(observed_at) + INTERVAL") {
 		t.Errorf("TTL must be absent when retention disabled: %v", fake.queries())
 	}
 	if !fake.has("ALTER TABLE telemetry_db.bpf_histogram_buckets REMOVE TTL") {
@@ -171,7 +171,7 @@ func TestPurgeBefore(t *testing.T) {
 	if err := mirror.purgeBefore(context.Background(), cutoff); err != nil {
 		t.Fatalf("purgeBefore: %v", err)
 	}
-	want := "ALTER TABLE telemetry_db.bpf_histogram_buckets DELETE WHERE observed_at < 2026-12-01 00:00:00.000"
+	want := "ALTER TABLE telemetry_db.bpf_histogram_buckets DELETE WHERE observed_at < '2026-12-01 00:00:00.000'"
 	if !fake.has(want) {
 		t.Errorf("missing purge statement %q: %v", want, fake.queries())
 	}
@@ -190,7 +190,7 @@ func TestPurgeBeforeNilMirror(t *testing.T) {
 
 // TestChTTLSuffix 表达式口径：按 observed_at、按小时、禁用时为空。
 func TestChTTLSuffix(t *testing.T) {
-	if got := chTTLSuffix(720); got != " TTL observed_at + INTERVAL 720 HOUR" {
+	if got := chTTLSuffix(720); got != " TTL toDateTime(observed_at) + INTERVAL 720 HOUR" {
 		t.Errorf("unexpected TTL suffix: %q", got)
 	}
 	if got := chTTLSuffix(0); got != "" {
@@ -203,7 +203,7 @@ func TestChTTLSuffix(t *testing.T) {
 
 // TestChTTLExpr ALTER 用的表达式不带 TTL 关键字（避免 MODIFY TTL TTL …）。
 func TestChTTLExpr(t *testing.T) {
-	if got := chTTLExpr(720); got != "observed_at + INTERVAL 720 HOUR" {
+	if got := chTTLExpr(720); got != "toDateTime(observed_at) + INTERVAL 720 HOUR" {
 		t.Errorf("unexpected TTL expr: %q", got)
 	}
 	if got := chTTLExpr(0); got != "" {

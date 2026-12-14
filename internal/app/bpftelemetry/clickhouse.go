@@ -162,7 +162,10 @@ func (c *clickhouseMirror) purgeBefore(ctx context.Context, cutoff time.Time) er
 		return nil
 	}
 	for _, table := range []string{c.bucketTable, c.eventTable} {
-		stmt := fmt.Sprintf("ALTER TABLE %s.%s DELETE WHERE observed_at < %s",
+		// ★ 时间必须带引号：ClickHouse 的内联 SQL 里未加引号的日期字面量
+		//   会被解析成语法错误（SYNTAX_ERROR），purge 静默失败 ⇒ 镜像表只增
+		//   不减（best-effort 只记一条警告）。真实环境验证见 issue #49。
+		stmt := fmt.Sprintf("ALTER TABLE %s.%s DELETE WHERE observed_at < '%s'",
 			c.database, table, chTime(cutoff))
 		if _, err := c.exec(ctx, stmt); err != nil {
 			return err
@@ -243,11 +246,20 @@ func chRetentionHours() int {
 
 // chTTLExpr 生成 TTL 表达式（不含 TTL 关键字）。按 observed_at 过期——与
 // 关系库删除列（observed_at < cutoff）同列同语义；返回空串表示不设 TTL。
+//
+// ★ 必须显式转 DateTime：ClickHouse 不接受结果为 DateTime64 的 TTL 表达式
+//
+//	（BAD_TTL_EXPRESSION: "TTL expression result column should have DateTime
+//	or Date type, but has DateTime64(3)"）。直接写 observed_at + INTERVAL 会让
+//	建表与 MODIFY TTL 双双失败 ⇒ 镜像面静默停用（best-effort 只会记一条
+//	警告日志），真实环境验证见 issue #49。
+//	表级 TTL 本身只在后台 merge 时生效，确定性的清理路径是 RunRetention 的
+//	主动 DELETE（按 observed_at 原列比较，不受此处秒级截断影响）。
 func chTTLExpr(hours int) string {
 	if hours <= 0 {
 		return ""
 	}
-	return fmt.Sprintf("observed_at + INTERVAL %d HOUR", hours)
+	return fmt.Sprintf("toDateTime(observed_at) + INTERVAL %d HOUR", hours)
 }
 
 // chTTLSuffix 生成 CREATE TABLE 用的表级 TTL 子句（含 TTL 关键字）。
