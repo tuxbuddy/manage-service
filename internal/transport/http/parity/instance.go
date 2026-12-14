@@ -16,6 +16,7 @@ import (
 
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	instancesvc "github.com/tuxbuddy/manage-service/internal/app/instance"
+	"github.com/tuxbuddy/manage-service/internal/pkg/csvx"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 
@@ -477,23 +478,31 @@ func exportAgents(ctx context.Context, c *app.RequestContext) {
 		resp.Success(c, map[string]any{"list": views})
 		return
 	}
+	body := agentsCSV(views)
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=agents-%d.csv", projectID))
+	c.SetContentType("text/csv; charset=utf-8")
+	c.SetBodyString(body)
+}
+
+// agentsCSV 组装主机清单 CSV（issue #72）：每个单元格先过 csvx.Row 中和公式
+// 前缀（hostname / maintainer 等为 agent 自报或批量导入的外部可控输入），
+// encoding/csv 只负责分隔符转义，两层防护缺一不可。
+func agentsCSV(views []*agentsvc.View) string {
 	var buf bytes.Buffer
 	writer := csv.NewWriter(&buf)
-	_ = writer.Write([]string{"id", "agent_uuid", "hostname", "ip", "mac", "asset_id", "sn",
+	_ = writer.Write(csvx.Row("id", "agent_uuid", "hostname", "ip", "mac", "asset_id", "sn",
 		"os_name", "os_kernel", "arch", "server_sub_type", "project_id", "cluster_id",
-		"maintainer", "maintainer_bak", "status", "online", "agent_version"})
+		"maintainer", "maintainer_bak", "status", "online", "agent_version"))
 	for _, item := range views {
-		_ = writer.Write([]string{
+		_ = writer.Write(csvx.Row(
 			strconv.FormatUint(item.ID, 10), item.AgentUUID, item.Hostname, item.IP, item.MAC,
 			item.AssetID, item.SN, item.OSName, item.OSKernel, item.Arch, item.ServerSubType,
 			strconv.FormatUint(item.ProjectID, 10), strconv.FormatUint(item.ClusterID, 10),
 			item.Maintainer, item.MaintainerBak, item.Status, item.Online, item.AgentVersion,
-		})
+		))
 	}
 	writer.Flush()
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=agents-%d.csv", projectID))
-	c.SetContentType("text/csv; charset=utf-8")
-	c.SetBodyString(buf.String())
+	return buf.String()
 }
 
 type manualAgentReq struct {

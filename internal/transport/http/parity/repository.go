@@ -13,6 +13,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 
 	repoApp "github.com/tuxbuddy/manage-service/internal/app/repository"
+	"github.com/tuxbuddy/manage-service/internal/pkg/csvx"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
@@ -525,12 +526,12 @@ func exportRepositoryInventory(ctx context.Context, c *app.RequestContext) {
 	}
 	var buf bytes.Buffer
 	writer := csv.NewWriter(&buf)
-	_ = writer.Write([]string{"name", "version", "release", "epoch", "arch", "location", "size",
-		"checksum_type", "checksum", "summary", "quarantined"})
+	_ = writer.Write(csvx.Row("name", "version", "release", "epoch", "arch", "location", "size",
+		"checksum_type", "checksum", "summary", "quarantined"))
 	for _, row := range rows {
-		_ = writer.Write([]string{row.Name, row.Version, row.Release, row.Epoch, row.Arch,
+		_ = writer.Write(csvx.Row(row.Name, row.Version, row.Release, row.Epoch, row.Arch,
 			row.Location, strconv.FormatInt(row.Size, 10), row.ChecksumType, row.Checksum,
-			row.Summary, strconv.FormatBool(row.Quarantined)})
+			row.Summary, strconv.FormatBool(row.Quarantined)))
 	}
 	writer.Flush()
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=repository-%d-packages.csv", repositoryID))
@@ -1496,10 +1497,10 @@ func exportRepositoryValidationReport(ctx context.Context, c *app.RequestContext
 	}
 	var buf bytes.Buffer
 	writer := csv.NewWriter(&buf)
-	_ = writer.Write([]string{"package_id", "name", "version", "release", "arch", "quarantined", "issues"})
+	_ = writer.Write(csvx.Row("package_id", "name", "version", "release", "arch", "quarantined", "issues"))
 	for _, row := range rows {
-		_ = writer.Write([]string{strconv.FormatUint(row.PackageID, 10), row.Name, row.Version,
-			row.Release, row.Arch, strconv.FormatBool(row.Quarantined), row.Issues})
+		_ = writer.Write(csvx.Row(strconv.FormatUint(row.PackageID, 10), row.Name, row.Version,
+			row.Release, row.Arch, strconv.FormatBool(row.Quarantined), row.Issues))
 	}
 	writer.Flush()
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=repository-%d-validation.csv", repositoryID))
@@ -1718,15 +1719,15 @@ func exportDistributions(ctx context.Context, c *app.RequestContext) {
 	}
 	var buffer bytes.Buffer
 	writer := csv.NewWriter(&buffer)
-	_ = writer.Write([]string{"id", "repository_id", "revision_id", "agent_id", "status", "message",
-		"created_at", "updated_at"})
+	_ = writer.Write(csvx.Row("id", "repository_id", "revision_id", "agent_id", "status", "message",
+		"created_at", "updated_at"))
 	for _, row := range rows {
-		_ = writer.Write([]string{
+		_ = writer.Write(csvx.Row(
 			strconv.FormatUint(row.ID, 10), strconv.FormatUint(row.RepositoryID, 10),
 			strconv.FormatUint(row.RevisionID, 10), strconv.FormatUint(row.AgentID, 10),
 			row.Status, row.Message, row.CreatedAt.Format("2006-01-02 15:04:05"),
 			row.UpdatedAt.Format("2006-01-02 15:04:05"),
-		})
+		))
 	}
 	writer.Flush()
 	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="repository-%d-distributions.csv"`, repositoryID))

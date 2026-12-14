@@ -29,6 +29,7 @@ import (
 	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/pkg/csvx"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
@@ -203,6 +204,11 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 	}
 	if in.IP != "" && net.ParseIP(in.IP) == nil {
 		return nil, apperrors.BadRequest("ip is not a valid address")
+	}
+	// 注册面 hostname 自报（issue #72 期望 3）：拒绝公式风险首字符，从源头
+	// 减少导出侧脏数据（与导出中和共用 csvx.HasFormulaPrefix 判据）。
+	if csvx.HasFormulaPrefix(in.Hostname) {
+		return nil, apperrors.BadRequest("hostname starts with an invalid character")
 	}
 	if err := s.enforceAllowlist(ctx, in); err != nil {
 		return nil, err
@@ -666,6 +672,17 @@ func validateManualInput(in ManualInput) error {
 			return err
 		}
 	}
+	// 批量导入的 hostname / maintainer 是 CSV 导出列（issue #72 期望 3）：
+	// 拒绝公式风险首字符，与导出侧 csvx 中和共用同一判据。
+	for _, c := range []struct{ field, value string }{
+		{"hostname", in.Hostname},
+		{"maintainer", in.Maintainer},
+		{"maintainer_bak", in.MaintainerBak},
+	} {
+		if csvx.HasFormulaPrefix(c.value) {
+			return apperrors.BadRequest(c.field + " starts with an invalid character")
+		}
+	}
 	// 格式校验：IP / MAC / 设备类型。
 	if err := validateIP(in.IP); err != nil {
 		return err
@@ -747,6 +764,19 @@ func validateAssetUpdate(in AssetUpdate) error {
 	for _, c := range checks {
 		if err := checkPtrLen(c.field, c.value, c.max); err != nil {
 			return err
+		}
+	}
+	// 资产更新同口径（issue #72 期望 3）：hostname / maintainer 公式前缀拒绝。
+	for _, c := range []struct {
+		field string
+		value *string
+	}{
+		{"hostname", in.Hostname},
+		{"maintainer", in.Maintainer},
+		{"maintainer_bak", in.MaintainerBak},
+	} {
+		if c.value != nil && csvx.HasFormulaPrefix(*c.value) {
+			return apperrors.BadRequest(c.field + " starts with an invalid character")
 		}
 	}
 	if in.IP != nil {
