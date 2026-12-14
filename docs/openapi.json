@@ -5109,6 +5109,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "evidence": {
+            "type": "string"
+          },
           "fired_at": {
             "format": "date-time",
             "type": "string"
@@ -5199,6 +5202,9 @@
           "auto_diagnose": {
             "type": "boolean"
           },
+          "comparator": {
+            "type": "string"
+          },
           "cooldown_sec": {
             "type": "integer"
           },
@@ -5221,6 +5227,9 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "evidence_kind": {
+            "type": "string"
           },
           "id": {
             "format": "int64",
@@ -7294,6 +7303,9 @@
           "auto_diagnose": {
             "type": "boolean"
           },
+          "comparator": {
+            "type": "string"
+          },
           "cooldown_sec": {
             "type": "integer"
           },
@@ -7305,6 +7317,9 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "evidence_kind": {
+            "type": "string"
           },
           "kind": {
             "type": "string"
@@ -7335,6 +7350,8 @@
           "kind",
           "severity",
           "quantile",
+          "comparator",
+          "evidence_kind",
           "threshold",
           "duration_sec",
           "auto_diagnose",

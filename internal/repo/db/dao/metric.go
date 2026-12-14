@@ -63,6 +63,38 @@ func (r *MetricRepository) Query(ctx context.Context, projectID, agentID uint64,
 	return rows, nil
 }
 
+// QueryByAgents 按节点集合 / 指标 / 时间窗口查询原始采样点（告警评估引擎
+// 内部面，issue #37）：与 Query 同序契约（时间升序，limit 截断保留最新）。
+func (r *MetricRepository) QueryByAgents(ctx context.Context, agentIDs []uint64, metric string,
+	from, to time.Time, limit int,
+) ([]*model.MetricSample, error) {
+	if len(agentIDs) == 0 {
+		return []*model.MetricSample{}, nil
+	}
+	query := r.db.WithContext(ctx).Table("metric_samples").
+		Where("agent_id IN ?", agentIDs)
+	if metric != "" {
+		query = query.Where("metric = ?", metric)
+	}
+	if !from.IsZero() {
+		query = query.Where("ts >= ?", from)
+	}
+	if !to.IsZero() {
+		query = query.Where("ts <= ?", to)
+	}
+	if limit <= 0 || limit > 10000 {
+		limit = 2000
+	}
+	var rows []*model.MetricSample
+	if err := query.Order("ts DESC").Limit(limit).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
+	return rows, nil
+}
+
 // Names 返回项目内出现过的指标名。
 func (r *MetricRepository) Names(ctx context.Context, projectID uint64) ([]string, error) {
 	var names []string

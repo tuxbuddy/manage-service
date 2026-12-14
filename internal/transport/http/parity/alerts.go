@@ -43,6 +43,8 @@ type alertRuleReq struct {
 	Kind                 string  `json:"kind"`
 	Severity             string  `json:"severity"`
 	Quantile             string  `json:"quantile"`
+	Comparator           string  `json:"comparator"`
+	EvidenceKind         string  `json:"evidence_kind"`
 	Threshold            float64 `json:"threshold"`
 	DurationSec          int     `json:"duration_sec"`
 	AutoDiagnose         bool    `json:"auto_diagnose"`
@@ -55,7 +57,8 @@ type alertRuleReq struct {
 func (r alertRuleReq) toInput() alertapp.RuleInput {
 	return alertapp.RuleInput{
 		Name: r.Name, Source: r.Source, Kind: r.Kind, Severity: r.Severity,
-		Quantile: r.Quantile, Threshold: r.Threshold, DurationSec: r.DurationSec,
+		Quantile: r.Quantile, Comparator: r.Comparator, EvidenceKind: r.EvidenceKind,
+		Threshold: r.Threshold, DurationSec: r.DurationSec,
 		AutoDiagnose: r.AutoDiagnose, Template: r.Template,
 		DiagnosisDurationSec: r.DiagnosisDurationSec, CooldownSec: r.CooldownSec,
 		Enabled: r.Enabled,

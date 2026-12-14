@@ -1,6 +1,6 @@
-# 内核异常告警与 L1→L2 自动限时诊断联动（issue #10）
+# 内核异常告警与 L1→L2 自动限时诊断联动（issue #10 / #37）
 
-- 更新日期：2026-12-13
+- 更新日期：2026-12-14
 - 相关：本仓 #3（Task Domain）、#6（Resource Contract）、#8（bpf 遥测摄取）、
   #9（远程诊断任务 API）、manage-agent#1（节点侧探针）、ai-service#5（证据分析）
 - 控制面实现：`internal/app/alert`（服务 + 评估引擎 + 联动端口）、
@@ -9,7 +9,7 @@
 
 ## 设计要点
 
-1. **两类触发源，与 #8 遥测同源**：
+1. **三类触发源，与 #8 遥测同源**：
    - **内核事件**（`source=event`）：窗口内按节点聚合 `bpf_kernel_events`，
      计数 ≥ `threshold`（缺省 1，出现即触发）即命中；`severity` 为最低
      级别过滤（info < warning < critical）。
@@ -23,6 +23,21 @@
    | run queue P99 > 50ms 持续 5m | histogram | `sched.runqlat` | 50000（usec，与遥测同单位） | 300s |
    | 块 IO P99 > 100ms | histogram | `blockio.latency` | 100000 | 300s |
    | TCP 重传 5 分钟 ≥ 20 次 | event | `net.tcp_retrans` | 20 | 300s |
+   - **指标序列阈值**（`source=metric`，issue #37）：窗口内对 `metric_samples`
+     序列按 `comparator` 判定——`above`（窗口最大值 > 阈值，缺省）/
+     `below`（窗口最小值 < 阈值）/ `growth`（末样本 − 首样本 > 阈值，
+     至少 2 个样本）。`threshold` 必须显式为正；`severity` 为命中告警的
+     静态严重级（缺省 warning）；`evidence_kind`（可选）挂接同窗口该 kind
+     的内核证据事件（`event_id` + `artifact_ref`）写入告警实例 `evidence`
+     字段，供控制台回溯取证。窗口内无样本不判定（指标断链宁可漏报）。
+
+   | 典型规则 | source | kind | comparator | threshold |
+   |---|---|---|---|---|
+   | SMART 不可纠正扇区 ≥ 1 | metric | `disk_health.smart.offline_uncorrectable` | above | 1 |
+   | Pending 扇区 5 分钟净增长 ≥ 8 | metric | `disk_health.smart.current_pending_sector` | growth | 8 |
+   | kmsg 窗口 IO error 突增 | metric | `disk_health.kmsg.window_io_errors` | above | 5 |
+   | 磁盘温度越界（上下限各一条） | metric | `disk_health.hwmon.temp_c` | above / below | 45 / 5 |
+
 
 2. **防风暴（硬约束，验收第 3 条）**：
    - **去重**：同一规则 + 同一节点在告警存续期（firing/diagnosing）只有一条
@@ -51,6 +66,7 @@
    | `blockio.*` | `blockio_slow` | medium | 允许（双门控下） |
    | `memory.*`（oom / direct_reclaim） | `sched_offcpu` | medium | 允许（双门控下；直接回收/分配停顿体现在阻塞栈） |
    | `sched.*`（runqlat） | `sched_offcpu` | medium | 允许（双门控下） |
+   | `disk_health.*`（issue #37 坏盘指标族） | `blockio_slow` | medium | 允许（双门控下） |
    | 其余 | `sched_offcpu` | medium | 允许（风险最低的通用探针） |
 
    规则创建期即拒绝「auto_diagnose + 显式高危模板」的组合；高危模板
@@ -128,6 +144,9 @@
 }
 ```
 
+`source=metric` 时额外可用 `comparator`（`above` 缺省 / `below` / `growth`）
+与 `evidence_kind`（共享 bpf-event kind 表内的证据事件 kind，如 `disk.smart`）。
+
 ## 与 ai-service 的衔接
 
 诊断任务完成后证据（内联 JSON / artifact_ref + sha256 + TTL）随
@@ -139,4 +158,7 @@
 `internal/app/alert` 服务层 + 引擎层单测（时钟 / 诊断联动端口 / 通知端口
 全部注入 fake；遥测数据经真实 dao 写入内存库）：阈值/持续窗口/严重级、
 去重、冷却、双门控、高危拦截、节点禁用、单节点并发上限、完成回写
-（succeeded/failed/unknown）、Webhook 成败、规则 CRUD 校验与可见性。
+（succeeded/failed/unknown）、Webhook 成败、规则 CRUD 校验与可见性；
+metric 规则族（above/below/growth 判定、证据充分性、evidence_kind 回溯、
+disk_health 样本经真实 plugindata 摄取链路 → metric_samples → 命中 →
+evidence 可查的端到端）。

@@ -48,7 +48,7 @@ func TestCreateRuleValidation(t *testing.T) {
 		in   RuleInput
 	}{
 		{"缺名称", RuleInput{Source: "event", Kind: "memory.oom"}},
-		{"非法触发源", RuleInput{Name: "x", Source: "metric", Kind: "memory.oom"}},
+		{"非法触发源", RuleInput{Name: "x", Source: "webhook", Kind: "memory.oom"}},
 		{"缺 kind", RuleInput{Name: "x", Source: "event"}},
 		{"非法分位数", RuleInput{Name: "x", Source: "histogram", Kind: "k",
 			Threshold: 1, Quantile: "p90"}},

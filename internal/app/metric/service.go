@@ -167,6 +167,30 @@ func (s *Service) Query(ctx context.Context, operator *model.User, q Query) ([]*
 	return rows, nil
 }
 
+// AgentSeries 按节点集合取窗口内指标序列（告警评估引擎内部面，issue #37：
+// 免操作者上下文，节点集合由调用方按规则所属项目圈定）。存储层与查询面
+// 同源：ClickHouse 启用时走 CH，否则关系库。
+func (s *Service) AgentSeries(ctx context.Context, agentIDs []uint64, metric string,
+	from, to time.Time, limit int,
+) ([]*model.MetricSample, error) {
+	if len(agentIDs) == 0 {
+		return []*model.MetricSample{}, nil
+	}
+	metric = strings.TrimSpace(metric)
+	if s.ch != nil {
+		rows, err := s.ch.Query(ctx, agentIDs, metric, from, to, limit)
+		if err != nil {
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "query agent metric series failed", err)
+		}
+		return rows, nil
+	}
+	rows, err := s.metrics.QueryByAgents(ctx, agentIDs, metric, from, to, limit)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "query agent metric series failed", err)
+	}
+	return rows, nil
+}
+
 func (s *Service) Names(ctx context.Context, operator *model.User, projectID uint64) ([]string, error) {
 	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
 		return nil, err

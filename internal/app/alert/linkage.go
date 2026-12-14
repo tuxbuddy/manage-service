@@ -89,11 +89,13 @@ func (l diagnosisLink) CancelTask(ctx context.Context, taskID uint64, actor, rea
 }
 
 // defaultTemplateFor 异常类别 → 白名单诊断模板的缺省映射（规则未显式指定
-// Template 时生效）。映射依据：异常面与探针观测面的对应关系——
+// Template 时生效）。映射依据：异常面与探针观测面的对应关系：
 //
 //   - net.*（skb_drop / tcp_retrans）→ net_path（高危：自动联动会被诊断域
 //     拒绝，规则创建期即拒绝 auto+高危组合，此类规则只能「仅告警人工诊断」）；
 //   - blockio.*（latency 等）→ blockio_slow（慢 IO / 块设备延迟专项）；
+//   - disk_health.*（issue #37 坏盘指标族）→ blockio_slow（SMART 劣化 / kmsg
+//     IO error / EDAC 的观测面同为块设备路径，专项探针直接覆盖）；
 //   - memory.*（oom / direct_reclaim）→ sched_offcpu（直接回收与分配停顿
 //     表现为阻塞栈，Off-CPU 分析可见回收路径）；
 //   - sched.*（runqlat）→ sched_offcpu（调度延迟即 runnable 但不上 CPU）；
@@ -104,7 +106,7 @@ func defaultTemplateFor(kind string) string {
 	switch {
 	case strings.HasPrefix(kind, "net."):
 		return model.DiagnosisTemplateNetPath
-	case strings.HasPrefix(kind, "blockio."):
+	case strings.HasPrefix(kind, "blockio."), strings.HasPrefix(kind, "disk_health."):
 		return model.DiagnosisTemplateBlockIOSlow
 	case strings.HasPrefix(kind, "cpu."):
 		return model.DiagnosisTemplateSchedOffCPU
@@ -120,6 +122,7 @@ func TemplateMappings() []map[string]string {
 	for _, m := range []struct{ prefix, template string }{
 		{"net.*", model.DiagnosisTemplateNetPath},
 		{"blockio.*", model.DiagnosisTemplateBlockIOSlow},
+		{"disk_health.*", model.DiagnosisTemplateBlockIOSlow},
 		{"memory.*", model.DiagnosisTemplateSchedOffCPU},
 		{"sched.*", model.DiagnosisTemplateSchedOffCPU},
 		{"cpu.*", model.DiagnosisTemplateSchedOffCPU},

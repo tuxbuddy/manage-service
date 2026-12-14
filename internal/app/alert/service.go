@@ -25,8 +25,10 @@ import (
 	"gorm.io/gorm"
 
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
+	"github.com/tuxbuddy/manage-service/internal/app/bpfevent"
 	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
 	diagnosisapp "github.com/tuxbuddy/manage-service/internal/app/diagnosis"
+	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -59,6 +61,7 @@ type Service struct {
 	projects *projectsvc.Service
 	audit    *auditsvc.Service
 	bpf      *bpfQuerier
+	metrics  *metricQuerier
 	link     DiagnosisLinker
 	notify   Notifier
 	// now 时钟注入点（测试固定时间；缺省 UTC 真实时钟）。
@@ -79,6 +82,7 @@ func newService(link DiagnosisLinker, notify Notifier) *Service {
 		projects: projectsvc.NewService(),
 		audit:    auditsvc.NewService(),
 		bpf:      &bpfQuerier{svc: bpftelemetry.NewService()},
+		metrics:  &metricQuerier{svc: metricsvc.NewService()},
 		link:     link,
 		notify:   notify,
 		now:      func() time.Time { return time.Now().UTC() },
@@ -94,6 +98,8 @@ type RuleInput struct {
 	Kind                 string
 	Severity             string
 	Quantile             string
+	Comparator           string
+	EvidenceKind         string
 	Threshold            float64
 	DurationSec          int
 	AutoDiagnose         bool
@@ -112,9 +118,9 @@ func (s *Service) validateRule(in RuleInput) (RuleInput, error) {
 	}
 	out.Source = strings.ToLower(strings.TrimSpace(in.Source))
 	switch out.Source {
-	case model.AlertSourceEvent, model.AlertSourceHistogram:
+	case model.AlertSourceEvent, model.AlertSourceHistogram, model.AlertSourceMetric:
 	default:
-		return out, apperrors.BadRequest("source must be event or histogram")
+		return out, apperrors.BadRequest("source must be event, histogram or metric")
 	}
 	out.Kind = strings.TrimSpace(in.Kind)
 	if out.Kind == "" {
@@ -125,8 +131,10 @@ func (s *Service) validateRule(in RuleInput) (RuleInput, error) {
 		if severityRank(out.Severity) < 0 {
 			return out, apperrors.BadRequest("severity must be info, warning or critical")
 		}
-		if out.Source != model.AlertSourceEvent {
-			return out, apperrors.BadRequest("severity filter only applies to event rules")
+		// 事件源 = 最低级别过滤；指标源 = 规则静态严重级（命中告警的级别）。
+		// 直方图源没有严重级概念，保持拒绝。
+		if out.Source == model.AlertSourceHistogram {
+			return out, apperrors.BadRequest("severity only applies to event or metric rules")
 		}
 	}
 	if out.Quantile != "" {
@@ -138,11 +146,47 @@ func (s *Service) validateRule(in RuleInput) (RuleInput, error) {
 			return out, apperrors.BadRequest("quantile only applies to histogram rules")
 		}
 	}
+	// 指标规则专属字段（issue #37）：比较符缺省 above；证据 kind 必须在共享
+	// bpf-event kind 表内（拼错的证据 kind 会在创建期即被拒绝，而不是评估期
+	// 静默挂不上证据）。两者只允许出现在 metric 源上。
+	out.Comparator = strings.ToLower(strings.TrimSpace(in.Comparator))
+	if out.Comparator != "" {
+		if out.Source != model.AlertSourceMetric {
+			return out, apperrors.BadRequest("comparator only applies to metric rules")
+		}
+		switch out.Comparator {
+		case model.AlertComparatorAbove, model.AlertComparatorBelow, model.AlertComparatorGrowth:
+		default:
+			return out, apperrors.BadRequest("comparator must be above, below or growth")
+		}
+	}
+	if out.Source == model.AlertSourceMetric && out.Comparator == "" {
+		out.Comparator = model.AlertComparatorAbove
+	}
+	out.EvidenceKind = strings.ToLower(strings.TrimSpace(in.EvidenceKind))
+	if out.EvidenceKind != "" {
+		if out.Source != model.AlertSourceMetric {
+			return out, apperrors.BadRequest("evidence_kind only applies to metric rules")
+		}
+		if _, ok := bpfevent.KindOf(out.EvidenceKind); !ok {
+			return out, apperrors.BadRequest("evidence_kind must be a known bpf-event kind " +
+				"(e.g. disk.smart, blockio.error, memory.edac)")
+		}
+	}
 	if out.Threshold <= 0 {
 		if out.Source == model.AlertSourceHistogram {
 			return out, apperrors.BadRequest("histogram rule requires a positive threshold")
 		}
+		if out.Source == model.AlertSourceMetric {
+			// 指标规则阈值必须显式为正：above/below/growth 语义都以阈值为
+			// 基准，缺省 0 会让「出现正值即触发」类规则静默误配。
+			return out, apperrors.BadRequest("metric rule requires a positive threshold")
+		}
 		out.Threshold = 1 // 事件规则缺省「出现即触发」
+	}
+	// metric 源缺省严重级（命中告警的静态级别；事件源的 severity 是过滤器）。
+	if out.Source == model.AlertSourceMetric && out.Severity == "" {
+		out.Severity = "warning"
 	}
 	if out.DurationSec < 0 {
 		return out, apperrors.BadRequest("duration_sec must be non-negative")
@@ -205,6 +249,7 @@ func (s *Service) CreateRule(ctx context.Context, operator *model.User, projectI
 	row := &model.AlertRule{
 		ProjectID: projectID, Name: norm.Name, Source: norm.Source, Kind: norm.Kind,
 		Severity: norm.Severity, Quantile: norm.Quantile, Threshold: norm.Threshold,
+		Comparator: norm.Comparator, EvidenceKind: norm.EvidenceKind,
 		DurationSec: norm.DurationSec, AutoDiagnose: norm.AutoDiagnose,
 		Template: norm.Template, DiagnosisDurationSec: norm.DiagnosisDurationSec,
 		CooldownSec: norm.CooldownSec, Enabled: enabled,
@@ -244,6 +289,7 @@ func (s *Service) UpdateRule(ctx context.Context, operator *model.User, ruleID u
 		"auto_diagnose": norm.AutoDiagnose, "template": norm.Template,
 		"diagnosis_duration_sec": norm.DiagnosisDurationSec,
 		"cooldown_sec":           norm.CooldownSec, "enabled": enabled,
+		"comparator": norm.Comparator, "evidence_kind": norm.EvidenceKind,
 		"updated_at": s.now(),
 	}
 	if err := s.rules.UpdateRule(ctx, ruleID, fields); err != nil {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
 	diagnosisapp "github.com/tuxbuddy/manage-service/internal/app/diagnosis"
+	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	taskpkg "github.com/tuxbuddy/manage-service/internal/app/task"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -31,6 +33,10 @@ type Logger interface {
 // bpfQuerier 遥测查询薄封装：评估引擎走免用户上下文的内部查询面
 // （agent 集合由引擎按规则所属项目圈定；见 bpftelemetry 对应方法注释）。
 type bpfQuerier struct{ svc *bpftelemetry.Service }
+
+// metricQuerier 指标序列查询薄封装（issue #37）：metric 规则走 metric 服务的
+// AgentSeries 内部面（与控制台查询同存储：ClickHouse 或关系库）。
+type metricQuerier struct{ svc *metricsvc.Service }
 
 // evalInterval 评估周期（秒），收敛到 [10, 3600]。
 func evalInterval(cfg conf.AlertConfig) time.Duration {
@@ -97,6 +103,8 @@ func (s *Service) EvaluateOnce(ctx context.Context) (int, error) {
 			breaches = s.evalEventRule(ctx, rule, ids, now)
 		case model.AlertSourceHistogram:
 			breaches = s.evalHistogramRule(ctx, rule, ids, now)
+		case model.AlertSourceMetric:
+			breaches = s.evalMetricRule(ctx, rule, ids, now)
 		}
 		for _, b := range breaches {
 			if created := s.fire(ctx, rule, byID[b.agentID], b); created {
@@ -115,6 +123,9 @@ type breach struct {
 	detail string
 	// severity 命中事件的最高严重级（事件源用；直方图源为空）。
 	severity string
+	// evidence 结构化证据回溯引用（JSON 对象；issue #37：指标样本 + 关联
+	// 内核证据事件的 event_id / artifact_ref，空串 = 无证据可挂）。
+	evidence string
 }
 
 // evalEventRule 事件规则：窗口内（DurationSec，缺省 300s）按节点聚合
@@ -165,9 +176,25 @@ func (s *Service) evalEventRule(ctx context.Context, rule *model.AlertRule,
 			"samples": sampleList,
 		})
 		out = append(out, breach{agentID: agentID, value: float64(count),
-			detail: truncateDetail(detail), severity: topSeverity[agentID]})
+			detail: truncateDetail(detail), severity: topSeverity[agentID],
+			evidence: truncateDetail(eventEvidence(samples[agentID]))})
 	}
 	return out
+}
+
+// eventEvidence 事件规则的结构化证据回溯（issue #37）：命中窗口内的内核
+// 事件 event_id + artifact_ref（有界 5 条，与 detail 快照同源）。
+func eventEvidence(events []*model.BPFKernelEvent) []byte {
+	refs := []map[string]any{}
+	for _, event := range events {
+		refs = append(refs, map[string]any{
+			"event_id": event.EventID, "kind": event.Kind,
+			"artifact_ref": event.ArtifactRef, "severity": event.Severity,
+			"observed_at": event.ObservedAt,
+		})
+	}
+	raw, _ := json.Marshal(map[string]any{"events": refs})
+	return raw
 }
 
 // evalHistogramRule 直方图规则：持续窗口切成 N 个 ~60s 时间片，每片做桶
@@ -232,6 +259,148 @@ func (s *Service) evalHistogramRule(ctx context.Context, rule *model.AlertRule,
 	return out
 }
 
+// evalMetricRule 指标阈值规则（issue #37）：窗口内对 metric_samples 序列按
+// Comparator 判定——
+//   - above：窗口最大值 > 阈值（超阈；如 SMART 不可纠正扇区、kmsg IO error 突增）；
+//   - below：窗口最小值 < 阈值（跌破下界；如温度下限）；
+//   - growth：（末样本 − 首样本）> 阈值（净增长；如 Pending 增长）。
+//
+// 证据充分性：above/below 至少 1 个样本，growth 至少 2 个——窗口内无样本
+// 不判定（指标断链宁可漏报，与直方图族一致）。命中时挂接结构化证据：
+// 触发窗口内的指标样本 +（配置了 evidence_kind 时）同窗口该 kind 的内核
+// 证据事件（event_id + artifact_ref，供控制台回溯取证）。
+func (s *Service) evalMetricRule(ctx context.Context, rule *model.AlertRule,
+	agentIDs []uint64, now time.Time,
+) []breach {
+	window := time.Duration(rule.DurationSec) * time.Second
+	if window <= 0 {
+		window = time.Duration(defaultDurationSec) * time.Second
+	}
+	from := now.Add(-window)
+	// 样本上限取 10000（与查询面一致）：窗口有界 + 每节点每指标采样稀疏，
+	// 正常量级远低于上限；截断时保留最新样本（查询面契约）。
+	samples, err := s.metrics.svc.AgentSeries(ctx, agentIDs, rule.Kind, from, now, 10000)
+	if err != nil {
+		return nil // 查询失败按「本轮无证据」处理，下轮重试
+	}
+	byAgent := map[uint64][]*model.MetricSample{}
+	for _, sample := range samples {
+		byAgent[sample.AgentID] = append(byAgent[sample.AgentID], sample)
+	}
+	comparator := rule.Comparator
+	if comparator == "" {
+		comparator = model.AlertComparatorAbove
+	}
+	// 关联证据事件一次查询（仅命中判定需要，配置了 evidence_kind 才查）。
+	evidenceByAgent := map[uint64][]*model.BPFKernelEvent{}
+	if rule.EvidenceKind != "" {
+		if events, err := s.bpf.svc.KernelEventsForAgents(ctx, agentIDs, rule.EvidenceKind,
+			from, now, 500); err == nil {
+			for _, event := range events {
+				if len(evidenceByAgent[event.AgentID]) < 5 {
+					evidenceByAgent[event.AgentID] = append(evidenceByAgent[event.AgentID], event)
+				}
+			}
+		}
+	}
+	out := []breach{}
+	for agentID, series := range byAgent {
+		sort.Slice(series, func(i, j int) bool { return series[i].TS.Before(series[j].TS) })
+		value, ok := metricBreachValue(comparator, rule.Threshold, series)
+		if !ok {
+			continue
+		}
+		detail, _ := json.Marshal(map[string]any{
+			"metric": rule.Kind, "comparator": comparator, "threshold": rule.Threshold,
+			"window_sec": int(window.Seconds()), "samples": len(series),
+			"first": map[string]any{"ts": series[0].TS, "value": series[0].Value},
+			"last":  map[string]any{"ts": series[len(series)-1].TS, "value": series[len(series)-1].Value},
+			"max":   metricSeriesMax(series), "min": metricSeriesMin(series),
+		})
+		out = append(out, breach{
+			agentID: agentID, value: value, detail: truncateDetail(detail),
+			severity: ruleSeverity(rule),
+			evidence: truncateDetail(metricEvidence(rule, series, evidenceByAgent[agentID])),
+		})
+	}
+	return out
+}
+
+// metricBreachValue 按比较符对单节点序列判定，返回 (观测值, 是否命中)。
+// 语义为严格不等（above: max > 阈值；below: min < 阈值；growth: 末−首 > 阈值），
+// 阈值 0 即「出现正值 / 任一增长即触发」。
+func metricBreachValue(comparator string, threshold float64, series []*model.MetricSample) (float64, bool) {
+	switch comparator {
+	case model.AlertComparatorBelow:
+		min := metricSeriesMin(series)
+		return min, min < threshold
+	case model.AlertComparatorGrowth:
+		if len(series) < 2 {
+			return 0, false // 增长量至少需要两个样本
+		}
+		delta := series[len(series)-1].Value - series[0].Value
+		return delta, delta > threshold
+	default: // above
+		max := metricSeriesMax(series)
+		return max, max > threshold
+	}
+}
+
+func metricSeriesMax(series []*model.MetricSample) float64 {
+	max := series[0].Value
+	for _, sample := range series[1:] {
+		if sample.Value > max {
+			max = sample.Value
+		}
+	}
+	return max
+}
+
+func metricSeriesMin(series []*model.MetricSample) float64 {
+	min := series[0].Value
+	for _, sample := range series[1:] {
+		if sample.Value < min {
+			min = sample.Value
+		}
+	}
+	return min
+}
+
+// metricEvidence 组装指标规则的结构化证据：窗口内最近 5 个指标样本 +
+// 关联内核证据事件（event_id / artifact_ref / severity / observed_at）。
+func metricEvidence(rule *model.AlertRule, series []*model.MetricSample,
+	events []*model.BPFKernelEvent,
+) []byte {
+	samples := []map[string]any{}
+	start := 0
+	if len(series) > 5 {
+		start = len(series) - 5
+	}
+	for _, sample := range series[start:] {
+		samples = append(samples, map[string]any{
+			"metric": sample.Metric, "value": sample.Value, "ts": sample.TS,
+		})
+	}
+	eventRefs := []map[string]any{}
+	for _, event := range events {
+		eventRefs = append(eventRefs, map[string]any{
+			"event_id": event.EventID, "kind": event.Kind,
+			"artifact_ref": event.ArtifactRef, "severity": event.Severity,
+			"observed_at": event.ObservedAt,
+		})
+	}
+	raw, _ := json.Marshal(map[string]any{"samples": samples, "events": eventRefs})
+	return raw
+}
+
+// ruleSeverity 规则静态严重级（metric 源）：校验期已回填缺省 warning。
+func ruleSeverity(rule *model.AlertRule) string {
+	if rule.Severity != "" {
+		return rule.Severity
+	}
+	return "warning"
+}
+
 // fire 命中处置：去重 → 冷却 → 建告警 → 自动联动 → 通知。
 // 返回是否新建了告警行。
 func (s *Service) fire(ctx context.Context, rule *model.AlertRule, agent *model.Agent,
@@ -258,7 +427,8 @@ func (s *Service) fire(ctx context.Context, rule *model.AlertRule, agent *model.
 		ResourceID: agent.AgentUUID, Kind: rule.Kind, Source: rule.Source,
 		Severity: b.severity, Value: b.value, Threshold: rule.Threshold,
 		State: model.AlertStateFiring, DetailJSON: b.detail,
-		FiredAt: now, CreatedAt: now, UpdatedAt: now,
+		EvidenceJSON: b.evidence,
+		FiredAt:      now, CreatedAt: now, UpdatedAt: now,
 	}
 	row.Summary = truncateSummary(fmt.Sprintf("%s（%s）在节点 %s 命中：观测值 %.4g，阈值 %.4g",
 		rule.Name, rule.Kind, agentHostname(agent), b.value, rule.Threshold))

@@ -21,6 +21,20 @@ const (
 	AlertSourceEvent = "event"
 	// AlertSourceHistogram eBPF 直方图分位数（bpf_histogram_buckets，如 sched.runqlat）。
 	AlertSourceHistogram = "histogram"
+	// AlertSourceMetric 指标序列阈值（metric_samples，如 disk_health.smart.offline_uncorrectable，
+	// issue #37）：窗口内按 Comparator 判定（above/below/growth），用于坏盘
+	// SMART 超阈、Pending 增长、kmsg IO error 突增、温度越界等规则。
+	AlertSourceMetric = "metric"
+)
+
+// 指标规则比较符（source=metric 专用；其余触发源必须留空）。
+const (
+	// AlertComparatorAbove 窗口最大值 > 阈值（超阈；如 SMART 不可纠正扇区、温度上限）。
+	AlertComparatorAbove = "above"
+	// AlertComparatorBelow 窗口最小值 < 阈值（跌破下界；如温度下限）。
+	AlertComparatorBelow = "below"
+	// AlertComparatorGrowth 窗口内（末样本 − 首样本）> 阈值（增长量；如 Pending 增长）。
+	AlertComparatorGrowth = "growth"
 )
 
 // 告警实例状态（对齐 issue #10 状态机；notified 不是独立状态，
@@ -46,8 +60,18 @@ type AlertRule struct {
 	Severity string `gorm:"size:16" json:"severity,omitempty"`
 	// Quantile 直方图源参与比较的分位数（p50/p95/p99；空 = p99）。
 	Quantile string `gorm:"size:8" json:"quantile,omitempty"`
+	// Comparator 指标源比较符（issue #37：above | below | growth；空 = above）。
+	// above = 窗口最大值 ≥ 阈值；below = 窗口最小值 ≤ 阈值；
+	// growth = 窗口内（末样本 − 首样本）≥ 阈值（净增长量）。仅 metric 源使用。
+	Comparator string `gorm:"size:8" json:"comparator,omitempty"`
+	// EvidenceKind 指标源命中时回溯的证据事件 kind（issue #37，仅 metric 源；
+	// 空 = 不挂接证据）。必须在共享 bpf-event kind 表内（如 disk.smart /
+	// blockio.error / memory.edac）；命中时把窗口内该 kind 的内核事件
+	// event_id + artifact_ref 写入告警实例的 evidence 字段供控制台回溯。
+	EvidenceKind string `gorm:"size:64" json:"evidence_kind,omitempty"`
 	// Threshold 阈值：直方图 = 分位数阈值（单位与遥测 kind 一致）；
-	// 事件 = 聚合窗口内的事件计数下限（缺省 1，即「出现即触发」）。
+	// 事件 = 聚合窗口内的事件计数下限（缺省 1，即「出现即触发」）；
+	// 指标 = 比较阈值（必须 > 0，语义见 Comparator：达到即命中）。
 	Threshold float64 `gorm:"not null;default:1" json:"threshold"`
 	// DurationSec 持续窗口（秒）：直方图 = 阈值需在该窗口内持续成立；
 	// 事件 = 计数聚合窗口。0 = 缺省 300。
@@ -100,6 +124,10 @@ type AlertInstance struct {
 	Summary          string `gorm:"size:255" json:"summary"`
 	// DetailJSON 触发证据快照（分位数时间片 / 事件样本 id），有界存储。
 	DetailJSON string `gorm:"type:text" json:"-"`
+	// EvidenceJSON 结构化证据回溯引用（issue #37 判据 1）：命中时关联的
+	// evidence 记录（bpf_kernel_events 的 event_id + artifact_ref）与触发
+	// 该告警的指标样本（metric + value + ts），控制台详情按此回溯取证。
+	EvidenceJSON string `gorm:"type:text" json:"evidence,omitempty"`
 	// NotifiedAt / NotifyError Webhook 通知结果（通知失败不吞告警，
 	// 错误留痕供排查；控制台告警列表始终可见）。
 	NotifiedAt  *time.Time `json:"notified_at,omitempty"`
