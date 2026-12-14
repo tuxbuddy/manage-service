@@ -112,26 +112,6 @@ func ParamsHash(durationSec int, params json.RawMessage) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func trimSpace(raw json.RawMessage) []byte {
-	// bytes.TrimSpace 的内联版（避免为一处调用引入 bytes 包语义争议）。
-	out := raw
-	for len(out) > 0 {
-		c := out[0]
-		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
-			break
-		}
-		out = out[1:]
-	}
-	for len(out) > 0 {
-		c := out[len(out)-1]
-		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
-			break
-		}
-		out = out[:len(out)-1]
-	}
-	return out
-}
-
 // ---------------------------------------------------------------------------
 // 签发 / 消费 / 补偿
 // ---------------------------------------------------------------------------
