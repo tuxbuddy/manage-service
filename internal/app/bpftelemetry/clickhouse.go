@@ -10,6 +10,13 @@
 //   - bpf_kernel_events(event_id 幂等去重, agent_id, resource_id, kind,
 //     severity, value, unit, payload_json, quality, reason,
 //     observed_at, ingested_at)
+//
+// 保留周期（issue #43）：两张镜像表都带表级 TTL，表达式与关系库同源同参
+// （conf.BPFTelemetry.RetentionHours，缺省 720 小时 = 30 天），且按
+// observed_at 过期——与关系库删除列（dao.DeleteHistogramsBefore /
+// DeleteEventsBefore 同样按 observed_at < cutoff）一致，保证两层语义相同。
+// 配置变更通过 ALTER TABLE … MODIFY TTL 生效（老表同样被修正）。
+// RetentionHours <= 0 时与关系库同语义：禁用自动清理（REMOVE TTL）。
 package bpftelemetry
 
 import (
@@ -90,6 +97,8 @@ func newClickHouseMirror(baseURL, database, user, password string) (*clickhouseM
 }
 
 func (c *clickhouseMirror) ensureTables(ctx context.Context) error {
+	hours := chRetentionHours()
+	ttl := chTTLSuffix(hours)
 	statements := []string{
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.%s (
 			agent_id UInt64,
@@ -99,7 +108,7 @@ func (c *clickhouseMirror) ensureTables(ctx context.Context) error {
 			count UInt64,
 			observed_at DateTime64(3),
 			ingested_at DateTime64(3)
-		) ENGINE = MergeTree ORDER BY (agent_id, kind, observed_at)`, c.database, c.bucketTable),
+		) ENGINE = MergeTree ORDER BY (agent_id, kind, observed_at)%s`, c.database, c.bucketTable, ttl),
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.%s (
 			event_id String,
 			agent_id UInt64,
@@ -113,9 +122,48 @@ func (c *clickhouseMirror) ensureTables(ctx context.Context) error {
 			reason String,
 			observed_at DateTime64(3),
 			ingested_at DateTime64(3)
-		) ENGINE = ReplacingMergeTree ORDER BY (event_id, observed_at)`, c.database, c.eventTable),
+		) ENGINE = ReplacingMergeTree ORDER BY (event_id, observed_at)%s`, c.database, c.eventTable, ttl),
 	}
 	for _, stmt := range statements {
+		if _, err := c.exec(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	// TTL 必须显式应用：CREATE TABLE IF NOT EXISTS 对已存在的表不会改 TTL，
+	// 配置变更（保留周期调整）只有在 MODIFY TTL 后才对老表生效。
+	// ALTER 失败只记日志：镜像本就是 best-effort 面，不能因 TTL 应用失败
+	// 让整块镜像不可用（数据仍可写，清理由 RunRetention 的 purge 兜底）。
+	if err := c.applyTTL(ctx, chTTLExpr(hours)); err != nil {
+		logCHFailure("apply ttl", err)
+	}
+	return nil
+}
+
+// applyTTL 把表级 TTL 与当前配置对齐：保留周期 > 0 时 MODIFY TTL，
+// <= 0 时 REMOVE TTL（与关系库「禁用自动清理」同语义）。
+func (c *clickhouseMirror) applyTTL(ctx context.Context, expr string) error {
+	for _, table := range []string{c.bucketTable, c.eventTable} {
+		stmt := fmt.Sprintf("ALTER TABLE %s.%s REMOVE TTL", c.database, table)
+		if expr != "" {
+			stmt = fmt.Sprintf("ALTER TABLE %s.%s MODIFY TTL %s", c.database, table, expr)
+		}
+		if _, err := c.exec(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// purgeBefore 按 cutoff 主动删除过期行（ALTER TABLE … DELETE WHERE）。
+// 表级 TTL 只在后台 merge 时生效，实际清理滞后于保留期；本方法让镜像
+// 与关系库在同一清理周期、同一切片时间上收敛。失败为 best-effort。
+func (c *clickhouseMirror) purgeBefore(ctx context.Context, cutoff time.Time) error {
+	if c == nil {
+		return nil
+	}
+	for _, table := range []string{c.bucketTable, c.eventTable} {
+		stmt := fmt.Sprintf("ALTER TABLE %s.%s DELETE WHERE observed_at < %s",
+			c.database, table, chTime(cutoff))
 		if _, err := c.exec(ctx, stmt); err != nil {
 			return err
 		}
@@ -180,6 +228,35 @@ func (c *clickhouseMirror) mirrorEvent(agentID uint64, plugin string,
 
 func logCHFailure(what string, err error) {
 	logx.Warn("clickhouse bpf "+what+" failed (best-effort)", "error", err.Error())
+}
+
+// chRetentionHours 读取镜像表保留周期（小时）。与关系库 RunRetention 同源
+// 同参：conf.BPFTelemetry.RetentionHours，缺省 720（30 天）；<= 0 表示
+// 禁用自动清理。
+func chRetentionHours() int {
+	hours := 720
+	if conf.GlobalConfig != nil && conf.GlobalConfig.BPFTelemetry.RetentionHours >= 0 {
+		hours = conf.GlobalConfig.BPFTelemetry.RetentionHours
+	}
+	return hours
+}
+
+// chTTLExpr 生成 TTL 表达式（不含 TTL 关键字）。按 observed_at 过期——与
+// 关系库删除列（observed_at < cutoff）同列同语义；返回空串表示不设 TTL。
+func chTTLExpr(hours int) string {
+	if hours <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("observed_at + INTERVAL %d HOUR", hours)
+}
+
+// chTTLSuffix 生成 CREATE TABLE 用的表级 TTL 子句（含 TTL 关键字）。
+func chTTLSuffix(hours int) string {
+	expr := chTTLExpr(hours)
+	if expr == "" {
+		return ""
+	}
+	return " TTL " + expr
 }
 
 func (c *clickhouseMirror) exec(ctx context.Context, sql string) ([]byte, error) {

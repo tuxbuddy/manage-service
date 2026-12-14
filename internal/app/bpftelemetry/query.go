@@ -437,6 +437,11 @@ func (s *Service) RunRetention(ctx context.Context, logger interface {
 			if err := s.repo.DeleteOrphanHistogramBuckets(ctx); err != nil {
 				logger.Warn("bpf bucket retention failed", "error", err.Error())
 			}
+			// ClickHouse 镜像同步按同一 cutoff 清理（表级 TTL 只在后台 merge
+			// 时生效，滞后于保留期；此处主动 DELETE 让两层在同一周期收敛）。
+			if err := s.ch.purgeBefore(ctx, cutoff); err != nil {
+				logger.Warn("clickhouse bpf retention failed", "error", err.Error())
+			}
 			if removedSamples > 0 || removedEvents > 0 {
 				logger.Info("bpf telemetry retention cleaned",
 					"histograms", removedSamples, "events", removedEvents)
