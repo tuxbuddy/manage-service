@@ -15,7 +15,7 @@
 | 主机与节点资产 | 关系库（PG / SQLite / MySQL） | 资产生命周期 | 已落地 |
 | 系统基础指标 | 关系库 `metric_samples`（缺省）/ ClickHouse（配置启用时**选层**，二选一不双写） | 30–90 天 | 已落地（OTLP 导出可选、缺省关闭；**外部 Prometheus 写入未实现**——设计中的可选项） |
 | eBPF 延迟直方图 | 关系库（近期）+ ClickHouse（长期） | 7–30 天 | 已落地 |
-| 进程级 Top-K | 关系库（指标面 `metric_samples`，`topk.` 前缀） | 7–30 天（随指标保留期，缺省 720 小时 = 30 天） | 已落地（上报契约 / 高基数上限 / Top-K 查询，见 §2.7）；⚠️ **CH 镜像未接线**——ADR-0002 §决策 1 把它归给 ClickHouse，实现无 CH 路径，见 §9 G7 |
+| 进程级 Top-K | 指标面同层（选层）：关系库 `metric_samples`（`topk.` 前缀，CH 未配置时）/ ClickHouse（配置启用时） | 7–30 天（随指标保留期，缺省 720 小时 = 30 天） | 已落地（上报契约 / 高基数上限 / Top-K 查询 / **CH 选层接线**，见 §2.7、§9 G7） |
 | 内核异常事件 | 关系库（近期）+ ClickHouse（长期） | 30–180 天 | 已落地 |
 | Profiling 制品（火焰图/栈） | 文件（本地 CAS，根目录 `ARTIFACT_ROOT`） | **168 小时（7 天）** | 已落地（CAS 落盘 + 元数据表 + 保留期清理，见 §2.5 / §3） |
 | 诊断结论与故障案例 | 关系库 | ≥180 天 | 部分落地 |
@@ -26,7 +26,9 @@
 1. **资产、配置、用户、任务归关系库**——它们低频、可变、需要事务与外键；
 2. **高频内核事件、指标、直方图归 ClickHouse**——只增不改、不需要跨行事务；
 3. **火焰图、调用栈、大型诊断包归文件或对象存储**——关系库与 ClickHouse 都不适合大二进制体；
-4. 同一份遥测允许**关系库 + ClickHouse 双写**：关系库保近期可查（ClickHouse 未启用或离线时主链路不受影响），ClickHouse 保长期分析。
+4. 分层按数据类分两型（2026-12-14 L3 评审后写死，见 §9 G7）：
+   - **bpf 面（直方图 / 内核事件）双写**——关系库始终写、ClickHouse 镜像同步写：关系库保近期可查（ClickHouse 未启用或离线时主链路不受影响），ClickHouse 保长期分析；
+   - **指标面（系统基础指标 / 进程级 Top-K）选层**——配置了 ClickHouse 就只写镜像面、查询也只读镜像面，未配置才落关系库；**两者不同时写**（否则两库分叉、容量翻倍，且清理要管两处）。
 
 > **Profiling 制品的落法**（§2.5 / §3 展开）：制品本体是**大二进制**，关系库与 ClickHouse 都不适合 ⇒ 落**本地文件的内容寻址存储**（CAS，路径 `objects/<sha[:2]>/<sha>`），元数据（文件名 / sha256 / 字节数 / 归属 / 过期时刻）落关系库 `artifacts` 表；同内容天然去重，文件按**引用计数**回收（最后一条元数据删除时才删文件）。节点侧制品（诊断 profiling 制品、file_pull 物料）建行即写过期时刻（默认 7 天）；人工上传的运维物料不自动过期。
 
@@ -164,6 +166,8 @@ TTL toDateTime(observed_at) + INTERVAL 720 HOUR;   -- 同上
 ### 2.7 进程级 Top-K 序列（指标面，issue #54）
 
 Top-K 序列**不新建表**：落指标面 `metric_samples`，以保留前缀 `topk.` 与主机级指标分流，维度标签白名单仅 `pid` / `comm` / `container` 三类（§7 上限）。同表直接继承三个既有面：ClickHouse 指标镜像（§2.6 同款 best-effort，配置启用时生效）、保留期（§3 指标行，缺省 720 小时 = 30 天）、选层口径（配置了 ClickHouse 走镜像面，否则关系库——与指标面完全同口径，不另立分层）。
+
+> **实现状态（2026-12-14）**：Top-K 原先直插关系库 `dao.MetricRepository`，**绕过了选层**——CH 启用时既不进镜像面、又与普通指标分处两库（L3 评审发现，§9 G7）。现已改走指标面存储层（`metric.Service` 的 `InsertSamples` / `QuerySamples` / `PurgeBefore`，与 `Ingest`/`Query` 同一个存储分支），并由真实 ClickHouse 24.8 用例 `TestTopKIngestAndQueryThroughClickHouse` 背书：CH 启用时关系库 0 行、镜像面可查、TopK 查询结果一致。
 
 | 字段 | 来源 | 说明 |
 |---|---|---|
@@ -331,7 +335,7 @@ Top-K 序列**不新建表**：落指标面 `metric_samples`，以保留前缀 `
 | G4 | ~~缺判别性用例；摘要行/桶行截断口径不一致，分母可能被低估~~ → **已解决**（分布与分母同源 + 截断语义统一 + `truncated` 标注 + 判别性用例带红绿验证） | [manage-service#45](https://github.com/tuxbuddy/manage-service/issues/45) ✅ |
 | G5 | ~~进程级 Top-K 与 Profiling 制品的存储归属未落地~~ → **两侧均已落地**：制品侧（CAS 落盘 + 归属/过期口径 + 保留期清理 + 孤儿上传会话清理，schema 见 §2.5、TTL 见 #53）；Top-K 侧（上报契约 `POST /agents/:id/topk` + 指标面存储 §2.7 + 保留期 §3 + 高基数上限 §7（K=10 / 维度上限 / 序列上限 + 丢弃淘汰计数）+ 查询 `GET /projects/:id/metrics/topk`，用例见 `internal/app/toptelemetry` 与 `internal/transport/http/parity/topk_test.go`） | [manage-service#53](https://github.com/tuxbuddy/manage-service/issues/53) ✅ / [manage-service#54](https://github.com/tuxbuddy/manage-service/issues/54) ✅ |
 | G6 | ~~诊断结论与故障案例的 180 天保留未全量落实~~ → **已解决**（ai-service 侧：保留期下限 180 天 + 清理器已接线；⚠️ 本行原指针 #8 / #9 指向的是「诊断结论结构化 / 故障集评测」主题，与 180 天保留无关，本次更正为真正跟踪该保留期的单） | [ai-service#7](https://github.com/tuxbuddy/ai-service/issues/7) ✅ |
-| G7 | **CH 归属与 [ADR-0002](https://github.com/tuxbuddy/TuxBuddy/blob/main/docs/ADRs/ADR-0002-unified-system-telemetry-storage.md) §决策 1 不一致**（2026-12-14 L3 评审发现）：① 指标面在 CH 启用时是「选层」（只写 CH、不写关系库）而非双写；② 进程级 Top-K **无任何 CH 路径**——ADR 把它归给 ClickHouse，实现只落 `metric_samples`；③ `audit` 无 CH 路径（§1 原称「关系库 / ClickHouse」已按事实更正）。**待组织二选一**：补实现进 CH 镜像，或新增 ADR 澄清「bpf 面双写 + 指标面选层」 | [manage-service#78](https://github.com/tuxbuddy/manage-service/issues/78) |
+| G7 | ~~CH 归属与 [ADR-0002](https://github.com/tuxbuddy/TuxBuddy/blob/main/docs/ADRs/ADR-0002-unified-system-telemetry-storage.md) §决策 1 不一致~~ → **已解决（路径 A，2026-12-14）**：① Top-K 写入/查询/清理改走指标面选层存储（`metric.Service.InsertSamples` / `QuerySamples` / `PurgeBefore`，与 `Ingest`/`Query` 同一存储分支），CH 启用时随镜像面读写、未配置时落关系库，真实 ClickHouse 24.8 用例 `TestTopKIngestAndQueryThroughClickHouse` 背书（关系库 0 行 + 镜像面可查 + TopK 结果一致）；② 「双写 vs 选层」按数据类写进 §1 分层原则 4（bpf 面双写、指标面选层）；③ `audit` 无 CH 路径保持事实标注（§1 已更正，未纳入本项范围） | [manage-service#78](https://github.com/tuxbuddy/manage-service/issues/78) ✅ |
 
 ## 10. 不做什么（边界）
 
