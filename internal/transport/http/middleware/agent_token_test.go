@@ -53,6 +53,21 @@ func TestIsAgentEndpoint(t *testing.T) {
 	}
 }
 
+// 清单拉取是公开只读面：即使配了共享令牌（生产常态），GET 清单也必须放行，
+// 否则 agent 永远拉不到清单（回归：曾返回 401 invalid agent token）。
+func TestRequireAgentAuthManifestPublicWithSharedToken(t *testing.T) {
+	handler := RequireAgentAuth(nil, "shared-secret", false)
+	rctx := ut.CreateUtRequestContext("GET", releaseManifestPath, nil)
+	handler(context.Background(), rctx)
+	if rctx.Response.StatusCode() != 200 {
+		t.Fatalf("manifest with shared token configured: status = %d, want 200 (public read)",
+			rctx.Response.StatusCode())
+	}
+	if body := string(rctx.Response.Body()); strings.Contains(body, "invalid agent token") {
+		t.Fatalf("manifest rejected: %s", body)
+	}
+}
+
 func TestValidAgentToken(t *testing.T) {
 	if !validAgentToken("secret", "secret") {
 		t.Fatal("matching token rejected")

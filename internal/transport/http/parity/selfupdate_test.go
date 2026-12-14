@@ -116,7 +116,7 @@ func suPerform(h *server.Hertz, method, path, body string, headers ...ut.Header)
 	return rec.Code, rec.Body.Bytes()
 }
 
-// 清单端点：原始 JSON 直出（不包 resp 信封），agent 令牌校验。
+// 清单端点：原始 JSON 直出（不包 resp 信封），公开只读（信任锚是条目签名与制品 sha256）。
 func TestSelfUpdateManifestEndpoint(t *testing.T) {
 	h, _, _ := newSelfUpdateEnv(t)
 	authHdr := ut.Header{Key: "X-Agent-Token", Value: suAgentToken}
@@ -131,13 +131,16 @@ func TestSelfUpdateManifestEndpoint(t *testing.T) {
 	if strings.HasPrefix(string(body), `{"code"`) {
 		t.Fatalf("manifest wrapped in resp envelope: %s", body)
 	}
-	// 缺令牌 / 错令牌（共享令牌已配置）→ 401。
-	if code, _ := suPerform(h, http.MethodGet, "/api/v1/agent-releases/manifest", ""); code != 401 {
-		t.Fatalf("no token status = %d, want 401", code)
+	// 清单是公开只读面（#14 的端点表如此定义：信任锚是条目级 ed25519 签名
+	// 与制品 sha256，不是传输路径）⇒ 无令牌 / 错令牌都应公开读回 200。
+	// 原断言写成 401，与同一次提交里 bootstrap 的公开豁免自相矛盾：现网配了
+	// 共享令牌时清单被挡在 401，agent 永远拉不到清单（自助升级链路断在控制面侧）。
+	if code, _ := suPerform(h, http.MethodGet, "/api/v1/agent-releases/manifest", ""); code != 200 {
+		t.Fatalf("no token status = %d, want 200 (public read)", code)
 	}
 	if code, _ := suPerform(h, http.MethodGet, "/api/v1/agent-releases/manifest", "",
-		ut.Header{Key: "X-Agent-Token", Value: "wrong"}); code != 401 {
-		t.Fatalf("wrong token status = %d, want 401", code)
+		ut.Header{Key: "X-Agent-Token", Value: "wrong"}); code != 200 {
+		t.Fatalf("wrong token status = %d, want 200 (public read)", code)
 	}
 }
 
