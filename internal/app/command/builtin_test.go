@@ -146,9 +146,9 @@ func TestRunSplitsBuiltinSegments(t *testing.T) {
 // 命令过；内置多行按拆分后逐行检查，自定义多行整串拒。
 func TestHostRootCheck(t *testing.T) {
 	cases := []struct {
-		name     string
-		line     string
-		builtin  bool
+		name       string
+		line       string
+		builtin    bool
 		compatible bool
 	}{
 		{"clean single", "df -h", false, true},
