@@ -205,6 +205,8 @@ func schemaModels() []any {
 		&model.Command{},
 		&model.CommandAction{},
 		&model.ServiceAccount{},
+		&model.EventSubscription{},
+		&model.EventDelivery{},
 	}
 }
 

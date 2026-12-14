@@ -31,6 +31,7 @@ type Config struct {
 	Metric          MetricConfig
 	BPFTelemetry    BPFTelemetryConfig
 	Audit           AuditConfig
+	Event           EventConfig
 	ShutdownTimeout time.Duration
 	// CORSAllowOrigins 显式 Origin 白名单（issue #28）：空 = 不装配 CORS
 	// 中间件，跨域请求被浏览器明确拒绝；非空 = 按列表渲染
@@ -485,6 +486,23 @@ type AuditConfig struct {
 	RetentionDays int
 }
 
+// EventConfig 出站变更事件（issue #18）：Webhook 投递与巡检间隔。
+// 对应 EVENT_* 环境变量（全部零值时运行侧取缺省，见 internal/app/event）。
+type EventConfig struct {
+	// DispatchIntervalSec 投递轮询间隔秒；缺省 5。
+	DispatchIntervalSec int
+	// MaxAttempts 单条投递最大尝试次数；缺省 8。
+	MaxAttempts int
+	// RetryBaseSec 重试退避基数秒（指数退避，封顶 15 分钟）；缺省 5。
+	RetryBaseSec int
+	// WebhookTimeoutSec 单次 webhook HTTP 超时秒；缺省 10。
+	WebhookTimeoutSec int
+	// AgentWatchIntervalSec 节点在线状态巡检间隔秒；缺省 30。
+	AgentWatchIntervalSec int
+	// TaskWatchIntervalSec 任务终态巡检间隔秒；缺省 15。
+	TaskWatchIntervalSec int
+}
+
 type TracingConfig struct {
 	Endpoint   string  // 如 tempo.zeus.svc:4317（grpc）或 http://tempo:4318（http）
 	Protocol   string  // grpc（缺省）| http
@@ -708,6 +726,14 @@ func Load() (*Config, error) {
 		Audit: AuditConfig{
 			ReadEnabled:   parseBoolDefault("AUDIT_READ_ENABLED", fileDefaults.auditReadEnabled),
 			RetentionDays: config.GetIntWithDefault("AUDIT_RETENTION_DAYS", fileDefaults.auditRetentionDays),
+		},
+		Event: EventConfig{
+			DispatchIntervalSec:   config.GetIntWithDefault("EVENT_DISPATCH_INTERVAL_SEC", 5),
+			MaxAttempts:           config.GetIntWithDefault("EVENT_MAX_ATTEMPTS", 8),
+			RetryBaseSec:          config.GetIntWithDefault("EVENT_RETRY_BASE_SEC", 5),
+			WebhookTimeoutSec:     config.GetIntWithDefault("EVENT_WEBHOOK_TIMEOUT_SEC", 10),
+			AgentWatchIntervalSec: config.GetIntWithDefault("EVENT_AGENT_WATCH_INTERVAL_SEC", 30),
+			TaskWatchIntervalSec:  config.GetIntWithDefault("EVENT_TASK_WATCH_INTERVAL_SEC", 15),
 		},
 		ShutdownTimeout:  config.ParseDuration(config.Get("SHUTDOWN_TIMEOUT"), 10*time.Second),
 		CORSAllowOrigins: splitCSV(config.Get("CORS_ALLOW_ORIGINS")),

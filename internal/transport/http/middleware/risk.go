@@ -24,6 +24,8 @@ var adminPathPrefixes = []string{
 	"/api/v1/agents/register",
 	// 服务账号（API Key）签发/吊销/轮换：机器凭据的生命周期面（issue #17）。
 	"/api/v1/service-accounts",
+	// 事件订阅（Webhook 出口配置）：写 hook 到外部 URL 等同数据出口（issue #18）。
+	"/api/v1/event-subscriptions",
 }
 
 // adminPathExact 精确匹配的高风险生命周期端点。

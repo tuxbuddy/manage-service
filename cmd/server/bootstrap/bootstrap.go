@@ -40,6 +40,7 @@ import (
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
 	commandapp "github.com/tuxbuddy/manage-service/internal/app/command"
+	eventapp "github.com/tuxbuddy/manage-service/internal/app/event"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	opsapp "github.com/tuxbuddy/manage-service/internal/app/ops"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
@@ -409,6 +410,15 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	async.GoSafeLabeled("repo-lease-reaper", func() { apprepo.Default().RunLeaseReaper(app.Context(), logger) })
 	// 仓库定时同步调度器（随进程生命周期退出）。
 	async.GoSafeLabeled("repo-scheduler", func() { apprepo.Default().RunScheduler(app.Context(), logger) })
+	// 出站变更事件（issue #18）：Webhook 投递 worker + 节点在线/任务终态巡检。
+	// 离线阈值与 agent 域同源（Agent.OfflineThresholdSec，缺省 180s）。
+	async.GoSafeLabeled("event-dispatcher", func() {
+		eventapp.Default().RunDispatcher(app.Context(), cfg.Event)
+	})
+	async.GoSafeLabeled("event-watchers", func() {
+		threshold := time.Duration(cfg.Agent.OfflineThresholdSec) * time.Second
+		eventapp.Default().RunWatchers(app.Context(), cfg.Event, threshold)
+	})
 }
 
 // startCompatListeners 拉起存量协议兼容监听器：旧 TCP 帧（旧版 agent）与
