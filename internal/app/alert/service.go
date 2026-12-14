@@ -423,7 +423,7 @@ func (s *Service) auditRule(ctx context.Context, operator *model.User, action st
 	row *model.AlertRule, status int,
 ) {
 	detail, _ := json.Marshal(map[string]any{
-		"human": fmt.Sprintf("alert rule %s: %s (kind=%s)", action, row.Name, row.Kind),
+		"human":   fmt.Sprintf("alert rule %s: %s (kind=%s)", action, row.Name, row.Kind),
 		"rule_id": row.ID, "project_id": row.ProjectID, "name": row.Name,
 		"source": row.Source, "kind": row.Kind, "threshold": row.Threshold,
 		"duration_sec": row.DurationSec, "auto_diagnose": row.AutoDiagnose,
