@@ -49,12 +49,14 @@
 | `labels_json` | text | 标签集（JSON） |
 | `artifact_ref` | string(255) | 关联制品引用（火焰图/栈） |
 | `source` / `plugin` / `agent_version` | string | 采集来源与版本 |
-| `quality` | string(16) | `valid` / `stale` / `unsupported` / `error`（Evidence Contract 分级） |
+| `quality` | string(16) | `valid` / `stale` / `unsupported` / `error`（Evidence Contract 四态）。**本表的产出方是控制面**——按 `observed_at` 与当前时间的偏差派生，**只产生 `valid` / `stale`** |
 | `reason` | string(255) | quality 非 valid 时的原因（**不支持不得伪装为正常值**） |
 | `observed_at` | time | 索引 priority 4：**内核/节点侧发生时间**，spool 补发时保持不变 |
 | `ingested_at` | time | **服务端入库时间** |
 
 > `observed_at` 与 `ingested_at` 严格分离，永不互相覆盖——补发数据的时间语义必须可还原。
+
+> **质量四态的作用面（2026-12-14 L3 评审澄清）**：`bpf-event/v1` 契约**没有 quality 字段**，节点侧不上报质量态 ⇒ 本表 quality 只由控制面派生，取值只会是 `valid` / `stale`（未来偏差、超出补发窗口）。**`unsupported` / `error` 是 Evidence Contract 的采集面产出**（system-monitor / 插件证据面：能力读不到时产出 `unsupported` + `reason`，见 [evidence-contract.md §3](https://github.com/tuxbuddy/TuxBuddy/blob/main/docs/specs/evidence-contract.md)），本表不接收；能力缺失在本面的表现是**不产出该条**，而不是落一个 0 冒充正常值。
 
 ### 2.2 关系库：逐桶展开行 `bpf_histogram_buckets`
 

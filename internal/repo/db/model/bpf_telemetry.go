@@ -117,8 +117,12 @@ func (BPFKernelEvent) TableName() string { return "bpf_kernel_events" }
 
 // BPF 遥测质量标记（Evidence Contract 分级：valid / stale / unsupported / error）。
 const (
-	BPFQualityValid       = "valid"
-	BPFQualityStale       = "stale"
+	BPFQualityValid = "valid"
+	BPFQualityStale = "stale"
+	// Unsupported / Error 属 Evidence Contract 的**采集面**产出（system-monitor /
+	// 插件证据面）。bpf-event/v1 契约没有 quality 字段，bpftelemetry 摄取只按
+	// 时间派生 valid / stale ⇒ 本仓目前没有这两个值的写入方；保留常量是为了
+	// 四态枚举完整，别据此以为控制面会收到 unsupported / error。
 	BPFQualityUnsupported = "unsupported"
 	BPFQualityError       = "error"
 )
