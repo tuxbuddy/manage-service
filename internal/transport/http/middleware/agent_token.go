@@ -158,10 +158,13 @@ func RequireAgentAuth(svc *agentapp.Service, sharedToken string, onetimeOnly boo
 			c.Next(ctx)
 			return
 		}
-		// 开放模式（未配共享令牌）下的清单拉取：该端点不带 agent_id，没有
-		// per-agent 凭据可校验，平面开放即放行（与 register 的开放语义一致），
-		// 但按来源 IP 限流。
-		if sharedToken == "" && path == releaseManifestPath {
+		// 清单拉取是公开只读面（信任锚是签名与摘要，不是传输路径），与
+		// bootstrap.go 里 RequireAuth 的豁免同口径：配了共享令牌时同样放行。
+		// 原实现只在「未配共享令牌」的开放模式下放行，于是配了
+		// AGENT_REGISTER_TOKEN 的生产环境会把清单挡在 401（invalid agent
+		// token）——agent 永远拉不到清单，自助升级链路在控制面侧就断了。
+		// 该端点不带 agent_id，没有 per-agent 凭据可校验，按来源 IP 限流。
+		if path == releaseManifestPath {
 			if !allowAgentEndpoint("ip:" + c.ClientIP()) {
 				rejectAgentRateLimit(ctx, c)
 				return
