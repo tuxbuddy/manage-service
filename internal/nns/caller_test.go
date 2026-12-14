@@ -93,7 +93,7 @@ func TestDiscoveryFailureFallsBackToStatic(t *testing.T) {
 	var hits counter
 	inst, _ := staticServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Inc()
-		w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 
 	disc := &errDiscoverer{}
@@ -170,7 +170,7 @@ func TestRetrySwitchesToNextInstance(t *testing.T) {
 	var okHits, failHits counter
 	okInst, _ := staticServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		okHits.Inc()
-		w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	failInst, _ := staticServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		failHits.Inc()
