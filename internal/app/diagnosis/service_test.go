@@ -3,6 +3,7 @@ package diagnosis
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -433,5 +434,68 @@ func TestTemplatesWhitelistShape(t *testing.T) {
 		if !names[want] {
 			t.Fatalf("template %s missing", want)
 		}
+	}
+}
+
+// TestRequiredCapabilityNodeRejectEndToEnd manage-service#41 判据2 的
+// 端到端用例：控制面下发带 required_capability 的诊断任务 → 节点侧前置
+// 校验拒收（fake node report：reason=unsupported capability=<name>，
+// 与 manage-agent diagnosis_capability.go 回执同构）→ 状态与原因经
+// Get（GET /api/v1/diagnosis-tasks/:id 的 service 面）可查。
+func TestRequiredCapabilityNodeRejectEndToEnd(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+
+	// 1) 控制面下发：模板白名单自带 required_capability（net_path → ebpf.net）。
+	view, err := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateNetPath,
+		DurationSec: 60, Params: json.RawMessage(`{"iface":"eth0"}`), Approved: true,
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if view.RequiredCapability != "ebpf.net" || view.Status != model.DiagnosisTaskPending {
+		t.Fatalf("create view = %+v", view)
+	}
+
+	// 2) 节点拉取：AgentTask 透传 required_capability（下发链路闭环）。
+	pulled, err := svc.Pull(ctx, agent.ID, 5)
+	if err != nil || len(pulled.List) != 1 {
+		t.Fatalf("pull = %+v err=%v", pulled, err)
+	}
+	agentTask := pulled.List[0]
+	if agentTask.TaskID != view.ID || agentTask.RequiredCapability != "ebpf.net" {
+		t.Fatalf("agent task = %+v", agentTask)
+	}
+
+	// 3) 节点拒收回执（fake executor 前置校验：能力未声明 → unsupported）。
+	if err := svc.Report(ctx, agent.ID, view.ID, ReportInput{
+		Status:          model.DiagnosisReportFailed,
+		Message:         "unsupported capability=ebpf.net: not declared by local capability source (manifest)",
+		UnloadConfirmed: true,
+	}); err != nil {
+		t.Fatalf("node reject report: %v", err)
+	}
+
+	// 4) 状态可查：failed + 结构化原因原样落库（GET /diagnosis-tasks/:id）。
+	got, err := svc.Get(ctx, admin, view.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.Status != model.DiagnosisTaskFailed {
+		t.Fatalf("status = %q, want failed", got.Status)
+	}
+	if !strings.HasPrefix(got.Message, "unsupported capability=ebpf.net") {
+		t.Fatalf("message = %q, want reason=unsupported capability=<name>", got.Message)
+	}
+	if got.RequiredCapability != "ebpf.net" || !got.UnloadConfirmed || got.FinishedAt == nil {
+		t.Fatalf("view = %+v（能力/卸载/终态时刻应齐）", got)
+	}
+
+	// 列表按状态过滤同样可查（控制台「失败任务」视图的取数路径）。
+	views, total, _, _, err := svc.List(ctx, admin, project.ID, 1, 20,
+		model.DiagnosisTaskFailed, "", 0)
+	if err != nil || total != 1 || len(views) != 1 || views[0].ID != view.ID {
+		t.Fatalf("list failed tasks = %d/%d err=%v", len(views), total, err)
 	}
 }

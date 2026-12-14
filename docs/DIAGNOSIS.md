@@ -99,9 +99,12 @@ GET /api/v1/agents/:agent_id/diagnosis-tasks?limit=5
 
 语义：
 
-- `list` 是本次领取的任务（pending → leased 原子领取）。节点若不具备
-  `required_capability`，直接以 `failed` 回传（message 说明缺能力），
-  不得挂载探针。
+- `list` 是本次领取的任务（pending → leased 原子领取）。节点在挂载任何
+  探针**之前**按 `required_capability` 前置校验（能力声明 / 探针租约占用 /
+  本地策略，manage-service#41）：不具备时直接以 `failed` 回传，message 为
+  结构化原因（`unsupported capability=<name>: …` 或 `DENIED_BY_LOCAL_POLICY: …`），
+  `unload_confirmed=true`（节点从未挂载探针），不得半执行；控制面原样落库，
+  `GET /api/v1/diagnosis-tasks/:id` 可查。
 - `unload_directives` 是**必须先于新任务执行**的清理动作：`canceled` /
   `unknown`（租约超时）的任务，其探针可能仍在节点上。节点必须停止采样、
   卸载对应探针，并对每条指令回传 `probe_unload`。指令按任务幂等派发
