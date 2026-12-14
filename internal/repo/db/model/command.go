@@ -14,6 +14,10 @@ const (
 	CommandActionFailed  = "failed"
 	CommandActionTimeout = "timeout"
 	CommandActionUnknown = "unknown"
+	// CommandActionDenied 是 agent 回执里的「节点本地策略拒绝执行」（manage-agent#29）。
+	// 它只作为回执入参出现，不落库：节点根本没跑命令、没有副作用，落 failed
+	// 并保留 DENIED_BY_* 原因即可；落 unknown 会让控制台误报「可能已执行成功」。
+	CommandActionDenied = "denied"
 )
 
 // Command 是命令助手的一条命令模板。

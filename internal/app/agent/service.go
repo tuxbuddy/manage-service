@@ -25,6 +25,8 @@ import (
 
 	"gorm.io/gorm"
 
+	commandsvc "github.com/tuxbuddy/manage-service/internal/app/command"
+	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -1119,7 +1121,19 @@ func (s *Service) DeleteFor(ctx context.Context, operator *model.User, agentID u
 	if err := s.repo.Delete(ctx, agentID); err != nil {
 		return wrapDBError(err)
 	}
+	s.finalizeInFlightWork(ctx, agentID)
 	return nil
+}
+
+// finalizeInFlightWork 收尾节点被删除时仍在途的运维目标与命令记录。
+//
+// 这些记录已经等不到领取或回执：不收尾就要等租约到期，控制台会给它们写上
+// 「节点可能离线或未开启开关」这种误导原因，任务还永久挂在「等待执行」，
+// 点重试只会得到 404（agent not found）。收尾失败不回滚删除——节点已经不在了，
+// 残留记录由租约收割兜底。
+func (s *Service) finalizeInFlightWork(ctx context.Context, agentID uint64) {
+	_ = opssvc.NewService().TerminateAgentTargets(ctx, agentID)
+	_ = commandsvc.NewService().TerminateAgentActions(ctx, agentID)
 }
 
 // BatchDeleteFor 批量删除节点；任一节点无权限时整体拒绝。
@@ -1140,6 +1154,7 @@ func (s *Service) BatchDeleteFor(ctx context.Context, operator *model.User, agen
 		if err := s.repo.Delete(ctx, id); err != nil {
 			return 0, wrapDBError(err)
 		}
+		s.finalizeInFlightWork(ctx, id)
 	}
 	return len(agentIDs), nil
 }

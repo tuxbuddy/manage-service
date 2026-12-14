@@ -312,6 +312,60 @@ const OpsTargetUnknownMessage = "控制面超时：节点已领取但未收到�
 // ReapUnclaimedTimeoutMessage 写进 target.message，让控制台能说明超时原因。
 const ReapUnclaimedTimeoutMessage = "agent 未在超时内领取任务（可能离线，或未开启 control_plane.enable_ops）"
 
+// 节点被删除后写进 target.message 的原因：节点已不存在，必须讲清楚
+// 「不会再执行」还是「已领取但结果未知」，而不是等租约到期后报一句
+// 「节点可能离线或未开启开关」——后者会让人去查网络，实际节点早被删了。
+const (
+	FinalizeAgentTargetsTimeoutMessage = "节点已删除，该目标从未被领取（不会执行）"
+	FinalizeAgentTargetsUnknownMessage = "节点已删除且目标已被领取，执行结果未知（重试前先对账）"
+)
+
+// FinalizeAgentTargets 收尾某节点的在途 target（pending / sent / running）。
+//
+// 节点删除后这些 target 永远等不到领取或回执：不收尾就要等 10 分钟租约到期，
+// 被 ReapUnclaimed/ReapLeased 打上误导性原因（「节点可能离线或未开启开关」），
+// 任务还会继续挂在「等待执行 / 执行中」，而重试只会得到 404（agen not found）。
+// 返回受影响的任务 id，供调用方刷新任务聚合状态。
+func (r *OpsTaskRepository) FinalizeAgentTargets(ctx context.Context, agentID uint64, now time.Time) ([]uint64, error) {
+	var taskIDs []uint64
+	seen := make(map[uint64]struct{})
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var targets []*model.OpsTaskTarget
+		if err := tx.Where("agent_id = ? AND status IN ?", agentID,
+			[]string{model.OpsTargetPending, model.OpsTargetSent, model.OpsTargetRunning}).
+			Order("id ASC").Find(&targets).Error; err != nil {
+			return err
+		}
+		for _, target := range targets {
+			fields := map[string]any{"finished_at": now, "updated_at": now}
+			if target.Status == model.OpsTargetPending {
+				// 从未领取：不可能有副作用，收敛成 timeout（与 ReapUnclaimed 同口径）。
+				fields["status"] = model.OpsTargetTimeout
+				fields["message"] = FinalizeAgentTargetsTimeoutMessage
+			} else {
+				// 已下发/执行中：节点可能已经跑过，只能记 unknown 待对账。
+				fields["status"] = model.OpsTargetUnknown
+				fields["message"] = FinalizeAgentTargetsUnknownMessage
+			}
+			result := tx.Model(&model.OpsTaskTarget{}).
+				Where("id = ? AND status = ?", target.ID, target.Status).
+				Updates(fields)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				continue
+			}
+			if _, ok := seen[target.TaskID]; !ok {
+				seen[target.TaskID] = struct{}{}
+				taskIDs = append(taskIDs, target.TaskID)
+			}
+		}
+		return nil
+	})
+	return taskIDs, err
+}
+
 // ReapUnclaimed 把创建后超时仍未被任何 agent 领取（status=pending）的 target 置为 timeout。
 //
 // ReapLeased 只覆盖「已经下发、等待回传」的 target；一旦 agent 离线或关闭任务轮询，

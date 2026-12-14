@@ -3104,6 +3104,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "agent_missing": {
+            "type": "boolean"
+          },
           "finished_at": {
             "format": "date-time",
             "type": "string"

@@ -504,3 +504,91 @@ func TestRunScopesAgentsByProjectAndMaintainer(t *testing.T) {
 		t.Fatal("blocked agent pulled tasks")
 	}
 }
+
+// TestReportDeniedIsTerminalFailedWithReason 覆盖 manage-agent#29 的回执契约：
+// 节点本地策略/特权面白名单拒绝执行时 agent 回传 status=denied，控制面必须
+// 当场落 failed 并保留 DENIED_BY_* 原因。
+//
+// 修复前这里返回 400，agent 把回执留在 outbox 里按指数退避无限重发（实测
+// 11 次、跨 1 小时），控制面租约到期后收割成 unknown，工作台于是显示
+// 「执行结果未知：节点已领取但控制面未在超时内收到回传（节点可能已执行成功）」
+// ——对一条根本没执行的命令是彻底的谎报。
+func TestReportDeniedIsTerminalFailedWithReason(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	cmd, err := env.svc.Create(ctx, env.alice, env.projectID, CreateInput{
+		Title: "查看审计事件", Content: "ausearch -k demo -ts recent -i",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	actions, err := env.svc.Run(ctx, env.alice, env.projectID, cmd.ID, []uint64{env.agentID}, nil)
+	if err != nil || len(actions) != 1 {
+		t.Fatalf("run: %+v err %v", actions, err)
+	}
+	tasks, err := env.svc.PullAgentTasks(ctx, env.agentID, 5)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("pull: %+v err %v", tasks, err)
+	}
+	reason := "DENIED_BY_HOST_WHITELIST: command contains shell metacharacters"
+	if err := env.svc.ReportAgentTask(ctx, env.agentID, tasks[0].ActionID, ReportInput{
+		Status: model.CommandActionDenied, Error: reason,
+		StartedAt: time.Now().Unix(), FinishedAt: time.Now().Unix(),
+	}); err != nil {
+		t.Fatalf("denied report rejected: %v", err)
+	}
+	detail, err := env.svc.GetAction(ctx, env.alice, actions[0].ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if detail.Status != model.CommandActionFailed {
+		t.Fatalf("denied status = %s, want %s", detail.Status, model.CommandActionFailed)
+	}
+	if !strings.Contains(detail.Error, "DENIED_BY_HOST_WHITELIST") {
+		t.Fatalf("denied reason lost: %q", detail.Error)
+	}
+	if detail.ExitCode != -1 {
+		t.Fatalf("denied exit code = %d, want -1 (never executed)", detail.ExitCode)
+	}
+	// 终态不可被重复回执覆盖（幂等），也不再需要任何对账。
+	if err := env.svc.ReportAgentTask(ctx, env.agentID, tasks[0].ActionID, ReportInput{
+		Status: model.CommandActionSuccess, ExitCode: 0,
+	}); err != nil {
+		t.Fatalf("duplicate report: %v", err)
+	}
+	detail, _ = env.svc.GetAction(ctx, env.alice, actions[0].ID)
+	if detail.Status != model.CommandActionFailed {
+		t.Fatalf("duplicate report overwrote denied state: %+v", detail)
+	}
+}
+
+// TestReportDeniedWithoutReasonFallsBack 确认 agent 没带原因时控制面补兜底文案，
+// 而不是落一行「failed 但原因为空」的记录（前端无法给出可操作提示）。
+func TestReportDeniedWithoutReasonFallsBack(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	cmd, err := env.svc.Create(ctx, env.alice, env.projectID, CreateInput{Title: "df", Content: "df -h"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	actions, err := env.svc.Run(ctx, env.alice, env.projectID, cmd.ID, []uint64{env.agentID}, nil)
+	if err != nil || len(actions) != 1 {
+		t.Fatalf("run: %+v err %v", actions, err)
+	}
+	tasks, err := env.svc.PullAgentTasks(ctx, env.agentID, 5)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("pull: %+v err %v", tasks, err)
+	}
+	if err := env.svc.ReportAgentTask(ctx, env.agentID, tasks[0].ActionID, ReportInput{
+		Status: model.CommandActionDenied,
+	}); err != nil {
+		t.Fatalf("denied report rejected: %v", err)
+	}
+	detail, err := env.svc.GetAction(ctx, env.alice, actions[0].ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if !strings.Contains(detail.Error, "DENIED_BY_LOCAL_POLICY") {
+		t.Fatalf("fallback reason missing: %q", detail.Error)
+	}
+}

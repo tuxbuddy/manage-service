@@ -42,6 +42,9 @@ const (
 	// OpsTargetUnknown 已下发/执行中但控制面失去回执（租约超时）。
 	// 结果未知：可能已执行成功/失败，也可能没执行；重试前必须先对账。
 	OpsTargetUnknown = "unknown"
+	// OpsTargetDenied 是 agent 回执里的「节点本地策略拒绝执行」（manage-agent#29）。
+	// 同 CommandActionDenied：只作为回执入参，落 failed 并保留 DENIED_BY_* 原因。
+	OpsTargetDenied = "denied"
 )
 
 // OpsTask 一次运维意图；payload 是动作相关 JSON。

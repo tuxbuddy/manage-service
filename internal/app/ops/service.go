@@ -99,14 +99,18 @@ type TargetView struct {
 	TaskID  uint64 `json:"task_id"`
 	AgentID uint64 `json:"agent_id"`
 	// ResourceID 稳定资源标识（agent uuid，issue #6 桥接点）。
-	ResourceID string          `json:"resource_id,omitempty"`
-	Hostname   string          `json:"hostname"`
-	IP         string          `json:"ip"`
-	Status     string          `json:"status"`
-	Message    string          `json:"message"`
-	Result     json.RawMessage `json:"result,omitempty"`
-	LeasedAt   *time.Time      `json:"leased_at,omitempty"`
-	FinishedAt *time.Time      `json:"finished_at,omitempty"`
+	ResourceID string `json:"resource_id,omitempty"`
+	Hostname   string `json:"hostname"`
+	IP         string `json:"ip"`
+	Status     string `json:"status"`
+	Message    string `json:"message"`
+	// AgentMissing 表示该目标对应的节点记录已被删除：主机名/IP 取不到，
+	// 这类目标的重试只会得到 404（agent not found）。控制台据此显示
+	// 「节点已删除」而不是一片空白，别让人以为是加载失败。
+	AgentMissing bool            `json:"agent_missing,omitempty"`
+	Result       json.RawMessage `json:"result,omitempty"`
+	LeasedAt     *time.Time      `json:"leased_at,omitempty"`
+	FinishedAt   *time.Time      `json:"finished_at,omitempty"`
 }
 
 // Create 创建任务并扇出到目标节点（首次下发，attempt=1）。
@@ -273,12 +277,15 @@ func (s *Service) Get(ctx context.Context, operator *model.User, taskID uint64) 
 	byID, err := s.agents.GetByIDs(ctx, agentIDs)
 	if err == nil {
 		for _, target := range view.Targets {
-			if agent, ok := byID[target.AgentID]; ok {
-				target.Hostname = agent.Hostname
-				target.IP = agent.IP
-				// 稳定资源标识（issue #6）：视图随 uuid 引用，不随 IP 漂移。
-				target.ResourceID = agent.AgentUUID
+			agent, ok := byID[target.AgentID]
+			if !ok {
+				target.AgentMissing = true
+				continue
 			}
+			target.Hostname = agent.Hostname
+			target.IP = agent.IP
+			// 稳定资源标识（issue #6）：视图随 uuid 引用，不随 IP 漂移。
+			target.ResourceID = agent.AgentUUID
 		}
 	}
 	return view, nil
@@ -542,6 +549,31 @@ func (s *Service) Pull(ctx context.Context, agentID uint64, limit int) ([]*Agent
 	return out, nil
 }
 
+// deniedByLocalPolicyMessage 与命令域同口径（manage-agent#29）：agent 回执
+// denied 却没带原因时用它兜底，前端按 DENIED_BY_* 前缀译成中文。
+const deniedByLocalPolicyMessage = "DENIED_BY_LOCAL_POLICY: agent rejected the action before execution"
+
+// normalizeTargetReportStatus 归一 agent 回执的 target 状态。
+//
+// denied（manage-agent#29）：节点本地策略或特权面白名单拒绝执行，节点没跑
+// 动作、没有副作用。落 failed 并保留 DENIED_BY_* 原因——落 unknown 会让
+// 控制台误报「可能已执行成功」，400 拒收则让 agent 无限重发、最终仍是 unknown。
+func normalizeTargetReportStatus(status, message string) (string, string, error) {
+	status = strings.ToLower(strings.TrimSpace(status))
+	message = strings.TrimSpace(message)
+	switch status {
+	case model.OpsTargetSuccess, model.OpsTargetFailed, model.OpsTargetTimeout:
+	case model.OpsTargetDenied:
+		status = model.OpsTargetFailed
+		if message == "" {
+			message = deniedByLocalPolicyMessage
+		}
+	default:
+		return "", message, apperrors.BadRequest("status must be success, failed, timeout or denied")
+	}
+	return status, message, nil
+}
+
 // Report 由 agent 回传目标执行结果。
 func (s *Service) Report(ctx context.Context, agentID, targetID uint64, status, message string,
 	result json.RawMessage,
@@ -556,12 +588,11 @@ func (s *Service) Report(ctx context.Context, agentID, targetID uint64, status, 
 	if agent.Status != model.AgentStatusAllowed {
 		return apperrors.Forbidden("agent is blocked")
 	}
-	status = strings.TrimSpace(status)
-	switch status {
-	case model.OpsTargetSuccess, model.OpsTargetFailed, model.OpsTargetTimeout:
-	default:
-		return apperrors.BadRequest("status must be success, failed or timeout")
+	normalized, normalizedMessage, err := normalizeTargetReportStatus(status, message)
+	if err != nil {
+		return err
 	}
+	status, message = normalized, normalizedMessage
 	target, err := s.loadTarget(ctx, targetID)
 	if err != nil {
 		return err
@@ -670,6 +701,21 @@ func (s *Service) persistPluginSnapshot(ctx context.Context, agentID uint64, raw
 func isJSONObject(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}'
+}
+
+// TerminateAgentTargets 在节点被删除时收尾它在途的运维目标，并刷新任务聚合状态。
+//
+// 少了这一步，删节点等于给控制台留一条幽灵任务：目标永远领不到、重试必然
+// 404（agent not found），任务就永久钉在「等待执行 / 执行中」（43 环境 #605）。
+func (s *Service) TerminateAgentTargets(ctx context.Context, agentID uint64) error {
+	taskIDs, err := s.tasks.FinalizeAgentTargets(ctx, agentID, time.Now().UTC())
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "finalize agent targets failed", err)
+	}
+	for _, taskID := range taskIDs {
+		s.refreshTask(ctx, taskID)
+	}
+	return nil
 }
 
 func (s *Service) refreshTask(ctx context.Context, taskID uint64) {

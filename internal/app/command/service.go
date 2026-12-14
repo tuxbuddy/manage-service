@@ -623,6 +623,10 @@ func (s *Service) PullAgentTasks(ctx context.Context, agentID uint64, limit int)
 	return tasks, nil
 }
 
+// deniedByLocalPolicyMessage 是 agent 回执 denied 但没带原因时的兜底文案，
+// 与 manage-agent 的 "DENIED_BY_LOCAL_POLICY: ..." 前缀保持同一口径（前端据此译中文）。
+const deniedByLocalPolicyMessage = "DENIED_BY_LOCAL_POLICY: agent rejected the command before execution"
+
 // ReportAgentTask 写入 agent 回传的执行结果；重复回传按幂等成功处理。
 func (s *Service) ReportAgentTask(ctx context.Context, agentID, actionID uint64, in ReportInput) error {
 	agent, err := s.agents.GetByID(ctx, agentID)
@@ -638,8 +642,21 @@ func (s *Service) ReportAgentTask(ctx context.Context, agentID, actionID uint64,
 	status := strings.ToLower(strings.TrimSpace(in.Status))
 	switch status {
 	case model.CommandActionSuccess, model.CommandActionFailed, model.CommandActionTimeout:
+	case model.CommandActionDenied:
+		// agent 本地策略/特权面白名单拒绝执行（manage-agent#29）。节点没跑命令、
+		// 没有副作用，语义上属「执行了但没成」之外的第三类：落 failed 但保留
+		// DENIED_BY_* 原因。此前这里直接 400，回执被 agent 无限重发、控制面
+		// 租约到期后落 unknown，于是控制台谎报「节点可能已执行成功」。
+		status = model.CommandActionFailed
+		if strings.TrimSpace(in.Error) == "" {
+			in.Error = deniedByLocalPolicyMessage
+		}
+		if in.ExitCode == 0 {
+			// 没执行就没有退出码；-1 与「执行失败但退出码为 0」区分开。
+			in.ExitCode = -1
+		}
 	default:
-		return apperrors.BadRequest("status must be success, failed or timeout")
+		return apperrors.BadRequest("status must be success, failed, timeout or denied")
 	}
 	if status == model.CommandActionSuccess && in.ExitCode != 0 {
 		status = model.CommandActionFailed
@@ -809,6 +826,16 @@ func (s *Service) RunReaper(ctx context.Context) {
 func (s *Service) ReapNow(ctx context.Context) {
 	lastCommandReap.Store(time.Now().Unix())
 	_, _ = s.actions.ReapExpired(ctx, time.Now().UTC(), s.pendingTTL, reportGrace)
+}
+
+// TerminateAgentActions 在节点被删除时收尾它的在途命令记录，
+// 避免这批记录在控制台挂着「等待执行 / 执行中」直到租约到期，
+// 原因还被写成「节点可能离线」（实际节点已不存在）。
+func (s *Service) TerminateAgentActions(ctx context.Context, agentID uint64) error {
+	if _, err := s.actions.FinalizeAgentActions(ctx, agentID, time.Now().UTC()); err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "finalize agent actions failed", err)
+	}
+	return nil
 }
 
 func toView(command *model.Command) *View {

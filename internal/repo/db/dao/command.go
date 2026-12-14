@@ -277,6 +277,47 @@ func (r *ActionRepository) DeleteTerminal(ctx context.Context, f ActionCleanupFi
 	return result.RowsAffected, nil
 }
 
+// 节点被删除后写进 error 的原因：命令再也不可能被领取或回传。
+const (
+	FinalizeAgentActionsTimeoutMessage = "节点已删除，命令未下发（不会执行）"
+	FinalizeAgentActionsUnknownMessage = "节点已删除且命令已被领取，执行结果未知（重试前先对账）"
+)
+
+// FinalizeAgentActions 收尾某节点的在途命令记录（pending → timeout，running → unknown）。
+//
+// 节点删除后这些记录既不会被领取也不会回传，不收尾就要等租约到期才收敛，
+// 期间控制台一直显示「等待执行 / 执行中」，原因还是「节点可能离线」这种误导文案。
+func (r *ActionRepository) FinalizeAgentActions(ctx context.Context, agentID uint64, now time.Time) (int64, error) {
+	var total int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		pending := tx.Model(&model.CommandAction{}).
+			Where("agent_id = ? AND status = ?", agentID, model.CommandActionPending).
+			Updates(map[string]any{
+				"status":      model.CommandActionTimeout,
+				"error":       FinalizeAgentActionsTimeoutMessage,
+				"finished_at": now,
+				"updated_at":  now,
+			})
+		if pending.Error != nil {
+			return pending.Error
+		}
+		running := tx.Model(&model.CommandAction{}).
+			Where("agent_id = ? AND status = ?", agentID, model.CommandActionRunning).
+			Updates(map[string]any{
+				"status":      model.CommandActionUnknown,
+				"error":       FinalizeAgentActionsUnknownMessage,
+				"finished_at": now,
+				"updated_at":  now,
+			})
+		if running.Error != nil {
+			return running.Error
+		}
+		total = pending.RowsAffected + running.RowsAffected
+		return nil
+	})
+	return total, err
+}
+
 // reapScanLimit 是 ReapExpired 单轮 running 扫描上限：running 集合通常很小，
 // 上限兜底异常堆积时不至于一次拖回全表。
 const reapScanLimit = 500
