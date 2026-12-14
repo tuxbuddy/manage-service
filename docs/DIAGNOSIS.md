@@ -1,6 +1,6 @@
 # 远程内核诊断任务：控制面契约与节点侧协议（issue #9）
 
-- 更新日期：2026-12-13
+- 更新日期：2026-12-14
 - 相关：tuxbuddy/manage-agent#1（L2/L3 采集，节点侧实现方）、manage-agent#6
   （节点能力上报）、本仓 #3（Task Domain）、#4（AI 收敛边界）、#6（Resource Contract）
 - 控制面实现：`internal/app/diagnosis`（服务）、`internal/transport/http/parity/diagnosis.go`
@@ -34,17 +34,19 @@
    登记 `artifact_id + sha256 + bytes + ttl_hours`，不受命令 stdout 截断上限
    约束。制品下载保障窗口 `DIAGNOSIS_RESULT_TTL_HOURS`（缺省 72h），
    控制台走 `GET /api/v1/artifacts/:artifact_id/download`。
-6. **审计**：创建（含每一次拒绝）与取消都写 `audit_logs`
-   （`resource_type=diagnosis_task`，detail 含操作者/目标/模板/参数/时长/结果）。
-   非白名单模板、越权目标（节点不属于该项目）、缺失审批（`approved != true`）、
-   高危模板非超管审批，全部拒绝并留痕。
+6. **审计**：创建（含每一次拒绝）、审批凭证签发与取消都写 `audit_logs`
+   （`resource_type=diagnosis_task`，detail 含操作者/目标/模板/参数/时长/
+   审批载体 `approval=credential|boolean|none`/结果）。
+   非白名单模板、越权目标（节点不属于该项目）、缺失审批（medium/low 缺
+   `approved=true`）、高危缺一次性凭证、高危模板非超管审批，全部拒绝并留痕。
 
 ## REST（控制台，JWT 鉴权）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/v1/diagnosis-templates` | 白名单模板目录（风险/能力/时长约束） |
-| POST | `/api/v1/projects/:project_id/diagnosis-tasks` | 创建（项目管理员；高危需超管；`approved` 必须显式 true） |
+| POST | `/api/v1/projects/:project_id/diagnosis-tasks/approvals` | 签发一次性审批凭证（绑定执行参数哈希，10 分钟过期；高危需超管） |
+| POST | `/api/v1/projects/:project_id/diagnosis-tasks` | 创建（项目管理员；高危需超管 + `approval_token`；medium/low 需 `approved=true`） |
 | GET | `/api/v1/projects/:project_id/diagnosis-tasks` | 项目维度列表 |
 | GET | `/api/v1/diagnosis-tasks/:task_id` | 详情（实时状态 + 内联证据 + 制品引用） |
 | POST | `/api/v1/diagnosis-tasks/:task_id/cancel` | 取消（项目管理员） |
@@ -68,6 +70,50 @@
 不认识的键应忽略而不是失败。目标节点还可以用稳定 `resource_id`
 （agent uuid，#6）引用——当前创建入参仍以数字 `agent_id` 为准，
 `resource_id` 在任务视图与审计中随行落库，IP 变更不影响历史引用。
+
+### 审批凭证（manage-service#48）
+
+审批载体从布尔位升级为**一次性凭证**（capability-contract「一次性凭证
+绑定 params 哈希」）：
+
+1. **签发** `POST /api/v1/projects/:project_id/diagnosis-tasks/approvals`
+   （入参与创建同构：`agent_id` / `template` / `duration_sec` / `params`），
+   校验链与创建完全一致（白名单 → 时长 → 目标 → 高危超管），通过后返回：
+
+   ```json
+   {"approval": {"token": "…", "action": "diagnosis.create",
+     "params_hash": "…", "expires_at": "…", "risk_level": "high"}}
+   ```
+
+   库内只存 token 的 SHA-256；绑定 `(action, 项目/节点/模板, 执行参数哈希
+   = canonical({duration_sec, params}), 过期)`。
+
+2. **消费**：创建请求携带 `approval_token`（取代 `approved` 布尔位）。
+   消费是单行 UPDATE 原子占位（`consumed_at IS NULL`），并发至多一个赢家：
+
+   | 拒绝 reason | 语义 |
+   |---|---|
+   | `params_mismatch` | 凭证被用于不同参数/时长（判据 1：换参数拒绝执行） |
+   | `consumed` | 同一凭证二次使用（判据 2：重放拒绝） |
+   | `expired` / `not_found` / `target_mismatch` / `action_mismatch` | 过期 / 未知 / 换目标 / 换动作 |
+   | `missing` | 高危模板未携带凭证（布尔位对高危无效） |
+
+   消费先于任务创建、任务创建失败则补偿退款（失败则凭证保持已消费，
+   fail closed——宁可重签也不放任重复执行）；审批人（`approved_by`）回链
+   到凭证签发人而非执行人。
+
+3. **覆盖率度量**（判据 3，Prometheus `/metrics` 抓取面，门槛 100%）：
+
+   | 指标 | 类型 | 标签 |
+   |---|---|---|
+   | `approval_credential_granted_total` | counter | `action` |
+   | `approval_credential_consumed_total` | counter | `action` |
+   | `approval_credential_rejected_total` | counter | `action`, `reason` |
+   | `approval_credential_expired_total` | counter | `action` |
+   | `approval_coverage_ratio` | gauge | `action`, `risk` —— 高危执行中经凭证授权的占比 |
+
+   高危动作的签发/执行审计带 `semantic_action=diagnosis.approve`（已登记
+   高危语义集，`high_risk=1` 过滤可枚举）。
 
 ## 节点契约（manage-agent 接入）
 

@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	ekitmetrics "github.com/oekit/metrics"
+
+	"github.com/tuxbuddy/manage-service/internal/app/approval"
 	"github.com/tuxbuddy/manage-service/internal/app/task"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
@@ -142,11 +145,27 @@ func TestHighRiskRequiresSuperAdmin(t *testing.T) {
 	}); err == nil {
 		t.Fatal("high-risk template accepted without super admin")
 	}
-	// 超管放行。
-	if _, err := svc.Create(ctx, admin, project.ID, CreateInput{
+	// 布尔位对高危无效（manage-service#48：审批载体升级为一次性凭证）。
+	_, err := svc.Create(ctx, admin, project.ID, CreateInput{
 		AgentID: agent.ID, Template: model.DiagnosisTemplateNetPath, Approved: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "approval credential") {
+		t.Fatalf("high-risk boolean approval should be rejected, got %v", err)
+	}
+	// 超管签发凭证后放行（凭证绑定执行参数）。
+	grant, gerr := svc.GrantApproval(ctx, admin, project.ID, GrantInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateNetPath,
+		DurationSec: 60, Params: json.RawMessage(`{"iface":"eth0"}`),
+	})
+	if gerr != nil {
+		t.Fatalf("grant approval: %v", gerr)
+	}
+	if _, err := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateNetPath,
+		DurationSec: 60, Params: json.RawMessage(`{"iface":"eth0"}`),
+		ApprovalToken: grant.Token,
 	}); err != nil {
-		t.Fatalf("super admin high-risk create: %v", err)
+		t.Fatalf("super admin high-risk create with credential: %v", err)
 	}
 }
 
@@ -446,10 +465,19 @@ func TestRequiredCapabilityNodeRejectEndToEnd(t *testing.T) {
 	svc, admin, project, agent := setup(t)
 	ctx := context.Background()
 
-	// 1) 控制面下发：模板白名单自带 required_capability（net_path → ebpf.net）。
+	// 1) 控制面下发：模板白名单自带 required_capability（net_path → ebpf.net）；
+	//    高危模板走一次性审批凭证（manage-service#48 载体）。
+	grant, gerr := svc.GrantApproval(ctx, admin, project.ID, GrantInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateNetPath,
+		DurationSec: 60, Params: json.RawMessage(`{"iface":"eth0"}`),
+	})
+	if gerr != nil {
+		t.Fatalf("grant approval: %v", gerr)
+	}
 	view, err := svc.Create(ctx, admin, project.ID, CreateInput{
 		AgentID: agent.ID, Template: model.DiagnosisTemplateNetPath,
-		DurationSec: 60, Params: json.RawMessage(`{"iface":"eth0"}`), Approved: true,
+		DurationSec: 60, Params: json.RawMessage(`{"iface":"eth0"}`),
+		ApprovalToken: grant.Token,
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -497,5 +525,147 @@ func TestRequiredCapabilityNodeRejectEndToEnd(t *testing.T) {
 		model.DiagnosisTaskFailed, "", 0)
 	if err != nil || total != 1 || len(views) != 1 || views[0].ID != view.ID {
 		t.Fatalf("list failed tasks = %d/%d err=%v", len(views), total, err)
+	}
+}
+
+// gatherMetricValue 从 ekitmetrics.Registry 抓取命名指标（按 label 过滤），
+// 返回 gauge/counter 值——判据 3「覆盖率度量可出报告」的读取面与 Prometheus
+// /metrics 抓取同源。
+func gatherMetricValue(t *testing.T, name string, labels map[string]string) (float64, bool) {
+	t.Helper()
+	families, err := ekitmetrics.Registry.Gather()
+	if err != nil {
+		t.Fatalf("gather metrics: %v", err)
+	}
+	for _, mf := range families {
+		if mf.GetName() != name {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			match := true
+			for _, lp := range m.GetLabel() {
+				want, ok := labels[lp.GetName()]
+				if !ok || want != lp.GetValue() {
+					match = false
+					break
+				}
+			}
+			if !match {
+				continue
+			}
+			if g := m.GetGauge(); g != nil {
+				return g.GetValue(), true
+			}
+			if c := m.GetCounter(); c != nil {
+				return c.GetValue(), true
+			}
+		}
+	}
+	return 0, false
+}
+
+// TestApprovalCredentialOneTimeAndParamsBinding manage-service#48 判据 1/2/3
+// 的控制面端到端：
+//   - 判据 1：凭证被用于不同参数时拒绝执行（params_mismatch，且不烧凭证）；
+//   - 判据 2：同一凭证二次使用被拒（consumed）；
+//   - 判据 3：审批覆盖率度量可出报告（granted/consumed/rejected/expired
+//     计数 + approval_coverage_ratio 仪表，门槛 100%）。
+func TestApprovalCredentialOneTimeAndParamsBinding(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+	paramsA := json.RawMessage(`{"iface":"eth0"}`)
+	paramsB := json.RawMessage(`{"iface":"eth1"}`)
+	create := func(params json.RawMessage, token string) (*View, error) {
+		return svc.Create(ctx, admin, project.ID, CreateInput{
+			AgentID: agent.ID, Template: model.DiagnosisTemplateNetPath,
+			DurationSec: 60, Params: params, ApprovalToken: token,
+		})
+	}
+
+	// 签发：绑定 (diagnosis.create, 项目/节点/模板, 执行参数哈希, 过期)。
+	grant, err := svc.GrantApproval(ctx, admin, project.ID, GrantInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateNetPath,
+		DurationSec: 60, Params: paramsA,
+	})
+	if err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	if grant.Action != approval.ActionDiagnosisCreate || grant.ParamsHash == "" ||
+		!grant.ExpiresAt.After(time.Now()) {
+		t.Fatalf("grant = %+v", grant)
+	}
+	if grant.RiskLevel != model.DiagnosisRiskHigh {
+		t.Fatalf("grant risk = %q", grant.RiskLevel)
+	}
+
+	// 判据 1：换参数执行 → 拒绝，且拒绝不消费凭证。
+	if _, err := create(paramsB, grant.Token); err == nil ||
+		!strings.Contains(err.Error(), "params_mismatch") {
+		t.Fatalf("different params should be rejected, got %v", err)
+	}
+
+	// 同参数执行 → 成功（凭证即审批，取代布尔位）。
+	view, err := create(paramsA, grant.Token)
+	if err != nil {
+		t.Fatalf("create with credential: %v", err)
+	}
+	if view.Status != model.DiagnosisTaskPending {
+		t.Fatalf("view = %+v", view)
+	}
+	// 审批人回链到凭证签发人（与执行人解耦的审计口径）。
+	if view.ApprovedByName != "root" {
+		t.Fatalf("approved_by = %q, want granter", view.ApprovedByName)
+	}
+
+	// 判据 2：同一凭证二次使用 → 拒绝（consumed）。
+	if _, err := create(paramsA, grant.Token); err == nil ||
+		!strings.Contains(err.Error(), "consumed") {
+		t.Fatalf("replay should be rejected, got %v", err)
+	}
+
+	// 高危布尔位无效：必须走凭证。
+	if _, err := svc.Create(ctx, admin, project.ID, CreateInput{
+		AgentID: agent.ID, Template: model.DiagnosisTemplateNetPath,
+		DurationSec: 60, Params: paramsA, Approved: true,
+	}); err == nil || !strings.Contains(err.Error(), "approval credential") {
+		t.Fatalf("high-risk boolean approval should be rejected, got %v", err)
+	}
+
+	// 判据 3：覆盖率度量可出报告——高危执行 1 次、经凭证 1 次 ⇒ 100%。
+	ratio, ok := gatherMetricValue(t, "approval_coverage_ratio", map[string]string{
+		"action": approval.ActionDiagnosisCreate, "risk": "high",
+	})
+	if !ok || ratio != 1 {
+		t.Fatalf("approval_coverage_ratio = %v found=%v, want 1", ratio, ok)
+	}
+	if granted, ok := gatherMetricValue(t, "approval_credential_granted_total",
+		map[string]string{"action": approval.ActionDiagnosisCreate}); !ok || granted < 1 {
+		t.Fatalf("granted counter = %v found=%v", granted, ok)
+	}
+	if consumed, ok := gatherMetricValue(t, "approval_credential_consumed_total",
+		map[string]string{"action": approval.ActionDiagnosisCreate}); !ok || consumed < 1 {
+		t.Fatalf("consumed counter = %v found=%v", consumed, ok)
+	}
+	// 被拒的布尔尝试与换参数尝试都进 rejected（reason 分桶可定位）。
+	if rejected, ok := gatherMetricValue(t, "approval_credential_rejected_total",
+		map[string]string{"action": approval.ActionDiagnosisCreate,
+			"reason": approval.ReasonMissing}); !ok || rejected < 1 {
+		t.Fatalf("rejected(missing) counter = %v found=%v", rejected, ok)
+	}
+	if rejected, ok := gatherMetricValue(t, "approval_credential_rejected_total",
+		map[string]string{"action": approval.ActionDiagnosisCreate,
+			"reason": approval.ReasonParamsMismatch}); !ok || rejected < 1 {
+		t.Fatalf("rejected(params_mismatch) counter = %v found=%v", rejected, ok)
+	}
+
+	// 审计：签发留痕（diagnosis.approve 语义 + 高危动作可枚举）。
+	var approvals int64
+	if err := db.GetDB().Model(&model.AuditLog{}).
+		Where("semantic_action = ?", model.SemanticDiagnosisApprove).
+		Count(&approvals).Error; err != nil {
+		t.Fatalf("count approval audits: %v", err)
+	}
+	if approvals == 0 {
+		t.Fatal("grant audit entry missing")
 	}
 }

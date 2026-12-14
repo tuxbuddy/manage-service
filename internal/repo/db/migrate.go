@@ -211,6 +211,7 @@ func schemaModels() []any {
 		&model.IdempotencyRecord{},
 		&model.LeaderLease{},
 		&model.VerificationTask{},
+		&model.ApprovalCredential{},
 	}
 }
 

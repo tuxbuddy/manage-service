@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 371,
+    "total": 372,
     "by_source": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 269
+      "parity": 270
     },
     "by_contract": {
       "idl": 52,
       "infra": 4,
       "legacy-mirror": 46,
-      "manual": 269
+      "manual": 270
     },
     "by_domain": {
       "agent": 11,
@@ -29,7 +29,7 @@
       "common": 8,
       "config": 1,
       "connection": 3,
-      "diagnosis": 11,
+      "diagnosis": 12,
       "events": 7,
       "favorite": 6,
       "health": 3,
@@ -59,12 +59,12 @@
       "node-token": 6,
       "public": 21,
       "trpc-token": 42,
-      "user": 283
+      "user": 284
     },
     "by_risk": {
       "admin": 25,
       "read": 162,
-      "write": 184
+      "write": 185
     }
   },
   "routes": [
@@ -2319,6 +2319,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createDiagnosisTask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/diagnosis-tasks/approvals",
+      "domain": "diagnosis",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.grantDiagnosisApproval"
     },
     {
       "method": "GET",

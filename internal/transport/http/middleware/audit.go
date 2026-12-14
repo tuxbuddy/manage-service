@@ -289,6 +289,8 @@ var semanticActionRoutes = map[string]auditSemanticRoute{
 		model.SemanticArtifactUpload, "artifact", ""},
 	"POST /api/v1/projects/:project_id/diagnosis-tasks": {
 		model.SemanticDiagnosisCreate, "diagnosis_task", ""},
+	"POST /api/v1/projects/:project_id/diagnosis-tasks/approvals": {
+		model.SemanticDiagnosisApprove, "approval_credential", ""},
 	"POST /api/v1/diagnosis-tasks/:task_id/cancel": {
 		model.SemanticDiagnosisCancel, "diagnosis_task", "task_id"},
 	"POST /api/v1/diagnosis-tasks/:task_id/reconcile": {

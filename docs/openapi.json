@@ -1992,6 +1992,47 @@
         ],
         "type": "object"
       },
+      "internal.app.diagnosis.ApprovalGrant": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "agent_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "duration_sec": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "params_hash": {
+            "type": "string"
+          },
+          "risk_level": {
+            "type": "string"
+          },
+          "template": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "action",
+          "params_hash",
+          "expires_at",
+          "agent_id",
+          "template",
+          "duration_sec",
+          "risk_level"
+        ],
+        "type": "object"
+      },
       "internal.app.diagnosis.ArtifactRef": {
         "properties": {
           "artifact_id": {
@@ -7199,6 +7240,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "approval_token": {
+            "type": "string"
+          },
           "approved": {
             "type": "boolean"
           },
@@ -7218,7 +7262,8 @@
           "template",
           "duration_sec",
           "params",
-          "approved"
+          "approved",
+          "approval_token"
         ],
         "type": "object"
       },
@@ -7290,6 +7335,31 @@
           "verify_after_sec",
           "selectors",
           "thresholds"
+        ],
+        "type": "object"
+      },
+      "internal.transport.http.parity.grantDiagnosisApprovalReq": {
+        "properties": {
+          "agent_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "duration_sec": {
+            "type": "integer"
+          },
+          "params": {
+            "format": "byte",
+            "type": "string"
+          },
+          "template": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "template",
+          "duration_sec",
+          "params"
         ],
         "type": "object"
       },
@@ -7451,7 +7521,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 371 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 92/209；GET query 参数 21/162；响应 data 逐字段声明 279/371。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 372 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 93/210；GET query 参数 21/162；响应 data 逐字段声明 280/372。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -7463,16 +7533,16 @@
         21,
         162
       ],
-      "operations_total": 371,
+      "operations_total": 372,
       "request_body_typed": [
-        92,
-        209
+        93,
+        210
       ],
       "response_data_typed": [
-        279,
-        371
+        280,
+        372
       ],
-      "routes_total": 371,
+      "routes_total": 372,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -19934,6 +20004,87 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createDiagnosisTask",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/diagnosis-tasks/approvals": {
+      "post": {
+        "description": "grantDiagnosisApproval 签发一次性审批凭证（manage-service#48）：审批\n从布尔位升级为绑定执行参数哈希的凭证——创建请求必须回传同一组参数，\n换参数 / 二次使用在消费处被拒。",
+        "operationId": "post_api_v1_projects__project_id_diagnosis_tasks_approvals",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.transport.http.parity.grantDiagnosisApprovalReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "approval": {
+                          "$ref": "#/components/schemas/internal.app.diagnosis.ApprovalGrant"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "grantDiagnosisApproval 签发一次性审批凭证（manage-service#48）：审批",
+        "tags": [
+          "diagnosis"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.grantDiagnosisApproval",
         "x-risk": "write",
         "x-source": "parity"
       }

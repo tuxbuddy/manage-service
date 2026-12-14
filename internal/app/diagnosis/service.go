@@ -22,6 +22,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/tuxbuddy/manage-service/internal/app/approval"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/app/task"
@@ -190,8 +191,14 @@ type CreateInput struct {
 	// Params 目标过滤与采样参数（pid/cgroup/container/iface/频率）；
 	// 仅接受 JSON 对象，内容按模板白名单校验。
 	Params json.RawMessage
-	// Approved 审批确认：缺失时创建被拒绝并记审计（验收第 3 条）。
+	// Approved 布尔审批位（medium/low 模板的既有路径）：缺失时创建被拒绝
+	// 并记审计（验收第 3 条）。高危模板不再接受布尔位——审批载体升级为
+	// 一次性凭证（manage-service#48）。
 	Approved bool
+	// ApprovalToken 一次性审批凭证原文（GrantApproval 签发）：绑定
+	// (action, 目标, 执行参数哈希, 过期) 且至多消费一次；携带时取代
+	// Approved 布尔位（凭证即审批）。
+	ApprovalToken string
 }
 
 // AgentTask 下发给节点的诊断任务。
@@ -250,9 +257,161 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 	if verr != nil {
 		return reject(verr)
 	}
-	if !in.Approved {
+	// 高危超管校验先于凭证消费：拒绝不烧凭证（审批人与执行人都必须是超管）。
+	if tpl.RiskLevel == model.DiagnosisRiskHigh && !operator.IsSuperAdmin {
+		return reject(apperrors.Forbidden(
+			"high-risk diagnosis template requires super admin approval"))
+	}
+	// 审批载体（manage-service#48）：高危模板必须一次性凭证（绑定执行参数
+	// 哈希、至多消费一次——重放/换参数在消费处被拒）；布尔位只对
+	// medium/low 生效，语义与旧行为一致。
+	var cred *model.ApprovalCredential
+	if token := strings.TrimSpace(in.ApprovalToken); token != "" {
+		consumed, cerr := approval.Consume(ctx, approval.ConsumeInput{
+			Token: token, Action: approval.ActionDiagnosisCreate,
+			ProjectID: projectID, AgentID: in.AgentID, Template: tpl.Name,
+			DurationSec: duration, Params: in.Params,
+		})
+		if cerr != nil {
+			if approval.IsRejected(cerr) {
+				return reject(apperrors.Forbidden(cerr.Error()))
+			}
+			return nil, apperrors.Wrap(apperrors.CodeDBError,
+				"consume approval credential failed", cerr)
+		}
+		cred = consumed
+	} else if tpl.RiskLevel == model.DiagnosisRiskHigh {
+		approval.RejectedCounter(approval.ActionDiagnosisCreate,
+			approval.ReasonMissing)
+		return reject(apperrors.Forbidden(
+			"high-risk diagnosis requires a one-time approval credential bound " +
+				"to params hash; grant one via POST /api/v1/projects/{project_id}" +
+				"/diagnosis-tasks/approvals"))
+	} else if !in.Approved {
 		return reject(apperrors.BadRequest(
-			"diagnosis task requires explicit approval (approved=true)"))
+			"diagnosis task requires explicit approval (approved=true or approval_token)"))
+	}
+	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
+		s.refundApproval(ctx, cred)
+		return reject(apperrors.Forbidden("project admin required"))
+	}
+	if !operator.IsSuperAdmin && agent.ProjectID != projectID {
+		s.refundApproval(ctx, cred)
+		return reject(apperrors.Forbidden(
+			fmt.Sprintf("agent %d does not belong to this project", in.AgentID)))
+	}
+
+	now := time.Now().UTC()
+	// 凭证路径的审批人 = 签发凭证的人（与执行人解耦，审计如实回链）。
+	approvedByID, approvedByName := operator.ID, operatorName(operator)
+	if cred != nil {
+		approvedByID, approvedByName = cred.GrantedByID, cred.GrantedByName
+	}
+	row := &model.DiagnosisTask{
+		ProjectID: projectID, AgentID: in.AgentID,
+		ResourceID: agent.AgentUUID, Template: in.Template,
+		Status:      model.DiagnosisTaskPending,
+		ParamsJSON:  string(in.Params),
+		DurationSec: duration, AttemptID: 1,
+		RiskLevel:          tpl.RiskLevel,
+		RequiredCapability: tpl.RequiredCapability,
+		ApprovedByID:       approvedByID, ApprovedByName: approvedByName,
+		OperatorID: operator.ID, OperatorName: operatorName(operator),
+		Summary:   fmt.Sprintf("%s on agent %d for %ds", in.Template, in.AgentID, duration),
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := s.tasks.Create(ctx, row); err != nil {
+		// 任务未建成：补偿撤销消费（尽力而为；失败则凭证保持已消费，
+		// fail closed——宁可重签也不放任重复执行）。
+		s.refundApproval(ctx, cred)
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "create diagnosis task failed", err)
+	}
+	if cred != nil {
+		// 回链审批 → 执行（失败只丢回链，凭证消费与任务创建均已落库，
+		// 语义已闭合；审计 detail 仍带 params_hash 可追）。
+		_ = approval.BindTask(ctx, cred, row.ID)
+	}
+	if tpl.RiskLevel == model.DiagnosisRiskHigh {
+		// 覆盖率度量（判据 3）：高危执行必经凭证，covered 恒 true；
+		// 若未来有人放回布尔路径，该仪表会跌破 1 暴露回归。
+		approval.RecordCoverage(approval.ActionDiagnosisCreate, cred != nil)
+	}
+	entry := auditDetail("accepted")
+	entry.ResourceID = fmt.Sprintf("%d", row.ID)
+	entry.Status = 200
+	s.audit.Record(ctx, entry)
+	return s.toView(ctx, row)
+}
+
+// refundApproval 凭证消费后、任务未创建成功的补偿（见 approval.Refund）。
+func (s *Service) refundApproval(ctx context.Context, cred *model.ApprovalCredential) {
+	if cred == nil {
+		return
+	}
+	_ = approval.Refund(ctx, cred)
+}
+
+// GrantInput 审批凭证签发入参（与 Create 的目标/参数字段同构——签发与
+// 执行校验同一套白名单，凭证绑定的参数即执行时会用的参数）。
+type GrantInput struct {
+	AgentID     uint64
+	Template    string
+	DurationSec int
+	Params      json.RawMessage
+}
+
+// ApprovalGrant 是签发结果视图（token 原文只在签发响应出现一次）。
+type ApprovalGrant struct {
+	Token      string    `json:"token"`
+	Action     string    `json:"action"`
+	ParamsHash string    `json:"params_hash"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	// 目标与风险回显（调用方核对「批的是什么」）。
+	AgentID     uint64 `json:"agent_id"`
+	Template    string `json:"template"`
+	DurationSec int    `json:"duration_sec"`
+	RiskLevel   string `json:"risk_level"`
+}
+
+// GrantApproval 签发一次性审批凭证（高危诊断的审批载体，manage-service#48）。
+//
+// 校验链与 Create 完全一致（登录 → 项目 → 角色 → 白名单模板 → 时长 →
+// 目标节点 → 高危超管），通过后签发绑定 (action, 目标, 执行参数哈希,
+// 过期) 的凭证；拒绝同样留痕（验收第 3 条）。
+func (s *Service) GrantApproval(ctx context.Context, operator *model.User,
+	projectID uint64, in GrantInput,
+) (*ApprovalGrant, error) {
+	if operator == nil {
+		return nil, apperrors.Unauthorized("login required")
+	}
+	auditDetail := func(result string) auditsvc.Entry {
+		entry := s.auditEntry(operator, projectID, CreateInput{
+			AgentID: in.AgentID, Template: in.Template,
+			DurationSec: in.DurationSec, Params: in.Params, Approved: true,
+		}, result, 0)
+		entry.Path = fmt.Sprintf("/api/v1/projects/%d/diagnosis-tasks/approvals",
+			projectID)
+		entry.SemanticAction = model.SemanticDiagnosisApprove
+		return entry
+	}
+	reject := func(err error) (*ApprovalGrant, error) {
+		entry := auditDetail("rejected: " + err.Error())
+		entry.Status = 403
+		s.audit.Record(ctx, entry)
+		return nil, err
+	}
+
+	role, roleErr := s.requireProjectRole(ctx, operator, projectID)
+	if roleErr != nil {
+		return reject(roleErr)
+	}
+	create := CreateInput{
+		AgentID: in.AgentID, Template: in.Template,
+		DurationSec: in.DurationSec, Params: in.Params, Approved: true,
+	}
+	tpl, agent, duration, verr := s.validateTarget(ctx, projectID, create)
+	if verr != nil {
+		return reject(verr)
 	}
 	if tpl.RiskLevel == model.DiagnosisRiskHigh && !operator.IsSuperAdmin {
 		return reject(apperrors.Forbidden(
@@ -265,29 +424,26 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 		return reject(apperrors.Forbidden(
 			fmt.Sprintf("agent %d does not belong to this project", in.AgentID)))
 	}
-
-	now := time.Now().UTC()
-	row := &model.DiagnosisTask{
-		ProjectID: projectID, AgentID: in.AgentID,
-		ResourceID: agent.AgentUUID, Template: in.Template,
-		Status:      model.DiagnosisTaskPending,
-		ParamsJSON:  string(in.Params),
-		DurationSec: duration, AttemptID: 1,
-		RiskLevel:          tpl.RiskLevel,
-		RequiredCapability: tpl.RequiredCapability,
-		ApprovedByID:       operator.ID, ApprovedByName: operatorName(operator),
-		OperatorID: operator.ID, OperatorName: operatorName(operator),
-		Summary:   fmt.Sprintf("%s on agent %d for %ds", in.Template, in.AgentID, duration),
-		CreatedAt: now, UpdatedAt: now,
+	cred, err := approval.Grant(ctx, approval.GrantInput{
+		Action: approval.ActionDiagnosisCreate, ProjectID: projectID,
+		AgentID: in.AgentID, Template: tpl.Name, DurationSec: duration,
+		Params: in.Params, RiskLevel: tpl.RiskLevel,
+		GrantedByID: operator.ID, GrantedByName: operatorName(operator),
+	})
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError,
+			"grant approval credential failed", err)
 	}
-	if err := s.tasks.Create(ctx, row); err != nil {
-		return nil, apperrors.Wrap(apperrors.CodeDBError, "create diagnosis task failed", err)
-	}
-	entry := auditDetail("accepted")
-	entry.ResourceID = fmt.Sprintf("%d", row.ID)
+	entry := auditDetail(fmt.Sprintf(
+		"approved: one-time approval credential granted (params_hash=%s, expires_at=%s)",
+		cred.ParamsHash, cred.ExpiresAt.Format(time.RFC3339)))
 	entry.Status = 200
 	s.audit.Record(ctx, entry)
-	return s.toView(ctx, row)
+	return &ApprovalGrant{
+		Token: cred.Token, Action: cred.Action, ParamsHash: cred.ParamsHash,
+		ExpiresAt: cred.ExpiresAt, AgentID: in.AgentID,
+		Template: tpl.Name, DurationSec: duration, RiskLevel: tpl.RiskLevel,
+	}, nil
 }
 
 // validateTarget 白名单模板、时长上限、参数形态与目标节点的基础校验
@@ -458,7 +614,20 @@ func (s *Service) requireProjectRole(ctx context.Context, operator *model.User,
 	return s.projects.AccessRole(ctx, operator, projectID)
 }
 
+// approvalCarrier 审批载体现状（审计 detail 与覆盖率度量同口径）。
+func approvalCarrier(in CreateInput) string {
+	if strings.TrimSpace(in.ApprovalToken) != "" {
+		return "credential"
+	}
+	if in.Approved {
+		return "boolean"
+	}
+	return "none"
+}
+
 // auditEntry 构造诊断任务审计条目（操作者/目标/模板/参数/时长/结果）。
+// approval 记录审批载体（credential=一次性凭证 / boolean=布尔位 /
+// none），与 manage-service#48 的覆盖率度量同口径。
 func (s *Service) auditEntry(operator *model.User, projectID uint64, in CreateInput,
 	result string, taskID uint64,
 ) auditsvc.Entry {
@@ -467,7 +636,8 @@ func (s *Service) auditEntry(operator *model.User, projectID uint64, in CreateIn
 			operatorName(operator), in.Template, in.AgentID, result),
 		"project_id": projectID, "agent_id": in.AgentID, "template": in.Template,
 		"duration_sec": in.DurationSec, "params": in.Params,
-		"approved": in.Approved, "result": result,
+		"approved": in.Approved, "approval": approvalCarrier(in),
+		"result": result,
 	})
 	entry := auditsvc.Entry{
 		UserID: operator.ID, Username: operatorName(operator), Action: model.AuditActionWrite,

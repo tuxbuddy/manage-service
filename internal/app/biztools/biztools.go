@@ -89,10 +89,28 @@ func init() {
 		Permission: "登录用户（项目可见性内）", Risk: "low",
 	})
 	Register(Tool{
+		Name: "manage_grant_diagnosis_approval",
+		Description: "签发一次性审批凭证（高危诊断 net_path 的审批载体）：" +
+			"绑定 (action, 目标节点, 执行参数哈希, 10 分钟过期)，创建任务时" +
+			"以 approval_token 消费——换参数 / 二次使用会被拒绝。签发与创建" +
+			"必须传同一组 template/agent_id/duration_sec/params；高危需超管",
+		Method: "POST", Path: "/api/v1/projects/{project_id}/diagnosis-tasks/approvals",
+		Permission: "项目管理员或超级管理员（高危需超管）", Risk: "high",
+		Params: []Param{
+			{Name: "project_id", Type: "integer", Required: true, Description: "项目 ID"},
+			{Name: "agent_id", Type: "integer", Required: true, Description: "目标节点 ID"},
+			{Name: "template", Type: "string", Required: true, Description: "诊断模板（白名单）"},
+			{Name: "duration_sec", Type: "integer", Required: false, Description: "采样时长（缺省 60）——与创建时一致，否则参数哈希不符"},
+			{Name: "params", Type: "object", Required: false, Description: "过滤条件：与创建时逐字一致（键序无关），否则参数哈希不符"},
+		},
+	})
+	Register(Tool{
 		Name: "manage_create_diagnosis_task",
 		Description: "对指定节点创建一次远程内核诊断任务（如 60s On-CPU " +
-			"profiling）。需要 approved=true 显式审批；高危模板（net_path）需要" +
-			"超级管理员。duration_sec 缺省 60，上限随模板/全局配置",
+			"profiling）。审批载体（manage-service#48）：medium/low 模板传 " +
+			"approved=true；高危模板（net_path）必须传 approval_token（先经 " +
+			"manage_grant_diagnosis_approval 签发，绑定执行参数哈希、至多消费" +
+			"一次），布尔位对高危无效。duration_sec 缺省 60，上限随模板/全局配置",
 		Method: "POST", Path: "/api/v1/projects/{project_id}/diagnosis-tasks",
 		Permission: "项目管理员或超级管理员", Risk: "high",
 		Params: []Param{
@@ -101,7 +119,8 @@ func init() {
 			{Name: "template", Type: "string", Required: true, Description: "诊断模板（白名单）"},
 			{Name: "duration_sec", Type: "integer", Required: false, Description: "采样时长（缺省 60）"},
 			{Name: "params", Type: "object", Required: false, Description: "过滤条件：pid/cgroup/container/iface 及采样频率"},
-			{Name: "approved", Type: "boolean", Required: true, Description: "审批确认，必须显式为 true"},
+			{Name: "approved", Type: "boolean", Required: false, Description: "布尔审批位：medium/low 模板必须显式 true（与 approval_token 二选一）"},
+			{Name: "approval_token", Type: "string", Required: false, Description: "一次性审批凭证：高危模板必填；携带时取代 approved"},
 		},
 	})
 	Register(Tool{

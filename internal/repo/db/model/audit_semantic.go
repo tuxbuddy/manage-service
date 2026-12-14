@@ -80,6 +80,7 @@ var highRiskSemanticSet = map[string]bool{
 	SemanticCertificateRevoke:  true,
 	SemanticOpsCreate:          true,
 	SemanticDiagnosisCreate:    true,
+	SemanticDiagnosisApprove:   true,
 	SemanticUserDelete:         true,
 	SemanticUserRevokeTokens:   true,
 	SemanticAgentRevokeToken:   true,

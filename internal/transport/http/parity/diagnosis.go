@@ -26,6 +26,9 @@ func RegisterDiagnosis(h *server.Hertz) {
 	g.GET("/biztools", listBizTools)
 
 	g.POST("/projects/:project_id/diagnosis-tasks", createDiagnosisTask)
+	// 一次性审批凭证签发（manage-service#48）：高危诊断的审批载体——
+	// 绑定 (action, 目标, 执行参数哈希, 过期)，创建时以 approval_token 消费。
+	g.POST("/projects/:project_id/diagnosis-tasks/approvals", grantDiagnosisApproval)
 	g.GET("/projects/:project_id/diagnosis-tasks", listDiagnosisTasks)
 	g.GET("/diagnosis-tasks/:task_id", getDiagnosisTask)
 	g.POST("/diagnosis-tasks/:task_id/cancel", cancelDiagnosisTask)
@@ -52,6 +55,9 @@ type createDiagnosisTaskReq struct {
 	DurationSec int             `json:"duration_sec"`
 	Params      json.RawMessage `json:"params"`
 	Approved    bool            `json:"approved"`
+	// ApprovalToken 一次性审批凭证（POST .../diagnosis-tasks/approvals 签发）；
+	// 高危模板必须携带，携带时取代 approved 布尔位（manage-service#48）。
+	ApprovalToken string `json:"approval_token"`
 }
 
 func createDiagnosisTask(ctx context.Context, c *app.RequestContext) {
@@ -71,13 +77,50 @@ func createDiagnosisTask(ctx context.Context, c *app.RequestContext) {
 	}
 	view, err := S().Diagnosis.Create(ctx, user, projectID, diagnosisapp.CreateInput{
 		AgentID: req.AgentID, Template: req.Template, DurationSec: req.DurationSec,
-		Params: req.Params, Approved: req.Approved,
+		Params: req.Params, Approved: req.Approved, ApprovalToken: req.ApprovalToken,
 	})
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
 	resp.Success(c, map[string]any{"task": view})
+}
+
+// grantDiagnosisApprovalReq 签发入参（与创建的目标/参数字段同构）。
+type grantDiagnosisApprovalReq struct {
+	AgentID     uint64          `json:"agent_id"`
+	Template    string          `json:"template"`
+	DurationSec int             `json:"duration_sec"`
+	Params      json.RawMessage `json:"params"`
+}
+
+// grantDiagnosisApproval 签发一次性审批凭证（manage-service#48）：审批
+// 从布尔位升级为绑定执行参数哈希的凭证——创建请求必须回传同一组参数，
+// 换参数 / 二次使用在消费处被拒。
+func grantDiagnosisApproval(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req grantDiagnosisApprovalReq
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	grant, err := S().Diagnosis.GrantApproval(ctx, user, projectID, diagnosisapp.GrantInput{
+		AgentID: req.AgentID, Template: req.Template,
+		DurationSec: req.DurationSec, Params: req.Params,
+	})
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"approval": grant})
 }
 
 func listDiagnosisTasks(ctx context.Context, c *app.RequestContext) {

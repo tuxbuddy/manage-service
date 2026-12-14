@@ -40,14 +40,24 @@ func TestCreateDiagnosisTaskToolShape(t *testing.T) {
 	if err != nil || len(raw) == 0 {
 		t.Fatalf("marshal: %v", err)
 	}
-	found := false
+	// 审批载体双入参（manage-service#48）：approved（medium/low 布尔位）与
+	// approval_token（高危一次性凭证）都必须在目录中可发现——required 由
+	// 描述约束（二选一，高危必凭证），静态目录不互斥标记。
+	names := map[string]bool{}
 	for _, p := range tool.Params {
-		if p.Name == "approved" && p.Required {
-			found = true
+		names[p.Name] = true
+	}
+	for _, want := range []string{"approved", "approval_token"} {
+		if !names[want] {
+			t.Fatalf("param %q must be declared", want)
 		}
 	}
-	if !found {
-		t.Fatal("approved param must be declared required")
+	grant, ok := Get("manage_grant_diagnosis_approval")
+	if !ok {
+		t.Fatal("grant approval tool missing")
+	}
+	if grant.Risk != "high" || grant.Path == "" {
+		t.Fatalf("grant tool = %+v", grant)
 	}
 }
 
