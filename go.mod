@@ -23,12 +23,14 @@ require (
 	github.com/oekit/gormx v0.17.1
 	github.com/oekit/hertz v0.19.3
 	github.com/oekit/hertz/hertzotel v0.1.3
+	github.com/oekit/httpx v0.16.2
 	github.com/oekit/kitex v0.11.3
 	github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel v0.7.19
 	github.com/oekit/logx v0.15.1
 	github.com/oekit/metrics v0.4.4
 	github.com/oekit/middleware v0.31.0
 	github.com/oekit/nns v0.14.2
+	github.com/oekit/nns-endpoint v0.5.8
 	github.com/oekit/nns/nacos v0.2.1
 	github.com/oekit/pkg v0.82.0
 	github.com/oekit/redisx v0.20.2

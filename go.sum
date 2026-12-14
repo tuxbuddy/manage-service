@@ -303,6 +303,8 @@ github.com/oekit/hertz v0.19.3 h1:T589zk0vFXdRPLLW64UPY3q2JoeJZUxd45ZG2NX3ShM=
 github.com/oekit/hertz v0.19.3/go.mod h1:MHa0PsyGE+3cqGeE8RMiQPforHPgd/Rxv+ykm7vpO3I=
 github.com/oekit/hertz/hertzotel v0.1.3 h1:WaC2Dhth2cdXPTc6I41g/j3Gdiq+dBCD3Yw7871UacA=
 github.com/oekit/hertz/hertzotel v0.1.3/go.mod h1:ttXHDX48SwgZGohoflsehJGtSNXsFJ0WdrkgE7eByDo=
+github.com/oekit/httpx v0.16.2 h1:yG/qJvqEVtQ+vSL8iZ1/muPGtMqBp7ZhE++OLefH6LQ=
+github.com/oekit/httpx v0.16.2/go.mod h1:6lU2W/V662J28BBn47KiCBzlwj4OaVVr0qy3/mhxXjs=
 github.com/oekit/kitex v0.11.3 h1:hGsuRFTwWgQJhQK49aqH5bA0rhKSLdqTyEi2rHwXWgU=
 github.com/oekit/kitex v0.11.3/go.mod h1:6COSwtzQCHNe5OKg9wswNcNNV5ZXs5e7FM8VnxDKHlY=
 github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel v0.7.19 h1:amycMq3j1xclhv26jUxGhbx63K0cAtY8IXuWU81jLqY=
@@ -317,6 +319,8 @@ github.com/oekit/middleware v0.31.0 h1:Tr1AhWxPWg6pSOJucxC+qlyUkK2cAVN2J28iHSfTV
 github.com/oekit/middleware v0.31.0/go.mod h1:lm+0azNMLpqSzGfVrm5LgX5uV84yGijxDy9Ogz2KJFY=
 github.com/oekit/nns v0.14.2 h1:l82sKWYiJA8zpZ3MS76HybnOnUd84HtZNhlddsqx5K8=
 github.com/oekit/nns v0.14.2/go.mod h1:/O4uIeMLIBG0ZTBlZUb5A1Q+vUOByFEsGSHl7BmRXOg=
+github.com/oekit/nns-endpoint v0.5.8 h1:/CtKAZpoxN5DRJqnyxulp+qGvBJ5N77uxkaxm9Keowg=
+github.com/oekit/nns-endpoint v0.5.8/go.mod h1:oEIxGpGiFLeeOb589HH2xdacClNM/v9mhKR/BB+dSX4=
 github.com/oekit/nns/nacos v0.2.1 h1:DLN1+PTv2EzPeBfp+QuGAp32t//XQKlFul/33ghkrlc=
 github.com/oekit/nns/nacos v0.2.1/go.mod h1:h4ZDekt4MtuRyh+tGo9z7yi+IIUJHRHMXNOeH9DD7nw=
 github.com/oekit/pkg v0.82.0 h1:9RKfC0nCadF9Ltvfjn+f+6LuSnF87HzOJiJlNtfjOnk=
