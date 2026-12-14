@@ -288,3 +288,36 @@ func TestAgentDiagnosisRoutesDualListener(t *testing.T) {
 		}
 	}
 }
+
+// TestAgentK8sResourcesDualListener（manage-service#40/#74 同类回归）：agent 面
+// K8s 元数据上报必须在主监听器与 agent 专用监听器同时注册。只挂 agent 监听器
+// 时，仅连主监听器的 agent 上报 k8s-resources 恒 404，节点侧
+// container.instance / k8s.node 快照永远进不了控制面（TuxBuddy#9 身份链断点）。
+func TestAgentK8sResourcesDualListener(t *testing.T) {
+	inv, err := Collect()
+	if err != nil {
+		t.Fatalf("采集路由清单失败: %v", err)
+	}
+	const key = "POST:/api/v1/agents/:agent_id/k8s-resources"
+	found := false
+	for _, r := range inv.Routes {
+		if r.Method+":"+r.Path != key {
+			continue
+		}
+		found = true
+		hasMain := false
+		for _, l := range r.Listeners {
+			if l == "main" {
+				hasMain = true
+				break
+			}
+		}
+		if !hasMain {
+			t.Errorf("route %s 未在主监听器注册（listeners=%v），仅连主监听器的 agent 上报恒 404",
+				key, r.Listeners)
+		}
+	}
+	if !found {
+		t.Errorf("route %s 不在路由清单中（注册被删或清单漂移）", key)
+	}
+}

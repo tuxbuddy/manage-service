@@ -494,6 +494,7 @@
       "auth": "agent-token",
       "risk": "write",
       "listeners": [
+        "main",
         "agent"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ReportAgentK8sResources"

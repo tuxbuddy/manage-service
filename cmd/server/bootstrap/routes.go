@@ -82,6 +82,12 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	// （/diagnosis-tasks 已在列）→ RequireAgentAuth。
 	h.GET("/api/v1/agents/:agent_id/diagnosis-tasks", parityhttp.PullAgentDiagnosisTasks)
 	h.POST("/api/v1/agents/:agent_id/diagnosis-tasks/:task_id/result", parityhttp.ReportAgentDiagnosisTask)
+	// K8s 元数据上报（manage-service#40，与 #74 同类缺口）：agent 可能只连
+	// 主监听器（控制台 + agent 接入共用），只挂 agent 专用监听器时
+	// k8s-resources 恒 404，节点侧 container.instance / k8s.node 快照永远
+	// 进不了控制面（TuxBuddy#9 身份关联链断点）。鉴权走既有 IsAgentEndpoint
+	// （/k8s-resources 已在列）→ RequireAgentAuth。
+	h.POST("/api/v1/agents/:agent_id/k8s-resources", parityhttp.ReportAgentK8sResources)
 	// 修复效果验证任务面（issue #31，闭环第 8 阶段）：创建/查询/取消/再次取证。
 	parityhttp.RegisterVerification(h)
 	// 统一资源解析面（issue #6）：稳定 resource_id → 资源对象。
