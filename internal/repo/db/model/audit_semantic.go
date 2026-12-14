@@ -30,6 +30,9 @@ const (
 	SemanticUserRevokeTokens   = "user.revoke_tokens"
 	SemanticUserResetPassword  = "user.reset_password"
 	SemanticAuthPasswordChange = "auth.password_change"
+	// 登录锁定/解锁事件（issue #71 判据 4）：审计页据此发现被针对的账号。
+	SemanticAuthLoginLockout   = "auth.login_lockout"
+	SemanticAuthLoginUnlock    = "auth.login_unlock"
 	SemanticArtifactUpload     = "artifact.upload"
 	SemanticVerificationCreate = "verification.create"
 	SemanticVerificationCancel = "verification.cancel"
@@ -63,6 +66,8 @@ var semanticSet = map[string]bool{
 	SemanticUserRevokeTokens:   true,
 	SemanticUserResetPassword:  true,
 	SemanticAuthPasswordChange: true,
+	SemanticAuthLoginLockout:   true,
+	SemanticAuthLoginUnlock:    true,
 	SemanticArtifactUpload:     true,
 	SemanticVerificationCreate: true,
 	SemanticVerificationCancel: true,

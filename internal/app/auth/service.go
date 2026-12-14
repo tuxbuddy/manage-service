@@ -6,6 +6,7 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,12 +14,12 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/oekit/concurrency/ratelimit"
 	"github.com/oekit/pkg/cache"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/oauth2"
 	"gorm.io/gorm"
 
+	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
@@ -34,11 +35,7 @@ const (
 	tokenIssuer          = "manage-service"
 	defaultPageSize      = 20
 	maxPageSize          = 100
-
-	// 登录防爆破缺省参数（fail2ban 形态，oekit/concurrency Lockout）。
-	defaultLockoutThreshold = 5
-	defaultLockoutWindow    = 10 * time.Minute
-	defaultLockoutDuration  = 15 * time.Minute
+	// 登录防爆破缺省参数见 lockout.go（issue #71 分层节流）。
 )
 
 // Service 认证与用户域服务。
@@ -52,8 +49,11 @@ type Service struct {
 	// userCache 认证用户行的进程内缓存（SingleFlight 合并回源防击穿）。
 	// 命中返回共享引用，调用方一律只读；用户变更经 InvalidateAuthCache 失效。
 	userCache *cache.SingleFlightCache[model.User]
-	// lockout 登录防爆破锁：滑窗失败计数 → 阈值锁定 → 成功清零 / 到期自解。
-	lockout *ratelimit.Lockout
+	// lockout 登录防爆破分层节流（issue #71）：递增延迟闸门 → 阈值短时锁定
+	// → 屡犯阶梯升级；锁定回合不拦截正确密码（见 lockout.go）。
+	lockout *loginThrottle
+	// audit 登录锁定/解锁事件的审计出口（issue #71 判据 4）。
+	audit *auditsvc.Service
 
 	// cookie 会话生效配置（issue #3，NewService 时从 conf 固化）。
 	cookie cookieSettings
@@ -119,11 +119,10 @@ func NewService() *Service {
 		serviceAccounts: dao.NewServiceAccountRepository(),
 		oidc:            cfg.OIDC,
 		oidcStates:      newOIDCStateStore(),
-		lockout: ratelimit.NewLockout(ratelimit.LockoutConfig{
-			Window:       window,
-			Threshold:    threshold,
-			LockDuration: duration,
-		}),
+		// 分层节流（issue #71）：duration为首回合锁定时长，后续回合按
+		// 60s→5m→15m 阶梯升级（见 lockout.go）。
+		lockout: newLoginThrottle(threshold, window, duration),
+		audit:   auditsvc.NewService(),
 	}
 	svc.userCache = cache.NewSingleFlightCache(cache.NewLocalCache(cache.LocalConfig[model.User]{
 		TTL:     authCacheTTL,
@@ -198,30 +197,36 @@ type TokenMeta struct {
 }
 
 // Login 校验用户名密码并签发令牌。
-// 带 Lockout 防爆破：窗口内失败达阈值即锁定该用户名，成功登录清零。
+// 带分层防爆破（issue #71）：递增延迟闸门先于密码验证（429 + Retry-After），
+// 窗口内失败达阈值进入短时锁定回合（60s→5m→15m 阶梯）；锁定回合只拦截
+// 错误密码，正确密码照常登录成功并清零——账号锁定型 DoS 不再成立。
 func (s *Service) Login(ctx context.Context, username, password string) (*View, string, error) {
 	username = strings.TrimSpace(username)
 	if username == "" || password == "" {
-		return nil, "", apperrors.BadRequest("username and password are required")
+		return nil, "", apperrors.BadRequest("用户名和密码不能为空")
 	}
-	if locked, remain := s.lockout.CheckLocked(username); locked {
-		return nil, "", apperrors.New(apperrors.CodeTooManyRequests,
-			"too many failed logins; try again in "+remain.Round(time.Second).String())
+	// 分层闸门先于密码验证：递增延迟期内一律 429 + Retry-After（不进入
+	// 验证，爆破吞吐被压到每闸门一次）；锁定回合不在此拦截——正确密码
+	// 必须能登录成功（issue #71 判据 2）。
+	if remain, gated := s.lockout.gate(username); gated {
+		return nil, "", throttleLoginError(remain)
 	}
 	user, err := s.users.GetByUsername(ctx, username)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, "", apperrors.Unauthorized("invalid username or password")
+			return nil, "", apperrors.Unauthorized("用户名或密码错误")
 		}
 		return nil, "", apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
 	if !checkPassword(user.PasswordHash, password) {
-		// 只对存在的用户名计失败，避免随机用户名灌爆锁定表。
-		if locked, _ := s.lockout.RecordFailure(username); locked {
-			return nil, "", apperrors.New(apperrors.CodeTooManyRequests,
-				"too many failed logins; account temporarily locked")
+		// 只对存在的用户名计失败，避免随机用户名灌爆节流表。
+		if outcome := s.lockout.recordFailure(username); outcome.locked {
+			if outcome.triggered {
+				s.recordLockoutAudit(ctx, user, outcome)
+			}
+			return nil, "", throttleLoginError(outcome.remain)
 		}
-		return nil, "", apperrors.Unauthorized("invalid username or password")
+		return nil, "", apperrors.Unauthorized("用户名或密码错误")
 	}
 	// 旧控制面迁移过来的 SHA-512 密码：登录成功后透明升级为 bcrypt。
 	if strings.HasPrefix(user.PasswordHash, legacySHA512Prefix) {
@@ -233,13 +238,67 @@ func (s *Service) Login(ctx context.Context, username, password string) (*View, 
 	if user.Status != model.UserStatusActive {
 		return nil, "", apperrors.Forbidden("user is disabled")
 	}
-	s.lockout.Reset(username)
+	// 成功登录清零（issue #71）：移除失败计数 / 闸门 / 锁定；清掉的是生效
+	// 中的闸门或锁定时补一条「解锁」审计（判据 4）。
+	if res := s.lockout.reset(username); res.locked || res.gated {
+		s.recordUnlockAudit(ctx, user)
+	}
 	// 登录签发的令牌带 jti（issue #32），并在 issue 内登记批量吊销索引。
 	token, _, err := s.issue(ctx, user, TokenSourceLogin)
 	if err != nil {
 		return nil, "", apperrors.New(apperrors.CodeInternalError, "issue token failed")
 	}
 	return toView(user), token, nil
+}
+
+// throttleLoginError 构造分层节流的 429：中文提示 + Retry-After（秒数向上
+// 取整、至少 1 秒；resp.Fail 识别 RetryAfterer 后写响应头，issue #71 判据 3）。
+func throttleLoginError(remain time.Duration) error {
+	secs := int((remain + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	return apperrors.TooManyRetryAfter(
+		fmt.Sprintf("登录失败次数过多，请 %d 秒后再试", secs),
+		time.Duration(secs)*time.Second)
+}
+
+// recordLockoutAudit 审计「账号被锁」（issue #71 判据 4）：只在进入新锁定
+// 回合（含阶梯升级）时落一行，锁定期内的重复失败不重复记——审计页据此
+// 能发现被针对的账号，又不至于被刷屏。
+func (s *Service) recordLockoutAudit(ctx context.Context, user *model.User, outcome lockoutOutcome) {
+	secs := int((outcome.remain + time.Second - 1) / time.Second)
+	if secs < 0 {
+		secs = 0
+	}
+	s.audit.Record(ctx, auditsvc.Entry{
+		UserID:   user.ID,
+		Username: user.Username,
+		Action:   model.AuditActionWrite,
+		Method:   "POST",
+		Path:     "/api/v1/auth/login",
+		Status:   429,
+		Detail: fmt.Sprintf(`{"human":"登录失败次数过多，账号临时锁定 %d 秒","level":%d}`,
+			secs, outcome.level),
+		SemanticAction: model.SemanticAuthLoginLockout,
+		ActorType:      model.ActorTypeSystem,
+		ActorID:        user.Username,
+	})
+}
+
+// recordUnlockAudit 审计「解锁」（issue #71 判据 4）：成功登录清掉生效中
+// 的闸门/锁定时落一行，与「账号被锁」配对构成完整的锁定生命周期。
+func (s *Service) recordUnlockAudit(ctx context.Context, user *model.User) {
+	s.audit.Record(ctx, auditsvc.Entry{
+		UserID:         user.ID,
+		Username:       user.Username,
+		Action:         model.AuditActionWrite,
+		Method:         "POST",
+		Path:           "/api/v1/auth/login",
+		Status:         200,
+		Detail:         `{"human":"登录成功，清除登录失败锁定"}`,
+		SemanticAction: model.SemanticAuthLoginUnlock,
+	})
 }
 
 const legacySHA512Prefix = "sha512:"

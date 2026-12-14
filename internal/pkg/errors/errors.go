@@ -4,6 +4,7 @@ package errors
 
 import (
 	stderrors "errors"
+	"time"
 
 	ektErrors "github.com/oekit/pkg/errors"
 )
@@ -183,3 +184,49 @@ func GetErrorCode(err error) int {
 
 // 确保 stderrors 仍被引用（包装链协作测试用 stdlib Is/As）。
 var _ = stderrors.Is
+
+// RetryAfterer 标记「带 Retry-After 建议等待时长」的限流错误（issue #71 登录
+// 分层节流）。HTTP 出口（resp.Fail）在写出响应前据此补 Retry-After 头，供
+// 前端显示倒计时；业务码 / 状态 / 文案与普通 429 完全一致。
+type RetryAfterer interface {
+	RetryAfter() time.Duration
+}
+
+// retryAfterError 是携带 Retry-After 的 429 错误：BizError 本体经 Unwrap 暴露，
+// mw.Fail 的 AsBizError（errors.As）沿链仍能取到，信封输出零变化。
+type retryAfterError struct {
+	biz        *ektErrors.BizError
+	retryAfter time.Duration
+}
+
+// Error 实现 error（转发 BizError 格式，日志口径一致）。
+func (e *retryAfterError) Error() string { return e.biz.Error() }
+
+// Unwrap 暴露内层 BizError，供 AsBizError / errors.As 穿透。
+func (e *retryAfterError) Unwrap() error { return e.biz }
+
+// RetryAfter 返回建议等待时长（已向上取整到秒的值由构造方写入）。
+func (e *retryAfterError) RetryAfter() time.Duration { return e.retryAfter }
+
+// TooManyRetryAfter 创建带 Retry-After 的 429 业务错误；retryAfter 为负时归零。
+func TooManyRetryAfter(message string, retryAfter time.Duration) error {
+	if message == "" {
+		message = GetMessage(CodeTooManyRequests)
+	}
+	if retryAfter < 0 {
+		retryAfter = 0
+	}
+	return &retryAfterError{
+		biz:        ektErrors.NewBizErrorWithStatus(CodeTooManyRequests, 429, message),
+		retryAfter: retryAfter,
+	}
+}
+
+// RetryAfterOf 沿错误链提取 Retry-After 建议时长；无则 ok=false。
+func RetryAfterOf(err error) (time.Duration, bool) {
+	var r RetryAfterer
+	if stderrors.As(err, &r) && r != nil {
+		return r.RetryAfter(), true
+	}
+	return 0, false
+}

@@ -29,6 +29,17 @@ import (
 // 让单例按当前 conf 重建，与 RequireAuth 使用同一实例（生产拓扑一致）。
 func newFlowTestEnv(t *testing.T, cookieConf conf.AuthCookieConfig) *authsvc.Service {
 	t.Helper()
+	return newFlowTestEnvWithAuth(t, conf.AuthConfig{
+		JWTSecret:            "cookie-flow-test-secret",
+		TokenTTLHours:        1,
+		AdminInitialPassword: "admin-test-pass",
+		Cookie:               cookieConf,
+	})
+}
+
+// newFlowTestEnvWithAuth 同上但可覆盖整个 AuthConfig（分层节流阈值等）。
+func newFlowTestEnvWithAuth(t *testing.T, authCfg conf.AuthConfig) *authsvc.Service {
+	t.Helper()
 	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
 		t.Fatalf("init db: %v", err)
 	}
@@ -37,12 +48,7 @@ func newFlowTestEnv(t *testing.T, cookieConf conf.AuthCookieConfig) *authsvc.Ser
 		t.Fatalf("auto migrate: %v", err)
 	}
 	old := conf.GlobalConfig
-	conf.GlobalConfig = &conf.Config{Auth: conf.AuthConfig{
-		JWTSecret:            "cookie-flow-test-secret",
-		TokenTTLHours:        1,
-		AdminInitialPassword: "admin-test-pass",
-		Cookie:               cookieConf,
-	}}
+	conf.GlobalConfig = &conf.Config{Auth: authCfg}
 	t.Cleanup(func() { conf.GlobalConfig = old })
 
 	authsvc.ResetDefaultForTest()

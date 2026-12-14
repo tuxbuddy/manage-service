@@ -65,10 +65,12 @@ auth:
   token_ttl_hours: 24
   # 首次启动创建 admin 用户时的密码；为空时使用 admin123 并打印告警
   admin_initial_password: ""
-  # 登录防爆破（Lockout）：窗口内失败达阈值锁定该用户名，成功登录清零
-  login_lockout_threshold: 5
+  # 登录防爆破（issue #71 分层节流）：失败先吃 1s/2s/4s… 递增延迟，窗口内
+  # 达阈值进入短时锁定回合（60s 起、屡犯阶梯升级至 15 分钟）；成功登录清零，
+  # 锁定回合不拦截正确密码
+  login_lockout_threshold: 10
   login_lockout_window_minutes: 10
-  login_lockout_duration_minutes: 15
+  login_lockout_duration_minutes: 1
   # Cookie 会话（issue #3 / manage-frontend#3 后端配套，默认关闭）：
   # 前端 VITE_AUTH_MODE=cookie 灰度时打开；开启后登录同时签发 HttpOnly 会话
   # Cookie（manage_session，值为服务端不透明会话 ID，可吊销）与非 HttpOnly 的

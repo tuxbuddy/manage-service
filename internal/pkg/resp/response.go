@@ -4,6 +4,8 @@ package resp
 
 import (
 	"context"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -56,7 +58,14 @@ func failBiz(c *app.RequestContext, err *ektErrors.BizError) {
 }
 
 // Fail 走 oekit mw.Fail（推荐 handler 使用）。
+// 错误链携带 Retry-After（apperrors.RetryAfterer，issue #71 登录分层节流）
+// 时先补响应头再写出——前端据此显示倒计时；秒数向上取整。
 func Fail(ctx context.Context, c *app.RequestContext, err error) {
+	if secs, ok := errors.RetryAfterOf(err); ok {
+		if n := int(math.Ceil(secs.Seconds())); n > 0 {
+			c.Response.Header.Set("Retry-After", strconv.Itoa(n))
+		}
+	}
 	mw.Fail(ctx, c, err)
 }
 

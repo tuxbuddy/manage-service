@@ -46,7 +46,7 @@ import (
 //     —— schema 上 yaml:"-"，远程文档里写了也不解析；
 //   - nacos.* / nns.*（连接参数）—— yaml:"-"：远程配置不能改「从哪读配置」；
 //   - auth.cookie.* / auth.oidc.* / agent.onetime_token_only —— 中间件构造期固化；
-//   - auth 登录锁定阈值（ratelimit.Lockout 构造期固化）、agent 接入限流参数
+//   - auth 登录锁定参数（auth.loginThrottle 构造期固化）、agent 接入限流参数
 //     —— 限流状态与参数同生命周期，热更需重建服务；
 //   - metric.retention_hours / audit.retention_days / plugindata.retention_hours
 //     —— 后台清扫协程启动时取值（传参固化），每轮现读的 alert.retention_days

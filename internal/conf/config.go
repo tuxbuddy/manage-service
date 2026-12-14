@@ -367,11 +367,15 @@ type AuthConfig struct {
 	// AdminInitialPassword 首次启动创建 admin 时的密码；为空时用 admin123 并告警。
 	// 敏感值只走 env/本地（yaml:"-"）。
 	AdminInitialPassword string `yaml:"-"`
-	// LoginLockoutThreshold 登录防爆破：窗口内失败次数阈值；缺省 5，0 用缺省。
+	// LoginLockoutThreshold 登录防爆破：窗口内失败次数阈值（达阈值进入短时
+	// 锁定回合，此前每次失败另有 1s/2s/4s… 递增延迟）；缺省 10（issue #71，
+	// 旧缺省 5 对误输过于敏感），0 用缺省。
 	LoginLockoutThreshold int `yaml:"login_lockout_threshold"`
 	// LoginLockoutWindowMinutes 失败计数滑窗（分钟）；缺省 10。
 	LoginLockoutWindowMinutes int `yaml:"login_lockout_window_minutes"`
-	// LoginLockoutDurationMinutes 触发后的锁定时长（分钟）；缺省 15。
+	// LoginLockoutDurationMinutes 首个锁定回合的时长（分钟）；缺省 1（60 秒）。
+	// 后续回合按 5×/15 分钟阶梯升级，15 分钟档只留给 24 小时内屡犯账号
+	//（issue #71）；锁定回合不拦截正确密码登录。
 	LoginLockoutDurationMinutes int `yaml:"login_lockout_duration_minutes"`
 	// Cookie 会话（issue #3 / manage-frontend#3 后端配套）：HttpOnly Cookie +
 	// CSRF 双提交。默认关闭，前端切 VITE_AUTH_MODE=cookie 时由部署侧打开。
@@ -1384,9 +1388,9 @@ func applyFileDefaults(f *fileConfig) {
 	}
 	fileDefaults.authJWTSecret = f.Auth.JWTSecret
 	fileDefaults.authAdminInitialPassword = f.Auth.AdminInitialPassword
-	fileDefaults.authLoginLockoutThreshold = 5
+	fileDefaults.authLoginLockoutThreshold = 10
 	fileDefaults.authLoginLockoutWindowMin = 10
-	fileDefaults.authLoginLockoutDurationMin = 15
+	fileDefaults.authLoginLockoutDurationMin = 1
 	// Cookie 会话：YAML 里有值才覆盖（env 仍可覆盖），csrf_enabled 用三态
 	// 指针区分「未配置（保持缺省 true）」与「显式关闭」。
 	if f.Auth.Cookie.Enabled {

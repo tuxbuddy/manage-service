@@ -89,9 +89,9 @@ agent:
 
 auth:
   token_ttl_hours: 24
-  login_lockout_threshold: 5
+  login_lockout_threshold: 10
   login_lockout_window_minutes: 10
-  login_lockout_duration_minutes: 15
+  login_lockout_duration_minutes: 1
   cookie:
     enabled: false
     secure: "auto"

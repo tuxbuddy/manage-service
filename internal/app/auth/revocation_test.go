@@ -356,10 +356,12 @@ func TestResetPasswordRevokesTargetTokens(t *testing.T) {
 	}
 	assertUnauthorized(t, svc, aliceToken, "alice token after admin reset")
 
-	// 重置后旧密码失效、新密码可登录。
+	// 重置后旧密码失效、新密码可登录。旧密码失败会进入 1 秒递增延迟闸门
+	//（issue #71），推进节流时钟跨过它再验证新密码。
 	if _, _, err := svc.Login(ctx, "alice", "alice-pass"); err == nil {
 		t.Fatal("old password must stop working after reset")
 	}
+	advanceLockoutClock(svc, 2*time.Second)
 	fresh := mustLogin(t, svc, "alice", "reset-pass-42")
 	assertAuthenticated(t, svc, fresh, "token after reset login")
 }

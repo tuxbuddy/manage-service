@@ -16,8 +16,18 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
-// newTestAuthService 用内存 SQLite 构造认证服务。
+// newTestAuthService 用内存 SQLite 构造认证服务（缺省配置）。
 func newTestAuthService(t *testing.T) *Service {
+	t.Helper()
+	return newTestAuthServiceCfg(t, conf.AuthConfig{
+		JWTSecret:            "unit-test-secret",
+		TokenTTLHours:        1,
+		AdminInitialPassword: "admin-test-pass",
+	})
+}
+
+// newTestAuthServiceCfg 同上但可覆盖 AuthConfig（锁定阈值等分层节流参数）。
+func newTestAuthServiceCfg(t *testing.T, authCfg conf.AuthConfig) *Service {
 	t.Helper()
 	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
 		t.Fatalf("init db: %v", err)
@@ -27,13 +37,19 @@ func newTestAuthService(t *testing.T) *Service {
 		t.Fatalf("auto migrate: %v", err)
 	}
 	old := conf.GlobalConfig
-	conf.GlobalConfig = &conf.Config{Auth: conf.AuthConfig{
-		JWTSecret:            "unit-test-secret",
-		TokenTTLHours:        1,
-		AdminInitialPassword: "admin-test-pass",
-	}}
+	conf.GlobalConfig = &conf.Config{Auth: authCfg}
 	t.Cleanup(func() { conf.GlobalConfig = old })
 	return NewService()
+}
+
+// advanceLockoutClock 把分层节流的时钟整体前移 d（issue #71 测试用假时钟
+// 跨过 1s/2s/4s… 递增延迟闸门，不真等）；多次调用累加。
+func advanceLockoutClock(svc *Service, d time.Duration) {
+	prev := svc.lockout.now
+	if prev == nil {
+		prev = time.Now
+	}
+	svc.lockout.now = func() time.Time { return prev().Add(d) }
 }
 
 func assertBizCode(t *testing.T, err error, code int) {
@@ -85,6 +101,12 @@ func TestLoginFailures(t *testing.T) {
 
 	_, _, err := svc.Login(ctx, "admin", "wrong-password")
 	assertBizCode(t, err, apperrors.CodeUnauthorized)
+	if msg := apperrors.MessageOf(err); msg != "用户名或密码错误" {
+		t.Fatalf("login failure message = %q, want 中文提示", msg)
+	}
+	// 首次失败即进入 1 秒递增延迟闸门（issue #71）：推进节流时钟跨过它，
+	// 后续步骤（含禁用后的正确密码校验）不被闸门拦截。
+	advanceLockoutClock(svc, 2*time.Second)
 
 	_, _, err = svc.Login(ctx, "nobody", "whatever")
 	assertBizCode(t, err, apperrors.CodeUnauthorized)
@@ -227,34 +249,109 @@ func TestLoginUpgradesLegacySHA512Password(t *testing.T) {
 	}
 }
 
-func TestLoginLockoutBlocksBruteForce(t *testing.T) {
-	svc := newTestAuthService(t)
+// TestLoginLockoutLayeredPolicy 覆盖 issue #71 分层节流的对外语义：
+//  1. 阈值内失败 → 401 中文；每次失败后进入 1s/2s/4s… 递增延迟闸门，
+//     闸门期内一律 429 + Retry-After（不验证密码）；
+//  2. 达阈值 → 首回合 60 秒短时锁定，429 提示为「请 60 秒后再试」；
+//  3. 锁定回合内正确密码在跨过闸门后照常登录成功（账号锁定型 DoS 不成立）；
+//  4. 锁定/解锁事件落审计（semantic_action 可枚举）；
+//  5. issue 判据 5 场景：4 次失败 + 第 5 次正确密码 → 成功或带 Retry-After
+//     的 429（本测试两条分支都断言）。
+func TestLoginLockoutLayeredPolicy(t *testing.T) {
+	svc := newTestAuthServiceCfg(t, conf.AuthConfig{
+		JWTSecret:             "unit-test-secret",
+		TokenTTLHours:         1,
+		AdminInitialPassword:  "admin-test-pass",
+		LoginLockoutThreshold: 4, // 贴近 issue 环境：4 次失败即触发
+	})
 	ctx := context.Background()
 	if _, err := svc.EnsureAdmin(ctx); err != nil {
 		t.Fatalf("ensure admin: %v", err)
 	}
-	// 阈值内：普通 401（第 5 次失败即触发锁定，见 RecordFailure 语义）
+
+	// 阶段 1：第 1 次失败 → 401 中文；紧接着的尝试（正确密码也一样）被
+	// 1 秒闸门拦下 → 429 + Retry-After（判据 3 的闸门分支）。
 	_, _, err := svc.Login(ctx, "admin", "wrong")
 	assertBizCode(t, err, apperrors.CodeUnauthorized)
-	for i := 0; i < 3; i++ {
+	if msg := apperrors.MessageOf(err); msg != "用户名或密码错误" {
+		t.Fatalf("failure message = %q, want 用户名或密码错误", msg)
+	}
+	_, _, err = svc.Login(ctx, "admin", "admin-test-pass")
+	assertBizCode(t, err, apperrors.CodeTooManyRequests)
+	if msg := apperrors.MessageOf(err); !strings.Contains(msg, "登录失败次数过多") ||
+		!strings.Contains(msg, "秒后再试") {
+		t.Fatalf("lockout message = %q, want 中文提示", msg)
+	}
+	if secs, ok := apperrors.RetryAfterOf(err); !ok || secs != time.Second {
+		t.Fatalf("RetryAfterOf = %v %v, want 1s", secs, ok)
+	}
+	advanceLockoutClock(svc, 2*time.Second)
+
+	// 阶段 2：失败 2、3 → 401（假时钟跨过 2s / 4s 闸门后）。
+	for _, wait := range []time.Duration{3 * time.Second, 5 * time.Second} {
 		_, _, err = svc.Login(ctx, "admin", "wrong")
 		assertBizCode(t, err, apperrors.CodeUnauthorized)
+		advanceLockoutClock(svc, wait)
 	}
-	// 第 5 次失败：锁定生效
+
+	// 阶段 3：第 4 次失败达阈值 → 首回合 60 秒锁定：429 + Retry-After=60s，
+	// 提示正是 issue 期望的「登录失败次数过多，请 60 秒后再试」。
 	_, _, err = svc.Login(ctx, "admin", "wrong")
 	assertBizCode(t, err, apperrors.CodeTooManyRequests)
-	// 即使密码正确，锁定期内也拒绝
-	_, _, err = svc.Login(ctx, "admin", "admin123")
+	if msg := apperrors.MessageOf(err); msg != "登录失败次数过多，请 60 秒后再试" {
+		t.Fatalf("lock message = %q, want 60 秒文案", msg)
+	}
+	if secs, ok := apperrors.RetryAfterOf(err); !ok || secs != time.Minute {
+		t.Fatalf("RetryAfterOf = %v %v, want 60s", secs, ok)
+	}
+	var lockRows []model.AuditLog
+	if err := db.GetDB().Where("semantic_action = ?", model.SemanticAuthLoginLockout).
+		Find(&lockRows).Error; err != nil {
+		t.Fatalf("query lockout audit: %v", err)
+	}
+	if len(lockRows) != 1 || !strings.Contains(lockRows[0].Detail, "登录失败次数过多") {
+		t.Fatalf("lockout audit rows = %+v, want 1 行中文详情", lockRows)
+	}
+
+	// 判据 5 分支 A：闸门期内第 5 次尝试（密码正确）→ 429 + Retry-After。
+	_, _, err = svc.Login(ctx, "admin", "admin-test-pass")
 	assertBizCode(t, err, apperrors.CodeTooManyRequests)
-	// 成功登录清零：新实例验证"失败一次后正确密码仍可登录"
+	if secs, ok := apperrors.RetryAfterOf(err); !ok || secs != 30*time.Second {
+		t.Fatalf("RetryAfterOf = %v %v, want 30s 闸门", secs, ok)
+	}
+
+	// 判据 2 核心：跨过闸门但仍在 60 秒锁定回合内 → 正确密码登录成功。
+	advanceLockoutClock(svc, 31*time.Second)
+	if _, _, err = svc.Login(ctx, "admin", "admin-test-pass"); err != nil {
+		t.Fatalf("correct password during lock must succeed: %v", err)
+	}
+	// 解锁审计（成功清零时落行）。
+	var unlockRows []model.AuditLog
+	if err := db.GetDB().Where("semantic_action = ?", model.SemanticAuthLoginUnlock).
+		Find(&unlockRows).Error; err != nil {
+		t.Fatalf("query unlock audit: %v", err)
+	}
+	if len(unlockRows) != 1 {
+		t.Fatalf("unlock audit rows = %d, want 1", len(unlockRows))
+	}
+	// 成功清零：再次失败回到 401，不残留锁定状态。
+	_, _, err = svc.Login(ctx, "admin", "wrong")
+	assertBizCode(t, err, apperrors.CodeUnauthorized)
+
+	// 不存在的用户名永不产生节流条目：连错 10 次仍是一律 401（不因探测被锁）。
 	svc2 := newTestAuthService(t)
 	if _, err := svc2.EnsureAdmin(ctx); err != nil {
 		t.Fatalf("ensure admin: %v", err)
 	}
+	for i := 0; i < 10; i++ {
+		_, _, err = svc2.Login(ctx, "ghost", "whatever")
+		assertBizCode(t, err, apperrors.CodeUnauthorized)
+	}
+	// 单次失败后正确密码仍可登录（清零语义回归）。
 	_, _, err = svc2.Login(ctx, "admin", "wrong")
 	assertBizCode(t, err, apperrors.CodeUnauthorized)
-	_, _, err = svc2.Login(ctx, "admin", "admin-test-pass")
-	if err != nil {
+	advanceLockoutClock(svc2, 2*time.Second)
+	if _, _, err = svc2.Login(ctx, "admin", "admin-test-pass"); err != nil {
 		t.Fatalf("login after single failure should pass: %v", err)
 	}
 }

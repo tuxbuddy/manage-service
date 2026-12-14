@@ -4,6 +4,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"testing"
+	"time"
 )
 
 // 回归 #3：GetErrorCode / IsAppError 必须穿透包装链识别 AppError
@@ -51,5 +52,35 @@ func TestAppErrorUnwrapChain(t *testing.T) {
 	var appErr *AppError
 	if !stderrors.As(wrapped, &appErr) || appErr.BizCode != CodeBadRequest {
 		t.Error("errors.As 应能识别包装链中的 AppError")
+	}
+}
+
+// 回归 issue #71：TooManyRetryAfter 必须同时是「可识别的 429 业务错误」
+// （mw.Fail 的 AsBizError 沿 Unwrap 取信封）与「带 Retry-After 的错误」
+// （resp.Fail 据此写响应头）；两种读取互不干扰。
+func TestTooManyRetryAfter(t *testing.T) {
+	err := TooManyRetryAfter("登录失败次数过多，请 60 秒后再试", time.Minute)
+
+	if code := GetErrorCode(err); code != CodeTooManyRequests {
+		t.Fatalf("GetErrorCode = %d, want %d", code, CodeTooManyRequests)
+	}
+	if msg := MessageOf(err); msg != "登录失败次数过多，请 60 秒后再试" {
+		t.Fatalf("MessageOf = %q, want 中文提示原样透出", msg)
+	}
+	secs, ok := RetryAfterOf(err)
+	if !ok || secs != time.Minute {
+		t.Fatalf("RetryAfterOf = %v %v, want 60s", secs, ok)
+	}
+	// 包装后仍可提取（errors.As 沿链）。
+	wrapped := fmt.Errorf("login: %w", err)
+	if secs, ok := RetryAfterOf(wrapped); !ok || secs != time.Minute {
+		t.Fatalf("wrapped RetryAfterOf = %v %v, want 60s", secs, ok)
+	}
+	// 普通错误无 Retry-After；负值归零（HTTP 出口按 n>0 跳过写头）。
+	if _, ok := RetryAfterOf(NotFound("x")); ok {
+		t.Fatal("plain error must not carry Retry-After")
+	}
+	if secs, ok := RetryAfterOf(TooManyRetryAfter("慢着", -time.Second)); !ok || secs != 0 {
+		t.Fatalf("negative retryAfter = %v %v, want 0", secs, ok)
 	}
 }
