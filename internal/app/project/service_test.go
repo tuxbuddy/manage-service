@@ -211,3 +211,58 @@ func TestListKeywordAndPaging(t *testing.T) {
 		t.Fatalf("pageSize cap = %d err %v", pageSize, err)
 	}
 }
+
+// TestUpdateProfileIsPartialPatch 回归「只改一个字段却把另一个清空」。
+//
+// 修复前 UpdateProfile 用值语义接收 en_name / organization：请求里没带的字段
+// 会被写成空串，于是「只改所属组织」会把英文简称抹掉，「只改英文简称」会把
+// 组织抹掉。43 环境上真实发生过一次（往 /profile 发描述，en_name 被清空）。
+// 现在 nil = 本次不改，空串 = 明确清空。
+func TestUpdateProfileIsPartialPatch(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := env.ctx
+	created, err := env.proj.Create(ctx, env.admin, "43集群", "k3s43", "初始描述")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	strPtr := func(s string) *string { return &s }
+
+	// 只改 organization：en_name 必须原样保留。
+	if _, err := env.proj.UpdateProfile(ctx, env.admin, created.ID, nil, strPtr("研发部")); err != nil {
+		t.Fatalf("update organization only: %v", err)
+	}
+	view, err := env.proj.Get(ctx, env.admin, created.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if view.EnName != "k3s43" || view.Organization != "研发部" {
+		t.Fatalf("after organization-only patch: en_name=%q organization=%q", view.EnName, view.Organization)
+	}
+
+	// 只改 en_name：organization 必须原样保留。
+	if _, err := env.proj.UpdateProfile(ctx, env.admin, created.ID, strPtr("k3s43-lab"), nil); err != nil {
+		t.Fatalf("update en_name only: %v", err)
+	}
+	view, _ = env.proj.Get(ctx, env.admin, created.ID)
+	if view.EnName != "k3s43-lab" || view.Organization != "研发部" {
+		t.Fatalf("after en_name-only patch: en_name=%q organization=%q", view.EnName, view.Organization)
+	}
+
+	// 空 PATCH：两个字段都不动。
+	if _, err := env.proj.UpdateProfile(ctx, env.admin, created.ID, nil, nil); err != nil {
+		t.Fatalf("empty patch: %v", err)
+	}
+	view, _ = env.proj.Get(ctx, env.admin, created.ID)
+	if view.EnName != "k3s43-lab" || view.Organization != "研发部" {
+		t.Fatalf("empty patch changed fields: en_name=%q organization=%q", view.EnName, view.Organization)
+	}
+
+	// 显式空串：这才是「清空」。
+	if _, err := env.proj.UpdateProfile(ctx, env.admin, created.ID, nil, strPtr("")); err != nil {
+		t.Fatalf("clear organization: %v", err)
+	}
+	view, _ = env.proj.Get(ctx, env.admin, created.ID)
+	if view.Organization != "" || view.EnName != "k3s43-lab" {
+		t.Fatalf("clear organization: organization=%q en_name=%q", view.Organization, view.EnName)
+	}
+}

@@ -256,8 +256,12 @@ func isDuplicateKey(err error) bool {
 }
 
 // UpdateProfile 更新项目英文简称与所属组织（旧 ModifyProjectBasic 字段）。
+//
+// PATCH 语义：nil = 本次不改这个字段，空串 = 明确清空。此前是值语义——
+// 请求里没带 en_name 时会把 en_name 写成空串，没带 organization 时同理，
+// 只改一个字段会静默抹掉另一个（43 环境实测过一次真实丢数据）。
 func (s *Service) UpdateProfile(ctx context.Context, operator *model.User, projectID uint64,
-	enName, organization string) (*View, error) {
+	enName, organization *string) (*View, error) {
 	if _, err := s.loadProject(ctx, projectID); err != nil {
 		return nil, err
 	}
@@ -268,19 +272,31 @@ func (s *Service) UpdateProfile(ctx context.Context, operator *model.User, proje
 	if role != GlobalRole && role != model.ProjectRoleAdmin {
 		return nil, apperrors.Forbidden("project admin required")
 	}
-	enName = strings.TrimSpace(enName)
-	organization = strings.TrimSpace(organization)
-	if len([]rune(enName)) > maxProjectNameRunes || len([]rune(organization)) > maxProjectNameRunes {
-		return nil, apperrors.BadRequest("en_name or organization is too long")
+	fields := make(map[string]any, 2)
+	if enName != nil {
+		value := strings.TrimSpace(*enName)
+		if len([]rune(value)) > maxProjectNameRunes {
+			return nil, apperrors.BadRequest("en_name or organization is too long")
+		}
+		if taken, err := s.projects.EnNameTaken(ctx, value, projectID); err != nil {
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "check en_name failed", err)
+		} else if taken {
+			return nil, apperrors.Conflict("project en_name already exists")
+		}
+		fields["en_name"] = value
 	}
-	if taken, err := s.projects.EnNameTaken(ctx, enName, projectID); err != nil {
-		return nil, apperrors.Wrap(apperrors.CodeDBError, "check en_name failed", err)
-	} else if taken {
-		return nil, apperrors.Conflict("project en_name already exists")
+	if organization != nil {
+		value := strings.TrimSpace(*organization)
+		if len([]rune(value)) > maxProjectNameRunes {
+			return nil, apperrors.BadRequest("en_name or organization is too long")
+		}
+		fields["organization"] = value
 	}
-	if err := s.projects.Update(ctx, projectID, map[string]any{
-		"en_name": enName, "organization": organization,
-	}); err != nil {
+	if len(fields) == 0 {
+		// 空 PATCH：没有要改的字段，直接回当前视图，别写一行空更新。
+		return s.Get(ctx, operator, projectID)
+	}
+	if err := s.projects.Update(ctx, projectID, fields); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "update project profile failed", err)
 	}
 	return s.Get(ctx, operator, projectID)

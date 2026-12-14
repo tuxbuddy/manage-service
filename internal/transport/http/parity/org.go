@@ -52,9 +52,11 @@ func updateProjectProfile(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
+	// 指针接收：缺字段（nil）表示"本次不改"，空串表示"清空"。
+	// 用值类型时，只传 en_name 的请求会把 organization 一起写成空串。
 	var req struct {
-		EnName       string `json:"en_name"`
-		Organization string `json:"organization"`
+		EnName       *string `json:"en_name"`
+		Organization *string `json:"organization"`
 	}
 	if err := bindJSON(c, &req); err != nil {
 		resp.Fail(ctx, c, err)
