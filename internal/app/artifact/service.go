@@ -199,7 +199,7 @@ func (s *Service) Get(ctx context.Context, id uint64) (*model.Artifact, error) {
 
 // GetFor 读取单个物料并校验数据范围（issue #75/#79）：详情/下载与列表
 // 同数据范围，跨部门直连 GET /artifacts/:id 与 /download 一律 404
-//（id 自增可遍历，越权不泄露存在性；不存在同形）。
+// （id 自增可遍历，越权不泄露存在性；不存在同形）。
 func (s *Service) GetFor(ctx context.Context, operator *model.User, id uint64) (*model.Artifact, error) {
 	artifact, err := s.Get(ctx, id)
 	if err != nil {
@@ -329,7 +329,7 @@ func (s *Service) Open(artifact *model.Artifact) (*os.File, error) {
 // ---- 分片上传 ----
 
 // BeginUpload 开启分片上传会话（三件套 init）。projectID 归属项目
-//（issue #75/#79）：写权限校验（非成员/非管理员 403、普通用户缺
+// （issue #75/#79）：写权限校验（非成员/非管理员 403、普通用户缺
 // project_id 403）并落进行话，chunk/complete 复验，complete 写进产物行。
 func (s *Service) BeginUpload(ctx context.Context, operator *model.User, projectID uint64,
 	name, filename string, size, chunkSize int64,

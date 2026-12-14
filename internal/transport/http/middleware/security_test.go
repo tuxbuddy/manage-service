@@ -42,7 +42,7 @@ func cspDirective(t *testing.T, value, name string) string {
 }
 
 // TestSecurityHeadersReportOnlyDefault 缺省 = Report-Only 上线观察
-//（issue #73 期望 1：先 Report-Only 一周再强制）+ 标准头齐全。
+// （issue #73 期望 1：先 Report-Only 一周再强制）+ 标准头齐全。
 func TestSecurityHeadersReportOnlyDefault(t *testing.T) {
 	h := newSecurityEngine(t, SecurityConfig{
 		Enabled: true, CSPMode: CSPModeReportOnly,
@@ -156,7 +156,7 @@ func TestSecurityHeadersInvalidMode(t *testing.T) {
 }
 
 // TestSecurityHeadersOnErrorResponses 404 兜底响应同样带安全头
-//（错误路径不漏配）。
+// （错误路径不漏配）。
 func TestSecurityHeadersOnErrorResponses(t *testing.T) {
 	h := newSecurityEngine(t, SecurityConfig{Enabled: true, CSPMode: CSPModeReportOnly})
 	w := ut.PerformRequest(h.Engine, "GET", "/definitely-missing", nil)

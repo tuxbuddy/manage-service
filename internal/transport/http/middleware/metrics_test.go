@@ -37,7 +37,7 @@ func metricsStatus(t *testing.T, h *server.Hertz, path, authHeader string) (int,
 }
 
 // TestMetricsAuthDisabledByDefault 未配置 METRICS_TOKEN：任何请求非 200
-//（issue #66 判据 4——NodePort 外泄面默认关闭），且为 JSON 信封。
+// （issue #66 判据 4——NodePort 外泄面默认关闭），且为 JSON 信封。
 func TestMetricsAuthDisabledByDefault(t *testing.T) {
 	h := newMetricsEngine(t, "")
 	for _, auth := range []string{"", "Bearer anything"} {

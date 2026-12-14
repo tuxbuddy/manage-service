@@ -15,8 +15,8 @@ import (
 
 	mw "github.com/oekit/middleware"
 
-	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	appagent "github.com/tuxbuddy/manage-service/internal/app/agent"
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"

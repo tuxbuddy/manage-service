@@ -25,10 +25,10 @@ type Artifact struct {
 	//   - 非 0：只有该项目成员（与超管）可见可下载；
 	//   - 0：未指定项目（历史数据 / 未传 project_id 的上传）——仅创建者与
 	//     超管可见，不再全局共享。
-	ProjectID   uint64     `gorm:"not null;default:0;index" json:"project_id"`
-	CreatedBy   uint64     `gorm:"not null;default:0" json:"created_by"`
-	CreatedName string     `gorm:"size:64" json:"created_name"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ProjectID   uint64    `gorm:"not null;default:0;index" json:"project_id"`
+	CreatedBy   uint64    `gorm:"not null;default:0" json:"created_by"`
+	CreatedName string    `gorm:"size:64" json:"created_name"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 func (Artifact) TableName() string { return "artifacts" }

@@ -66,7 +66,7 @@ const baseCSP = "default-src 'self'; base-uri 'self'; object-src 'none'; " +
 const permissionsPolicy = "camera=(), microphone=(), geolocation=()"
 
 // NewSecurityHeaders 构造安全响应头中间件。CSPMode 非法直接报错
-//（fail-loud，绝不静默按错误模式下发）。
+// （fail-loud，绝不静默按错误模式下发）。
 func NewSecurityHeaders(cfg SecurityConfig) (app.HandlerFunc, error) {
 	mode := strings.ToLower(strings.TrimSpace(cfg.CSPMode))
 	switch mode {

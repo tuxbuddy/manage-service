@@ -16,10 +16,10 @@ func TestSafeNeutralizesClassicPayloads(t *testing.T) {
 		"-2+3",
 		"@SUM(A1:A9)",
 		"=HYPERLINK(\"http://evil\",\"click\")",
-		"\t=1+1",           // Tab 开头
-		"\r=1+1",           // CR 开头
-		"\n=1+1",           // LF 开头
-		"  =1+1",           // 空白后跟公式符（导入时可能被 trim）
+		"\t=1+1", // Tab 开头
+		"\r=1+1", // CR 开头
+		"\n=1+1", // LF 开头
+		"  =1+1", // 空白后跟公式符（导入时可能被 trim）
 		" \t+cmd|' /C calc'",
 	}
 	for _, p := range payloads {
@@ -40,11 +40,11 @@ func TestSafeKeepsInnocentValues(t *testing.T) {
 		"node-a.example.com",
 		"10.0.0.11",
 		"aa:bb:cc:dd:ee:01",
-		"2",                       // 纯数字
-		"2026-12-14 10:00:00",     // 日期（中缀 - 不是前缀）
+		"2",                   // 纯数字
+		"2026-12-14 10:00:00", // 日期（中缀 - 不是前缀）
 		"Ubuntu 24.04.5 LTS",
-		"生产-运维部",               // 中文
-		"dev/prod",                // 斜杠
+		"生产-运维部",   // 中文
+		"dev/prod", // 斜杠
 	}
 	for _, v := range innocent {
 		if got := Safe(v); got != v {

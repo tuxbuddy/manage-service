@@ -25,21 +25,21 @@ type Config struct {
 	RPC RPCConfig `yaml:"rpc"`
 	// NNS 服务注册与发现配置。连接参数只走 env/本地（yaml:"-"：远程
 	// 配置不能改「从哪读注册中心」，issue #21 口径同 Nacos 连接参数）。
-	NNS          NNSConfig          `yaml:"-"`
-	Database     DatabaseConfig     `yaml:"database"`
-	Redis        *RedisConfig       `yaml:"redis"`
-	Log          LogConfig          `yaml:"log"`
-	App          AppConfig          `yaml:"app"`
-	Agent        AgentConfig        `yaml:"agent"`
-	Auth         AuthConfig         `yaml:"auth"`
-	Repository   RepositoryConfig   `yaml:"repository"`
-	Artifact     ArtifactConfig     `yaml:"artifact"`
-	Release      ReleaseConfig      `yaml:"release"`
-	Command      CommandConfig      `yaml:"command"`
-	PluginData   PluginDataConfig   `yaml:"plugin_data"`
-	Metric       MetricConfig       `yaml:"metric"`
+	NNS        NNSConfig        `yaml:"-"`
+	Database   DatabaseConfig   `yaml:"database"`
+	Redis      *RedisConfig     `yaml:"redis"`
+	Log        LogConfig        `yaml:"log"`
+	App        AppConfig        `yaml:"app"`
+	Agent      AgentConfig      `yaml:"agent"`
+	Auth       AuthConfig       `yaml:"auth"`
+	Repository RepositoryConfig `yaml:"repository"`
+	Artifact   ArtifactConfig   `yaml:"artifact"`
+	Release    ReleaseConfig    `yaml:"release"`
+	Command    CommandConfig    `yaml:"command"`
+	PluginData PluginDataConfig `yaml:"plugin_data"`
+	Metric     MetricConfig     `yaml:"metric"`
 	// Metrics /metrics 抓取面鉴权（issue #66）：Token 空 = 端点关闭。
-	Metrics MetricsConfig `yaml:"metrics"`
+	Metrics      MetricsConfig      `yaml:"metrics"`
 	BPFTelemetry BPFTelemetryConfig `yaml:"bpf_telemetry"`
 	Audit        AuditConfig        `yaml:"audit"`
 	Event        EventConfig        `yaml:"event"`

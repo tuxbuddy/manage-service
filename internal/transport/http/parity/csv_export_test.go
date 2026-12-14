@@ -15,15 +15,15 @@ func TestAgentsCSVNeutralizesFormulaCells(t *testing.T) {
 	views := []*agentsvc.View{
 		{
 			ID: 1, AgentUUID: "uuid-1",
-			Hostname:       "=cmd|' /C calc'!A0", // issue #72 经典 payload
-			IP:             "10.0.0.11",
-			MAC:            "aa:bb:cc:dd:ee:01",
-			Maintainer:     "=1+1",
-			MaintainerBak:  "@SUM(A1)",
-			AssetID:        "-asset-1",
-			Status:         "allowed",
-			Online:         "online",
-			AgentVersion:   "0.1.0",
+			Hostname:      "=cmd|' /C calc'!A0", // issue #72 经典 payload
+			IP:            "10.0.0.11",
+			MAC:           "aa:bb:cc:dd:ee:01",
+			Maintainer:    "=1+1",
+			MaintainerBak: "@SUM(A1)",
+			AssetID:       "-asset-1",
+			Status:        "allowed",
+			Online:        "online",
+			AgentVersion:  "0.1.0",
 		},
 		{
 			ID: 2, AgentUUID: "uuid-2",
