@@ -34,7 +34,7 @@ database:
 // 回归 #2：未设置的环境变量引用原样保留，不被静默置空。
 func TestInitKeepsUndefinedPlaceholder(t *testing.T) {
 	t.Setenv("DB_PASSWORD", "")
-	os.Unsetenv("DB_PASSWORD")
+	_ = os.Unsetenv("DB_PASSWORD")
 	path := writeConfig(t, `
 database:
   password: "${DB_PASSWORD}"
@@ -183,8 +183,8 @@ func TestValidateProductionOnetimeTokenOnly(t *testing.T) {
 
 // OnetimeTokenOnly 默认值：release 开、debug 关；AGENT_ONETIME_TOKEN_ONLY 显式覆盖。
 func TestLoadOnetimeTokenOnlyDefaultByMode(t *testing.T) {
-	os.Unsetenv("AGENT_ONETIME_TOKEN_ONLY")
-	os.Unsetenv("AGENT_REGISTER_TOKEN")
+	_ = os.Unsetenv("AGENT_ONETIME_TOKEN_ONLY")
+	_ = os.Unsetenv("AGENT_REGISTER_TOKEN")
 	t.Setenv("SERVER_MODE", "release")
 	t.Setenv("AUTH_JWT_SECRET", "test-release-secret")
 	t.Setenv("ADMIN_INITIAL_PASSWORD", "test-release-pass")
@@ -228,13 +228,13 @@ func TestLoadOnetimeTokenOnlyDefaultByMode(t *testing.T) {
 // Cookie 会话（issue #3 / manage-frontend#3）：默认关闭；YAML cookie 块与
 // env 均可开启，csrf_enabled 未配置时缺省 true，豁免清单支持 CSV 覆盖。
 func TestLoadAuthCookieConfig(t *testing.T) {
-	os.Unsetenv("AUTH_COOKIE_ENABLED")
-	os.Unsetenv("AUTH_COOKIE_SECURE")
-	os.Unsetenv("AUTH_COOKIE_SAMESITE")
-	os.Unsetenv("AUTH_COOKIE_IDLE_MINUTES")
-	os.Unsetenv("AUTH_COOKIE_MAX_HOURS")
-	os.Unsetenv("AUTH_COOKIE_CSRF_ENABLED")
-	os.Unsetenv("AUTH_COOKIE_CSRF_EXEMPT")
+	_ = os.Unsetenv("AUTH_COOKIE_ENABLED")
+	_ = os.Unsetenv("AUTH_COOKIE_SECURE")
+	_ = os.Unsetenv("AUTH_COOKIE_SAMESITE")
+	_ = os.Unsetenv("AUTH_COOKIE_IDLE_MINUTES")
+	_ = os.Unsetenv("AUTH_COOKIE_MAX_HOURS")
+	_ = os.Unsetenv("AUTH_COOKIE_CSRF_ENABLED")
+	_ = os.Unsetenv("AUTH_COOKIE_CSRF_EXEMPT")
 	t.Setenv("DB_DRIVER", "sqlite")
 	if err := Init(); err != nil {
 		t.Fatalf("Init 失败: %v", err)
@@ -297,7 +297,7 @@ auth:
 
 // AGENT_TOKEN_TTL_HOURS（issue #34）：YAML 缺省接线、env 覆盖、显式 0 = 关闭。
 func TestLoadAgentTokenTTLHours(t *testing.T) {
-	os.Unsetenv("AGENT_TOKEN_TTL_HOURS")
+	_ = os.Unsetenv("AGENT_TOKEN_TTL_HOURS")
 	path := writeConfig(t, `
 agent:
   token_ttl_hours: 24
@@ -330,12 +330,12 @@ agent:
 // OTel 语义导出（issue #39）：**缺省关闭**（Enabled=false，零行为变化）；
 // OTEL_EXPORT_* env 显式开启并覆盖参数，缺省值齐全。
 func TestLoadOTelExportConfig(t *testing.T) {
-	os.Unsetenv("OTEL_EXPORT_ENABLED")
-	os.Unsetenv("OTEL_EXPORT_ENDPOINT")
-	os.Unsetenv("OTEL_EXPORT_INTERVAL_SEC")
-	os.Unsetenv("OTEL_EXPORT_BATCH_SIZE")
-	os.Unsetenv("OTEL_EXPORT_QUEUE_SIZE")
-	os.Unsetenv("OTEL_EXPORT_TIMEOUT_SEC")
+	_ = os.Unsetenv("OTEL_EXPORT_ENABLED")
+	_ = os.Unsetenv("OTEL_EXPORT_ENDPOINT")
+	_ = os.Unsetenv("OTEL_EXPORT_INTERVAL_SEC")
+	_ = os.Unsetenv("OTEL_EXPORT_BATCH_SIZE")
+	_ = os.Unsetenv("OTEL_EXPORT_QUEUE_SIZE")
+	_ = os.Unsetenv("OTEL_EXPORT_TIMEOUT_SEC")
 	if err := Init(); err != nil {
 		t.Fatalf("Init 失败: %v", err)
 	}
