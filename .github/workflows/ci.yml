@@ -22,6 +22,19 @@ jobs:
       - name: oekit version matrix drift check
         run: bash scripts/check-oekit-drift.sh
 
+  # ===== 文档路径漂移门禁 =====
+  # 受检文档里写的仓库相对路径必须真实存在（否则读者按文档找不到代码）。
+  # 起因：RPC 面落地的两个 README 描述了并不存在的 gen/rpc/ 与
+  # internal/transport/rpc/handler/ 目录，示例还引用了不存在的
+  # internal/app/user 服务 —— 这类漂移靠人读发现不了。
+  doc-paths:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: 文档路径漂移检查
+        run: bash scripts/check-doc-paths.sh
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
