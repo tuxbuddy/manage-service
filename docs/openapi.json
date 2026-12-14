@@ -8366,7 +8366,7 @@
         },
         "security": [
           {
-            "agentTokenAuth": []
+            "bearerAuth": []
           }
         ],
         "summary": "PublishReleaseManifest 校验并发布一份清单（覆盖该 channel）",
