@@ -75,6 +75,12 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	// 远程内核诊断任务面（issue #9）：白名单模板/创建/取消/对账 +
 	// 业务工具目录（ai-service 可发现）。
 	parityhttp.RegisterDiagnosis(h)
+	// agent 面诊断拉取/回报（manage-service#74）：agent 可能只连主监听器
+	// （控制台 + agent 接入共用），agent 面路由必须与 command-tasks 同构、
+	// 双监听器注册——只挂在 agent 专用监听器时，仅连主监听器的 agent 拉
+	// 诊断任务恒 404，任务永远 pending。
+	h.GET("/api/v1/agents/:agent_id/diagnosis-tasks", parityhttp.PullAgentDiagnosisTasks)
+	h.POST("/api/v1/agents/:agent_id/diagnosis-tasks/:task_id/result", parityhttp.ReportAgentDiagnosisTask)
 	// 修复效果验证任务面（issue #31，闭环第 8 阶段）：创建/查询/取消/再次取证。
 	parityhttp.RegisterVerification(h)
 	// 统一资源解析面（issue #6）：稳定 resource_id → 资源对象。

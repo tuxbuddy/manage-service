@@ -386,6 +386,7 @@
       "auth": "agent-token",
       "risk": "read",
       "listeners": [
+        "main",
         "agent"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.PullAgentDiagnosisTasks"
@@ -399,6 +400,7 @@
       "auth": "agent-token",
       "risk": "write",
       "listeners": [
+        "main",
         "agent"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ReportAgentDiagnosisTask"

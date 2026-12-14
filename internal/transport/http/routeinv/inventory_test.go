@@ -248,3 +248,43 @@ func diffSummary(want, got []byte) string {
 	}
 	return b.String()
 }
+
+// TestAgentDiagnosisRoutesDualListener（manage-service#74 回归）：agent 面诊断
+// 拉取/回报必须在主监听器与 agent 专用监听器同时注册。agent 可能只连主监听器
+// （控制台 + agent 接入共用，43 环境即此形态），只挂 agent 监听器时诊断拉取
+// 恒 404，任务永远 pending 且每轮询周期刷 404 日志。
+func TestAgentDiagnosisRoutesDualListener(t *testing.T) {
+	inv, err := Collect()
+	if err != nil {
+		t.Fatalf("采集路由清单失败: %v", err)
+	}
+	// (method, path) → 是否已在主监听器注册。
+	want := map[string]bool{
+		"GET:/api/v1/agents/:agent_id/diagnosis-tasks":                  false,
+		"POST:/api/v1/agents/:agent_id/diagnosis-tasks/:task_id/result": false,
+	}
+	for _, r := range inv.Routes {
+		key := r.Method + ":" + r.Path
+		if _, ok := want[key]; !ok {
+			continue
+		}
+		hasMain := false
+		for _, l := range r.Listeners {
+			if l == "main" {
+				hasMain = true
+				break
+			}
+		}
+		if hasMain {
+			want[key] = true
+		} else {
+			t.Errorf("route %s 未在主监听器注册（listeners=%v），仅连主监听器的 agent 拉取恒 404",
+				key, r.Listeners)
+		}
+	}
+	for key, ok := range want {
+		if !ok {
+			t.Errorf("route %s 不在路由清单中（注册被删或清单漂移）", key)
+		}
+	}
+}
