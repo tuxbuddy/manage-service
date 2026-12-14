@@ -403,6 +403,14 @@ func (s *Service) Run(ctx context.Context, operator *model.User, projectID, comm
 		if agent.Status != model.AgentStatusAllowed {
 			return nil, apperrors.BadRequest(fmt.Sprintf("agent %d is blocked", agentID))
 		}
+		// 节点能力门禁（issue #62）：老版本 agent 不领取 command-tasks，
+		// 下发只会产生「必然超时」的 pending 记录——在创建前显式拒绝，
+		// 错误信息带版本要求，控制台直接可读（不再静默等到超时）。
+		if !agentSupportsCommandTasks(agent.AgentVersion) {
+			return nil, apperrors.BadRequest(fmt.Sprintf(
+				"节点 agent 版本 %s 过低（agent %d, %s），命令通道需 ≥ %s：该版本 agent 不领取命令任务，请先升级节点 agent",
+				agent.AgentVersion, agent.ID, agent.Hostname, minCommandTaskAgentVersion))
+		}
 		// 数据范围：普通用户只能操作自己项目内的节点；跨项目仅超级管理员。
 		if !operator.IsSuperAdmin && agent.ProjectID != projectID {
 			return nil, apperrors.Forbidden(fmt.Sprintf("agent %d does not belong to this project", agentID))
