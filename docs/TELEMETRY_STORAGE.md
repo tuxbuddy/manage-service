@@ -170,7 +170,7 @@ Top-K 序列**不新建表**：落指标面 `metric_samples`，以保留前缀 `
 | `agent_id` / `metric` / `value` / `ts` | 指标面同列 | `metric` 必带 `topk.` 前缀（契约强制，否则 400）；`ts` = 快照观测时刻（未来时钟漂移按指标面同口径回落） |
 | `tags` | 摄取面组装 | `pid=<正整数>,comm=<≤32B>[,container=<≤128B>]`；白名单外的标签键丢弃并计数 |
 
-- **上报契约（采集面）**：`POST /api/v1/agents/:agent_id/topk`，body `{metric, ts?, entries: [{pid, comm, container?, value}]}`。控制面按 `value` 降序截断到 **K = 10**（`toptelemetry.DefaultTopK`），单快照条目上限 200，超出截断并计数。ebpf-sensor 既有的 top 产出（sched 唤醒/迁移、blockio 慢 IO、offcpu 阻塞、reclaim 站点）按此契约推送即成序列。
+- **上报契约（采集面）**：`POST /api/v1/agents/:agent_id/topk`，body `{metric, ts?, entries: [{pid, comm, container?, value}]}`。控制面按 `value` 降序截断到 **K = 10**（`toptelemetry.DefaultTopK`），单快照条目上限 200，超出截断并计数。ebpf-sensor 既有的 top 产出（sched 唤醒/迁移、blockio 慢 IO、offcpu 阻塞、reclaim 站点）按此契约推送即成序列；manage-agent 的 **/proc 进程级 Top-K**（`topk.process.cpu_pct` / `topk.process.rss_kb`，`control_plane.enable_process_top_k` 开启时按周期推送，实现与口径见 manage-agent `docs/metrics.md`）也按此契约上报——两仓指标名、条目字段、上限常量同源（manage-agent b4a2ba6）。
 - **索引顺序**：沿用 `idx_metric_agent_name_ts (agent_id, metric, ts)`——与 §8 的 agent → 指标 → 时间查询模式一致。
 - **查询（消费面）**：`GET /api/v1/projects/:project_id/metrics/topk?metric=topk.*&from&to&k`，按窗口**合计降序**返回 rank / 进程聚合（sum/avg/samples）/ 时间桶点（步长 = 窗口跨度/100、下限 60s）；普通指标查询 / 聚合 / 标签端点对 `topk.*` 同样可用（同表同面，不另立查询协议）。
 - **资源关联**：经 `agent_id` → `linux.host`（§8）；Top-K 行不带独立 `resource_id` 列（与指标面一致）。
