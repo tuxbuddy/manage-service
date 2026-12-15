@@ -2,11 +2,48 @@ package dao
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
+
+// TestAggregateQueryPlanUsesCoveringIndex 执行计划断言（issue #69 性能回归）：
+// 项目级聚合必须走 idx_metric_epoch_cover 覆盖索引
+// （agent_id, metric, ts_unix, value），只读索引页、零回表、分桶免 strftime。
+// 旧索引缺 value，7d 窗口 27 万行要逐行回表 800MB 表——43 环境实测单请求 3s、
+// 6 图并发 25s。
+func TestAggregateQueryPlanUsesCoveringIndex(t *testing.T) {
+	gormDB, _ := newMetricTestDB(t)
+	plan := explainPlan(t, gormDB,
+		"SELECT m.ts_unix / 3600 * 3600 AS bucket, AVG(m.value), COUNT(*) "+
+			"FROM metric_samples AS m JOIN agents AS a ON a.id = m.agent_id "+
+			"WHERE a.project_id = ? AND m.metric = ? AND m.ts_unix >= ? AND m.ts_unix <= ? "+
+			"GROUP BY bucket ORDER BY bucket DESC LIMIT 20001",
+		1, "cpu_usage", 1796688000, 1797292800)
+	if !strings.Contains(plan, "COVERING INDEX idx_metric_epoch_cover") {
+		t.Fatalf("plan %q does not use COVERING INDEX idx_metric_epoch_cover", plan)
+	}
+}
+
+// TestInsertPopulatesTSUnix 写入钩子：采样点落库自动带 ts_unix=epoch(ts)。
+func TestInsertPopulatesTSUnix(t *testing.T) {
+	gormDB, repo := newMetricTestDB(t)
+	ts := time.Unix(1797318957, 0).UTC()
+	if err := repo.Insert(context.Background(), []*model.MetricSample{{
+		AgentID: 1, Metric: "cpu_usage", Value: 1.5, TS: ts,
+	}}); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	var got model.MetricSample
+	if err := gormDB.First(&got).Error; err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if got.TSUnix != 1797318957 {
+		t.Fatalf("ts_unix = %d, want 1797318957", got.TSUnix)
+	}
+}
 
 // TestAggregatePushesBucketingToSQL 聚合下推的行为证明（issue #69）：
 // 输入 N 行样本，SQL GROUP BY 只返回「桶」行（N/step 量级）且各桶 count

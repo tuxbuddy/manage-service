@@ -302,6 +302,9 @@ func RepairData() error {
 		{"backfillMetricCatalog", backfillMetricCatalog},
 		// issue #68：项目删除后指标名维度行无归属，随孤儿清理一并删除。
 		{"cleanOrphanMetricCatalog", cleanOrphanMetricCatalog},
+		// issue #69 性能回归：采样点 ts_unix（epoch 秒）存量回填，供
+		// idx_metric_epoch_cover 覆盖索引做无解析分桶（空回填门控：已就绪即跳过）。
+		{"backfillMetricTSUnix", backfillMetricTSUnix},
 	}
 	for _, r := range repairs {
 		if err := r.fn(); err != nil {
@@ -396,4 +399,61 @@ func cleanOrphanMetricCatalog() error {
 		return nil
 	}
 	return DB.Exec("DELETE FROM metric_catalog WHERE project_id NOT IN (SELECT id FROM projects)").Error
+}
+
+// metricTSUnixBackfillChunk 是 ts_unix 回填的单批行数：300 万行分成 30 批，
+// 每批独立提交，限制 WAL 峰值（实测 89 万行 ≈10MB WAL / 3s；300 万行量级
+// 十几秒，仅首次升级启动发生一次）。
+const metricTSUnixBackfillChunk = 100000
+
+// backfillMetricTSUnix 给存量 metric_samples 回填 ts_unix = unixepoch(ts)；
+// 幂等（WHERE ts_unix = 0 门控，已就绪时 COUNT 即返回），新写入由
+// MetricSample.BeforeCreate 自动填充。
+//
+// 顺带清理 2026-12-15 过渡期的 idx_metric_cover(agent_id, metric, ts, value)：
+// 它已被带整数 epoch 的 idx_metric_epoch_cover 取代，留着只占空间并拖慢写入。
+func backfillMetricTSUnix() error {
+	if !DB.Migrator().HasTable(&model.MetricSample{}) {
+		return nil
+	}
+	if DB.Migrator().HasIndex(&model.MetricSample{}, "idx_metric_cover") {
+		if err := DB.Migrator().DropIndex(&model.MetricSample{}, "idx_metric_cover"); err != nil {
+			return err
+		}
+	}
+	var pending int64
+	if err := DB.Model(&model.MetricSample{}).Where("ts_unix = 0").Count(&pending).Error; err != nil {
+		return err
+	}
+	if pending == 0 {
+		return nil
+	}
+	// 各数据库方言的 epoch 表达式；只用于存量回填，新数据由钩子写入。
+	expr := ""
+	switch DB.Name() {
+	case "mysql":
+		expr = "UNIX_TIMESTAMP(ts)"
+	case "postgres":
+		expr = "CAST(EXTRACT(EPOCH FROM ts) AS bigint)"
+	default:
+		expr = "CAST(strftime('%s', ts) AS INTEGER)"
+	}
+	for {
+		var res *gorm.DB
+		if DB.Name() == "mysql" {
+			res = DB.Exec("UPDATE metric_samples SET ts_unix = "+expr+
+				" WHERE ts_unix = 0 ORDER BY id LIMIT ?", metricTSUnixBackfillChunk)
+		} else {
+			res = DB.Exec("UPDATE metric_samples SET ts_unix = "+expr+
+				" WHERE id IN (SELECT id FROM metric_samples WHERE ts_unix = 0 LIMIT ?)",
+				metricTSUnixBackfillChunk)
+		}
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			break
+		}
+	}
+	return nil
 }

@@ -234,15 +234,15 @@ type AggregateRow struct {
 	Cnt    int64   `gorm:"column:cnt"`
 }
 
-// bucketExpr 返回「ts → floor(epoch/step)*step 分桶」的方言表达式；
-// 表达式内两个 ? 依次绑定 step（除数、乘数）。方言差异只在 epoch 换算：
-//   - sqlite：时间列按原始文本存（gorm 写 ISO8601 带时区后缀），strftime
-//     折算 UTC epoch，与 Go 侧 time.Unix() 口径一致；整型/整型 = 截断除法，
-//     epoch 为正等价 floor。
-//   - mysql：UNIX_TIMESTAMP 按会话时区解读 DATETIME——与本仓库既有 ts 参数
-//     绑定同一前提（驱动 loc=Local 写入、会话时区归一，同机部署默认一致）。
-//     CAST AS SIGNED 钉死 BIGINT，扫描免 DECIMAL 小数串解析。
-//   - postgres：timestamptz 直接 EXTRACT EPOCH，无时区歧义。
+// bucketExpr 返回「ts_unix → floor(epoch/step)*step 分桶」的方言表达式；
+// 表达式内两个 ? 依次绑定 step（除数、乘数）。
+//
+// 三种方言统一对 ts_unix（INTEGER epoch 秒）做整型算术，不再逐行解析
+// TEXT/DATETIME 时间（strftime / UNIX_TIMESTAMP / EXTRACT EPOCH 每行一次是
+// 宽窗口聚合的主要 CPU 成本）。ts_unix 由写入钩子/迁移回填维护，与 Go 侧
+// time.Unix() 口径逐秒一致；epoch 为正，整型除法等价 floor。
+//   - mysql：CAST AS SIGNED 钉死 BIGINT，免 DECIMAL 小数串解析。
+//   - postgres：先转 numeric 再 floor 后转回 bigint，避开整数除法截断差异。
 func (r *MetricRepository) bucketExpr() string {
 	name := ""
 	if r.db != nil && r.db.Dialector != nil {
@@ -250,11 +250,11 @@ func (r *MetricRepository) bucketExpr() string {
 	}
 	switch name {
 	case "mysql":
-		return "CAST(FLOOR(UNIX_TIMESTAMP(m.ts) / ?) AS SIGNED) * ?"
+		return "CAST(FLOOR(m.ts_unix / ?) AS SIGNED) * ?"
 	case "postgres":
-		return "CAST(FLOOR(EXTRACT(EPOCH FROM m.ts) / ?) AS bigint) * ?"
+		return "CAST(FLOOR(m.ts_unix::numeric / ?) AS bigint) * ?"
 	default:
-		return "CAST(strftime('%s', m.ts) AS INTEGER) / ? * ?"
+		return "m.ts_unix / ? * ?"
 	}
 }
 
@@ -288,11 +288,13 @@ func (r *MetricRepository) Aggregate(ctx context.Context, projectID, agentID uin
 	if metric != "" {
 		query = query.Where("m.metric = ?", metric)
 	}
+	// ts_unix 整数范围过滤：与 GROUP BY 的分桶算术同列，走覆盖索引
+	// idx_metric_epoch_cover(agent_id, metric, ts_unix, value) 且免逐行解析。
 	if !from.IsZero() {
-		query = query.Where("m.ts >= ?", from)
+		query = query.Where("m.ts_unix >= ?", from.Unix())
 	}
 	if !to.IsZero() {
-		query = query.Where("m.ts <= ?", to)
+		query = query.Where("m.ts_unix <= ?", to.Unix())
 	}
 	var rows []AggregateRow
 	if err := query.Group("bucket").Order("bucket DESC").Limit(limit).
