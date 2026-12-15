@@ -792,3 +792,44 @@ func TestApprovalCredentialOneTimeAndParamsBinding(t *testing.T) {
 		t.Fatal("grant audit entry missing")
 	}
 }
+
+// TestPullLegacyEmptyParamsDoesNotPanic 43 环境回归（2026-12-15）：
+// 存量任务行 params_json 为空串时，Pull 返回的 json.RawMessage("") 在序列化
+// 响应时 panic（"unexpected end of JSON input" → 500），agent 反复拉取失败、
+// 任务租约到期 failed。Pull / toView 必须把空/非法 JSON 收敛为 null。
+func TestPullLegacyEmptyParamsDoesNotPanic(t *testing.T) {
+	svc, admin, project, agent := setup(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	row := &model.DiagnosisTask{
+		ProjectID: project.ID, AgentID: agent.ID, ResourceID: agent.AgentUUID,
+		Template: model.DiagnosisTemplateCPUProfile, Status: model.DiagnosisTaskPending,
+		ParamsJSON: "", ResultJSON: "", DurationSec: 30, AttemptID: 1,
+		RiskLevel: model.DiagnosisRiskLow, Summary: "legacy row",
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := db.GetDB().Create(row).Error; err != nil {
+		t.Fatalf("seed legacy task: %v", err)
+	}
+	pulled, err := svc.Pull(ctx, agent.ID, 5)
+	if err != nil {
+		t.Fatalf("pull: %v", err)
+	}
+	b, err := json.Marshal(pulled)
+	if err != nil {
+		t.Fatalf("marshal pull result: %v", err)
+	}
+	if !strings.Contains(string(b), "task_id") {
+		t.Fatalf("unexpected pull payload: %s", b)
+	}
+	view, err := svc.Get(ctx, admin, row.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if view.Evidence != nil && !json.Valid(view.Evidence) {
+		t.Fatalf("invalid evidence JSON: %q", view.Evidence)
+	}
+	if _, err := json.Marshal(view); err != nil {
+		t.Fatalf("marshal view: %v", err)
+	}
+}

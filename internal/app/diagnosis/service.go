@@ -319,7 +319,7 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 		ProjectID: projectID, AgentID: in.AgentID,
 		ResourceID: agent.AgentUUID, Template: in.Template,
 		Status:      model.DiagnosisTaskPending,
-		ParamsJSON:  string(in.Params),
+		ParamsJSON:  normalizeParamsJSON(in.Params),
 		DurationSec: duration, AttemptID: 1,
 		RiskLevel:          tpl.RiskLevel,
 		RequiredCapability: tpl.RequiredCapability,
@@ -606,7 +606,7 @@ func (s *Service) CreateSystem(ctx context.Context, projectID uint64, in CreateI
 		ProjectID: projectID, AgentID: in.AgentID,
 		ResourceID: agent.AgentUUID, Template: in.Template,
 		Status:      model.DiagnosisTaskPending,
-		ParamsJSON:  string(in.Params),
+		ParamsJSON:  normalizeParamsJSON(in.Params),
 		DurationSec: duration, AttemptID: 1,
 		RiskLevel:          tpl.RiskLevel,
 		RequiredCapability: tpl.RequiredCapability,
@@ -855,11 +855,31 @@ func (s *Service) Pull(ctx context.Context, agentID uint64, limit int) (*PullRes
 		}
 		out.List = append(out.List, &AgentTask{
 			TaskID: row.ID, AttemptID: row.AttemptID, Template: row.Template,
-			Params: json.RawMessage(row.ParamsJSON), DurationSec: row.DurationSec,
+			Params: rawJSONOrNil(row.ParamsJSON), DurationSec: row.DurationSec,
 			RiskLevel: row.RiskLevel, RequiredCapability: row.RequiredCapability,
 		})
 	}
 	return out, nil
+}
+
+// normalizeParamsJSON 规范化创建入参：空/非法 JSON 落库为 "{}"。
+// 历史行可能存了空串（创建时未带 params），Pull/toView 时由 rawJSONOrNil 兜底。
+func normalizeParamsJSON(raw json.RawMessage) string {
+	if b := bytes.TrimSpace(raw); len(b) > 0 && json.Valid(b) {
+		return string(b)
+	}
+	return "{}"
+}
+
+// rawJSONOrNil 把库里的 TEXT 列还原为 json.RawMessage：空串或非法 JSON 返回
+// nil（序列化为 null）而不是让 json.Marshal 报 unexpected end of JSON input
+// （2026-12-15 43 环境：创建时不带 params 的任务在 agent Pull 时 panic 500）。
+func rawJSONOrNil(s string) json.RawMessage {
+	t := bytes.TrimSpace([]byte(s))
+	if len(t) == 0 || !json.Valid(t) {
+		return nil
+	}
+	return json.RawMessage(t)
 }
 
 // ReportInput 节点回传入参。
@@ -1188,9 +1208,9 @@ func (s *Service) toView(ctx context.Context, row *model.DiagnosisTask) (*View, 
 		RequiredCapability: row.RequiredCapability,
 		CapabilityState:    row.CapabilityState,
 		DurationSec:        row.DurationSec,
-		Params:             json.RawMessage(row.ParamsJSON),
+		Params:             rawJSONOrNil(row.ParamsJSON),
 		Summary:            row.Summary, Message: row.Message,
-		Evidence:        json.RawMessage(row.ResultJSON),
+		Evidence:        rawJSONOrNil(row.ResultJSON),
 		ActualRuntimeMs: row.ActualRuntimeMs,
 		UnloadConfirmed: row.UnloadConfirmed, UnloadedAt: row.UnloadedAt,
 		OperatorName: row.OperatorName, ApprovedByName: row.ApprovedByName,
