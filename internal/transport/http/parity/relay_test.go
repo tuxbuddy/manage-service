@@ -34,6 +34,12 @@ type relayEnv struct {
 
 func newRelayEnv(t *testing.T) *relayEnv {
 	t.Helper()
+	return newRelayEnvWithConfig(t, nil)
+}
+
+// newRelayEnvWithConfig 允许测试在 services.Init 前注入 CA/签发开关等配置。
+func newRelayEnvWithConfig(t *testing.T, configure func(*conf.Config)) *relayEnv {
+	t.Helper()
 	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
 		t.Fatalf("db init: %v", err)
 	}
@@ -44,6 +50,9 @@ func newRelayEnv(t *testing.T) *relayEnv {
 	old := conf.GlobalConfig
 	conf.GlobalConfig = &conf.Config{
 		Auth: conf.AuthConfig{JWTSecret: "relay-test", TokenTTLHours: 1, AdminInitialPassword: "relay-pass"},
+	}
+	if configure != nil {
+		configure(conf.GlobalConfig)
 	}
 	t.Cleanup(func() { conf.GlobalConfig = old })
 	authsvc.ResetDefaultForTest()

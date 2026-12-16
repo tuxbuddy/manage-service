@@ -148,6 +148,7 @@ func RegisterAgentRoutes(ah *server.Hertz, healthDB *sql.DB) {
 	// K8s 元数据上报（manage-service#40）：节点侧只读采集快照（替换语义），
 	// 控面无凭据、行内无凭据字段。
 	ah.POST("/api/v1/agents/:agent_id/k8s-resources", parityhttp.ReportAgentK8sResources)
+	ah.GET("/api/v1/agents/:agent_id/relay-certificates/:cert_id", parityhttp.GetAgentRelayCertificate)
 	ah.GET("/api/v1/agents/:agent_id/ops-tasks", parityhttp.PullAgentOpsTasks)
 	ah.POST("/api/v1/agents/:agent_id/ops-tasks/:target_id/result", parityhttp.ReportAgentOpsTask)
 	// 远程内核诊断任务（issue #9）：拉取（领取 + 卸载指令）与回传

@@ -208,15 +208,16 @@ func paritySummaryBlock(inv *Inventory) string {
 		fmt.Fprintf(&b, "| %s | %d | %s |\n", domain, s.ByDomain[domain],
 			strings.Join(parts, " "))
 	}
-	fmt.Fprintf(&b, "\n鉴权分布：")
+	authParts := make([]string, 0, len(s.ByAuth))
 	for _, a := range sortedKeys(s.ByAuth) {
-		fmt.Fprintf(&b, "%s=%d ", a, s.ByAuth[a])
+		authParts = append(authParts, fmt.Sprintf("%s=%d", a, s.ByAuth[a]))
 	}
-	fmt.Fprintf(&b, "\n\n风险分布：")
-	for _, r := range sortedKeys(s.ByRisk) {
-		fmt.Fprintf(&b, "%s=%d ", r, s.ByRisk[r])
+	fmt.Fprintf(&b, "\n鉴权分布：%s\n", strings.Join(authParts, " "))
+	riskParts := make([]string, 0, len(s.ByRisk))
+	for _, risk := range sortedKeys(s.ByRisk) {
+		riskParts = append(riskParts, fmt.Sprintf("%s=%d", risk, s.ByRisk[risk]))
 	}
-	b.WriteString("\n")
+	fmt.Fprintf(&b, "\n风险分布：%s\n", strings.Join(riskParts, " "))
 	return b.String()
 }
 

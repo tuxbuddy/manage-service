@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 395,
+    "total": 400,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 291
+      "parity": 296
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 46,
-      "manual": 291
+      "manual": 296
     },
     "by_domain": {
       "agent": 11,
@@ -46,7 +46,7 @@
       "permission": 2,
       "plugin_data": 3,
       "project": 11,
-      "relay": 7,
+      "relay": 12,
       "release": 3,
       "repository": 100,
       "repository_node": 14,
@@ -59,17 +59,17 @@
       "verification": 5
     },
     "by_auth": {
-      "agent-token": 20,
+      "agent-token": 21,
       "inbound-token": 2,
       "metrics-token": 1,
       "node-token": 6,
       "public": 22,
       "trpc-token": 42,
-      "user": 302
+      "user": 306
     },
     "by_risk": {
-      "admin": 25,
-      "read": 170,
+      "admin": 28,
+      "read": 172,
       "write": 200
     }
   },
@@ -647,6 +647,20 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.pluginAction"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/relay-certificates/:cert_id",
+      "domain": "relay",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "read",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.GetAgentRelayCertificate"
     },
     {
       "method": "GET",
@@ -2848,6 +2862,58 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.applyRelayNode"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/relay/nodes/:id/certificate",
+      "domain": "relay",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.relayCertificateStatus"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/relay/nodes/:id/certificate/issue",
+      "domain": "relay",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.issueRelayCertificate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/relay/nodes/:id/certificate/renew",
+      "domain": "relay",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.renewRelayCertificate"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/relay/nodes/:id/certificate/revoke",
+      "domain": "relay",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.revokeRelayCertificate"
     },
     {
       "method": "GET",

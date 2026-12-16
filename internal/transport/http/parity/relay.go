@@ -25,6 +25,13 @@ func RegisterRelay(h *server.Hertz) {
 	g.DELETE("/relay/nodes/:id", deleteRelayNode)
 	g.POST("/relay/nodes/:id/apply", applyRelayNode)
 	g.GET("/relay/nodes/:id/yaml", relayNodeYAML)
+	// 控制面签发证书（manage-service#81；开关关闭时 handler 返回 disabled 错误）。
+	g.GET("/relay/nodes/:id/certificate", relayCertificateStatus)
+	g.POST("/relay/nodes/:id/certificate/issue", issueRelayCertificate)
+	g.POST("/relay/nodes/:id/certificate/renew", renewRelayCertificate)
+	g.POST("/relay/nodes/:id/certificate/revoke", revokeRelayCertificate)
+	// agent 专用取证书包（含私钥/CRL；走 IsAgentEndpoint + X-Agent-Token）。
+	g.GET("/agents/:agent_id/relay-certificates/:cert_id", GetAgentRelayCertificate)
 }
 
 func listRelayNodes(ctx context.Context, c *app.RequestContext) {
@@ -42,7 +49,10 @@ func listRelayNodes(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	resp.Success(c, map[string]any{"list": views})
+	resp.Success(c, map[string]any{
+		"list":                  views,
+		"cert_issuance_enabled": S().Relay.CertIssuanceEnabled(),
+	})
 }
 
 func createRelayNode(ctx context.Context, c *app.RequestContext) {
@@ -83,7 +93,10 @@ func getRelayNode(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	resp.Success(c, map[string]any{"node": view})
+	resp.Success(c, map[string]any{
+		"node":                  view,
+		"cert_issuance_enabled": S().Relay.CertIssuanceEnabled(),
+	})
 }
 
 func updateRelayNode(ctx context.Context, c *app.RequestContext) {
@@ -164,4 +177,105 @@ func relayNodeYAML(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"yaml": content})
+}
+
+func relayCertificateStatus(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	id, err := pathID(c, "id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	status, err := S().Relay.CertificateStatus(ctx, user, id)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"certificate": status})
+}
+
+func issueRelayCertificate(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	id, err := pathID(c, "id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	result, err := S().Relay.IssueCertificate(ctx, user, id)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{
+		"certificate": result.Certificate,
+		"task":        result.Task,
+		"node":        result.Node,
+	})
+}
+
+func renewRelayCertificate(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	id, err := pathID(c, "id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	result, err := S().Relay.RenewCertificate(ctx, user, id)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{
+		"certificate": result.Certificate,
+		"task":        result.Task,
+		"node":        result.Node,
+	})
+}
+
+func revokeRelayCertificate(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	id, err := pathID(c, "id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	status, err := S().Relay.RevokeCertificate(ctx, user, id)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"certificate": status})
+}
+
+// GetAgentRelayCertificate 是 agent 专用证书包接口：需 X-Agent-Token 且
+// 证书归属路径 agent_id（RequireAgentAuth 校验），控制台用户 JWT 不适用。
+func GetAgentRelayCertificate(ctx context.Context, c *app.RequestContext) {
+	agentID, err := pathID(c, "agent_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	certID, err := pathID(c, "cert_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	bundle, err := S().Relay.CertificateBundleForAgent(ctx, agentID, certID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, bundle)
 }

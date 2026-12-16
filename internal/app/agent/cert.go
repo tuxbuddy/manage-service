@@ -5,14 +5,19 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -28,12 +33,13 @@ type CertIssuer struct {
 
 // IssuedCert 是签发结果。
 type IssuedCert struct {
-	CertPEM   []byte
-	KeyPEM    []byte
-	CAPEM     []byte
-	Serial    string
-	NotBefore time.Time
-	NotAfter  time.Time
+	CertPEM     []byte
+	KeyPEM      []byte
+	CAPEM       []byte
+	Serial      string
+	Fingerprint string
+	NotBefore   time.Time
+	NotAfter    time.Time
 }
 
 // NewCertIssuer 从 PEM 文件加载 CA 证书与私钥。
@@ -99,12 +105,96 @@ func (i *CertIssuer) Issue(agentID uint64) (*IssuedCert, error) {
 		return nil, err
 	}
 	return &IssuedCert{
-		CertPEM:   pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
-		KeyPEM:    pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
-		CAPEM:     i.caPEM,
-		Serial:    serial.Text(16),
-		NotBefore: template.NotBefore,
-		NotAfter:  template.NotAfter,
+		CertPEM:     pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		KeyPEM:      pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+		CAPEM:       i.caPEM,
+		Serial:      serial.Text(16),
+		Fingerprint: certFingerprint(der),
+		NotBefore:   template.NotBefore,
+		NotAfter:    template.NotAfter,
+	}, nil
+}
+
+// certFingerprint 返回证书 DER 的 SHA-256 十六进制指纹。
+func certFingerprint(der []byte) string {
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:])
+}
+
+// RelayCertSpec 是控制面为中继节点签发证书的模板参数（manage-service#81）。
+type RelayCertSpec struct {
+	AgentID     uint64
+	RelayNodeID uint64
+	NodeID      string
+	DNSNames    []string
+	IPAddresses []net.IP
+	TTL         time.Duration
+}
+
+// RelayCertIdentityURI 返回中继节点证书身份 SAN URI（relay://<node_id>）。
+// node_id 以 / 开头，因此实际字符串形如 relay:///dc1/relay-a。
+func RelayCertIdentityURI(nodeID string) string {
+	return "relay://" + strings.TrimSpace(nodeID)
+}
+
+// IssueRelay 为控制面托管的中继节点签发 mTLS 证书（serverAuth+clientAuth）：
+//   - Subject CN = relay:<node_id>
+//   - SAN URI = relay://<node_id>（relay 握手 verify_identity 校验用）
+//   - SAN DNS/IP 由调用方按节点可达地址收集（标准 TLS 主机名校验用）
+func (i *CertIssuer) IssueRelay(spec RelayCertSpec) (*IssuedCert, error) {
+	nodeID := strings.TrimSpace(spec.NodeID)
+	if nodeID == "" {
+		return nil, errors.New("relay node_id is required")
+	}
+	uri, err := url.Parse(RelayCertIdentityURI(nodeID))
+	if err != nil {
+		return nil, fmt.Errorf("parse relay node_id uri: %w", err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
+	serial, err := rand.Int(rand.Reader, serialLimit)
+	if err != nil {
+		return nil, err
+	}
+	ttl := spec.TTL
+	if ttl <= 0 {
+		ttl = i.ttl
+	}
+	now := time.Now()
+	template := &x509.Certificate{
+		SerialNumber: serial,
+		Subject: pkix.Name{
+			CommonName:   "relay:" + nodeID,
+			Organization: []string{"tuxbuddy-relay"},
+		},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(ttl),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+		URIs:                  []*url.URL{uri},
+		DNSNames:              spec.DNSNames,
+		IPAddresses:           spec.IPAddresses,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, i.caCert, &key.PublicKey, i.caKey)
+	if err != nil {
+		return nil, fmt.Errorf("sign relay certificate: %w", err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	return &IssuedCert{
+		CertPEM:     pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		KeyPEM:      pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+		CAPEM:       i.caPEM,
+		Serial:      serial.Text(16),
+		Fingerprint: certFingerprint(der),
+		NotBefore:   template.NotBefore,
+		NotAfter:    template.NotAfter,
 	}, nil
 }
 

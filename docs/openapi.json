@@ -3353,6 +3353,108 @@
         ],
         "type": "object"
       },
+      "internal.app.relay.CertificateBundle": {
+        "properties": {
+          "ca_cert_pem": {
+            "type": "string"
+          },
+          "cert_pem": {
+            "type": "string"
+          },
+          "crl_pem": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "key_pem": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "not_after": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "not_before": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "serial": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "serial",
+          "fingerprint",
+          "node_id",
+          "not_before",
+          "not_after",
+          "ca_cert_pem",
+          "cert_pem",
+          "key_pem",
+          "crl_pem"
+        ],
+        "type": "object"
+      },
+      "internal.app.relay.CertificateStatus": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "ca_configured": {
+            "type": "boolean"
+          },
+          "cert_source": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "issuance_enabled": {
+            "type": "boolean"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "not_after": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "not_before": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "renew_before": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "renewal_due": {
+            "type": "boolean"
+          },
+          "revoked": {
+            "type": "boolean"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "serial": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuance_enabled",
+          "ca_configured",
+          "cert_source",
+          "node_id",
+          "revoked",
+          "active",
+          "renewal_due"
+        ],
+        "type": "object"
+      },
       "internal.app.relay.Expose": {
         "properties": {
           "addr": {
@@ -3471,6 +3573,9 @@
           "node_id": {
             "type": "string"
           },
+          "telemetry": {
+            "$ref": "#/components/schemas/internal.app.relay.Telemetry"
+          },
           "tls": {
             "$ref": "#/components/schemas/internal.app.relay.TLS"
           }
@@ -3485,7 +3590,8 @@
           "expose",
           "ingress",
           "limits",
-          "tls"
+          "tls",
+          "telemetry"
         ],
         "type": "object"
       },
@@ -3529,18 +3635,45 @@
           "cert_file": {
             "type": "string"
           },
+          "cert_source": {
+            "type": "string"
+          },
+          "crl_file": {
+            "type": "string"
+          },
           "key_file": {
             "type": "string"
           },
           "server_name": {
             "type": "string"
+          },
+          "verify_identity": {
+            "type": "boolean"
           }
         },
         "required": [
+          "cert_source",
           "ca_file",
           "cert_file",
           "key_file",
-          "server_name"
+          "server_name",
+          "verify_identity",
+          "crl_file"
+        ],
+        "type": "object"
+      },
+      "internal.app.relay.Telemetry": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "push_interval": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "push_interval"
         ],
         "type": "object"
       },
@@ -3612,6 +3745,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "telemetry": {
+            "$ref": "#/components/schemas/internal.app.relay.Telemetry"
+          },
           "tls": {
             "$ref": "#/components/schemas/internal.app.relay.TLS"
           },
@@ -3633,6 +3769,7 @@
           "ingress",
           "limits",
           "tls",
+          "telemetry",
           "last_apply_task_id",
           "created_at",
           "updated_at",
@@ -8138,7 +8275,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 395 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 97/222；GET query 参数 21/170；响应 data 逐字段声明 290/395。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 400 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 97/225；GET query 参数 21/172；响应 data 逐字段声明 295/400。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -8148,18 +8285,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         21,
-        170
+        172
       ],
-      "operations_total": 395,
+      "operations_total": 400,
       "request_body_typed": [
         97,
-        222
+        225
       ],
       "response_data_typed": [
-        290,
-        395
+        295,
+        400
       ],
-      "routes_total": 395,
+      "routes_total": 400,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -11473,6 +11610,80 @@
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.pluginAction",
         "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/agents/{agent_id}/relay-certificates/{cert_id}": {
+      "get": {
+        "description": "GetAgentRelayCertificate 是 agent 专用证书包接口：需 X-Agent-Token 且\n证书归属路径 agent_id（RequireAgentAuth 校验），控制台用户 JWT 不适用。",
+        "operationId": "get_api_v1_agents__agent_id_relay_certificates__cert_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "cert_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/internal.app.relay.CertificateBundle"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "agentTokenAuth": []
+          }
+        ],
+        "summary": "GetAgentRelayCertificate 是 agent 专用证书包接口：需 X-Agent-Token 且",
+        "tags": [
+          "relay"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.GetAgentRelayCertificate",
+        "x-risk": "read",
         "x-source": "parity"
       }
     },
@@ -22541,6 +22752,9 @@
                     },
                     "data": {
                       "properties": {
+                        "cert_issuance_enabled": {
+                          "type": "boolean"
+                        },
                         "list": {
                           "items": {
                             "$ref": "#/components/schemas/internal.app.relay.View"
@@ -23579,6 +23793,9 @@
                     },
                     "data": {
                       "properties": {
+                        "cert_issuance_enabled": {
+                          "type": "boolean"
+                        },
                         "node": {
                           "$ref": "#/components/schemas/internal.app.relay.View"
                         }
@@ -23770,6 +23987,294 @@
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.applyRelayNode",
         "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/relay/nodes/{id}/certificate": {
+      "get": {
+        "operationId": "get_api_v1_relay_nodes__id_certificate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "certificate": {
+                          "$ref": "#/components/schemas/internal.app.relay.CertificateStatus"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "relay"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.relayCertificateStatus",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/relay/nodes/{id}/certificate/issue": {
+      "post": {
+        "operationId": "post_api_v1_relay_nodes__id_certificate_issue",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "certificate": {
+                          "$ref": "#/components/schemas/internal.app.relay.CertificateStatus"
+                        },
+                        "node": {
+                          "$ref": "#/components/schemas/internal.app.relay.View"
+                        },
+                        "task": {
+                          "$ref": "#/components/schemas/internal.app.ops.View"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "relay"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.issueRelayCertificate",
+        "x-risk": "admin",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/relay/nodes/{id}/certificate/renew": {
+      "post": {
+        "operationId": "post_api_v1_relay_nodes__id_certificate_renew",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "certificate": {
+                          "$ref": "#/components/schemas/internal.app.relay.CertificateStatus"
+                        },
+                        "node": {
+                          "$ref": "#/components/schemas/internal.app.relay.View"
+                        },
+                        "task": {
+                          "$ref": "#/components/schemas/internal.app.ops.View"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "relay"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.renewRelayCertificate",
+        "x-risk": "admin",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/relay/nodes/{id}/certificate/revoke": {
+      "post": {
+        "operationId": "post_api_v1_relay_nodes__id_certificate_revoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "certificate": {
+                          "$ref": "#/components/schemas/internal.app.relay.CertificateStatus"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "relay"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.revokeRelayCertificate",
+        "x-risk": "admin",
         "x-source": "parity"
       }
     },

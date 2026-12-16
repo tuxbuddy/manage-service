@@ -549,6 +549,15 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 		threshold := time.Duration(cfg.Agent.OfflineThresholdSec) * time.Second
 		eventapp.Default().RunWatchers(app.Context(), cfg.Event, threshold)
 	})
+	// 中继证书自动续签（manage-service#81）：开关关闭时零协程/零 ticker；
+	// 开启后随领导门运行（多副本只由 leader 扫描续签，避免重复签发）。
+	if cfg.Relay.CertIssuanceEnabled {
+		async.GoSafeLabeled("relay-cert-renewer", func() {
+			coord.Supervise(app.Context(),
+				coord.New("relay-cert-renewer", coord.LeaderTTL(5*time.Minute)), 5*time.Minute,
+				func(ctx context.Context) { appservices.Get().Relay.RunCertificateRenewer(ctx, logger) })
+		})
+	}
 }
 
 // alertEvalInterval 告警评估周期（与 alert.evalInterval 同口径：缺省 60s，

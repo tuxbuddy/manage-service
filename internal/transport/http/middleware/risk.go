@@ -37,6 +37,9 @@ var adminPathExact = []string{
 	"/api/v1/agents/:agent_id/revoke-token",
 	"/api/v1/agents/:agent_id/revoke-certificate",
 	"/api/v1/agent-ca/agents/:agent_id/cert-renew",
+	"/api/v1/relay/nodes/:id/certificate/issue",
+	"/api/v1/relay/nodes/:id/certificate/renew",
+	"/api/v1/relay/nodes/:id/certificate/revoke",
 }
 
 // RiskLevel 端点风险级别：GET/HEAD 只读；权限/身份/生命周期写操作为 admin，

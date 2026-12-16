@@ -1296,6 +1296,33 @@ func (s *Service) IssueCert(ctx context.Context, agentID uint64) (*IssuedCert, e
 	return issued, nil
 }
 
+// RelayCAReady 返回中继证书签发 CA 是否可用（配置开关通过后再检查）。
+func (s *Service) RelayCAReady() error {
+	if s.certErr != nil {
+		return apperrors.Wrap(apperrors.CodeInternalError, "agent certificate authority is misconfigured", s.certErr)
+	}
+	if s.certs == nil {
+		return apperrors.BadRequest("agent certificate authority is not configured")
+	}
+	return nil
+}
+
+// IssueRelayCertificate 用既有 agent CA 为中继节点签发证书（manage-service#81）。
+func (s *Service) IssueRelayCertificate(spec RelayCertSpec) (*IssuedCert, error) {
+	if err := s.RelayCAReady(); err != nil {
+		return nil, err
+	}
+	issued, err := s.certs.IssueRelay(spec)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "issue relay certificate", err)
+	}
+	return issued, nil
+}
+
+// BumpCertificateGeneration 使服务端 mTLS 的 CRL 缓存立即失效（中继证书
+// 签发/轮换/吊销后调用，下一次握手即用重建后的 CRL）。
+func (s *Service) BumpCertificateGeneration() { s.bumpCertGeneration() }
+
 // CACertPEM 返回配置的 agent CA 证书（未配置时为空）。
 func (s *Service) CACertPEM() []byte {
 	if s.certs == nil {
@@ -1314,7 +1341,31 @@ func (s *Service) CRL(ctx context.Context) ([]byte, error) {
 		return nil, wrapDBError(err)
 	}
 	entries := make([]x509.RevocationListEntry, 0, len(rows))
+	seen := map[string]bool{}
 	for _, row := range rows {
+		serial := new(big.Int)
+		if _, ok := serial.SetString(row.SerialNumber, 16); !ok {
+			continue
+		}
+		revokedAt := time.Now().UTC()
+		if row.RevokedAt != nil {
+			revokedAt = *row.RevokedAt
+		}
+		seen[row.SerialNumber] = true
+		entries = append(entries, x509.RevocationListEntry{
+			SerialNumber: serial, RevocationTime: revokedAt,
+		})
+	}
+	// 中继节点证书与 agent 客户端证书复用同一 CA：吊销记录必须一起进 CRL
+	// （manage-service#81），否则 relay 侧 CRL 校验无法感知已吊销节点。
+	relayRows, err := dao.NewRelayCertificateRepository().ListRevoked(ctx)
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	for _, row := range relayRows {
+		if seen[row.SerialNumber] {
+			continue
+		}
 		serial := new(big.Int)
 		if _, ok := serial.SetString(row.SerialNumber, 16); !ok {
 			continue

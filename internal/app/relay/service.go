@@ -20,9 +20,11 @@ import (
 	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 
+	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -37,6 +39,16 @@ const (
 	DefaultTelemetryPushInterval = "60s"
 	// PluginName 是 manage-agent 侧中继插件的清单名。
 	PluginName = "relay"
+	// CertSourceManual / CertSourceControlPlane 是中继节点 TLS 证书来源。
+	CertSourceManual       = "manual"
+	CertSourceControlPlane = "control_plane"
+	// DefaultCertTTL 是控制面签发中继节点证书的默认有效期（短有效期，7 天）。
+	DefaultCertTTL = 168 * time.Hour
+	// ControlPlaneTLSDir 是控制面签发模式下 agent 落盘证书的默认目录
+	// （实际以 agent 自身 data_dir 为准，agent 下发时会重写清单 TLS 路径）。
+	ControlPlaneTLSDir = "/opt/manage-agent/data/relay/tls"
+	// certRenewWindowRatio 证书剩余有效期低于总有效期 1/3 时进入续签窗口。
+	certRenewWindowRatio = 3
 )
 
 // Telemetry 是运行态指标上报配置（relay.* 指标经插件 SDK 上报，默认关闭）。
@@ -73,12 +85,16 @@ type Limits struct {
 	OpenTimeoutMs int `json:"open_timeout_ms" yaml:"open_timeout_ms"`
 }
 
-// TLS 是逐跳 mTLS 的证书路径（三项同时配置才启用）。
+// TLS 是逐跳 mTLS 的证书配置（manual 三项同时配置才启用；control_plane
+// 由控制面签发并经 agent 落盘后重写路径）。
 type TLS struct {
-	CAFile     string `json:"ca_file" yaml:"ca_file"`
-	CertFile   string `json:"cert_file" yaml:"cert_file"`
-	KeyFile    string `json:"key_file" yaml:"key_file"`
-	ServerName string `json:"server_name" yaml:"server_name"`
+	CertSource     string `json:"cert_source" yaml:"cert_source,omitempty"`
+	CAFile         string `json:"ca_file" yaml:"ca_file"`
+	CertFile       string `json:"cert_file" yaml:"cert_file"`
+	KeyFile        string `json:"key_file" yaml:"key_file"`
+	ServerName     string `json:"server_name" yaml:"server_name"`
+	VerifyIdentity bool   `json:"verify_identity" yaml:"verify_identity,omitempty"`
+	CRLFile        string `json:"crl_file" yaml:"crl_file,omitempty"`
 }
 
 // NodeInput 是创建/更新中继节点的入参。
@@ -133,25 +149,45 @@ type View struct {
 
 // Service 是中继节点配置领域服务。
 type Service struct {
-	nodes     *dao.RelayNodeRepository
-	agents    *dao.AgentRepository
-	inventory *dao.InventoryRepository
-	projects  *projectsvc.Service
-	ops       *opssvc.Service
-	audit     *auditsvc.Service
-	now       func() time.Time
+	nodes       *dao.RelayNodeRepository
+	agents      *dao.AgentRepository
+	inventory   *dao.InventoryRepository
+	relayCerts  *dao.RelayCertificateRepository
+	agent       *agentapp.Service
+	projects    *projectsvc.Service
+	ops         *opssvc.Service
+	audit       *auditsvc.Service
+	certEnabled bool
+	certTTL     time.Duration
+	now         func() time.Time
 }
 
 // NewService 构造真实依赖集合（经 app/services 单点装载）。
-func NewService() *Service {
+// agentSvc 复用全局 agent CA（证书签发与 CRL 汇总，manage-service#81）。
+func NewService(agentSvc *agentapp.Service) *Service {
+	certEnabled := false
+	certTTL := DefaultCertTTL
+	if conf.GlobalConfig != nil {
+		certEnabled = conf.GlobalConfig.Relay.CertIssuanceEnabled
+		if conf.GlobalConfig.Relay.CertTTLHours > 0 {
+			certTTL = time.Duration(conf.GlobalConfig.Relay.CertTTLHours) * time.Hour
+		}
+	}
+	if agentSvc == nil {
+		agentSvc = agentapp.NewService()
+	}
 	return &Service{
-		nodes:     dao.NewRelayNodeRepository(),
-		agents:    dao.NewAgentRepository(),
-		inventory: dao.NewInventoryRepository(),
-		projects:  projectsvc.NewService(),
-		ops:       opssvc.NewService(),
-		audit:     auditsvc.NewService(),
-		now:       func() time.Time { return time.Now().UTC() },
+		nodes:       dao.NewRelayNodeRepository(),
+		agents:      dao.NewAgentRepository(),
+		inventory:   dao.NewInventoryRepository(),
+		relayCerts:  dao.NewRelayCertificateRepository(),
+		agent:       agentSvc,
+		projects:    projectsvc.NewService(),
+		ops:         opssvc.NewService(),
+		audit:       auditsvc.NewService(),
+		certEnabled: certEnabled,
+		certTTL:     certTTL,
+		now:         func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -241,7 +277,7 @@ func (s *Service) Create(ctx context.Context, operator *model.User,
 	if agent.ProjectID != projectID {
 		return nil, apperrors.BadRequest("agent does not belong to this project")
 	}
-	norm, err := normalizeInput(in, false)
+	norm, err := normalizeInput(in, false, s.certEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +323,7 @@ func (s *Service) Update(ctx context.Context, operator *model.User,
 	if agent.ProjectID != row.ProjectID {
 		return nil, apperrors.BadRequest("agent does not belong to this project")
 	}
-	norm, err := normalizeInput(in, true)
+	norm, err := normalizeInput(in, true, s.certEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -300,6 +336,15 @@ func (s *Service) Update(ctx context.Context, operator *model.User,
 	}
 	if err := s.checkConflicts(ctx, row.ID, agent.ID, norm.NodeID); err != nil {
 		return nil, err
+	}
+	if oldParsed, parseErr := nodeFromModel(row); parseErr == nil {
+		oldNodeID := row.NodeID
+		switch {
+		case oldNodeID != norm.NodeID:
+			s.revokeActiveCertificates(ctx, operator, row, "node_id_changed")
+		case oldParsed.TLS.CertSource == CertSourceControlPlane && norm.TLS.CertSource != CertSourceControlPlane:
+			s.revokeActiveCertificates(ctx, operator, row, "cert_source_changed")
+		}
 	}
 	row.AgentID = agent.ID
 	row.Name = norm.Name
@@ -328,6 +373,7 @@ func (s *Service) Delete(ctx context.Context, operator *model.User, nodeID uint6
 	if err := s.requireProjectAdmin(ctx, operator, row.ProjectID); err != nil {
 		return err
 	}
+	s.revokeActiveCertificates(ctx, operator, row, "node_deleted")
 	if err := s.nodes.Delete(ctx, row.ID); err != nil {
 		return apperrors.WrapDB(err)
 	}
@@ -345,32 +391,21 @@ func (s *Service) Apply(ctx context.Context, operator *model.User, nodeID uint64
 	if err := s.requireProjectAdmin(ctx, operator, row.ProjectID); err != nil {
 		return nil, err
 	}
-	manifest, err := s.RenderManifest(row)
-	if err != nil {
-		return nil, err
+	var cert *model.RelayCertificate
+	parsed, parseErr := nodeFromModel(row)
+	if parseErr != nil {
+		return nil, parseErr
 	}
-	payload, err := json.Marshal(map[string]any{
-		"plugin": PluginName,
-		"action": "configure",
-		"config": manifest,
-	})
-	if err != nil {
-		return nil, apperrors.InternalError("encode relay plugin payload failed")
+	if parsed.TLS.CertSource == CertSourceControlPlane {
+		if err := s.requireCertIssuanceEnabled(); err != nil {
+			return nil, err
+		}
+		cert, _, err = s.ensureCertificateForApply(ctx, operator, row)
+		if err != nil {
+			return nil, err
+		}
 	}
-	task, err := s.ops.Create(ctx, operator, row.ProjectID, "plugin_action",
-		[]uint64{row.AgentID}, payload)
-	if err != nil {
-		return nil, err
-	}
-	now := s.now()
-	row.LastApplyTaskID = task.ID
-	row.LastAppliedAt = &now
-	row.UpdatedAt = now
-	if err := s.nodes.Save(ctx, row); err != nil {
-		return nil, apperrors.WrapDB(err)
-	}
-	s.auditNode(ctx, operator, "apply", row, 200)
-	return task, nil
+	return s.dispatchConfigure(ctx, operator, row, cert)
 }
 
 // RenderManifest 把节点配置渲染为 relay 插件清单 YAML（含顶层 relay: 段）。
@@ -379,6 +414,14 @@ func (s *Service) RenderManifest(row *model.RelayNode) (string, error) {
 	parsed, err := nodeFromModel(row)
 	if err != nil {
 		return "", err
+	}
+	// 控制面签发模式：清单中的路径为 agent 默认 data_dir 下的落盘路径；
+	// agent 收到证书包后会按自身 data_dir 重写为实际绝对路径再合并写回。
+	if parsed.TLS.CertSource == CertSourceControlPlane {
+		parsed.TLS.CAFile = ControlPlaneTLSDir + "/ca.crt"
+		parsed.TLS.CertFile = ControlPlaneTLSDir + "/relay.crt"
+		parsed.TLS.KeyFile = ControlPlaneTLSDir + "/relay.key"
+		parsed.TLS.CRLFile = ControlPlaneTLSDir + "/crl.pem"
 	}
 	manifest := manifestDoc{
 		Name:             PluginName,
@@ -530,7 +573,7 @@ type normalizedInput struct {
 	Telemetry    Telemetry
 }
 
-func normalizeInput(in NodeInput, isUpdate bool) (normalizedInput, error) {
+func normalizeInput(in NodeInput, isUpdate bool, certIssuanceEnabled bool) (normalizedInput, error) {
 	out := normalizedInput{
 		AgentID: in.AgentID,
 		Name:    strings.TrimSpace(in.Name),
@@ -676,21 +719,45 @@ func normalizeInput(in NodeInput, isUpdate bool) (normalizedInput, error) {
 		return out, apperrors.BadRequest("limits.max_streams must be <= 65535")
 	}
 
-	// tls：三项全有或全无
+	// tls：支持手工路径（三项全有或全无）或控制面签发（manage-service#81）。
+	source := strings.ToLower(strings.TrimSpace(in.TLS.CertSource))
+	if source == "" {
+		source = CertSourceManual
+	}
+	if source != CertSourceManual && source != CertSourceControlPlane {
+		return out, apperrors.BadRequest("tls.cert_source must be manual or control_plane")
+	}
 	out.TLS = TLS{
-		CAFile:     strings.TrimSpace(in.TLS.CAFile),
-		CertFile:   strings.TrimSpace(in.TLS.CertFile),
-		KeyFile:    strings.TrimSpace(in.TLS.KeyFile),
-		ServerName: strings.TrimSpace(in.TLS.ServerName),
+		CertSource:     source,
+		CAFile:         strings.TrimSpace(in.TLS.CAFile),
+		CertFile:       strings.TrimSpace(in.TLS.CertFile),
+		KeyFile:        strings.TrimSpace(in.TLS.KeyFile),
+		ServerName:     strings.TrimSpace(in.TLS.ServerName),
+		VerifyIdentity: in.TLS.VerifyIdentity,
+		CRLFile:        strings.TrimSpace(in.TLS.CRLFile),
 	}
-	tlsSet := 0
-	for _, v := range []string{out.TLS.CAFile, out.TLS.CertFile, out.TLS.KeyFile} {
-		if v != "" {
-			tlsSet++
+	if source == CertSourceControlPlane {
+		if !certIssuanceEnabled {
+			return out, apperrors.BadRequest("relay certificate issuance is disabled (RELAY_CA_ISSUE_ENABLED=false); use tls.cert_source=manual")
 		}
-	}
-	if tlsSet != 0 && tlsSet != 3 {
-		return out, apperrors.BadRequest("tls: ca_file, cert_file and key_file must all be set (mTLS)")
+		// 控制面签发模式下证书路径由 agent 落盘后写入清单，不保存手工路径。
+		out.TLS.CAFile = ""
+		out.TLS.CertFile = ""
+		out.TLS.KeyFile = ""
+		out.TLS.CRLFile = ""
+	} else {
+		tlsSet := 0
+		for _, v := range []string{out.TLS.CAFile, out.TLS.CertFile, out.TLS.KeyFile} {
+			if v != "" {
+				tlsSet++
+			}
+		}
+		if tlsSet != 0 && tlsSet != 3 {
+			return out, apperrors.BadRequest("tls: ca_file, cert_file and key_file must all be set (mTLS)")
+		}
+		if out.TLS.VerifyIdentity && tlsSet == 0 {
+			return out, apperrors.BadRequest("tls.verify_identity requires tls.ca_file, cert_file and key_file (mTLS)")
+		}
 	}
 
 	// telemetry：默认关闭、周期默认 60s；显式配置周期必须是正时长（与 relay 插件 Validate 同口径）。
@@ -856,6 +923,9 @@ func nodeFromModel(row *model.RelayNode) (parsedNode, error) {
 	}
 	if strings.TrimSpace(out.Telemetry.PushInterval) == "" {
 		out.Telemetry.PushInterval = DefaultTelemetryPushInterval
+	}
+	if strings.TrimSpace(out.TLS.CertSource) == "" {
+		out.TLS.CertSource = CertSourceManual
 	}
 	if out.Links == nil {
 		out.Links = []Link{}

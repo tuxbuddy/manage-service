@@ -31,6 +31,7 @@ type Config struct {
 	Log        LogConfig        `yaml:"log"`
 	App        AppConfig        `yaml:"app"`
 	Agent      AgentConfig      `yaml:"agent"`
+	Relay      RelayConfig      `yaml:"relay"`
 	Auth       AuthConfig       `yaml:"auth"`
 	Repository RepositoryConfig `yaml:"repository"`
 	Artifact   ArtifactConfig   `yaml:"artifact"`
@@ -388,6 +389,17 @@ type AgentConfig struct {
 	// 到期后心跳等接入请求 401，节点需重新注册轮换——agent 侧自动轮换
 	// 未上线前缺省关闭，避免存量节点在 TTL 到点集体断连（issue #34）。
 	TokenTTLHours int `yaml:"token_ttl_hours"`
+}
+
+// RelayConfig 中继证书签发能力开关（manage-service#81）。
+//
+// 缺省关闭：关闭时签发/续签/吊销 API 不可用、页面只保留手工路径模式，
+// 行为与 r32 一致，不生成证书、不落盘、不产生任何额外序列。
+type RelayConfig struct {
+	// CertIssuanceEnabled 总开关（env RELAY_CA_ISSUE_ENABLED，默认 false）。
+	CertIssuanceEnabled bool `yaml:"cert_issuance_enabled"`
+	// CertTTLHours 控制面签发的中继节点证书有效期（小时）；缺省 168（7 天）。
+	CertTTLHours int `yaml:"cert_ttl_hours"`
 }
 
 // AuthConfig 控制台登录与令牌。
@@ -851,6 +863,10 @@ func Load() (*Config, error) {
 			MTLSCertTTLHours:    config.GetIntWithDefault("AGENT_MTLS_CERT_TTL_HOURS", fileDefaults.agentMTLSCertTTLHours),
 			TokenTTLHours:       config.GetIntWithDefault("AGENT_TOKEN_TTL_HOURS", fileDefaults.agentTokenTTLHours),
 		},
+		Relay: RelayConfig{
+			CertIssuanceEnabled: parseBoolDefault("RELAY_CA_ISSUE_ENABLED", fileDefaults.relayCertIssuanceEnabled),
+			CertTTLHours:        config.GetIntWithDefault("RELAY_CERT_TTL_HOURS", fileDefaults.relayCertTTLHours),
+		},
 		Auth: AuthConfig{
 			JWTSecret:                   config.GetStringWithDefault("AUTH_JWT_SECRET", fileDefaults.authJWTSecret),
 			TokenTTLHours:               config.GetIntWithDefault("AUTH_TOKEN_TTL_HOURS", fileDefaults.authTokenTTLHours),
@@ -1203,6 +1219,10 @@ type fileConfig struct {
 		MTLSCertTTLHours    int    `yaml:"mtls_cert_ttl_hours"`
 		TokenTTLHours       int    `yaml:"token_ttl_hours"`
 	} `yaml:"agent"`
+	Relay struct {
+		CertIssuanceEnabled bool `yaml:"cert_issuance_enabled"`
+		CertTTLHours        int  `yaml:"cert_ttl_hours"`
+	} `yaml:"relay"`
 	Auth struct {
 		JWTSecret                   string `yaml:"jwt_secret"`
 		TokenTTLHours               int    `yaml:"token_ttl_hours"`
@@ -1298,6 +1318,8 @@ var fileDefaults struct {
 	agentMTLSCAKeyFile          string
 	agentMTLSCertTTLHours       int
 	agentTokenTTLHours          int
+	relayCertIssuanceEnabled    bool
+	relayCertTTLHours           int
 	authJWTSecret               string
 	authTokenTTLHours           int
 	authLoginLockoutThreshold   int
@@ -1440,6 +1462,12 @@ func applyFileDefaults(f *fileConfig) {
 	}
 	if f.Agent.TokenTTLHours > 0 {
 		fileDefaults.agentTokenTTLHours = f.Agent.TokenTTLHours
+	}
+	if f.Relay.CertIssuanceEnabled {
+		fileDefaults.relayCertIssuanceEnabled = true
+	}
+	if f.Relay.CertTTLHours > 0 {
+		fileDefaults.relayCertTTLHours = f.Relay.CertTTLHours
 	}
 	fileDefaults.authJWTSecret = f.Auth.JWTSecret
 	fileDefaults.authAdminInitialPassword = f.Auth.AdminInitialPassword
