@@ -265,7 +265,14 @@ func Run() error {
 			// agent 自助升级的清单与制品直链：公开只读 —— 清单条目自带 ed25519 签名，
 			// 制品由 agent 侧 sha256 必填校验兜底，信任锚不在传输路径（仅放行 GET，
 			// 发布面 POST 仍走控制台 JWT）。
-			if strings.HasPrefix(path, "/api/v1/agent-releases/") && string(c.Method()) == "GET" {
+			//
+			// 只放行 manifest 与 artifacts 两个公开面：此前用整段前缀
+			// "/api/v1/agent-releases/" 放行 GET，把控制台状态查询
+			// /api/v1/agent-releases/status 也一并跳过 JWT 注入，handler 里
+			// requireUser 恒 401 → 控制台拿到 401 清会话跳登录页。
+			if string(c.Method()) == "GET" &&
+				(path == "/api/v1/agent-releases/manifest" ||
+					strings.HasPrefix(path, "/api/v1/agent-releases/artifacts/")) {
 				return true
 			}
 			// 远程 repository-node worker：由节点 token 在 handler 内校验。
