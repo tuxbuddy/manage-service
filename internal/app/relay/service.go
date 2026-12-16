@@ -709,8 +709,9 @@ func validatePrefix(prefix string) error {
 			return fmt.Errorf("invalid segment %q", seg)
 		}
 		for _, r := range seg {
-			if !(r >= 'a' && r <= 'z') && !(r >= 'A' && r <= 'Z') &&
-				!(r >= '0' && r <= '9') && r != '.' && r != '_' && r != '-' {
+			allowed := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+				(r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+			if !allowed {
 				return fmt.Errorf("invalid character %q in segment %q", r, seg)
 			}
 		}
