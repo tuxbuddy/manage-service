@@ -250,8 +250,26 @@ func TestEventSubscriptionCRUD(t *testing.T) {
 		t.Fatalf("bad url code=%d, want 400", code)
 	}
 
-	// 删除。
+	// 详情：存在 200；不存在 404（不能把 gorm.ErrRecordNotFound 暴露成 500）。
 	id := int(sub["id"].(float64))
+	code, _ = saRequest(t, h, http.MethodGet,
+		"/api/v1/event-subscriptions/"+itoaStr(id), token, "", "")
+	if code != 200 {
+		t.Fatalf("get code=%d, want 200", code)
+	}
+	code, _ = saRequest(t, h, http.MethodGet,
+		"/api/v1/event-subscriptions/"+itoaStr(id+999999), token, "", "")
+	if code != 404 {
+		t.Fatalf("get missing code=%d, want 404", code)
+	}
+	// 重试不存在的投递同样应 404 而非 500。
+	code, _ = saRequest(t, h, http.MethodPost,
+		"/api/v1/event-deliveries/999999/retry", token, "", "")
+	if code != 404 {
+		t.Fatalf("retry missing delivery code=%d, want 404", code)
+	}
+
+	// 删除。
 	code, _ = saRequest(t, h, http.MethodDelete,
 		"/api/v1/event-subscriptions/"+itoaStr(id), token, "", "")
 	if code != 200 {

@@ -265,14 +265,11 @@ func Run() error {
 			// agent 自助升级的清单与制品直链：公开只读 —— 清单条目自带 ed25519 签名，
 			// 制品由 agent 侧 sha256 必填校验兜底，信任锚不在传输路径（仅放行 GET，
 			// 发布面 POST 仍走控制台 JWT）。
-			//
-			// 只放行 manifest 与 artifacts 两个公开面：此前用整段前缀
-			// "/api/v1/agent-releases/" 放行 GET，把控制台状态查询
-			// /api/v1/agent-releases/status 也一并跳过 JWT 注入，handler 里
-			// requireUser 恒 401 → 控制台拿到 401 清会话跳登录页。
-			if string(c.Method()) == "GET" &&
-				(path == "/api/v1/agent-releases/manifest" ||
-					strings.HasPrefix(path, "/api/v1/agent-releases/artifacts/")) {
+			// 注意不能按 /api/v1/agent-releases/ 前缀整段放行：控制台状态接口
+			// /api/v1/agent-releases/status 也在该前缀下，跳过 RequireAuth 会让
+			// handler 的 requireUser 恒判未登录（401 login required），前端把 401
+			// 当作会话失效并登出——表现为打开主机详情/升级状态即被踢回登录页。
+			if isPublicReleaseRead(string(c.Method()), path) {
 				return true
 			}
 			// 远程 repository-node worker：由节点 token 在 handler 内校验。
@@ -715,6 +712,18 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 	// 未知路由 / 方法不匹配的统一 JSON 信封出口（issue #77，与主监听器一致）。
 	authmw.RegisterFallbackHandlers(ah)
 	return ah, nil
+}
+
+// isPublicReleaseRead 判断 /api/v1/agent-releases/ 下可跳过控制台鉴权的公开只读端点：
+// 仅自助升级清单（精确匹配）与制品直链（artifacts/<name>）。同前缀下的控制台
+// 状态接口 /api/v1/agent-releases/status 不在其中——它依赖 RequireAuth 注入用户，
+// 跳过会让 handler 恒返回 401 login required 并触发控制台误登出。
+func isPublicReleaseRead(method, path string) bool {
+	if strings.ToUpper(strings.TrimSpace(method)) != "GET" {
+		return false
+	}
+	return path == "/api/v1/agent-releases/manifest" ||
+		strings.HasPrefix(path, "/api/v1/agent-releases/artifacts/")
 }
 
 // buildAgentTLS 加载证书与客户端 CA；未配置证书时返回 nil（明文 HTTP）。
