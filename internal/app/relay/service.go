@@ -33,9 +33,17 @@ const (
 	DefaultMaxStreams    = 1024
 	DefaultHopLimit      = 16
 	DefaultOpenTimeoutMs = 5000
+	// DefaultTelemetryPushInterval 是运行态指标上报默认周期（与 relay 插件配置同口径）。
+	DefaultTelemetryPushInterval = "60s"
 	// PluginName 是 manage-agent 侧中继插件的清单名。
 	PluginName = "relay"
 )
+
+// Telemetry 是运行态指标上报配置（relay.* 指标经插件 SDK 上报，默认关闭）。
+type Telemetry struct {
+	Enabled      bool   `json:"enabled" yaml:"enabled"`
+	PushInterval string `json:"push_interval" yaml:"push_interval"`
+}
 
 // Link 是一条到对端节点的隧道链路（dial: self=本节点出站；peer=对端出站）。
 type Link struct {
@@ -75,16 +83,17 @@ type TLS struct {
 
 // NodeInput 是创建/更新中继节点的入参。
 type NodeInput struct {
-	AgentID uint64    `json:"agent_id"`
-	Name    string    `json:"name"`
-	NodeID  string    `json:"node_id"`
-	Enabled *bool     `json:"enabled"`
-	Listen  string    `json:"listen"`
-	Links   []Link    `json:"links"`
-	Expose  []Expose  `json:"expose"`
-	Ingress []Ingress `json:"ingress"`
-	Limits  Limits    `json:"limits"`
-	TLS     TLS       `json:"tls"`
+	AgentID   uint64    `json:"agent_id"`
+	Name      string    `json:"name"`
+	NodeID    string    `json:"node_id"`
+	Enabled   *bool     `json:"enabled"`
+	Listen    string    `json:"listen"`
+	Links     []Link    `json:"links"`
+	Expose    []Expose  `json:"expose"`
+	Ingress   []Ingress `json:"ingress"`
+	Limits    Limits    `json:"limits"`
+	TLS       TLS       `json:"tls"`
+	Telemetry Telemetry `json:"telemetry"`
 }
 
 // PluginState 是节点上 relay 插件的最近清单快照（来自 instance_plugins）。
@@ -114,6 +123,7 @@ type View struct {
 	Ingress         []Ingress   `json:"ingress"`
 	Limits          Limits      `json:"limits"`
 	TLS             TLS         `json:"tls"`
+	Telemetry       Telemetry   `json:"telemetry"`
 	LastApplyTaskID uint64      `json:"last_apply_task_id"`
 	LastAppliedAt   *time.Time  `json:"last_applied_at,omitempty"`
 	CreatedAt       time.Time   `json:"created_at"`
@@ -377,14 +387,15 @@ func (s *Service) RenderManifest(row *model.RelayNode) (string, error) {
 		RunOnBoot:        true,
 		ShutdownGraceSec: 10,
 		Relay: manifestRelay{
-			Enabled: row.Enabled,
-			NodeID:  parsed.NodeID,
-			Listen:  parsed.Listen,
-			Links:   parsed.Links,
-			TLS:     parsed.TLS,
-			Expose:  parsed.Expose,
-			Ingress: parsed.Ingress,
-			Limits:  parsed.Limits,
+			Enabled:   row.Enabled,
+			NodeID:    parsed.NodeID,
+			Listen:    parsed.Listen,
+			Links:     parsed.Links,
+			TLS:       parsed.TLS,
+			Expose:    parsed.Expose,
+			Ingress:   parsed.Ingress,
+			Limits:    parsed.Limits,
+			Telemetry: parsed.Telemetry,
 		},
 	}
 	if manifest.Relay.Links == nil {
@@ -516,6 +527,7 @@ type normalizedInput struct {
 	Ingress      []Ingress
 	Limits       Limits
 	TLS          TLS
+	Telemetry    Telemetry
 }
 
 func normalizeInput(in NodeInput, isUpdate bool) (normalizedInput, error) {
@@ -681,6 +693,18 @@ func normalizeInput(in NodeInput, isUpdate bool) (normalizedInput, error) {
 		return out, apperrors.BadRequest("tls: ca_file, cert_file and key_file must all be set (mTLS)")
 	}
 
+	// telemetry：默认关闭、周期默认 60s；显式配置周期必须是正时长（与 relay 插件 Validate 同口径）。
+	out.Telemetry = Telemetry{
+		Enabled:      in.Telemetry.Enabled,
+		PushInterval: strings.TrimSpace(in.Telemetry.PushInterval),
+	}
+	if out.Telemetry.PushInterval == "" {
+		out.Telemetry.PushInterval = DefaultTelemetryPushInterval
+	}
+	if d, err := time.ParseDuration(out.Telemetry.PushInterval); err != nil || d <= 0 {
+		return out, apperrors.BadRequest("telemetry.push_interval: must be a positive duration (e.g. 60s)")
+	}
+
 	// 启用态必须至少有一种能力（与 relay 插件 Validate 同口径）；禁用态允许草稿。
 	if !isUpdate && out.EnabledValue && len(out.Links) == 0 && len(out.Ingress) == 0 && len(out.Expose) == 0 {
 		return out, apperrors.BadRequest("enabled relay node requires at least one of links, ingress or expose")
@@ -779,25 +803,30 @@ func fillJSONColumns(row *model.RelayNode, in normalizedInput) error {
 	if row.TLSJSON, err = marshal(in.TLS); err != nil {
 		return err
 	}
+	if row.TelemetryJSON, err = marshal(in.Telemetry); err != nil {
+		return err
+	}
 	return nil
 }
 
 // parsedNode 是 JSON 列解码后的节点配置（渲染 YAML / 视图共用）。
 type parsedNode struct {
-	NodeID  string
-	Listen  string
-	Links   []Link
-	Expose  []Expose
-	Ingress []Ingress
-	Limits  Limits
-	TLS     TLS
+	NodeID    string
+	Listen    string
+	Links     []Link
+	Expose    []Expose
+	Ingress   []Ingress
+	Limits    Limits
+	TLS       TLS
+	Telemetry Telemetry
 }
 
 func nodeFromModel(row *model.RelayNode) (parsedNode, error) {
 	out := parsedNode{NodeID: row.NodeID, Listen: row.Listen,
 		Links: []Link{}, Expose: []Expose{}, Ingress: []Ingress{},
 		Limits: Limits{MaxStreams: DefaultMaxStreams, HopLimit: DefaultHopLimit,
-			OpenTimeoutMs: DefaultOpenTimeoutMs}}
+			OpenTimeoutMs: DefaultOpenTimeoutMs},
+		Telemetry: Telemetry{PushInterval: DefaultTelemetryPushInterval}}
 	decode := func(raw string, target any) error {
 		if strings.TrimSpace(raw) == "" {
 			return nil
@@ -821,6 +850,12 @@ func nodeFromModel(row *model.RelayNode) (parsedNode, error) {
 	}
 	if err := decode(row.TLSJSON, &out.TLS); err != nil {
 		return out, err
+	}
+	if err := decode(row.TelemetryJSON, &out.Telemetry); err != nil {
+		return out, err
+	}
+	if strings.TrimSpace(out.Telemetry.PushInterval) == "" {
+		out.Telemetry.PushInterval = DefaultTelemetryPushInterval
 	}
 	if out.Links == nil {
 		out.Links = []Link{}
@@ -852,7 +887,7 @@ func (s *Service) toView(row *model.RelayNode, agent *model.Agent, plugin *model
 		ID: row.ID, ProjectID: row.ProjectID, AgentID: row.AgentID,
 		Name: row.Name, NodeID: row.NodeID, Enabled: row.Enabled, Listen: row.Listen,
 		Links: parsed.Links, Expose: parsed.Expose, Ingress: parsed.Ingress,
-		Limits: parsed.Limits, TLS: parsed.TLS,
+		Limits: parsed.Limits, TLS: parsed.TLS, Telemetry: parsed.Telemetry,
 		LastApplyTaskID: row.LastApplyTaskID, LastAppliedAt: row.LastAppliedAt,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
@@ -885,12 +920,13 @@ type manifestDoc struct {
 }
 
 type manifestRelay struct {
-	Enabled bool      `yaml:"enabled"`
-	NodeID  string    `yaml:"node_id"`
-	Listen  string    `yaml:"listen,omitempty"`
-	Links   []Link    `yaml:"links"`
-	TLS     TLS       `yaml:"tls"`
-	Expose  []Expose  `yaml:"expose"`
-	Ingress []Ingress `yaml:"ingress"`
-	Limits  Limits    `yaml:"limits"`
+	Enabled   bool      `yaml:"enabled"`
+	NodeID    string    `yaml:"node_id"`
+	Listen    string    `yaml:"listen,omitempty"`
+	Links     []Link    `yaml:"links"`
+	TLS       TLS       `yaml:"tls"`
+	Expose    []Expose  `yaml:"expose"`
+	Ingress   []Ingress `yaml:"ingress"`
+	Limits    Limits    `yaml:"limits"`
+	Telemetry Telemetry `yaml:"telemetry"`
 }

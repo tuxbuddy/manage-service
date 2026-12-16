@@ -152,6 +152,10 @@ func TestRelayNodeCRUDAndApply(t *testing.T) {
 	if plugin["reported"] != false {
 		t.Fatalf("plugin state default = %+v", plugin)
 	}
+	telemetry, _ := node["telemetry"].(map[string]any)
+	if telemetry == nil || telemetry["enabled"] != false || telemetry["push_interval"] != "60s" {
+		t.Fatalf("telemetry defaults = %+v, want enabled=false push_interval=60s", telemetry)
+	}
 
 	// 2) 列表 + 详情。
 	status, code, _, data = relayPerform(t, env.h, http.MethodGet, base, "")
@@ -181,6 +185,10 @@ func TestRelayNodeCRUDAndApply(t *testing.T) {
 	if _, code, msg, _ := relayPerform(t, env.h, http.MethodPut, nodePath, badTLS); code == 0 || !strings.Contains(msg, "tls") {
 		t.Fatalf("partial tls accepted: code=%d msg=%s", code, msg)
 	}
+	badTelemetry := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"入口中继","node_id":"/dc1/relay-a","telemetry":{"enabled":true,"push_interval":"not-a-duration"}}`
+	if _, code, msg, _ := relayPerform(t, env.h, http.MethodPut, nodePath, badTelemetry); code == 0 || !strings.Contains(msg, "telemetry.push_interval") {
+		t.Fatalf("invalid telemetry interval accepted: code=%d msg=%s", code, msg)
+	}
 
 	// 4) 合法更新：开启 + 上游链路 + 端点暴露 + 限额。
 	updateBody := `{
@@ -191,7 +199,8 @@ func TestRelayNodeCRUDAndApply(t *testing.T) {
 	  "expose":[{"name":"http","addr":"127.0.0.1:18081","allow_from":["/dc1"]}],
 	  "ingress":[{"listen":"127.0.0.1:18090","target":"/dc1/relay-a/child","service":"http"}],
 	  "limits":{"max_streams":256,"hop_limit":8,"open_timeout_ms":3000},
-	  "tls":{"ca_file":"/etc/relay/ca.crt","cert_file":"/etc/relay/a.crt","key_file":"/etc/relay/a.key"}
+	  "tls":{"ca_file":"/etc/relay/ca.crt","cert_file":"/etc/relay/a.crt","key_file":"/etc/relay/a.key"},
+	  "telemetry":{"enabled":true,"push_interval":"30s"}
 	}`
 	status, code, msg, data = relayPerform(t, env.h, http.MethodPut, nodePath, updateBody)
 	if status != 200 || code != 0 {
@@ -204,6 +213,10 @@ func TestRelayNodeCRUDAndApply(t *testing.T) {
 	links, _ := node["links"].([]any)
 	if len(links) != 1 || links[0].(map[string]any)["dial"] != "self" {
 		t.Fatalf("links normalized wrong: %+v", node["links"])
+	}
+	telemetry, _ = node["telemetry"].(map[string]any)
+	if telemetry == nil || telemetry["enabled"] != true || telemetry["push_interval"] != "30s" {
+		t.Fatalf("updated telemetry = %+v, want enabled=true push_interval=30s", telemetry)
 	}
 
 	// 5) YAML 预览：与下发内容同源，包含顶层 enable 与 relay 段。
@@ -230,6 +243,10 @@ func TestRelayNodeCRUDAndApply(t *testing.T) {
 	if !strings.Contains(yamlText, "cert_file: /etc/relay/a.crt") {
 		t.Fatalf("tls fields missing from manifest:\n%s", yamlText)
 	}
+	telemetryDoc, _ := relayDoc["telemetry"].(map[string]any)
+	if telemetryDoc == nil || telemetryDoc["enabled"] != true || telemetryDoc["push_interval"] != "30s" {
+		t.Fatalf("telemetry missing/wrong in manifest relay section: %+v\n%s", telemetryDoc, yamlText)
+	}
 
 	// 6) Apply：创建 plugin_action configure 运维任务，载荷携带完整清单。
 	status, code, msg, data = relayPerform(t, env.h, http.MethodPost, nodePath+"/apply", "")
@@ -247,6 +264,10 @@ func TestRelayNodeCRUDAndApply(t *testing.T) {
 	cfgText, _ := payload["config"].(string)
 	if !strings.Contains(cfgText, "node_id: /dc1/relay-a") || !strings.Contains(cfgText, "enable: true") {
 		t.Fatalf("apply config = %s", cfgText)
+	}
+	if !strings.Contains(cfgText, "telemetry:") || !strings.Contains(cfgText, "enabled: true") ||
+		!strings.Contains(cfgText, "push_interval: 30s") {
+		t.Fatalf("apply config missing telemetry: %s", cfgText)
 	}
 	node, _ = data["node"].(map[string]any)
 	if node["last_apply_task_id"].(float64) != task["id"].(float64) || node["last_applied_at"] == nil {

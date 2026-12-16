@@ -19,11 +19,12 @@ type RelayNode struct {
 	Enabled bool   `gorm:"not null;default:false" json:"enabled"`
 	Listen  string `gorm:"size:128" json:"listen"`
 	// LinksJSON/ExposeJSON/IngressJSON/LimitsJSON/TLSJSON 是结构化配置 JSON。
-	LinksJSON   string `gorm:"column:links_json;type:text" json:"-"`
-	ExposeJSON  string `gorm:"column:expose_json;type:text" json:"-"`
-	IngressJSON string `gorm:"column:ingress_json;type:text" json:"-"`
-	LimitsJSON  string `gorm:"column:limits_json;type:text" json:"-"`
-	TLSJSON     string `gorm:"column:tls_json;type:text" json:"-"`
+	LinksJSON     string `gorm:"column:links_json;type:text" json:"-"`
+	ExposeJSON    string `gorm:"column:expose_json;type:text" json:"-"`
+	IngressJSON   string `gorm:"column:ingress_json;type:text" json:"-"`
+	LimitsJSON    string `gorm:"column:limits_json;type:text" json:"-"`
+	TLSJSON       string `gorm:"column:tls_json;type:text" json:"-"`
+	TelemetryJSON string `gorm:"column:telemetry_json;type:text" json:"-"`
 	// LastApplyTaskID / LastAppliedAt 记录最近一次下发到节点的运维任务。
 	LastApplyTaskID uint64     `gorm:"not null;default:0" json:"last_apply_task_id"`
 	LastAppliedAt   *time.Time `json:"last_applied_at,omitempty"`
