@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 379,
+    "total": 386,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 275
+      "parity": 282
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 46,
-      "manual": 275
+      "manual": 282
     },
     "by_domain": {
       "agent": 11,
@@ -45,6 +45,7 @@
       "permission": 2,
       "plugin_data": 3,
       "project": 11,
+      "relay": 7,
       "release": 3,
       "repository": 100,
       "repository_node": 14,
@@ -63,12 +64,12 @@
       "node-token": 6,
       "public": 22,
       "trpc-token": 42,
-      "user": 286
+      "user": 293
     },
     "by_risk": {
       "admin": 25,
-      "read": 165,
-      "write": 189
+      "read": 168,
+      "write": 193
     }
   },
   "routes": [
@@ -2641,6 +2642,32 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/projects/:project_id/relay/nodes",
+      "domain": "relay",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listRelayNodes"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/relay/nodes",
+      "domain": "relay",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createRelayNode"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/projects/:project_id/repositories",
       "domain": "repository",
       "source": "idl",
@@ -2768,6 +2795,71 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createVerificationTask"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/relay/nodes/:id",
+      "domain": "relay",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteRelayNode"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/relay/nodes/:id",
+      "domain": "relay",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getRelayNode"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/relay/nodes/:id",
+      "domain": "relay",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateRelayNode"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/relay/nodes/:id/apply",
+      "domain": "relay",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.applyRelayNode"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/relay/nodes/:id/yaml",
+      "domain": "relay",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.relayNodeYAML"
     },
     {
       "method": "DELETE",

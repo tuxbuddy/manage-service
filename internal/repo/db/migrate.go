@@ -214,6 +214,7 @@ func schemaModels() []any {
 		&model.VerificationTask{},
 		&model.ApprovalCredential{},
 		&model.K8sResource{},
+		&model.RelayNode{},
 	}
 }
 

@@ -177,7 +177,7 @@ func listProjectPlugins(ctx context.Context, c *app.RequestContext) {
 
 var pluginActions = map[string]bool{
 	"list": true, "status": true, "run": true, "stop": true, "enable": true, "disable": true,
-	"install": true, "uninstall": true,
+	"install": true, "uninstall": true, "configure": true,
 }
 
 // pluginNamePattern 与 agent 侧 executePluginAction 的规则保持一致。
@@ -264,7 +264,7 @@ func pluginAction(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, apperrors.BadRequest("plugin name is too long"))
 		return
 	}
-	if req.Action == "install" || req.Action == "uninstall" {
+	if req.Action == "install" || req.Action == "uninstall" || req.Action == "configure" {
 		if !pluginNamePattern.MatchString(req.Plugin) {
 			resp.Fail(ctx, c, apperrors.BadRequest("invalid plugin name"))
 			return
@@ -280,6 +280,16 @@ func pluginAction(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	payloadMap := map[string]any{"plugin": req.Plugin, "action": req.Action}
+	if req.Action == "configure" {
+		// 中继等插件配置热更新（r31）：下发 YAML 由 agent 合并进既有插件清单
+		//（保留 name/exec_path，仅覆盖 enable 与自定义配置段）并重启生效。
+		config, err := normalizePluginConfig(req.Config)
+		if err != nil {
+			resp.Fail(ctx, c, err)
+			return
+		}
+		payloadMap["config"] = config
+	}
 	if req.Action == "install" {
 		if req.ArtifactID == 0 {
 			resp.Fail(ctx, c, apperrors.BadRequest("artifact_id is required"))

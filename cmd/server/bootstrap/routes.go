@@ -107,6 +107,8 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	parityhttp.RegisterEvents(h)
 	// OIDC RP 单点登录（issue #23）：status/login/callback/back-channel 登出。
 	parityhttp.RegisterOIDC(h)
+	// 中继节点配置面（r31）：中继节点 CRUD + 插件清单下发/预览。
+	parityhttp.RegisterRelay(h)
 	// 旧 tRPC 契约兼容入口（/trpc.manage.* 与 /trpc.ocmanager.* 双前缀）。
 	legacytrpc.Register(h)
 

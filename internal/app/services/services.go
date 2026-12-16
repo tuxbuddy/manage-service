@@ -20,6 +20,7 @@ import (
 	orgsvc "github.com/tuxbuddy/manage-service/internal/app/org"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	relaysvc "github.com/tuxbuddy/manage-service/internal/app/relay"
 	resourcesvc "github.com/tuxbuddy/manage-service/internal/app/resource"
 	selfupdatesvc "github.com/tuxbuddy/manage-service/internal/app/selfupdate"
 	tasksvc "github.com/tuxbuddy/manage-service/internal/app/task"
@@ -57,6 +58,8 @@ type Services struct {
 	// TopK 进程级 Top-K 指标序列（issue #54）：上报契约 / 高基数上限 /
 	// Top-K 查询。
 	TopK *toptelemetry.Service
+	// Relay 中继节点配置（r31）：CRUD + 插件清单渲染/下发。
+	Relay *relaysvc.Service
 }
 
 var loaded *Services
@@ -84,6 +87,7 @@ func Init() {
 		Verify:       verifyapp.NewService(),
 		K8s:          k8ssvc.NewService(),
 		TopK:         toptelemetry.NewService(),
+		Relay:        relaysvc.NewService(),
 	}
 	// 内置资源 Provider 装配（#7 / #40）：agents（inventory → linux.host）
 	// 与 k8s（节点侧只读采集 → k8s.node / container.instance）。幂等：
