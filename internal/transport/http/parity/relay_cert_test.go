@@ -323,10 +323,16 @@ func TestRelayCertificateIssueDeliverRenewRevokeAndAudit(t *testing.T) {
 		t.Fatalf("audit total = %d, want >= 3 (issue/renew/revoke)", total)
 	}
 	seen := map[string]bool{}
+	wantSemantic := map[string]string{
+		"/api/v1/relay/nodes/certificate/issue":  model.SemanticCertificateIssue,
+		"/api/v1/relay/nodes/certificate/renew":  model.SemanticCertificateRenew,
+		"/api/v1/relay/nodes/certificate/revoke": model.SemanticCertificateRevoke,
+	}
 	for _, row := range logs {
 		seen[row.Path] = true
-		if row.SemanticAction != model.SemanticCertificateRenew && row.SemanticAction != model.SemanticCertificateRevoke {
-			t.Fatalf("audit semantic action = %q on %s", row.SemanticAction, row.Path)
+		want, ok := wantSemantic[row.Path]
+		if !ok || row.SemanticAction != want {
+			t.Fatalf("audit semantic action = %q on %s, want %q", row.SemanticAction, row.Path, want)
 		}
 	}
 	for _, want := range []string{

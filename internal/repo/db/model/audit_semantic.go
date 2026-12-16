@@ -16,6 +16,7 @@ const (
 	SemanticRepositoryCancel   = "repository.cancel"
 	SemanticDistributionCreate = "distribution.create"
 	SemanticCertificateRevoke  = "certificate.revoke"
+	SemanticCertificateIssue   = "certificate.issue"
 	SemanticCertificateRenew   = "certificate.renew"
 	SemanticDiagnosisCreate    = "diagnosis.create"
 	SemanticDiagnosisCancel    = "diagnosis.cancel"
@@ -52,6 +53,7 @@ var semanticSet = map[string]bool{
 	SemanticRepositoryCancel:   true,
 	SemanticDistributionCreate: true,
 	SemanticCertificateRevoke:  true,
+	SemanticCertificateIssue:   true,
 	SemanticCertificateRenew:   true,
 	SemanticDiagnosisCreate:    true,
 	SemanticDiagnosisCancel:    true,

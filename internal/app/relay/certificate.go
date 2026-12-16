@@ -554,8 +554,11 @@ func (s *Service) auditCertificate(ctx context.Context, operator *model.User, ac
 	if cert != nil {
 		resourceID = fmt.Sprintf("%d", cert.ID)
 	}
-	semantic := model.SemanticCertificateRenew
-	if action == "revoke" {
+	semantic := model.SemanticCertificateIssue
+	switch action {
+	case "renew":
+		semantic = model.SemanticCertificateRenew
+	case "revoke":
 		semantic = model.SemanticCertificateRevoke
 	}
 	s.audit.Record(ctx, auditsvc.Entry{
