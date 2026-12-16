@@ -300,7 +300,7 @@ var semanticActionRoutes = map[string]auditSemanticRoute{
 	"POST /api/v1/agents/:agent_id/cert-renew": {
 		model.SemanticCertificateRenew, "agent", "agent_id"},
 	"POST /api/v1/relay/nodes/:id/certificate/issue": {
-		model.SemanticCertificateRenew, "relay_certificate", "id"},
+		model.SemanticCertificateIssue, "relay_certificate", "id"},
 	"POST /api/v1/relay/nodes/:id/certificate/renew": {
 		model.SemanticCertificateRenew, "relay_certificate", "id"},
 	"POST /api/v1/relay/nodes/:id/certificate/revoke": {
