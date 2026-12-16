@@ -17,6 +17,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"time"
@@ -24,8 +25,10 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
+	"gorm.io/gorm"
 
 	eventapp "github.com/tuxbuddy/manage-service/internal/app/event"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -143,6 +146,10 @@ func GetEventSubscription(ctx context.Context, c *app.RequestContext) {
 	}
 	sub, err := dao.NewEventRepository().GetSubscription(ctx, id)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			resp.Fail(ctx, c, apperrors.NotFound("event subscription not found"))
+			return
+		}
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -215,6 +222,10 @@ func RetryEventDelivery(ctx context.Context, c *app.RequestContext) {
 	repo := dao.NewEventRepository()
 	row, err := repo.GetDelivery(ctx, id)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			resp.Fail(ctx, c, apperrors.NotFound("event delivery not found"))
+			return
+		}
 		resp.Fail(ctx, c, err)
 		return
 	}
