@@ -1,23 +1,24 @@
 {
   "summary": {
-    "total": 386,
+    "total": 395,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 282
+      "parity": 291
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 46,
-      "manual": 282
+      "manual": 291
     },
     "by_domain": {
       "agent": 11,
       "agentca": 6,
       "ai": 20,
+      "ai_proxy": 9,
       "alert_inbound": 2,
       "alerts": 9,
       "artifact": 12,
@@ -64,12 +65,12 @@
       "node-token": 6,
       "public": 22,
       "trpc-token": 42,
-      "user": 293
+      "user": 302
     },
     "by_risk": {
       "admin": 25,
-      "read": 168,
-      "write": 193
+      "read": 170,
+      "write": 200
     }
   },
   "routes": [
@@ -4394,6 +4395,123 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.retryVerificationTask"
+    },
+    {
+      "method": "CONNECT",
+      "path": "/api/v2/ai/*path",
+      "domain": "ai_proxy",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyAIV2"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/ai/*path",
+      "domain": "ai_proxy",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyAIV2"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai/*path",
+      "domain": "ai_proxy",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyAIV2"
+    },
+    {
+      "method": "HEAD",
+      "path": "/api/v2/ai/*path",
+      "domain": "ai_proxy",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyAIV2"
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/api/v2/ai/*path",
+      "domain": "ai_proxy",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyAIV2"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/ai/*path",
+      "domain": "ai_proxy",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyAIV2"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai/*path",
+      "domain": "ai_proxy",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyAIV2"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/ai/*path",
+      "domain": "ai_proxy",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyAIV2"
+    },
+    {
+      "method": "TRACE",
+      "path": "/api/v2/ai/*path",
+      "domain": "ai_proxy",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyAIV2"
     },
     {
       "method": "GET",
