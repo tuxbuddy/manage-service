@@ -3353,6 +3353,86 @@
         ],
         "type": "object"
       },
+      "internal.app.relay.ACLRuleInput": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "services": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source_prefix": {
+            "type": "string"
+          },
+          "target_prefix": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_prefix",
+          "target_prefix",
+          "services",
+          "action",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "internal.app.relay.ACLRuleView": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "services": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source_prefix": {
+            "type": "string"
+          },
+          "target_prefix": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "source_prefix",
+          "target_prefix",
+          "services",
+          "action",
+          "enabled",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "internal.app.relay.CertificateBundle": {
         "properties": {
           "ca_cert_pem": {
@@ -6812,6 +6892,72 @@
         ],
         "type": "object"
       },
+      "internal.repo.db.model.RelayOpenEvent": {
+        "properties": {
+          "agent_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "result": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "trace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "agent_id",
+          "node_id",
+          "trace_id",
+          "origin",
+          "target",
+          "service",
+          "result",
+          "duration_ms",
+          "bytes",
+          "observed_at",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "internal.repo.db.model.RepositoryAIAnalysis": {
         "properties": {
           "answer": {
@@ -8275,7 +8421,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 400 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 97/225；GET query 参数 21/172；响应 data 逐字段声明 295/400。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 405 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 99/228；GET query 参数 21/174；响应 data 逐字段声明 300/405。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -8285,18 +8431,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         21,
-        172
+        174
       ],
-      "operations_total": 400,
+      "operations_total": 405,
       "request_body_typed": [
-        97,
-        225
+        99,
+        228
       ],
       "response_data_typed": [
-        295,
-        400
+        300,
+        405
       ],
-      "routes_total": 400,
+      "routes_total": 405,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -22728,6 +22874,246 @@
         "x-source": "parity"
       }
     },
+    "/api/v1/projects/{project_id}/relay/acl": {
+      "get": {
+        "operationId": "get_api_v1_projects__project_id_relay_acl",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "acl_enabled": {
+                          "type": "boolean"
+                        },
+                        "audit_enabled": {
+                          "type": "boolean"
+                        },
+                        "list": {
+                          "items": {
+                            "$ref": "#/components/schemas/internal.app.relay.ACLRuleView"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "relay_acl"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listRelayACL",
+        "x-risk": "read",
+        "x-source": "parity"
+      },
+      "post": {
+        "operationId": "post_api_v1_projects__project_id_relay_acl",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.app.relay.ACLRuleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "rule": {
+                          "$ref": "#/components/schemas/internal.app.relay.ACLRuleView"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "relay_acl"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createRelayACL",
+        "x-risk": "admin",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/relay/audit": {
+      "get": {
+        "operationId": "get_api_v1_projects__project_id_relay_audit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "audit_enabled": {
+                          "type": "boolean"
+                        },
+                        "list": {
+                          "items": {
+                            "$ref": "#/components/schemas/internal.repo.db.model.RelayOpenEvent"
+                          },
+                          "type": "array"
+                        },
+                        "page": {
+                          "type": "integer"
+                        },
+                        "page_size": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "format": "int64",
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "relay_acl"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listRelayOpenAudit",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
     "/api/v1/projects/{project_id}/relay/nodes": {
       "get": {
         "operationId": "get_api_v1_projects__project_id_relay_nodes",
@@ -22752,6 +23138,12 @@
                     },
                     "data": {
                       "properties": {
+                        "acl_enabled": {
+                          "type": "boolean"
+                        },
+                        "audit_enabled": {
+                          "type": "boolean"
+                        },
                         "cert_issuance_enabled": {
                           "type": "boolean"
                         },
@@ -23702,6 +24094,152 @@
         "x-source": "parity"
       }
     },
+    "/api/v1/relay/acl/{id}": {
+      "delete": {
+        "operationId": "delete_api_v1_relay_acl__id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "relay_acl"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteRelayACL",
+        "x-risk": "admin",
+        "x-source": "parity"
+      },
+      "put": {
+        "operationId": "put_api_v1_relay_acl__id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.app.relay.ACLRuleInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "rule": {
+                          "$ref": "#/components/schemas/internal.app.relay.ACLRuleView"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "relay_acl"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateRelayACL",
+        "x-risk": "admin",
+        "x-source": "parity"
+      }
+    },
     "/api/v1/relay/nodes/{id}": {
       "delete": {
         "operationId": "delete_api_v1_relay_nodes__id",
@@ -23793,6 +24331,12 @@
                     },
                     "data": {
                       "properties": {
+                        "acl_enabled": {
+                          "type": "boolean"
+                        },
+                        "audit_enabled": {
+                          "type": "boolean"
+                        },
                         "cert_issuance_enabled": {
                           "type": "boolean"
                         },
@@ -36653,6 +37197,9 @@
     },
     {
       "name": "relay"
+    },
+    {
+      "name": "relay_acl"
     },
     {
       "name": "release"

@@ -18,6 +18,9 @@ const (
 	SemanticCertificateRevoke  = "certificate.revoke"
 	SemanticCertificateIssue   = "certificate.issue"
 	SemanticCertificateRenew   = "certificate.renew"
+	SemanticRelayACLCreate     = "relay.acl.create"
+	SemanticRelayACLUpdate     = "relay.acl.update"
+	SemanticRelayACLDelete     = "relay.acl.delete"
 	SemanticDiagnosisCreate    = "diagnosis.create"
 	SemanticDiagnosisCancel    = "diagnosis.cancel"
 	SemanticDiagnosisApprove   = "diagnosis.approve"
@@ -55,6 +58,9 @@ var semanticSet = map[string]bool{
 	SemanticCertificateRevoke:  true,
 	SemanticCertificateIssue:   true,
 	SemanticCertificateRenew:   true,
+	SemanticRelayACLCreate:     true,
+	SemanticRelayACLUpdate:     true,
+	SemanticRelayACLDelete:     true,
 	SemanticDiagnosisCreate:    true,
 	SemanticDiagnosisCancel:    true,
 	SemanticDiagnosisApprove:   true,

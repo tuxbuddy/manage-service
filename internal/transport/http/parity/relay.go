@@ -32,6 +32,12 @@ func RegisterRelay(h *server.Hertz) {
 	g.POST("/relay/nodes/:id/certificate/revoke", revokeRelayCertificate)
 	// agent 专用取证书包（含私钥/CRL；走 IsAgentEndpoint + X-Agent-Token）。
 	g.GET("/agents/:agent_id/relay-certificates/:cert_id", GetAgentRelayCertificate)
+	// 中继 ACL 规则与 OPEN 审计查询（manage-service#82）。
+	g.GET("/projects/:project_id/relay/acl", listRelayACL)
+	g.POST("/projects/:project_id/relay/acl", createRelayACL)
+	g.PUT("/relay/acl/:id", updateRelayACL)
+	g.DELETE("/relay/acl/:id", deleteRelayACL)
+	g.GET("/projects/:project_id/relay/audit", listRelayOpenAudit)
 }
 
 func listRelayNodes(ctx context.Context, c *app.RequestContext) {
@@ -52,6 +58,8 @@ func listRelayNodes(ctx context.Context, c *app.RequestContext) {
 	resp.Success(c, map[string]any{
 		"list":                  views,
 		"cert_issuance_enabled": S().Relay.CertIssuanceEnabled(),
+		"acl_enabled":           S().Relay.ACLEnabled(),
+		"audit_enabled":         S().Relay.AuditEnabled(),
 	})
 }
 
@@ -96,6 +104,8 @@ func getRelayNode(ctx context.Context, c *app.RequestContext) {
 	resp.Success(c, map[string]any{
 		"node":                  view,
 		"cert_issuance_enabled": S().Relay.CertIssuanceEnabled(),
+		"acl_enabled":           S().Relay.ACLEnabled(),
+		"audit_enabled":         S().Relay.AuditEnabled(),
 	})
 }
 

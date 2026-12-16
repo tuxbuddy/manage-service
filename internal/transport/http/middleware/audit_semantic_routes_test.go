@@ -23,4 +23,18 @@ func TestRelayCertificateSemanticRoutes(t *testing.T) {
 				tc.path, got, resourceType, resourceParam, tc.want)
 		}
 	}
+	aclCases := []struct {
+		method, path, want, resourceType, resourceParam string
+	}{
+		{http.MethodPost, "/api/v1/projects/:project_id/relay/acl", model.SemanticRelayACLCreate, "relay_acl_rule", ""},
+		{http.MethodPut, "/api/v1/relay/acl/:id", model.SemanticRelayACLUpdate, "relay_acl_rule", "id"},
+		{http.MethodDelete, "/api/v1/relay/acl/:id", model.SemanticRelayACLDelete, "relay_acl_rule", "id"},
+	}
+	for _, tc := range aclCases {
+		got, resourceType, resourceParam := semanticActionFor(tc.method, tc.path)
+		if got != tc.want || resourceType != tc.resourceType || resourceParam != tc.resourceParam {
+			t.Errorf("semanticActionFor(%s %s) = (%q, %q, %q), want (%q, %q, %q)",
+				tc.method, tc.path, got, resourceType, resourceParam, tc.want, tc.resourceType, tc.resourceParam)
+		}
+	}
 }

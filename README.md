@@ -212,6 +212,9 @@ curl -s -X PATCH http://127.0.0.1:18080/api/v1/agents/1/status -H 'Content-Type:
 | `agent.mtls_cert_ttl_hours` | `AGENT_MTLS_CERT_TTL_HOURS` | `8760` | 签发客户端证书有效期 |
 | `relay.cert_issuance_enabled` | `RELAY_CA_ISSUE_ENABLED` | `false` | 中继节点控制面证书签发/续签/吊销总开关（复用 agent CA；关闭时接口不可用、页面仅手工路径模式） |
 | `relay.cert_ttl_hours` | `RELAY_CERT_TTL_HOURS` | `168` | 控制面签发的中继节点证书有效期（小时，短有效期 + 到期前自动续签） |
+| `relay.acl_enabled` | `RELAY_ACL_ENABLED` | `false` | 中继访问控制 ACL 总开关（开启后清单渲染 acl 段，默认拒绝/deny 优先；关闭时与 r32 一致） |
+| `relay.audit_enabled` | `RELAY_AUDIT_ENABLED` | `false` | 中继 OPEN 审计总开关（入口节点采集并批量上报，关闭时零采集零存储） |
+| `relay.audit_retention_days` | `RELAY_AUDIT_RETENTION_DAYS` | `7` | OPEN 审计保留天数（后台周期清理） |
 | `agent_release.manifest_path` | `AGENT_RELEASE_MANIFEST_PATH` | 空 | 静态预签名清单文件（与 `AGENT_RELEASE_MANIFEST_URL` 二选一），`GET /api/v1/agent-releases/manifest` 校验结构后原样转发（manage-agent#38 M4） |
 | `agent_release.manifest_url` | `AGENT_RELEASE_MANIFEST_URL` | 空 | 上游发布存储 URL；控制面只校验结构并转发，不重签、不改写 |
 | `agent_release.cache_ttl_sec` | `AGENT_RELEASE_CACHE_TTL_SEC` | `60` | 清单源缓存秒数（0=每次回源）；上游断开时降级用陈旧缓存并标 `stale` |

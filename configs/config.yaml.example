@@ -70,6 +70,14 @@ relay:
   cert_issuance_enabled: false
   # 签发证书有效期（小时）：短有效期 + 到期前自动续签（默认 168h / 7 天）。
   cert_ttl_hours: 168
+  # 中继访问控制 ACL（manage-service#82）：默认关；开启后清单渲染 acl 段，
+  # 未匹配规则默认拒绝、deny 规则优先（需对节点重新下发生效）。
+  acl_enabled: false
+  # 中继 OPEN 审计（manage-service#82）：默认关；开启后入口节点采集 OPEN 元数据
+  # 经插件数据通道（data_type=43）批量上报，按项目/节点/结果查询。
+  audit_enabled: false
+  # OPEN 审计保留天数（默认 7 天）。
+  audit_retention_days: 7
 
 auth:
   # 生产必须设置；为空时使用开发密钥并打印告警

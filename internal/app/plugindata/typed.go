@@ -36,6 +36,8 @@ const (
 	// DataTypeBPFKernelEvent：bpf-event/v1 内核事件（OOM Kill / 进程异常
 	// 退出 / TCP Reset / 慢 IO 等，低频高诊断价值）。
 	DataTypeBPFKernelEvent = 42
+	// DataTypeRelayOpenEvent：中继 OPEN 审计事件批次（manage-service#82）。
+	DataTypeRelayOpenEvent = 43
 )
 
 // UnsupportedDataTypeError 是未知 data_type 的可诊断错误（HTTP 层透出 4xx）。
@@ -45,7 +47,7 @@ type UnsupportedDataTypeError struct {
 
 func (e *UnsupportedDataTypeError) Error() string {
 	return fmt.Sprintf("unsupported plugin data_type %d (allowed: 0/1 legacy metrics, "+
-		"41 bpf histogram, 42 bpf kernel event)", e.DataType)
+		"41 bpf histogram, 42 bpf kernel event, 43 relay open event)", e.DataType)
 }
 
 // TypedItem 是一条归一化后的类型化遥测条目（校验已通过）。
@@ -67,6 +69,19 @@ type TypedItem struct {
 	Value float64
 }
 
+// RelayOpenEvent 是一条中继 OPEN 审计事件（data_type=43 载荷条目）。
+type RelayOpenEvent struct {
+	TraceID    string `json:"trace_id"`
+	NodeID     string `json:"node_id"`
+	Origin     string `json:"origin"`
+	Target     string `json:"target"`
+	Service    string `json:"service"`
+	Result     string `json:"result"`
+	DurationMs int64  `json:"duration_ms"`
+	Bytes      int64  `json:"bytes"`
+	ObservedAt string `json:"observed_at"`
+}
+
 // TypedPayload 是一次上报的完整分流结果。
 type TypedPayload struct {
 	Plugin     string
@@ -75,6 +90,8 @@ type TypedPayload struct {
 	DataType   int
 	Compressed bool
 	Items      []TypedItem
+	// 中继 OPEN 审计批次（data_type=43）。
+	RelayOpenEvents []RelayOpenEvent
 }
 
 // DecodeTyped 解码并按 data_type 白名单分流。data_type 0/1（旧 MetricsData）
@@ -99,6 +116,18 @@ func DecodeTyped(raw []byte) (*TypedPayload, error) {
 	case DataTypeUnspecified, DataTypeTMMetrics:
 		return nil, nil
 	case DataTypeBPFHistogram, DataTypeBPFKernelEvent:
+	case DataTypeRelayOpenEvent:
+		for _, data := range shell.dataEntries {
+			events, err := decodeRelayOpenEventItems(data)
+			if err != nil {
+				return nil, err
+			}
+			out.RelayOpenEvents = append(out.RelayOpenEvents, events...)
+			if len(out.RelayOpenEvents) > 1000 {
+				return nil, errors.New("relay open event batch too large (max 1000)")
+			}
+		}
+		return out, nil
 	default:
 		return nil, &UnsupportedDataTypeError{DataType: shell.dataType}
 	}

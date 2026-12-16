@@ -40,6 +40,8 @@ var adminPathExact = []string{
 	"/api/v1/relay/nodes/:id/certificate/issue",
 	"/api/v1/relay/nodes/:id/certificate/renew",
 	"/api/v1/relay/nodes/:id/certificate/revoke",
+	"/api/v1/projects/:project_id/relay/acl",
+	"/api/v1/relay/acl/:id",
 }
 
 // RiskLevel 端点风险级别：GET/HEAD 只读；权限/身份/生命周期写操作为 admin，

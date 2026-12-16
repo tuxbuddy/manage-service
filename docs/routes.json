@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 400,
+    "total": 405,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 296
+      "parity": 301
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 46,
-      "manual": 296
+      "manual": 301
     },
     "by_domain": {
       "agent": 11,
@@ -47,6 +47,7 @@
       "plugin_data": 3,
       "project": 11,
       "relay": 12,
+      "relay_acl": 5,
       "release": 3,
       "repository": 100,
       "repository_node": 14,
@@ -65,11 +66,11 @@
       "node-token": 6,
       "public": 22,
       "trpc-token": 42,
-      "user": 306
+      "user": 311
     },
     "by_risk": {
-      "admin": 28,
-      "read": 172,
+      "admin": 31,
+      "read": 174,
       "write": 200
     }
   },
@@ -2657,6 +2658,45 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/projects/:project_id/relay/acl",
+      "domain": "relay_acl",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listRelayACL"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/relay/acl",
+      "domain": "relay_acl",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createRelayACL"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/relay/audit",
+      "domain": "relay_acl",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listRelayOpenAudit"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/projects/:project_id/relay/nodes",
       "domain": "relay",
       "source": "parity",
@@ -2810,6 +2850,32 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createVerificationTask"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/relay/acl/:id",
+      "domain": "relay_acl",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteRelayACL"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/relay/acl/:id",
+      "domain": "relay_acl",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateRelayACL"
     },
     {
       "method": "DELETE",

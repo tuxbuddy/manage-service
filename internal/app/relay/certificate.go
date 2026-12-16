@@ -337,7 +337,7 @@ func (s *Service) ensureCertificateForApply(ctx context.Context, operator *model
 // 证书模式在载荷里只放 certificate_id（agent 凭 token 自行拉取证书包，私钥
 // 不进入控制台可见的任务载荷）。
 func (s *Service) dispatchConfigure(ctx context.Context, operator *model.User, row *model.RelayNode, cert *model.RelayCertificate) (*opssvc.View, error) {
-	manifest, err := s.RenderManifest(row)
+	manifest, err := s.renderManifest(ctx, row)
 	if err != nil {
 		return nil, err
 	}

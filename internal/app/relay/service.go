@@ -149,17 +149,22 @@ type View struct {
 
 // Service 是中继节点配置领域服务。
 type Service struct {
-	nodes       *dao.RelayNodeRepository
-	agents      *dao.AgentRepository
-	inventory   *dao.InventoryRepository
-	relayCerts  *dao.RelayCertificateRepository
-	agent       *agentapp.Service
-	projects    *projectsvc.Service
-	ops         *opssvc.Service
-	audit       *auditsvc.Service
-	certEnabled bool
-	certTTL     time.Duration
-	now         func() time.Time
+	nodes        *dao.RelayNodeRepository
+	agents       *dao.AgentRepository
+	inventory    *dao.InventoryRepository
+	relayCerts   *dao.RelayCertificateRepository
+	aclRules     *dao.RelayACLRuleRepository
+	openEvents   *dao.RelayOpenEventRepository
+	agent        *agentapp.Service
+	projects     *projectsvc.Service
+	ops          *opssvc.Service
+	audit        *auditsvc.Service
+	certEnabled  bool
+	certTTL      time.Duration
+	aclEnabled   bool
+	auditEnabled bool
+	auditRetDays int
+	now          func() time.Time
 }
 
 // NewService 构造真实依赖集合（经 app/services 单点装载）。
@@ -167,27 +172,39 @@ type Service struct {
 func NewService(agentSvc *agentapp.Service) *Service {
 	certEnabled := false
 	certTTL := DefaultCertTTL
+	aclEnabled, auditEnabled := false, false
+	auditRetDays := DefaultAuditRetentionDays
 	if conf.GlobalConfig != nil {
 		certEnabled = conf.GlobalConfig.Relay.CertIssuanceEnabled
 		if conf.GlobalConfig.Relay.CertTTLHours > 0 {
 			certTTL = time.Duration(conf.GlobalConfig.Relay.CertTTLHours) * time.Hour
+		}
+		aclEnabled = conf.GlobalConfig.Relay.ACLEnabled
+		auditEnabled = conf.GlobalConfig.Relay.AuditEnabled
+		if conf.GlobalConfig.Relay.AuditRetentionDays > 0 {
+			auditRetDays = conf.GlobalConfig.Relay.AuditRetentionDays
 		}
 	}
 	if agentSvc == nil {
 		agentSvc = agentapp.NewService()
 	}
 	return &Service{
-		nodes:       dao.NewRelayNodeRepository(),
-		agents:      dao.NewAgentRepository(),
-		inventory:   dao.NewInventoryRepository(),
-		relayCerts:  dao.NewRelayCertificateRepository(),
-		agent:       agentSvc,
-		projects:    projectsvc.NewService(),
-		ops:         opssvc.NewService(),
-		audit:       auditsvc.NewService(),
-		certEnabled: certEnabled,
-		certTTL:     certTTL,
-		now:         func() time.Time { return time.Now().UTC() },
+		nodes:        dao.NewRelayNodeRepository(),
+		agents:       dao.NewAgentRepository(),
+		inventory:    dao.NewInventoryRepository(),
+		relayCerts:   dao.NewRelayCertificateRepository(),
+		aclRules:     dao.NewRelayACLRuleRepository(),
+		openEvents:   dao.NewRelayOpenEventRepository(),
+		agent:        agentSvc,
+		projects:     projectsvc.NewService(),
+		ops:          opssvc.NewService(),
+		audit:        auditsvc.NewService(),
+		certEnabled:  certEnabled,
+		certTTL:      certTTL,
+		aclEnabled:   aclEnabled,
+		auditEnabled: auditEnabled,
+		auditRetDays: auditRetDays,
+		now:          func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -411,6 +428,10 @@ func (s *Service) Apply(ctx context.Context, operator *model.User, nodeID uint64
 // RenderManifest 把节点配置渲染为 relay 插件清单 YAML（含顶层 relay: 段）。
 // 下发与页面预览共用同一份实现，保证「看到的」就是「下发的」。
 func (s *Service) RenderManifest(row *model.RelayNode) (string, error) {
+	return s.renderManifest(context.Background(), row)
+}
+
+func (s *Service) renderManifest(ctx context.Context, row *model.RelayNode) (string, error) {
 	parsed, err := nodeFromModel(row)
 	if err != nil {
 		return "", err
@@ -441,6 +462,27 @@ func (s *Service) RenderManifest(row *model.RelayNode) (string, error) {
 			Telemetry: parsed.Telemetry,
 		},
 	}
+	// ACL/审计开关关闭时不渲染对应段，保持与 r32 清单逐字节一致。
+	if s.aclEnabled {
+		rules, lerr := s.aclRules.ListByProject(ctx, row.ProjectID)
+		if lerr != nil {
+			return "", apperrors.WrapDB(lerr)
+		}
+		acl := &manifestACL{Enabled: true, Rules: []manifestACLRule{}}
+		for _, rule := range rules {
+			if rule == nil || !rule.Enabled {
+				continue
+			}
+			acl.Rules = append(acl.Rules, manifestACLRule{
+				SourcePrefix: rule.SourcePrefix, TargetPrefix: rule.TargetPrefix,
+				Services: decodeACLServices(rule.ServicesJSON), Action: rule.Action, Enabled: true,
+			})
+		}
+		manifest.Relay.ACL = acl
+	}
+	if s.auditEnabled {
+		manifest.Relay.Audit = &manifestAudit{Enabled: true}
+	}
 	if manifest.Relay.Links == nil {
 		manifest.Relay.Links = []Link{}
 	}
@@ -466,7 +508,7 @@ func (s *Service) YAML(ctx context.Context, operator *model.User, nodeID uint64)
 	if _, err := s.projects.Get(ctx, operator, row.ProjectID); err != nil {
 		return "", err
 	}
-	return s.RenderManifest(row)
+	return s.renderManifest(ctx, row)
 }
 
 // ---- 内部辅助 ----
@@ -990,13 +1032,32 @@ type manifestDoc struct {
 }
 
 type manifestRelay struct {
-	Enabled   bool      `yaml:"enabled"`
-	NodeID    string    `yaml:"node_id"`
-	Listen    string    `yaml:"listen,omitempty"`
-	Links     []Link    `yaml:"links"`
-	TLS       TLS       `yaml:"tls"`
-	Expose    []Expose  `yaml:"expose"`
-	Ingress   []Ingress `yaml:"ingress"`
-	Limits    Limits    `yaml:"limits"`
-	Telemetry Telemetry `yaml:"telemetry"`
+	Enabled   bool           `yaml:"enabled"`
+	NodeID    string         `yaml:"node_id"`
+	Listen    string         `yaml:"listen,omitempty"`
+	Links     []Link         `yaml:"links"`
+	TLS       TLS            `yaml:"tls"`
+	Expose    []Expose       `yaml:"expose"`
+	Ingress   []Ingress      `yaml:"ingress"`
+	Limits    Limits         `yaml:"limits"`
+	Telemetry Telemetry      `yaml:"telemetry"`
+	ACL       *manifestACL   `yaml:"acl,omitempty"`
+	Audit     *manifestAudit `yaml:"audit,omitempty"`
+}
+
+type manifestACL struct {
+	Enabled bool              `yaml:"enabled"`
+	Rules   []manifestACLRule `yaml:"rules,omitempty"`
+}
+
+type manifestACLRule struct {
+	SourcePrefix string   `yaml:"source_prefix"`
+	TargetPrefix string   `yaml:"target_prefix"`
+	Services     []string `yaml:"services,omitempty"`
+	Action       string   `yaml:"action"`
+	Enabled      bool     `yaml:"enabled"`
+}
+
+type manifestAudit struct {
+	Enabled bool `yaml:"enabled"`
 }

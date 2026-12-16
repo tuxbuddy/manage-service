@@ -27,12 +27,19 @@ const (
 
 // Service 负责旧插件数据入库与查询。
 type Service struct {
-	rows   *dao.PluginDataRepository
-	agents *dao.AgentRepository
+	rows       *dao.PluginDataRepository
+	agents     *dao.AgentRepository
+	nodes      *dao.RelayNodeRepository
+	openEvents *dao.RelayOpenEventRepository
 }
 
 func NewService() *Service {
-	return &Service{rows: dao.NewPluginDataRepository(), agents: dao.NewAgentRepository()}
+	return &Service{
+		rows:       dao.NewPluginDataRepository(),
+		agents:     dao.NewAgentRepository(),
+		nodes:      dao.NewRelayNodeRepository(),
+		openEvents: dao.NewRelayOpenEventRepository(),
+	}
 }
 
 // Ingest 解析一份原始插件上报并落库。
@@ -64,6 +71,12 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, 
 		return 0, apperrors.BadRequest("invalid plugin payload: " + err.Error())
 	}
 	if typed != nil {
+		if typed.DataType == DataTypeRelayOpenEvent {
+			if typed.Plugin != "relay" {
+				return 0, apperrors.BadRequest("relay open events require plugin name relay")
+			}
+			return s.ingestRelayOpenEvents(agent, typed.RelayOpenEvents)
+		}
 		handler := typedIngestHandler()
 		if handler == nil {
 			return 0, apperrors.InternalError("typed telemetry handler is not wired")

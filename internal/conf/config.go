@@ -400,6 +400,12 @@ type RelayConfig struct {
 	CertIssuanceEnabled bool `yaml:"cert_issuance_enabled"`
 	// CertTTLHours 控制面签发的中继节点证书有效期（小时）；缺省 168（7 天）。
 	CertTTLHours int `yaml:"cert_ttl_hours"`
+	// ACLEnabled 中继访问控制总开关（env RELAY_ACL_ENABLED，默认 false）。
+	ACLEnabled bool `yaml:"acl_enabled"`
+	// AuditEnabled 中继 OPEN 审计总开关（env RELAY_AUDIT_ENABLED，默认 false）。
+	AuditEnabled bool `yaml:"audit_enabled"`
+	// AuditRetentionDays OPEN 审计保留天数（env RELAY_AUDIT_RETENTION_DAYS，默认 7）。
+	AuditRetentionDays int `yaml:"audit_retention_days"`
 }
 
 // AuthConfig 控制台登录与令牌。
@@ -866,6 +872,9 @@ func Load() (*Config, error) {
 		Relay: RelayConfig{
 			CertIssuanceEnabled: parseBoolDefault("RELAY_CA_ISSUE_ENABLED", fileDefaults.relayCertIssuanceEnabled),
 			CertTTLHours:        config.GetIntWithDefault("RELAY_CERT_TTL_HOURS", fileDefaults.relayCertTTLHours),
+			ACLEnabled:          parseBoolDefault("RELAY_ACL_ENABLED", fileDefaults.relayACLEnabled),
+			AuditEnabled:        parseBoolDefault("RELAY_AUDIT_ENABLED", fileDefaults.relayAuditEnabled),
+			AuditRetentionDays:  config.GetIntWithDefault("RELAY_AUDIT_RETENTION_DAYS", fileDefaults.relayAuditRetentionDays),
 		},
 		Auth: AuthConfig{
 			JWTSecret:                   config.GetStringWithDefault("AUTH_JWT_SECRET", fileDefaults.authJWTSecret),
@@ -1222,6 +1231,9 @@ type fileConfig struct {
 	Relay struct {
 		CertIssuanceEnabled bool `yaml:"cert_issuance_enabled"`
 		CertTTLHours        int  `yaml:"cert_ttl_hours"`
+		ACLEnabled          bool `yaml:"acl_enabled"`
+		AuditEnabled        bool `yaml:"audit_enabled"`
+		AuditRetentionDays  int  `yaml:"audit_retention_days"`
 	} `yaml:"relay"`
 	Auth struct {
 		JWTSecret                   string `yaml:"jwt_secret"`
@@ -1320,6 +1332,9 @@ var fileDefaults struct {
 	agentTokenTTLHours          int
 	relayCertIssuanceEnabled    bool
 	relayCertTTLHours           int
+	relayACLEnabled             bool
+	relayAuditEnabled           bool
+	relayAuditRetentionDays     int
 	authJWTSecret               string
 	authTokenTTLHours           int
 	authLoginLockoutThreshold   int
@@ -1468,6 +1483,15 @@ func applyFileDefaults(f *fileConfig) {
 	}
 	if f.Relay.CertTTLHours > 0 {
 		fileDefaults.relayCertTTLHours = f.Relay.CertTTLHours
+	}
+	if f.Relay.ACLEnabled {
+		fileDefaults.relayACLEnabled = true
+	}
+	if f.Relay.AuditEnabled {
+		fileDefaults.relayAuditEnabled = true
+	}
+	if f.Relay.AuditRetentionDays > 0 {
+		fileDefaults.relayAuditRetentionDays = f.Relay.AuditRetentionDays
 	}
 	fileDefaults.authJWTSecret = f.Auth.JWTSecret
 	fileDefaults.authAdminInitialPassword = f.Auth.AdminInitialPassword

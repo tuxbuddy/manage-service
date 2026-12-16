@@ -216,6 +216,8 @@ func schemaModels() []any {
 		&model.K8sResource{},
 		&model.RelayNode{},
 		&model.RelayCertificate{},
+		&model.RelayACLRule{},
+		&model.RelayOpenEvent{},
 	}
 }
 

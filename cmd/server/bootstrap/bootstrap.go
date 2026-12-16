@@ -558,6 +558,12 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 				func(ctx context.Context) { appservices.Get().Relay.RunCertificateRenewer(ctx, logger) })
 		})
 	}
+	// 中继 OPEN 审计保留期清理（manage-service#82）：关闭时零协程/零存储。
+	if cfg.Relay.AuditEnabled {
+		async.GoSafeLabeled("relay-audit-retention", func() {
+			appservices.Get().Relay.RunAuditRetention(app.Context(), logger)
+		})
+	}
 }
 
 // alertEvalInterval 告警评估周期（与 alert.evalInterval 同口径：缺省 60s，

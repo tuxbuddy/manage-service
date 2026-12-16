@@ -305,6 +305,12 @@ var semanticActionRoutes = map[string]auditSemanticRoute{
 		model.SemanticCertificateRenew, "relay_certificate", "id"},
 	"POST /api/v1/relay/nodes/:id/certificate/revoke": {
 		model.SemanticCertificateRevoke, "relay_certificate", "id"},
+	"POST /api/v1/projects/:project_id/relay/acl": {
+		model.SemanticRelayACLCreate, "relay_acl_rule", ""},
+	"PUT /api/v1/relay/acl/:id": {
+		model.SemanticRelayACLUpdate, "relay_acl_rule", "id"},
+	"DELETE /api/v1/relay/acl/:id": {
+		model.SemanticRelayACLDelete, "relay_acl_rule", "id"},
 	"POST /api/v1/agents/:agent_id/revoke-token": {
 		model.SemanticAgentRevokeToken, "agent", "agent_id"},
 	"POST /api/v1/users/:user_id/revoke-tokens": {
