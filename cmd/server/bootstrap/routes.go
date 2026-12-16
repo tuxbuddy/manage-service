@@ -60,6 +60,8 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	// 接入令牌吊销（issue #34）：超管踢掉节点 X-Agent-Token，节点重新注册轮换。
 	parityhttp.RegisterAgentToken(h)
 	parityhttp.RegisterAI(h)
+	// 控制台 AI v2 BFF 代理：cookie 会话模式下把会话转成用户 JWT 再转发 ai-service。
+	parityhttp.RegisterAIProxy(h)
 	parityhttp.RegisterFavorite(h)
 	parityhttp.RegisterOrg(h)
 	parityhttp.RegisterConnection(h)
