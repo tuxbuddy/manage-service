@@ -1,5 +1,9 @@
 FROM golang:1.27-alpine AS builder
 
+ARG GOPROXY=https://proxy.golang.org,direct
+ARG GOSUMDB=sum.golang.org
+ENV GOPROXY=${GOPROXY} GOSUMDB=${GOSUMDB}
+
 WORKDIR /app
 
 RUN apk add --no-cache git ca-certificates tzdata
