@@ -618,6 +618,9 @@ func yamuxConfig() *yamux.Config {
 	cfg.EnableKeepAlive = true
 	cfg.KeepAliveInterval = keepAliveInterval
 	cfg.LogOutput = io.Discard
+	// yamux 默认 AcceptBacklog=256，入口/子节点单会话高并发流会触发 RST；
+	// 提升接收缓冲承载 1k 并发 stream（manage#20）。
+	cfg.AcceptBacklog = 4096
 	return cfg
 }
 
