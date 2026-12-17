@@ -96,6 +96,10 @@ type Limits struct {
 	MaxStreams    int `json:"max_streams" yaml:"max_streams"`
 	HopLimit      int `json:"hop_limit" yaml:"hop_limit"`
 	OpenTimeoutMs int `json:"open_timeout_ms" yaml:"open_timeout_ms"`
+	// BandwidthMbps 是节点级总带宽上限（Mbps，0=不限，manage-agent#105）。
+	BandwidthMbps float64 `json:"bandwidth_mbps" yaml:"bandwidth_mbps,omitempty"`
+	// IdleTimeoutMs 是单代理 stream 空闲超时毫秒（0=关闭，manage-agent#105）。
+	IdleTimeoutMs int `json:"idle_timeout_ms" yaml:"idle_timeout_ms,omitempty"`
 }
 
 // TLS 是逐跳 mTLS 的证书配置（manual 三项同时配置才启用；control_plane
@@ -819,8 +823,11 @@ func normalizeInput(in NodeInput, isUpdate bool, certIssuanceEnabled bool) (norm
 		MaxStreams:    in.Limits.MaxStreams,
 		HopLimit:      in.Limits.HopLimit,
 		OpenTimeoutMs: in.Limits.OpenTimeoutMs,
+		BandwidthMbps: in.Limits.BandwidthMbps,
+		IdleTimeoutMs: in.Limits.IdleTimeoutMs,
 	}
-	if out.Limits.MaxStreams < 0 || out.Limits.HopLimit < 0 || out.Limits.OpenTimeoutMs < 0 {
+	if out.Limits.MaxStreams < 0 || out.Limits.HopLimit < 0 || out.Limits.OpenTimeoutMs < 0 ||
+		out.Limits.BandwidthMbps < 0 || out.Limits.IdleTimeoutMs < 0 {
 		return out, apperrors.BadRequest("limits must be non-negative")
 	}
 	if out.Limits.MaxStreams == 0 {

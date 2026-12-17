@@ -131,6 +131,65 @@ func relayPerform(t *testing.T, h *server.Hertz, method, path, body string, head
 	return rec.Code, envelope.Code, envelope.Message, envelope.Data
 }
 
+func TestRelayNodeFlowLimitsAndManifest(t *testing.T) {
+	env := newRelayEnv(t)
+	base := "/api/v1/projects/" + itoa(env.project.ID) + "/relay/nodes"
+	createBody := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"flow-node","node_id":"/flow/a"}`
+	status, code, msg, data := relayPerform(t, env.h, http.MethodPost, base, createBody)
+	if status != 200 || code != 0 {
+		t.Fatalf("create status=%d code=%d msg=%s", status, code, msg)
+	}
+	node, _ := data["node"].(map[string]any)
+	id := uint64(node["id"].(float64))
+	limits, _ := node["limits"].(map[string]any)
+	if limits == nil || limits["bandwidth_mbps"] != 0.0 || limits["idle_timeout_ms"] != 0.0 {
+		t.Fatalf("flow limits defaults = %+v, want 0/0", limits)
+	}
+	nodePath := "/api/v1/relay/nodes/" + itoa(id)
+	status, code, _, data = relayPerform(t, env.h, http.MethodGet, nodePath+"/yaml", "")
+	if status != 200 || code != 0 {
+		t.Fatalf("yaml status=%d code=%d", status, code)
+	}
+	plainYAML, _ := data["yaml"].(string)
+	if strings.Contains(plainYAML, "bandwidth_mbps") || strings.Contains(plainYAML, "idle_timeout_ms") {
+		t.Fatalf("zero flow limits should be omitted from default manifest:\n%s", plainYAML)
+	}
+	bad := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"flow-node","node_id":"/flow/a","limits":{"bandwidth_mbps":-1}}`
+	if _, code, msg, _ := relayPerform(t, env.h, http.MethodPut, nodePath, bad); code == 0 || !strings.Contains(msg, "non-negative") {
+		t.Fatalf("negative bandwidth accepted: code=%d msg=%s", code, msg)
+	}
+	badIdle := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"flow-node","node_id":"/flow/a","limits":{"idle_timeout_ms":-5}}`
+	if _, code, msg, _ := relayPerform(t, env.h, http.MethodPut, nodePath, badIdle); code == 0 || !strings.Contains(msg, "non-negative") {
+		t.Fatalf("negative idle timeout accepted: code=%d msg=%s", code, msg)
+	}
+	valid := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"flow-node","node_id":"/flow/a","enabled":true,` +
+		`"ingress":[{"listen":"127.0.0.1:18090","target":"/flow/a/b","service":"http"}],` +
+		`"limits":{"max_streams":512,"hop_limit":8,"open_timeout_ms":3000,"bandwidth_mbps":2.5,"idle_timeout_ms":1500}}`
+	status, code, msg, data = relayPerform(t, env.h, http.MethodPut, nodePath, valid)
+	if status != 200 || code != 0 {
+		t.Fatalf("update flow limits status=%d code=%d msg=%s", status, code, msg)
+	}
+	node, _ = data["node"].(map[string]any)
+	limits, _ = node["limits"].(map[string]any)
+	if limits == nil || limits["bandwidth_mbps"] != 2.5 || limits["idle_timeout_ms"].(float64) != 1500 {
+		t.Fatalf("updated flow limits = %+v", limits)
+	}
+	status, code, _, data = relayPerform(t, env.h, http.MethodGet, nodePath+"/yaml", "")
+	if status != 200 || code != 0 {
+		t.Fatalf("yaml flow status=%d code=%d", status, code)
+	}
+	yamlText, _ := data["yaml"].(string)
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
+		t.Fatalf("yaml invalid: %v\n%s", err, yamlText)
+	}
+	relayDoc, _ := doc["relay"].(map[string]any)
+	limitsDoc, _ := relayDoc["limits"].(map[string]any)
+	if limitsDoc == nil || limitsDoc["bandwidth_mbps"] != 2.5 || limitsDoc["idle_timeout_ms"] != 1500 {
+		t.Fatalf("manifest limits = %+v\n%s", limitsDoc, yamlText)
+	}
+}
+
 func TestRelayNodeHAConfigAndManifest(t *testing.T) {
 	env := newRelayEnv(t)
 	base := "/api/v1/projects/" + itoa(env.project.ID) + "/relay/nodes"

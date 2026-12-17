@@ -3748,7 +3748,14 @@
       },
       "internal.app.relay.Limits": {
         "properties": {
+          "bandwidth_mbps": {
+            "format": "double",
+            "type": "number"
+          },
           "hop_limit": {
+            "type": "integer"
+          },
+          "idle_timeout_ms": {
             "type": "integer"
           },
           "max_streams": {
@@ -3761,7 +3768,9 @@
         "required": [
           "max_streams",
           "hop_limit",
-          "open_timeout_ms"
+          "open_timeout_ms",
+          "bandwidth_mbps",
+          "idle_timeout_ms"
         ],
         "type": "object"
       },
