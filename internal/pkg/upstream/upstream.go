@@ -63,6 +63,11 @@ func Call(ctx context.Context, b breaker.Breaker, client *http.Client, limit int
 		}
 		return nil
 	}, func(callErr error) bool {
+		// 注意：DoWithAcceptable 对 nil（成功）也走该谓词，成功必须判为可接受；
+		// 否则每次成功调用都会被计为失败，熔断器恒开。
+		if callErr == nil {
+			return true
+		}
 		var se *StatusError
 		return errors.As(callErr, &se) && se.Code >= 400 && se.Code < 500
 	})
