@@ -406,6 +406,8 @@ type RelayConfig struct {
 	AuditEnabled bool `yaml:"audit_enabled"`
 	// AuditRetentionDays OPEN 审计保留天数（env RELAY_AUDIT_RETENTION_DAYS，默认 7）。
 	AuditRetentionDays int `yaml:"audit_retention_days"`
+	// IngressEnabled manage-service 内置中继入口总开关（env RELAY_INGRESS_ENABLED，默认 false）。
+	IngressEnabled bool `yaml:"ingress_enabled"`
 }
 
 // AuthConfig 控制台登录与令牌。
@@ -875,6 +877,7 @@ func Load() (*Config, error) {
 			ACLEnabled:          parseBoolDefault("RELAY_ACL_ENABLED", fileDefaults.relayACLEnabled),
 			AuditEnabled:        parseBoolDefault("RELAY_AUDIT_ENABLED", fileDefaults.relayAuditEnabled),
 			AuditRetentionDays:  config.GetIntWithDefault("RELAY_AUDIT_RETENTION_DAYS", fileDefaults.relayAuditRetentionDays),
+			IngressEnabled:      parseBoolDefault("RELAY_INGRESS_ENABLED", fileDefaults.relayIngressEnabled),
 		},
 		Auth: AuthConfig{
 			JWTSecret:                   config.GetStringWithDefault("AUTH_JWT_SECRET", fileDefaults.authJWTSecret),
@@ -1234,6 +1237,7 @@ type fileConfig struct {
 		ACLEnabled          bool `yaml:"acl_enabled"`
 		AuditEnabled        bool `yaml:"audit_enabled"`
 		AuditRetentionDays  int  `yaml:"audit_retention_days"`
+		IngressEnabled      bool `yaml:"ingress_enabled"`
 	} `yaml:"relay"`
 	Auth struct {
 		JWTSecret                   string `yaml:"jwt_secret"`
@@ -1335,6 +1339,7 @@ var fileDefaults struct {
 	relayACLEnabled             bool
 	relayAuditEnabled           bool
 	relayAuditRetentionDays     int
+	relayIngressEnabled         bool
 	authJWTSecret               string
 	authTokenTTLHours           int
 	authLoginLockoutThreshold   int
@@ -1492,6 +1497,9 @@ func applyFileDefaults(f *fileConfig) {
 	}
 	if f.Relay.AuditRetentionDays > 0 {
 		fileDefaults.relayAuditRetentionDays = f.Relay.AuditRetentionDays
+	}
+	if f.Relay.IngressEnabled {
+		fileDefaults.relayIngressEnabled = true
 	}
 	fileDefaults.authJWTSecret = f.Auth.JWTSecret
 	fileDefaults.authAdminInitialPassword = f.Auth.AdminInitialPassword

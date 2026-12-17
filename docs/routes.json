@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 405,
+    "total": 416,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 301
+      "parity": 312
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 46,
-      "manual": 301
+      "manual": 312
     },
     "by_domain": {
       "agent": 11,
@@ -36,6 +36,7 @@
       "favorite": 6,
       "health": 3,
       "infra": 8,
+      "ingress": 11,
       "instance": 32,
       "k8s": 1,
       "metric": 15,
@@ -66,12 +67,12 @@
       "node-token": 6,
       "public": 22,
       "trpc-token": 42,
-      "user": 311
+      "user": 322
     },
     "by_risk": {
-      "admin": 31,
-      "read": 174,
-      "write": 200
+      "admin": 32,
+      "read": 177,
+      "write": 207
     }
   },
   "routes": [
@@ -2694,6 +2695,149 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listRelayOpenAudit"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/relay/ingress",
+      "domain": "ingress",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getRelayIngress"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/projects/:project_id/relay/ingress",
+      "domain": "ingress",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateRelayIngress"
+    },
+    {
+      "method": "CONNECT",
+      "path": "/api/v1/projects/:project_id/relay/ingress/proxy/*path",
+      "domain": "ingress",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:project_id/relay/ingress/proxy/*path",
+      "domain": "ingress",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/relay/ingress/proxy/*path",
+      "domain": "ingress",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress"
+    },
+    {
+      "method": "HEAD",
+      "path": "/api/v1/projects/:project_id/relay/ingress/proxy/*path",
+      "domain": "ingress",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress"
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/api/v1/projects/:project_id/relay/ingress/proxy/*path",
+      "domain": "ingress",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/projects/:project_id/relay/ingress/proxy/*path",
+      "domain": "ingress",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/relay/ingress/proxy/*path",
+      "domain": "ingress",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/projects/:project_id/relay/ingress/proxy/*path",
+      "domain": "ingress",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress"
+    },
+    {
+      "method": "TRACE",
+      "path": "/api/v1/projects/:project_id/relay/ingress/proxy/*path",
+      "domain": "ingress",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress"
     },
     {
       "method": "GET",

@@ -564,6 +564,12 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 			appservices.Get().Relay.RunAuditRetention(app.Context(), logger)
 		})
 	}
+	// manage-service 内置中继入口（manage-service#83）：开关关闭时零 goroutine/零监听/零上游连接。
+	if cfg.Relay.IngressEnabled {
+		async.GoSafeLabeled("relay-ingress", func() {
+			appservices.Get().Relay.RunIngressManager(app.Context(), logger)
+		})
+	}
 }
 
 // alertEvalInterval 告警评估周期（与 alert.evalInterval 同口径：缺省 60s，

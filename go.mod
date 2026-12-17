@@ -15,6 +15,7 @@ require (
 	github.com/glebarez/sqlite v1.11.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
+	github.com/hashicorp/yamux v0.1.2
 	github.com/hertz-contrib/cors v0.1.0
 	github.com/klauspost/compress v1.21.0
 	github.com/oekit/bootstrap v0.9.2

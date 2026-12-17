@@ -149,22 +149,25 @@ type View struct {
 
 // Service 是中继节点配置领域服务。
 type Service struct {
-	nodes        *dao.RelayNodeRepository
-	agents       *dao.AgentRepository
-	inventory    *dao.InventoryRepository
-	relayCerts   *dao.RelayCertificateRepository
-	aclRules     *dao.RelayACLRuleRepository
-	openEvents   *dao.RelayOpenEventRepository
-	agent        *agentapp.Service
-	projects     *projectsvc.Service
-	ops          *opssvc.Service
-	audit        *auditsvc.Service
-	certEnabled  bool
-	certTTL      time.Duration
-	aclEnabled   bool
-	auditEnabled bool
-	auditRetDays int
-	now          func() time.Time
+	nodes          *dao.RelayNodeRepository
+	agents         *dao.AgentRepository
+	inventory      *dao.InventoryRepository
+	relayCerts     *dao.RelayCertificateRepository
+	aclRules       *dao.RelayACLRuleRepository
+	openEvents     *dao.RelayOpenEventRepository
+	ingressCfg     *dao.RelayIngressConfigRepository
+	ingress        *ingressState
+	agent          *agentapp.Service
+	projects       *projectsvc.Service
+	ops            *opssvc.Service
+	audit          *auditsvc.Service
+	certEnabled    bool
+	certTTL        time.Duration
+	aclEnabled     bool
+	auditEnabled   bool
+	auditRetDays   int
+	ingressEnabled bool
+	now            func() time.Time
 }
 
 // NewService 构造真实依赖集合（经 app/services 单点装载）。
@@ -172,7 +175,7 @@ type Service struct {
 func NewService(agentSvc *agentapp.Service) *Service {
 	certEnabled := false
 	certTTL := DefaultCertTTL
-	aclEnabled, auditEnabled := false, false
+	aclEnabled, auditEnabled, ingressEnabled := false, false, false
 	auditRetDays := DefaultAuditRetentionDays
 	if conf.GlobalConfig != nil {
 		certEnabled = conf.GlobalConfig.Relay.CertIssuanceEnabled
@@ -181,6 +184,7 @@ func NewService(agentSvc *agentapp.Service) *Service {
 		}
 		aclEnabled = conf.GlobalConfig.Relay.ACLEnabled
 		auditEnabled = conf.GlobalConfig.Relay.AuditEnabled
+		ingressEnabled = conf.GlobalConfig.Relay.IngressEnabled
 		if conf.GlobalConfig.Relay.AuditRetentionDays > 0 {
 			auditRetDays = conf.GlobalConfig.Relay.AuditRetentionDays
 		}
@@ -189,22 +193,25 @@ func NewService(agentSvc *agentapp.Service) *Service {
 		agentSvc = agentapp.NewService()
 	}
 	return &Service{
-		nodes:        dao.NewRelayNodeRepository(),
-		agents:       dao.NewAgentRepository(),
-		inventory:    dao.NewInventoryRepository(),
-		relayCerts:   dao.NewRelayCertificateRepository(),
-		aclRules:     dao.NewRelayACLRuleRepository(),
-		openEvents:   dao.NewRelayOpenEventRepository(),
-		agent:        agentSvc,
-		projects:     projectsvc.NewService(),
-		ops:          opssvc.NewService(),
-		audit:        auditsvc.NewService(),
-		certEnabled:  certEnabled,
-		certTTL:      certTTL,
-		aclEnabled:   aclEnabled,
-		auditEnabled: auditEnabled,
-		auditRetDays: auditRetDays,
-		now:          func() time.Time { return time.Now().UTC() },
+		nodes:          dao.NewRelayNodeRepository(),
+		agents:         dao.NewAgentRepository(),
+		inventory:      dao.NewInventoryRepository(),
+		relayCerts:     dao.NewRelayCertificateRepository(),
+		aclRules:       dao.NewRelayACLRuleRepository(),
+		openEvents:     dao.NewRelayOpenEventRepository(),
+		ingressCfg:     dao.NewRelayIngressConfigRepository(),
+		ingress:        newIngressState(),
+		agent:          agentSvc,
+		projects:       projectsvc.NewService(),
+		ops:            opssvc.NewService(),
+		audit:          auditsvc.NewService(),
+		certEnabled:    certEnabled,
+		certTTL:        certTTL,
+		aclEnabled:     aclEnabled,
+		auditEnabled:   auditEnabled,
+		auditRetDays:   auditRetDays,
+		ingressEnabled: ingressEnabled,
+		now:            func() time.Time { return time.Now().UTC() },
 	}
 }
 

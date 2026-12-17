@@ -3576,6 +3576,117 @@
         ],
         "type": "object"
       },
+      "internal.app.relay.IngressInput": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.relay.Link"
+            },
+            "type": "array"
+          },
+          "listen": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "tls": {
+            "$ref": "#/components/schemas/internal.app.relay.IngressTLS"
+          }
+        },
+        "required": [
+          "enabled",
+          "node_id",
+          "listen",
+          "links",
+          "tls"
+        ],
+        "type": "object"
+      },
+      "internal.app.relay.IngressTLS": {
+        "properties": {
+          "ca_file": {
+            "type": "string"
+          },
+          "cert_file": {
+            "type": "string"
+          },
+          "crl_file": {
+            "type": "string"
+          },
+          "key_file": {
+            "type": "string"
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "verify_identity": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ca_file",
+          "cert_file",
+          "key_file",
+          "server_name",
+          "verify_identity",
+          "crl_file"
+        ],
+        "type": "object"
+      },
+      "internal.app.relay.IngressView": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.relay.Link"
+            },
+            "type": "array"
+          },
+          "listen": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tls": {
+            "$ref": "#/components/schemas/internal.app.relay.IngressTLS"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "enabled",
+          "node_id",
+          "listen",
+          "links",
+          "tls",
+          "updated_at",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "internal.app.relay.Limits": {
         "properties": {
           "hop_limit": {
@@ -8421,7 +8532,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 405 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 99/228；GET query 参数 21/174；响应 data 逐字段声明 300/405。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 416 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 100/233；GET query 参数 21/177；响应 data 逐字段声明 302/416。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -8431,18 +8542,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         21,
-        174
+        177
       ],
-      "operations_total": 405,
+      "operations_total": 416,
       "request_body_typed": [
-        99,
-        228
+        100,
+        233
       ],
       "response_data_typed": [
-        300,
-        405
+        302,
+        416
       ],
-      "routes_total": 405,
+      "routes_total": 416,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -23114,6 +23225,817 @@
         "x-source": "parity"
       }
     },
+    "/api/v1/projects/{project_id}/relay/ingress": {
+      "get": {
+        "operationId": "get_api_v1_projects__project_id_relay_ingress",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ingress": {
+                          "$ref": "#/components/schemas/internal.app.relay.IngressView"
+                        },
+                        "ingress_enabled": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "ingress"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getRelayIngress",
+        "x-risk": "read",
+        "x-source": "parity"
+      },
+      "put": {
+        "operationId": "put_api_v1_projects__project_id_relay_ingress",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.app.relay.IngressInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ingress": {
+                          "$ref": "#/components/schemas/internal.app.relay.IngressView"
+                        },
+                        "ingress_enabled": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "ingress"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateRelayIngress",
+        "x-risk": "admin",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/relay/ingress/proxy/{path}": {
+      "connect": {
+        "operationId": "connect_api_v1_projects__project_id_relay_ingress_proxy__path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "proxyRelayIngress 透传管理 API 请求到目标节点的 service：",
+        "tags": [
+          "ingress"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress",
+        "x-risk": "write",
+        "x-source": "parity"
+      },
+      "delete": {
+        "operationId": "delete_api_v1_projects__project_id_relay_ingress_proxy__path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "proxyRelayIngress 透传管理 API 请求到目标节点的 service：",
+        "tags": [
+          "ingress"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress",
+        "x-risk": "write",
+        "x-source": "parity"
+      },
+      "get": {
+        "operationId": "get_api_v1_projects__project_id_relay_ingress_proxy__path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "proxyRelayIngress 透传管理 API 请求到目标节点的 service：",
+        "tags": [
+          "ingress"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress",
+        "x-risk": "read",
+        "x-source": "parity"
+      },
+      "head": {
+        "operationId": "head_api_v1_projects__project_id_relay_ingress_proxy__path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "proxyRelayIngress 透传管理 API 请求到目标节点的 service：",
+        "tags": [
+          "ingress"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress",
+        "x-risk": "read",
+        "x-source": "parity"
+      },
+      "options": {
+        "operationId": "options_api_v1_projects__project_id_relay_ingress_proxy__path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "proxyRelayIngress 透传管理 API 请求到目标节点的 service：",
+        "tags": [
+          "ingress"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress",
+        "x-risk": "write",
+        "x-source": "parity"
+      },
+      "patch": {
+        "operationId": "patch_api_v1_projects__project_id_relay_ingress_proxy__path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "proxyRelayIngress 透传管理 API 请求到目标节点的 service：",
+        "tags": [
+          "ingress"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress",
+        "x-risk": "write",
+        "x-source": "parity"
+      },
+      "post": {
+        "operationId": "post_api_v1_projects__project_id_relay_ingress_proxy__path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "proxyRelayIngress 透传管理 API 请求到目标节点的 service：",
+        "tags": [
+          "ingress"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress",
+        "x-risk": "write",
+        "x-source": "parity"
+      },
+      "put": {
+        "operationId": "put_api_v1_projects__project_id_relay_ingress_proxy__path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "proxyRelayIngress 透传管理 API 请求到目标节点的 service：",
+        "tags": [
+          "ingress"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress",
+        "x-risk": "write",
+        "x-source": "parity"
+      },
+      "trace": {
+        "operationId": "trace_api_v1_projects__project_id_relay_ingress_proxy__path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "proxyRelayIngress 透传管理 API 请求到目标节点的 service：",
+        "tags": [
+          "ingress"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
     "/api/v1/projects/{project_id}/relay/nodes": {
       "get": {
         "operationId": "get_api_v1_projects__project_id_relay_nodes",
@@ -23145,6 +24067,9 @@
                           "type": "boolean"
                         },
                         "cert_issuance_enabled": {
+                          "type": "boolean"
+                        },
+                        "ingress_enabled": {
                           "type": "boolean"
                         },
                         "list": {
@@ -24338,6 +25263,9 @@
                           "type": "boolean"
                         },
                         "cert_issuance_enabled": {
+                          "type": "boolean"
+                        },
+                        "ingress_enabled": {
                           "type": "boolean"
                         },
                         "node": {
@@ -37155,6 +38083,9 @@
     {
       "description": "框架/运维探针（健康、指标、构建版本）",
       "name": "infra"
+    },
+    {
+      "name": "ingress"
     },
     {
       "description": "实例/资产/集群清单与纳管",

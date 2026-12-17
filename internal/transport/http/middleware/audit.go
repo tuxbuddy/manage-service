@@ -311,6 +311,8 @@ var semanticActionRoutes = map[string]auditSemanticRoute{
 		model.SemanticRelayACLUpdate, "relay_acl_rule", "id"},
 	"DELETE /api/v1/relay/acl/:id": {
 		model.SemanticRelayACLDelete, "relay_acl_rule", "id"},
+	"PUT /api/v1/projects/:project_id/relay/ingress": {
+		model.SemanticRelayIngressUpdate, "relay_ingress", "project_id"},
 	"POST /api/v1/agents/:agent_id/revoke-token": {
 		model.SemanticAgentRevokeToken, "agent", "agent_id"},
 	"POST /api/v1/users/:user_id/revoke-tokens": {

@@ -29,6 +29,7 @@ func TestRelayCertificateSemanticRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/projects/:project_id/relay/acl", model.SemanticRelayACLCreate, "relay_acl_rule", ""},
 		{http.MethodPut, "/api/v1/relay/acl/:id", model.SemanticRelayACLUpdate, "relay_acl_rule", "id"},
 		{http.MethodDelete, "/api/v1/relay/acl/:id", model.SemanticRelayACLDelete, "relay_acl_rule", "id"},
+		{http.MethodPut, "/api/v1/projects/:project_id/relay/ingress", model.SemanticRelayIngressUpdate, "relay_ingress", "project_id"},
 	}
 	for _, tc := range aclCases {
 		got, resourceType, resourceParam := semanticActionFor(tc.method, tc.path)

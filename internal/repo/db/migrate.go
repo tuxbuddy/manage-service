@@ -218,6 +218,7 @@ func schemaModels() []any {
 		&model.RelayCertificate{},
 		&model.RelayACLRule{},
 		&model.RelayOpenEvent{},
+		&model.RelayIngressConfig{},
 	}
 }
 

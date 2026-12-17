@@ -78,6 +78,12 @@ relay:
   audit_enabled: false
   # OPEN 审计保留天数（默认 7 天）。
   audit_retention_days: 7
+  # manage-service 进程内中继入口（manage-service#83）：默认关；关闭时零 goroutine、
+  # 零监听、零上游连接，配置/代理接口不可用。开启后由项目级配置（relay_ingress_configs）
+  # 热启动入口节点：GET/PUT /api/v1/projects/:project_id/relay/ingress，
+  # 代理 ANY /api/v1/projects/:project_id/relay/ingress/proxy/*path?target=&service=；
+  # ACL 复用 relay_acl_rules（deny 优先/默认拒绝），OPEN 审计直写 relay_open_events。
+  ingress_enabled: false
 
 auth:
   # 生产必须设置；为空时使用开发密钥并打印告警

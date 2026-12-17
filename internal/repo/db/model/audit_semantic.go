@@ -21,6 +21,7 @@ const (
 	SemanticRelayACLCreate     = "relay.acl.create"
 	SemanticRelayACLUpdate     = "relay.acl.update"
 	SemanticRelayACLDelete     = "relay.acl.delete"
+	SemanticRelayIngressUpdate = "relay.ingress.update"
 	SemanticDiagnosisCreate    = "diagnosis.create"
 	SemanticDiagnosisCancel    = "diagnosis.cancel"
 	SemanticDiagnosisApprove   = "diagnosis.approve"
@@ -61,6 +62,7 @@ var semanticSet = map[string]bool{
 	SemanticRelayACLCreate:     true,
 	SemanticRelayACLUpdate:     true,
 	SemanticRelayACLDelete:     true,
+	SemanticRelayIngressUpdate: true,
 	SemanticDiagnosisCreate:    true,
 	SemanticDiagnosisCancel:    true,
 	SemanticDiagnosisApprove:   true,

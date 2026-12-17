@@ -38,6 +38,10 @@ func RegisterRelay(h *server.Hertz) {
 	g.PUT("/relay/acl/:id", updateRelayACL)
 	g.DELETE("/relay/acl/:id", deleteRelayACL)
 	g.GET("/projects/:project_id/relay/audit", listRelayOpenAudit)
+	// manage-service 内置中继入口（manage-service#83）：配置读写热生效 + 管理 API 反代。
+	g.GET("/projects/:project_id/relay/ingress", getRelayIngress)
+	g.PUT("/projects/:project_id/relay/ingress", updateRelayIngress)
+	g.Any("/projects/:project_id/relay/ingress/proxy/*path", proxyRelayIngress)
 }
 
 func listRelayNodes(ctx context.Context, c *app.RequestContext) {
@@ -60,6 +64,7 @@ func listRelayNodes(ctx context.Context, c *app.RequestContext) {
 		"cert_issuance_enabled": S().Relay.CertIssuanceEnabled(),
 		"acl_enabled":           S().Relay.ACLEnabled(),
 		"audit_enabled":         S().Relay.AuditEnabled(),
+		"ingress_enabled":       S().Relay.IngressEnabled(),
 	})
 }
 
@@ -106,6 +111,7 @@ func getRelayNode(ctx context.Context, c *app.RequestContext) {
 		"cert_issuance_enabled": S().Relay.CertIssuanceEnabled(),
 		"acl_enabled":           S().Relay.ACLEnabled(),
 		"audit_enabled":         S().Relay.AuditEnabled(),
+		"ingress_enabled":       S().Relay.IngressEnabled(),
 	})
 }
 
