@@ -164,6 +164,7 @@ TTL toDateTime(observed_at) + INTERVAL 720 HOUR;   -- 同上
 - **直方图**：关系库仍是主链路与降级查询面，`bpf_histogram_buckets` 是 best-effort 逐桶镜像；
 - **内核事件**：配置 `CLICKHOUSE_URL` 后以 `manage_bpf_kernel_events` 为主存储（写入批量、按节点+时间窗口查 `event_id` 做幂等判定，查询用 `FINAL` 去重），关系库不再写入新事件；未配置/初始化失败时完整回退 SQLite（`bpf_kernel_events`）。事件量级（如 `cpu.throttling` 每秒数条）放进 SQLite 会让控制面库持续膨胀。
 - 排序键 `(agent_id, kind, observed_at, event_id)` 同时服务告警/看板的「节点 + 类型 + 时间窗口」范围查询与 ReplacingMergeTree 去重。
+- **插件数据 latest 表**：`manage_plugin_data` 的每次写入由物化视图 `manage_plugin_data_latest_mv` 同步到 `manage_plugin_data_latest`（`ReplacingMergeTree(ts)`，`ORDER BY (agent_id, plugin, group_name, metric_name, str_value)`，同保留期 TTL）。`plugin-data?latest=1` 与 `LatestGroup` 直接查该表并 `FINAL` 合并，耗时与序列数而非历史行数成正比（原 `ORDER BY ts DESC LIMIT 1 BY` 需对全部历史排序，实测 170 万行约 0.5s）；启用前已有存量需一次性回填该表。
 
 **保留周期（TTL）**：两张表建表即带表级 TTL，表达式 `toDateTime(observed_at) + INTERVAL <retention_hours> HOUR`——按 `observed_at` 过期，与关系库删除列（`observed_at < cutoff`）**同列同语义**；保留周期与关系库同源同参（`bpf_telemetry.retention_hours`，缺省 720 小时 = 30 天），`<= 0` 时与关系库同语义禁用（`REMOVE TTL`）。
 

@@ -116,6 +116,14 @@ func ensureMigrationLockTable() error {
 // ensureMigrationLockRow 确保锁行存在（id=1）；并发插入撞唯一键时
 // 视为成功（对方已把行建好）。
 func ensureMigrationLockRow() error {
+	// 先查后插：常规重启路径锁行已存在，直接返回；避免盲目 INSERT 撞唯一键
+	// 时被 GORM 日志记成 ERROR（部分驱动不翻译 ErrDuplicatedKey，且日志先于
+	// 兜底判断输出）。并发首次启动仍由唯一键兜底。
+	var n int64
+	if err := DB.Model(&migrationLockRow{}).
+		Where("id = ?", migrationLockRowID).Count(&n).Error; err == nil && n > 0 {
+		return nil
+	}
 	row := &migrationLockRow{ID: migrationLockRowID, Holder: "", ExpiresUnix: 0}
 	err := DB.Create(row).Error
 	if err == nil {
@@ -125,7 +133,6 @@ func ensureMigrationLockRow() error {
 		return nil
 	}
 	// 部分驱动不翻译重复键错误：回查行是否存在兜底。
-	var n int64
 	if cerr := DB.Model(&migrationLockRow{}).
 		Where("id = ?", migrationLockRowID).Count(&n).Error; cerr == nil && n > 0 {
 		return nil
