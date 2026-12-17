@@ -13,6 +13,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	gormLogger "gorm.io/gorm/logger"
 )
 
 var DB *gorm.DB
@@ -59,6 +60,21 @@ func sqliteDSN(path string) string {
 		"&_txlock=immediate"
 }
 
+// gormLoggerOption 控制 GORM 日志：生产（info 及以上）只记录慢 SQL/错误，
+// 避免 INFO 级逐条完整 SQL（尤其大 batch INSERT）把日志/IO 放大；debug 模式保留全量 SQL。
+func gormLoggerOption() gormx.OpenOption {
+	level := gormLogger.Warn
+	if conf.GlobalConfig != nil && strings.EqualFold(strings.TrimSpace(conf.GlobalConfig.Log.Level), "debug") {
+		level = gormLogger.Info
+	}
+	return gormx.WithLogger(gormx.NewLogger(gormLogger.Config{
+		SlowThreshold:             200 * time.Millisecond,
+		LogLevel:                  level,
+		IgnoreRecordNotFoundError: true,
+		Colorful:                  false,
+	}))
+}
+
 // Init 按驱动打开数据库。
 // sqlite 走 oekit/gormx/sqlitedrv（纯 Go opt-in，避免与 modernc 双注册 panic）。
 // mysql 走 gormx.OpenMySQL（Host/Port fail-fast + 构造期 Ping）。
@@ -80,12 +96,13 @@ func Init(cfg *conf.DatabaseConfig) error {
 			MaxIdleConns:   10,
 			MaxOpenConns:   100,
 			ConnMaxLifeMin: 60,
-		})
+		}, gormLoggerOption())
 	case "postgres":
 		db, err = gormx.Open(postgres.Open(cfg.DSN()),
-			gormx.WithConnectionPool(100, 10, time.Hour))
+			gormx.WithConnectionPool(100, 10, time.Hour), gormLoggerOption())
 	case "sqlite":
-		db, err = sqlitedrv.Open(sqliteDSN(cfg.DBName))
+		db, err = sqlitedrv.Open(sqliteDSN(cfg.DBName),
+			gormx.WithConnectionPool(sqliteMaxOpenConns, sqliteMaxOpenConns, 0), gormLoggerOption())
 	default:
 		return fmt.Errorf("unsupported database driver: %s", cfg.Driver)
 	}
