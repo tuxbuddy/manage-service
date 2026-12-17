@@ -28,6 +28,7 @@ const (
 // Service 负责旧插件数据入库与查询。
 type Service struct {
 	rows       *dao.PluginDataRepository
+	ch         *clickhouseStore
 	agents     *dao.AgentRepository
 	nodes      *dao.RelayNodeRepository
 	openEvents *dao.RelayOpenEventRepository
@@ -36,10 +37,27 @@ type Service struct {
 func NewService() *Service {
 	return &Service{
 		rows:       dao.NewPluginDataRepository(),
+		ch:         sharedClickHouseStore(),
 		agents:     dao.NewAgentRepository(),
 		nodes:      dao.NewRelayNodeRepository(),
 		openEvents: dao.NewRelayOpenEventRepository(),
 	}
+}
+
+// insertRows 写入插件原始数据：配置 ClickHouse 时写 CH（与指标面同库），
+// 未配置或初始化失败时回退 SQLite instance_plugin_data。
+func (s *Service) insertRows(ctx context.Context, rows []*model.InstancePluginData) error {
+	if s.ch != nil {
+		return s.ch.Insert(ctx, rows)
+	}
+	return s.rows.Insert(ctx, rows)
+}
+
+func (s *Service) listRows(ctx context.Context, agentID uint64, plugin, group, keyword string, limit int) ([]*model.InstancePluginData, error) {
+	if s.ch != nil {
+		return s.ch.List(ctx, agentID, plugin, group, keyword, limit)
+	}
+	return s.rows.List(ctx, agentID, plugin, group, keyword, limit)
 }
 
 // Ingest 解析一份原始插件上报并落库。
@@ -139,7 +157,7 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, 
 			})
 		}
 	}
-	if err := s.rows.Insert(ctx, rows); err != nil {
+	if err := s.insertRows(ctx, rows); err != nil {
 		return 0, apperrors.Wrap(apperrors.CodeDBError, "insert plugin data failed", err)
 	}
 	if len(samples) > 0 {
@@ -169,7 +187,7 @@ func (s *Service) List(ctx context.Context, operator *model.User, agentID uint64
 	if _, err := agentsvc.NewService().GetFor(ctx, operator, agentID); err != nil {
 		return nil, err
 	}
-	rows, err := s.rows.List(ctx, agentID, plugin, group, keyword, limit)
+	rows, err := s.listRows(ctx, agentID, plugin, group, keyword, limit)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list plugin data failed", err)
 	}
@@ -181,7 +199,7 @@ func (s *Service) List(ctx context.Context, operator *model.User, agentID uint64
 
 // LatestGroup 返回某节点某插件/分组的最新值；供 inventory 合并补丁/系统参数。
 func (s *Service) LatestGroup(ctx context.Context, agentID uint64, plugin, group string) ([]*model.InstancePluginData, error) {
-	rows, err := s.rows.List(ctx, agentID, plugin, group, "", 5000)
+	rows, err := s.listRows(ctx, agentID, plugin, group, "", 5000)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +211,15 @@ func (s *Service) Groups(ctx context.Context, operator *model.User, agentID uint
 	if _, err := agentsvc.NewService().GetFor(ctx, operator, agentID); err != nil {
 		return nil, err
 	}
-	rows, err := s.rows.Groups(ctx, agentID)
+	var (
+		rows []*dao.PluginGroup
+		err  error
+	)
+	if s.ch != nil {
+		rows, err = s.ch.Groups(ctx, agentID)
+	} else {
+		rows, err = s.rows.Groups(ctx, agentID)
+	}
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list plugin groups failed", err)
 	}
@@ -220,7 +246,15 @@ func (s *Service) RunRetention(ctx context.Context, logger interface {
 			return
 		case <-ticker.C:
 			cutoff := time.Now().UTC().Add(-time.Duration(hours) * time.Hour)
-			deleted, err := s.rows.DeleteBefore(ctx, cutoff)
+			var (
+				deleted int64
+				err     error
+			)
+			if s.ch != nil {
+				err = s.ch.DeleteBefore(ctx, cutoff)
+			} else {
+				deleted, err = s.rows.DeleteBefore(ctx, cutoff)
+			}
 			if err != nil {
 				logger.Warn("plugin data retention failed", "error", err.Error())
 			} else if deleted > 0 {

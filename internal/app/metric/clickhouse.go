@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/breaker"
+	"github.com/oekit/logx"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/pkg/upstream"
@@ -50,9 +51,21 @@ func newClickHouseStore(cfg conf.ClickHouseConfig) (*clickhouseStore, error) {
 	return store, nil
 }
 
+func metricRetentionHours() int {
+	hours := 720
+	if conf.GlobalConfig != nil && conf.GlobalConfig.Metric.RetentionHours >= 0 {
+		hours = conf.GlobalConfig.Metric.RetentionHours
+	}
+	return hours
+}
+
 func (c *clickhouseStore) ensureTable(ctx context.Context) error {
 	if err := c.ensureDatabase(ctx); err != nil {
 		return err
+	}
+	ttl := ""
+	if hours := metricRetentionHours(); hours > 0 {
+		ttl = fmt.Sprintf(" TTL toDateTime(ts) + INTERVAL %d HOUR", hours)
 	}
 	sql := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.%s (
 		agent_id UInt64,
@@ -60,9 +73,20 @@ func (c *clickhouseStore) ensureTable(ctx context.Context) error {
 		value Float64,
 		tags String,
 		ts DateTime64(3)
-	) ENGINE = MergeTree ORDER BY (agent_id, metric, ts)`, c.database, c.table)
-	_, err := c.exec(ctx, sql)
-	return err
+	) ENGINE = MergeTree ORDER BY (agent_id, metric, ts)%s`, c.database, c.table, ttl)
+	if _, err := c.exec(ctx, sql); err != nil {
+		return err
+	}
+	// 配置保留期变化时同步到存量表（CREATE IF NOT EXISTS 不会更新 TTL）。
+	if hours := metricRetentionHours(); hours > 0 {
+		alter := fmt.Sprintf("ALTER TABLE %s.%s MODIFY TTL toDateTime(ts) + INTERVAL %d HOUR", c.database, c.table, hours)
+		if _, err := c.exec(ctx, alter); err != nil {
+			logx.Warn("modify clickhouse metric TTL failed", "error", err)
+		}
+	} else {
+		_, _ = c.exec(ctx, fmt.Sprintf("ALTER TABLE %s.%s REMOVE TTL", c.database, c.table))
+	}
+	return nil
 }
 
 func (c *clickhouseStore) Insert(ctx context.Context, samples []*model.MetricSample) error {
