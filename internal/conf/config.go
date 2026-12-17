@@ -454,15 +454,14 @@ type AuthOIDCConfig struct {
 	RedirectURL string `yaml:"redirect_url"`
 	// Scopes 授权范围；缺省 openid,profile,email。对应 AUTH_OIDC_SCOPES。
 	Scopes []string `yaml:"scopes"`
-	// EmailClaim 取邮箱的 claim 名（本地账号按 email 匹配绑定）；缺省 email。
+	// EmailClaim 取邮箱的 claim 名（用于 JIT 用户名/展示与可选绑定）；缺省 email。
 	// 对应 AUTH_OIDC_EMAIL_CLAIM。
 	EmailClaim string `yaml:"email_claim"`
-	// AdminClaim 角色映射：该 claim 命中即超级管理员；缺省空 = 关闭
-	// （一律按普通成员 JIT 建户，只升不降）。对应 AUTH_OIDC_ADMIN_CLAIM。
-	AdminClaim string `yaml:"admin_claim"`
-	// AdminClaimValue claim 值匹配目标；空 = claim 存在即命中
-	// （字符串相等或数组包含）。对应 AUTH_OIDC_ADMIN_CLAIM_VALUE。
-	AdminClaimValue string `yaml:"admin_claim_value"`
+	// LinkByEmail 是否允许首次 OIDC 登录按 email 自动绑定已有本地账号；
+	// 缺省 false（zeus 不声明 email 已验证，默认只走 sub 绑定或 JIT 建普通用户）。
+	// 开启时也只允许绑定普通 active 账号（超管/已绑其他 sub/禁用账号拒绝）。
+	// 对应 AUTH_OIDC_LINK_BY_EMAIL。
+	LinkByEmail bool `yaml:"link_by_email"`
 	// LoginRedirectURL 登录成功后浏览器跳转目标；缺省 "/"。
 	// 对应 AUTH_OIDC_LOGIN_REDIRECT。
 	LoginRedirectURL string `yaml:"login_redirect"`
@@ -903,8 +902,7 @@ func Load() (*Config, error) {
 				RedirectURL:      config.Get("AUTH_OIDC_REDIRECT_URL"),
 				Scopes:           splitCSVDefault("AUTH_OIDC_SCOPES", "openid,profile,email"),
 				EmailClaim:       config.GetStringWithDefault("AUTH_OIDC_EMAIL_CLAIM", "email"),
-				AdminClaim:       config.Get("AUTH_OIDC_ADMIN_CLAIM"),
-				AdminClaimValue:  config.Get("AUTH_OIDC_ADMIN_CLAIM_VALUE"),
+				LinkByEmail:      parseBoolDefault("AUTH_OIDC_LINK_BY_EMAIL", false),
 				LoginRedirectURL: config.GetStringWithDefault("AUTH_OIDC_LOGIN_REDIRECT", "/"),
 			},
 		},

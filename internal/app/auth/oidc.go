@@ -2,10 +2,15 @@
 // 对接平台统一身份（IdP 可配置，discovery 自动发现）。
 //
 // 流程：GET /api/v1/auth/oidc/login → 302 到 IdP（state/nonce/code_verifier
-// 存进程内一次性存储，10 分钟 TTL）→ IdP 回调 /api/v1/auth/oidc/callback →
-// 校验 state（重放即拒）→ PKCE 换 token → 验签 + nonce 比对 → 按 email
-// 匹配/绑定本地用户（无则 JIT 建户，角色映射见 oidcAdminHit）→ 签发本服务
+// 封装进 AES-256-GCM 加密的 HttpOnly state Cookie，10 分钟 TTL）→ IdP 回调
+// /api/v1/auth/oidc/callback → 解封并比对 state → PKCE 换 token → 验签 +
+// nonce 比对 → 账号映射（默认仅按已绑定的 oidc_sub 登录；无绑定则 JIT 建普通
+// 用户，不按 email 自动接管存量账号，也不按 claim 自动升超管）→ 签发本服务
 // JWT（与口令登录同一套 jti 吊销机制，Src=oidc）+ Cookie 会话。
+//
+// state 不落进程内存储：密文 Cookie 由全副本共享的 AUTH_JWT_SECRET 派生密钥
+// 加密，登录与回调落在任意副本均可校验；一次消费由「回调即清除 Cookie」+
+// IdP 授权码一次性（code 换票失败）保证。
 //
 // 登出联动（判据 3）：接收 IdP 的 back-channel logout token
 // （POST /api/v1/auth/oidc/backchannel-logout），按 sub 定位用户批量吊销
@@ -17,13 +22,16 @@ package auth
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -38,57 +46,88 @@ import (
 const (
 	// TokenSourceOIDC OIDC 登录签发的令牌来源（审计区分，入 jti 吊销索引）。
 	TokenSourceOIDC = "oidc"
-	// oidcStateTTL state/nonce/PKCE verifier 的有效期（单次使用 + 到期作废）。
+	// oidcStateTTL state/nonce/PKCE verifier 的有效期（到期作废）。
 	oidcStateTTL = 10 * time.Minute
+	// OIDCStateCookieName state 上下文加密 Cookie 名（HttpOnly）。
+	OIDCStateCookieName = "manage_oidc_state"
+	// OIDCStateCookiePath 只在 OIDC 端点下发送/清除。
+	OIDCStateCookiePath = "/api/v1/auth/oidc"
+	// OIDCStateCookieMaxAge state Cookie 的浏览器有效期（秒）。
+	OIDCStateCookieMaxAge = int(oidcStateTTL / time.Second)
 	// backChannelLogoutEvent back-channel logout token 必含的 events 键
 	// （OpenID Connect Back-Channel Logout 1.0 §2.4）。
 	backChannelLogoutEvent = "http://schemas.openid.net/event/backchannel-logout"
+	// oidcStateAAD state Cookie 的 AES-GCM 附加认证数据（兼作密钥域分隔）。
+	oidcStateAAD = "manage-service/oidc-state/v1"
 )
 
-// oidcState 一次授权请求的临时凭据（全部单次消费）。
+// oidcState 一次授权请求的临时凭据（加密写入 HttpOnly Cookie，回调解封）。
 type oidcState struct {
-	nonce     string
-	verifier  string // PKCE code_verifier
-	createdAt time.Time
+	State     string    `json:"state"`
+	Nonce     string    `json:"nonce"`
+	Verifier  string    `json:"verifier"` // PKCE code_verifier
+	CreatedAt time.Time `json:"created_at"`
 }
 
-// oidcStateStore 进程内一次性 state 存储：TTL 过期清扫、pop 即消费
-// （重放同一 state 一律拒绝）。与 Cookie 会话同口径的多副本限制：需要
-// 会话粘滞或后续换共享存储。
-type oidcStateStore struct {
-	mu     sync.Mutex
-	states map[string]oidcState
-}
-
-func newOIDCStateStore() *oidcStateStore {
-	return &oidcStateStore{states: map[string]oidcState{}}
-}
-
-func (st *oidcStateStore) put(state string, rec oidcState) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	now := time.Now()
-	for k, v := range st.states {
-		if now.Sub(v.createdAt) > oidcStateTTL {
-			delete(st.states, k)
-		}
+// oidcStateAEAD 由服务级共享密钥派生 AES-256-GCM：同一 AUTH_JWT_SECRET 的
+// 多副本可互相解封；密钥轮换后旧 state Cookie 立即失效（fail-closed）。
+func (s *Service) oidcStateAEAD() (cipher.AEAD, error) {
+	key := sha256.Sum256(append(append([]byte{}, s.secret...), []byte(oidcStateAAD)...))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
 	}
-	st.states[state] = rec
+	return cipher.NewGCM(block)
 }
 
-// pop 取出并消费 state；不存在或已过期返回 ok=false（重放/伪造拒绝）。
-func (st *oidcStateStore) pop(state string) (oidcState, bool) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	rec, ok := st.states[state]
-	if !ok {
-		return oidcState{}, false
+// sealOIDCState 加密认证 state 上下文，输出 base64url(nonce||ciphertext)。
+func (s *Service) sealOIDCState(rec oidcState) (string, error) {
+	aead, err := s.oidcStateAEAD()
+	if err != nil {
+		return "", err
 	}
-	delete(st.states, state)
-	if time.Since(rec.createdAt) > oidcStateTTL {
-		return oidcState{}, false
+	plain, err := json.Marshal(rec)
+	if err != nil {
+		return "", err
 	}
-	return rec, true
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	sealed := aead.Seal(nonce, nonce, plain, []byte(oidcStateAAD))
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+// openOIDCState 解封 state 上下文并校验 TTL；篡改/过期/缺字段一律拒绝。
+func (s *Service) openOIDCState(sealed string) (oidcState, error) {
+	var rec oidcState
+	raw, err := base64.RawURLEncoding.DecodeString(sealed)
+	if err != nil {
+		return rec, err
+	}
+	aead, err := s.oidcStateAEAD()
+	if err != nil {
+		return rec, err
+	}
+	if len(raw) < aead.NonceSize()+aead.Overhead() {
+		return rec, errors.New("state cookie too short")
+	}
+	nonce, ciphertext := raw[:aead.NonceSize()], raw[aead.NonceSize():]
+	plain, err := aead.Open(nil, nonce, ciphertext, []byte(oidcStateAAD))
+	if err != nil {
+		return rec, err
+	}
+	if err := json.Unmarshal(plain, &rec); err != nil {
+		return rec, err
+	}
+	if rec.State == "" || rec.Nonce == "" || rec.Verifier == "" || rec.CreatedAt.IsZero() {
+		return rec, errors.New("state cookie incomplete")
+	}
+	age := time.Since(rec.CreatedAt)
+	if age > oidcStateTTL || age < -time.Minute {
+		return rec, errors.New("state cookie expired")
+	}
+	return rec, nil
 }
 
 // oidcRandomToken 32 字节随机数的 URL-safe Base64（state/nonce/verifier 共用）。
@@ -100,9 +139,10 @@ func oidcRandomToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-// OIDCEnabled 报告 OIDC 登录是否可用（开关 + 必填项齐备）。
+// OIDCEnabled 报告 OIDC 登录是否可用（开关 + 必填项齐备 + 非开发缺省密钥）。
+// 开发缺省密钥是公开常量，不能用来加密 state Cookie（可伪造），故 fail-closed。
 func (s *Service) OIDCEnabled() bool {
-	return s.oidc.Enabled && strings.TrimSpace(s.oidc.IssuerURL) != "" &&
+	return s.oidc.Enabled && !s.usingDevKey && strings.TrimSpace(s.oidc.IssuerURL) != "" &&
 		strings.TrimSpace(s.oidc.ClientID) != ""
 }
 
@@ -156,46 +196,56 @@ func (s *Service) oidcStack(ctx context.Context) (*oidc.Provider, *oauth2.Config
 	return provider, cfg, nil
 }
 
-// OIDCAuthorizeURL 生成跳转 IdP 的授权地址（state/nonce/PKCE 落一次性存储）。
-func (s *Service) OIDCAuthorizeURL(ctx context.Context) (string, error) {
+// OIDCAuthorizeURL 生成跳转 IdP 的授权地址，以及待写入浏览器 Cookie 的
+// state 密文（调用方负责 Set-Cookie，见 parity/oidc.go）。
+func (s *Service) OIDCAuthorizeURL(ctx context.Context) (string, string, error) {
 	_, cfg, err := s.oidcStack(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	state, err := oidcRandomToken()
 	if err != nil {
-		return "", apperrors.New(apperrors.CodeInternalError, "generate state failed")
+		return "", "", apperrors.New(apperrors.CodeInternalError, "generate state failed")
 	}
 	nonce, err := oidcRandomToken()
 	if err != nil {
-		return "", apperrors.New(apperrors.CodeInternalError, "generate nonce failed")
+		return "", "", apperrors.New(apperrors.CodeInternalError, "generate nonce failed")
 	}
 	verifier, err := oidcRandomToken()
 	if err != nil {
-		return "", apperrors.New(apperrors.CodeInternalError, "generate code verifier failed")
+		return "", "", apperrors.New(apperrors.CodeInternalError, "generate code verifier failed")
 	}
-	s.oidcStates.put(state, oidcState{nonce: nonce, verifier: verifier, createdAt: time.Now()})
+	sealed, err := s.sealOIDCState(oidcState{
+		State: state, Nonce: nonce, Verifier: verifier, CreatedAt: time.Now(),
+	})
+	if err != nil {
+		return "", "", apperrors.New(apperrors.CodeInternalError, "seal state failed")
+	}
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 	return cfg.AuthCodeURL(state,
 		oidc.Nonce(nonce),
 		oauth2.SetAuthURLParam("code_challenge", challenge),
 		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
-	), nil
+	), sealed, nil
 }
 
-// OIDCCallback 校验 state（单次消费，重放拒绝）→ PKCE 换 token → 验签 +
-// nonce 比对 → 用户 upsert → 签发 JWT（Src=oidc，入 jti 吊销索引）。
-func (s *Service) OIDCCallback(ctx context.Context, code, state string) (*View, string, TokenMeta, error) {
+// OIDCCallback 解封并校验 state Cookie（与 query state 比对、TTL、篡改拒绝）→
+// PKCE 换 token → 验签 + nonce 比对 → 用户映射 → 签发 JWT（Src=oidc，入 jti
+// 吊销索引）。sealedState 来自回调请求携带的 OIDCStateCookieName Cookie。
+func (s *Service) OIDCCallback(ctx context.Context, code, state, sealedState string) (*View, string, TokenMeta, error) {
 	if !s.OIDCEnabled() {
 		return nil, "", TokenMeta{}, apperrors.Forbidden("OIDC login is disabled")
 	}
 	if strings.TrimSpace(code) == "" {
 		return nil, "", TokenMeta{}, apperrors.BadRequest("code is required")
 	}
-	// state 必须存在、未过期、且只消费一次（伪造/重放一律 401）。
-	rec, ok := s.oidcStates.pop(state)
-	if !ok {
+	// state 必须与 Cookie 内密文一致、未过期、且不可被篡改（伪造/重放一律 401）。
+	if strings.TrimSpace(state) == "" || strings.TrimSpace(sealedState) == "" {
+		return nil, "", TokenMeta{}, apperrors.Unauthorized("invalid or expired state")
+	}
+	rec, err := s.openOIDCState(sealedState)
+	if err != nil || subtle.ConstantTimeCompare([]byte(rec.State), []byte(state)) != 1 {
 		return nil, "", TokenMeta{}, apperrors.Unauthorized("invalid or expired state")
 	}
 	provider, cfg, err := s.oidcStack(ctx)
@@ -203,7 +253,7 @@ func (s *Service) OIDCCallback(ctx context.Context, code, state string) (*View, 
 		return nil, "", TokenMeta{}, err
 	}
 	// PKCE：换 token 时带上 code_verifier，IdP 侧校验与授权请求一致。
-	token, err := cfg.Exchange(ctx, code, oauth2.VerifierOption(rec.verifier))
+	token, err := cfg.Exchange(ctx, code, oauth2.VerifierOption(rec.Verifier))
 	if err != nil {
 		return nil, "", TokenMeta{}, apperrors.Unauthorized("oidc code exchange failed: " + err.Error())
 	}
@@ -221,7 +271,7 @@ func (s *Service) OIDCCallback(ctx context.Context, code, state string) (*View, 
 		return nil, "", TokenMeta{}, apperrors.Unauthorized("read id_token claims failed")
 	}
 	// nonce 必须与授权请求一致（防 IdP/中间人重放旧 id_token）。
-	if got, _ := claims["nonce"].(string); got == "" || got != rec.nonce {
+	if got, _ := claims["nonce"].(string); got == "" || got != rec.Nonce {
 		return nil, "", TokenMeta{}, apperrors.Unauthorized("nonce mismatch")
 	}
 	user, err := s.upsertOIDCUser(ctx, idToken.Subject, claims)
@@ -236,41 +286,13 @@ func (s *Service) OIDCCallback(ctx context.Context, code, state string) (*View, 
 	return toView(user), tokenStr, meta, nil
 }
 
-// oidcAdminHit 角色映射（issue #23 判据 4）：AdminClaim 未配置 = 关闭
-// （一律普通成员）；配置后 claim 值命中即超级管理员（只升不降）。
-func (s *Service) oidcAdminHit(claims map[string]any) bool {
-	if s.oidc.AdminClaim == "" {
-		return false
-	}
-	v, ok := claims[s.oidc.AdminClaim]
-	if !ok || v == nil {
-		return false
-	}
-	want := strings.TrimSpace(s.oidc.AdminClaimValue)
-	if want == "" {
-		return true // claim 存在即命中
-	}
-	switch typed := v.(type) {
-	case string:
-		return typed == want
-	case []any:
-		for _, item := range typed {
-			if s, ok := item.(string); ok && s == want {
-				return true
-			}
-		}
-		return false
-	default:
-		return false
-	}
-}
-
-// upsertOIDCUser 用户映射（判据 4，JIT 建户策略）：
-//  1. oidc_sub 已绑定 → 直接用（admin claim 命中时只升不降）；
-//  2. 未绑定但 email 命中本地账号 → 绑定 sub 后作为该用户登录
-//     （本地账号保留口令，回落路径不受影响）；
-//  3. 都没有 → JIT 建户：用户名 = email（冲突退避 local-part-N），
-//     口令为随机 bcrypt（不可登录，OIDC 用户只能走统一身份）。
+// upsertOIDCUser 用户映射（Q2 已定案：默认 JIT 新用户，禁止 email 自动绑定）：
+//  1. oidc_sub 已绑定 → 直接用（禁用账号拒绝；不做任何 claim 提权）；
+//  2. 显式开启 AUTH_OIDC_LINK_BY_EMAIL 且 email 命中本地账号 → 绑定 sub
+//     （仅限普通 active 账号；超管、已绑其他 sub、禁用账号一律拒绝）；
+//  3. 都没有 → JIT 建普通用户：用户名 = email（冲突退避 local-part-N），
+//     口令为随机 bcrypt（不可登录，OIDC 用户只能走统一身份）；
+//     不从 claim 推导任何管理员角色（zeus 不发角色/groups claim）。
 func (s *Service) upsertOIDCUser(ctx context.Context, sub string, claims map[string]any) (*model.User, error) {
 	if sub == "" {
 		return nil, apperrors.Unauthorized("id_token sub missing")
@@ -282,58 +304,43 @@ func (s *Service) upsertOIDCUser(ctx context.Context, sub string, claims map[str
 	email, _ := claims[emailClaim].(string)
 	email = strings.TrimSpace(strings.ToLower(email))
 	name, _ := claims["name"].(string)
-	adminHit := s.oidcAdminHit(claims)
-
-	applyRole := func(u *model.User) error {
-		if adminHit && !u.IsSuperAdmin {
-			if err := s.users.Update(ctx, u.ID, map[string]any{"is_super_admin": true}); err != nil {
-				return apperrors.Wrap(apperrors.CodeDBError, "promote user failed", err)
-			}
-			u.IsSuperAdmin = true
-		}
-		return nil
-	}
 
 	// 1. sub 绑定优先。
 	user, err := s.users.GetByOIDCSub(ctx, sub)
 	if err == nil {
-		if err := applyRole(user); err != nil {
-			return nil, err
+		if user.Status != model.UserStatusActive {
+			return nil, apperrors.Forbidden("user is disabled")
 		}
 		return user, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
-	// 2. email 匹配本地账号（绑定 sub）。
-	if email != "" {
+	// 2. email 自动绑定：缺省关闭（zeus 不声明 email 已验证，防账号接管）；
+	//    显式开启时也只绑定普通 active 账号。
+	if s.oidc.LinkByEmail && email != "" {
 		user, err = s.users.GetByEmail(ctx, email)
 		if err == nil {
-			fields := map[string]any{}
-			if user.OIDCSub == "" {
-				fields["oidc_sub"] = sub
+			if user.IsSuperAdmin {
+				return nil, apperrors.Forbidden("cannot link OIDC identity to an administrator account")
 			}
-			if adminHit && !user.IsSuperAdmin {
-				fields["is_super_admin"] = true
+			if user.Status != model.UserStatusActive {
+				return nil, apperrors.Forbidden("user is disabled")
 			}
-			if len(fields) > 0 {
-				if err := s.users.Update(ctx, user.ID, fields); err != nil {
-					return nil, apperrors.Wrap(apperrors.CodeDBError, "bind oidc sub failed", err)
-				}
-				if v, ok := fields["is_super_admin"]; ok {
-					user.IsSuperAdmin = v.(bool)
-				}
-				if v, ok := fields["oidc_sub"]; ok {
-					user.OIDCSub = v.(string)
-				}
+			if user.OIDCSub != "" {
+				return nil, apperrors.Conflict("account is already bound to another OIDC identity")
 			}
+			if err := s.users.Update(ctx, user.ID, map[string]any{"oidc_sub": sub}); err != nil {
+				return nil, apperrors.Wrap(apperrors.CodeDBError, "bind oidc sub failed", err)
+			}
+			user.OIDCSub = sub
 			return user, nil
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 		}
 	}
-	// 3. JIT 建户。
+	// 3. JIT 建户（普通用户，不继承任何 claim 提权）。
 	username := email
 	if username == "" {
 		username = "oidc-" + sub[:min(len(sub), 12)]
@@ -356,7 +363,7 @@ func (s *Service) upsertOIDCUser(ctx context.Context, sub string, claims map[str
 		PasswordHash: string(hash),
 		Email:        email,
 		DisplayName:  displayName,
-		IsSuperAdmin: adminHit,
+		IsSuperAdmin: false,
 		Status:       model.UserStatusActive,
 		OIDCSub:      sub,
 	}

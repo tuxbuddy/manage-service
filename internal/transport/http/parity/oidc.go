@@ -17,6 +17,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/protocol"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
@@ -39,15 +40,19 @@ func OIDCStatus(ctx context.Context, c *app.RequestContext) {
 	resp.Success(c, authsvc.Default().OIDCStatus())
 }
 
-// OIDCLogin 处理 GET /api/v1/auth/oidc/login：生成 state/nonce/PKCE 并
-// 302 跳转 IdP 授权端点。
+// OIDCLogin 处理 GET /api/v1/auth/oidc/login：生成 state/nonce/PKCE，
+// 把上下文加密进 state Cookie（HttpOnly/SameSite=Lax，按请求 scheme 决定
+// Secure），并 302 跳转 IdP 授权端点。
 func OIDCLogin(ctx context.Context, c *app.RequestContext) {
 	auth := authsvc.Default()
-	url, err := auth.OIDCAuthorizeURL(ctx)
+	url, sealedState, err := auth.OIDCAuthorizeURL(ctx)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
+	secure := authmw.RequestIsHTTPS(c)
+	c.SetCookie(authsvc.OIDCStateCookieName, sealedState, authsvc.OIDCStateCookieMaxAge,
+		authsvc.OIDCStateCookiePath, "", protocol.CookieSameSiteLaxMode, secure, true)
 	c.Redirect(consts.StatusFound, []byte(url))
 }
 
@@ -60,9 +65,13 @@ func OIDCLogin(ctx context.Context, c *app.RequestContext) {
 //     取 #oidc_token=<jwt> 后自行清理地址栏（fragment 不进 Referer/日志）。
 func OIDCCallback(ctx context.Context, c *app.RequestContext) {
 	auth := authsvc.Default()
+	sealedState := strings.TrimSpace(string(c.Cookie(authsvc.OIDCStateCookieName)))
+	// state Cookie 一次性使用：无论成功失败都立即清除。
+	c.SetCookie(authsvc.OIDCStateCookieName, "", -1,
+		authsvc.OIDCStateCookiePath, "", protocol.CookieSameSiteLaxMode, authmw.RequestIsHTTPS(c), true)
 	code := string(c.Query("code"))
 	state := string(c.Query("state"))
-	view, token, _, err := auth.OIDCCallback(ctx, code, state)
+	view, token, _, err := auth.OIDCCallback(ctx, code, state, sealedState)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

@@ -90,6 +90,9 @@ func secureCookie(c *app.RequestContext, mode string) bool {
 	}
 }
 
+// RequestIsHTTPS 供其他登录态 Cookie（OIDC state）复用同一 HTTPS 判定。
+func RequestIsHTTPS(c *app.RequestContext) bool { return requestIsHTTPS(c) }
+
 // requestIsHTTPS 判断请求是否经 HTTPS 到达：TLS 直连（hertz 在 URI scheme 中
 // 标记 https，或连接持有 TLS 状态），或反代按约定附加 X-Forwarded-Proto: https。
 func requestIsHTTPS(c *app.RequestContext) bool {

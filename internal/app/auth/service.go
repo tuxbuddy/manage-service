@@ -71,8 +71,6 @@ type Service struct {
 	oidcMu       sync.Mutex
 	oidcProvider *oidc.Provider // 惰性 discovery 缓存（见 oidcStack）
 	oidcOAuth    *oauth2.Config // provider.Endpoint 推导的交换配置
-	// oidcStates state/nonce/PKCE 一次性存储（10 分钟 TTL，单次消费）。
-	oidcStates *oidcStateStore
 }
 
 // NewService 构造服务；密钥与有效期来自 conf.GlobalConfig.Auth。
@@ -118,7 +116,6 @@ func NewService() *Service {
 		revocations:     newRevocationStore(),
 		serviceAccounts: dao.NewServiceAccountRepository(),
 		oidc:            cfg.OIDC,
-		oidcStates:      newOIDCStateStore(),
 		// 分层节流（issue #71）：duration为首回合锁定时长，后续回合按
 		// 60s→5m→15m 阶梯升级（见 lockout.go）。
 		lockout: newLoginThrottle(threshold, window, duration),
