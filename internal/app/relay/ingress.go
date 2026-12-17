@@ -257,7 +257,7 @@ func (s *Service) startIngressLocked(ctx context.Context, row *model.RelayIngres
 		ctx = context.Background()
 	}
 	ready := make(chan error, 1)
-	node, err := relayingress.New(ingressRelayConfig(row), relayingress.Options{Ready: ready})
+	node, err := relayingress.New(ingressRelayConfig(row), relayingress.Options{Logger: logger, Ready: ready})
 	if err != nil {
 		return nil, err
 	}

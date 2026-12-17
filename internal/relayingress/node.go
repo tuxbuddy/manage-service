@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	mrand "math/rand/v2"
 	"net"
 	"os"
@@ -57,9 +56,34 @@ type Config struct {
 	OpenTimeout time.Duration `json:"-" yaml:"-"`
 }
 
+// Logger 是入口节点最小日志接口（与 service 的日志器兼容）。
+type Logger interface {
+	Info(msg string, args ...any)
+	Warn(msg string, args ...any)
+}
+
+type nopLogger struct{}
+
+func (nopLogger) Info(string, ...any) {}
+func (nopLogger) Warn(string, ...any) {}
+
+// nodeLogger 在日志参数前追加 node_id，便于多项目入口排查。
+type nodeLogger struct {
+	base   Logger
+	nodeID string
+}
+
+func (l nodeLogger) Info(msg string, args ...any) {
+	l.base.Info(msg, append([]any{"node_id", l.nodeID}, args...)...)
+}
+
+func (l nodeLogger) Warn(msg string, args ...any) {
+	l.base.Warn(msg, append([]any{"node_id", l.nodeID}, args...)...)
+}
+
 // Options 是可选依赖。
 type Options struct {
-	Logger *slog.Logger
+	Logger Logger
 	// Ready 在 Run 完成监听绑定后收到启动结果（nil 表示已就绪，否则为监听/TLS 启动错误）。
 	// 调用方应传入带缓冲(1)的 channel；重复/无人接收时通知会被丢弃。
 	Ready chan<- error
@@ -84,7 +108,7 @@ func (p *peerSession) close() {
 // Node 是 manage-service 进程内的 relay 入口节点（父/入口角色，向外打开 OPEN 流）。
 type Node struct {
 	cfg   Config
-	log   *slog.Logger
+	log   Logger
 	ready chan<- error
 
 	tlsServer *tls.Config
@@ -165,10 +189,10 @@ func New(cfg Config, opts Options) (*Node, error) {
 	}
 	log := opts.Logger
 	if log == nil {
-		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+		log = nopLogger{}
 	}
 	n := &Node{
-		cfg: cfg, log: log.With("component", "relay-ingress", "node_id", cfg.NodeID),
+		cfg: cfg, log: nodeLogger{base: log, nodeID: cfg.NodeID},
 		ready: opts.Ready, children: make(map[string]*peerSession),
 	}
 	if err := n.initTLS(); err != nil {
