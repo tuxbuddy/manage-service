@@ -22,7 +22,11 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
-const pluginDataCHTable = "manage_plugin_data"
+const (
+	pluginDataCHTable       = "manage_plugin_data"
+	pluginDataCHLatestTable = "manage_plugin_data_latest"
+	pluginDataCHLatestView  = "manage_plugin_data_latest_mv"
+)
 
 var chIdentifier = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -112,30 +116,53 @@ func (c *clickhouseStore) ensureTable(ctx context.Context) error {
 	if hours := pluginDataRetentionHours(); hours > 0 {
 		ttl = fmt.Sprintf(" TTL toDateTime(ts) + INTERVAL %d HOUR", hours)
 	}
-	sql := fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s.%s (\n"+
-		"\tagent_id UInt64,\n"+
-		"\tplugin String,\n"+
-		"\tversion String,\n"+
-		"\tdata_type Int32,\n"+
-		"\tgroup_name String,\n"+
-		"\tmetric_name String,\n"+
-		"\tnum_value Nullable(Float64),\n"+
-		"\tstr_value String,\n"+
-		"\ttags_json String,\n"+
-		"\tts DateTime64(3),\n"+
-		"\tcreated_at DateTime64(3)\n"+
-		") ENGINE = MergeTree ORDER BY (agent_id, plugin, group_name, ts)%s", c.database, c.table, ttl)
-	if _, err := c.exec(ctx, sql); err != nil {
+	schemas := []struct {
+		name   string
+		engine string
+	}{
+		{c.table, "MergeTree ORDER BY (agent_id, plugin, group_name, ts)"},
+		// latest 表按「序列键」排序：每个序列只保留 ts 最新的一行，
+		// latest 查询直接读该表（FINAL 合并未合并版本），避免对全部历史
+		// 原始行做 ORDER BY ts DESC LIMIT 1 BY 的全量排序。
+		{pluginDataCHLatestTable, "ReplacingMergeTree(ts) ORDER BY (agent_id, plugin, group_name, metric_name, str_value)"},
+	}
+	for _, schema := range schemas {
+		sql := fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s.%s (\n"+
+			"\tagent_id UInt64,\n"+
+			"\tplugin String,\n"+
+			"\tversion String,\n"+
+			"\tdata_type Int32,\n"+
+			"\tgroup_name String,\n"+
+			"\tmetric_name String,\n"+
+			"\tnum_value Nullable(Float64),\n"+
+			"\tstr_value String,\n"+
+			"\ttags_json String,\n"+
+			"\tts DateTime64(3),\n"+
+			"\tcreated_at DateTime64(3)\n"+
+			") ENGINE = %s%s", c.database, schema.name, schema.engine, ttl)
+		if _, err := c.exec(ctx, sql); err != nil {
+			return err
+		}
+	}
+	// 物化视图把每次写入同步进 latest 表；ReplacingMergeTree(ts) 以 ts 为
+	// 版本列，乱序补写旧数据不会覆盖更新的值。
+	mv := fmt.Sprintf("CREATE MATERIALIZED VIEW IF NOT EXISTS %s.%s TO %s.%s AS "+
+		"SELECT agent_id, plugin, version, data_type, group_name, metric_name, "+
+		"num_value, str_value, tags_json, ts, created_at FROM %s.%s",
+		c.database, pluginDataCHLatestView, c.database, pluginDataCHLatestTable, c.database, c.table)
+	if _, err := c.exec(ctx, mv); err != nil {
 		return err
 	}
 	// 配置中的保留期变化时同步到存量表（CREATE IF NOT EXISTS 不会更新 TTL）。
-	if hours := pluginDataRetentionHours(); hours > 0 {
-		alter := fmt.Sprintf("ALTER TABLE %s.%s MODIFY TTL toDateTime(ts) + INTERVAL %d HOUR", c.database, c.table, hours)
-		if _, err := c.exec(ctx, alter); err != nil {
-			logx.Warn("modify clickhouse plugin data TTL failed", "error", err)
+	for _, table := range []string{c.table, pluginDataCHLatestTable} {
+		if hours := pluginDataRetentionHours(); hours > 0 {
+			alter := fmt.Sprintf("ALTER TABLE %s.%s MODIFY TTL toDateTime(ts) + INTERVAL %d HOUR", c.database, table, hours)
+			if _, err := c.exec(ctx, alter); err != nil {
+				logx.Warn("modify clickhouse plugin data TTL failed", "table", table, "error", err)
+			}
+		} else {
+			_, _ = c.exec(ctx, fmt.Sprintf("ALTER TABLE %s.%s REMOVE TTL", c.database, table))
 		}
-	} else {
-		_, _ = c.exec(ctx, fmt.Sprintf("ALTER TABLE %s.%s REMOVE TTL", c.database, c.table))
 	}
 	return nil
 }
@@ -223,9 +250,9 @@ func (c *clickhouseStore) List(ctx context.Context, agentID uint64, plugin, grou
 }
 
 // ListLatest 返回每个序列（plugin/group/metric/str_value）的最新一行。
-// 下推 LIMIT 1 BY 到 ClickHouse：先在库内按 ts 倒序取每组第一行，再按
-// 时间倒序取前 limit 条，避免「先取 limit 行原始数据再在 Go 侧去重」时
-// 高频指标把低频序列挤出窗口导致结果缺失。
+// 直接读 LIMIT 1 BY 无法在 ClickHouse 上增量裁剪（对全量历史排序会随保留
+// 期线性变慢），因此由物化视图维护按序列键排序的 latest 表（ReplacingMergeTree
+// 以 ts 为版本），这里只查该表并 FINAL 合并，查询成本与序列数而非历史行数成正比。
 func (c *clickhouseStore) ListLatest(ctx context.Context, agentID uint64, plugin, group, keyword string,
 	limit int,
 ) ([]*model.InstancePluginData, error) {
@@ -243,14 +270,9 @@ func (c *clickhouseStore) ListLatest(ctx context.Context, agentID uint64, plugin
 		kw := chQuote(keyword)
 		where = append(where, fmt.Sprintf("(positionCaseInsensitive(metric_name, %s) > 0 OR positionCaseInsensitive(str_value, %s) > 0)", kw, kw))
 	}
-	// dedupeLatest 的键是 plugin + group + metric + (非空 str_value)；
-	// 这里按同列组合分组取 ts 最新，外层再排序以保持与关系库路径一致的
-	// 「最近更新在前」返回顺序。
-	sql := fmt.Sprintf("SELECT plugin, version, data_type, group_name, metric_name, num_value, str_value, tags_json, ts, created_at FROM ("+
-		"SELECT plugin, version, data_type, group_name, metric_name, num_value, str_value, tags_json, ts, created_at "+
-		"FROM %s.%s WHERE %s ORDER BY ts DESC LIMIT 1 BY plugin, group_name, metric_name, str_value"+
-		") ORDER BY ts DESC LIMIT %d FORMAT JSON",
-		c.database, c.table, strings.Join(where, " AND "), limit)
+	sql := fmt.Sprintf("SELECT plugin, version, data_type, group_name, metric_name, num_value, str_value, tags_json, ts, created_at "+
+		"FROM %s.%s FINAL WHERE %s ORDER BY ts DESC LIMIT %d FORMAT JSON",
+		c.database, pluginDataCHLatestTable, strings.Join(where, " AND "), limit)
 	return c.queryRows(ctx, agentID, sql)
 }
 
