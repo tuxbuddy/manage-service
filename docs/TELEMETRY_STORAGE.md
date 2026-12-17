@@ -136,34 +136,43 @@ CREATE TABLE IF NOT EXISTS <db>.bpf_histogram_buckets (
 ) ENGINE = MergeTree ORDER BY (agent_id, kind, observed_at)
 TTL toDateTime(observed_at) + INTERVAL 720 HOUR;   -- 保留周期随配置调整（ALTER … MODIFY TTL）
 
--- 内核事件（长期分析面）
-CREATE TABLE IF NOT EXISTS <db>.bpf_kernel_events (
-    event_id     String,
-    agent_id     UInt64,
-    resource_id  String,
-    kind         String,
-    severity     String,
-    value        Float64,
-    unit         String,
-    payload_json String,
-    quality      String,
-    reason       String,
-    observed_at  DateTime64(3),
-    ingested_at  DateTime64(3)
-) ENGINE = ReplacingMergeTree ORDER BY (event_id, observed_at)
+-- 内核事件（ClickHouse 主存储；未配置 CLICKHOUSE_URL 时回退关系库 bpf_kernel_events）
+CREATE TABLE IF NOT EXISTS <db>.manage_bpf_kernel_events (
+    event_id      String,
+    agent_id      UInt64,
+    resource_id   String,
+    kind          String,
+    severity      String,
+    value         Float64,
+    unit          String,
+    labels_json   String,
+    payload_json  String,
+    artifact_ref  String,
+    source        String,
+    quality       String,
+    reason        String,
+    plugin        String,
+    agent_version String,
+    observed_at   DateTime64(3),
+    ingested_at   DateTime64(3)
+) ENGINE = ReplacingMergeTree ORDER BY (agent_id, kind, observed_at, event_id)
 TTL toDateTime(observed_at) + INTERVAL 720 HOUR;   -- 同上
 ```
 
-镜像写入为 **best-effort**（逐桶镜像一批次）；ClickHouse 不可用时**不阻断主链路**，关系库仍是权威近期面。
+历史分层：
 
-**保留周期（TTL）**：两张镜像表建表即带表级 TTL，表达式 `toDateTime(observed_at) + INTERVAL <retention_hours> HOUR`——按 `observed_at` 过期，与关系库删除列（`observed_at < cutoff`）**同列同语义**；保留周期与关系库同源同参（`bpf_telemetry.retention_hours`，缺省 720 小时 = 30 天），`<= 0` 时与关系库同语义禁用（`REMOVE TTL`）。
+- **直方图**：关系库仍是主链路与降级查询面，`bpf_histogram_buckets` 是 best-effort 逐桶镜像；
+- **内核事件**：配置 `CLICKHOUSE_URL` 后以 `manage_bpf_kernel_events` 为主存储（写入批量、按节点+时间窗口查 `event_id` 做幂等判定，查询用 `FINAL` 去重），关系库不再写入新事件；未配置/初始化失败时完整回退 SQLite（`bpf_kernel_events`）。事件量级（如 `cpu.throttling` 每秒数条）放进 SQLite 会让控制面库持续膨胀。
+- 排序键 `(agent_id, kind, observed_at, event_id)` 同时服务告警/看板的「节点 + 类型 + 时间窗口」范围查询与 ReplacingMergeTree 去重。
 
-★ **必须显式 `toDateTime`**：ClickHouse 不接受结果为 `DateTime64` 的 TTL 表达式（`BAD_TTL_EXPRESSION`），直接写 `observed_at + INTERVAL …` 会让建表与 `MODIFY TTL` 双双失败——镜像面静默停用（best-effort 只记一条警告日志）。表级 TTL 只在后台 merge 时生效，确定性的清理路径是 `RunRetention` 的主动 `DELETE WHERE observed_at < '<cutoff>'`（时间戳必须带引号，否则同样是语法错误 ⇒ purge 静默失败、镜像表只增不减）。这两处均已在真实 ClickHouse 上验证（issue #49）。
+**保留周期（TTL）**：两张表建表即带表级 TTL，表达式 `toDateTime(observed_at) + INTERVAL <retention_hours> HOUR`——按 `observed_at` 过期，与关系库删除列（`observed_at < cutoff`）**同列同语义**；保留周期与关系库同源同参（`bpf_telemetry.retention_hours`，缺省 720 小时 = 30 天），`<= 0` 时与关系库同语义禁用（`REMOVE TTL`）。
+
+★ **必须显式 `toDateTime`**：ClickHouse 不接受结果为 `DateTime64` 的 TTL 表达式（`BAD_TTL_EXPRESSION`），直接写 `observed_at + INTERVAL …` 会让建表与 `MODIFY TTL` 双双失败。
 
 两点如实说明：
 
-1. `CREATE TABLE IF NOT EXISTS` 不会修改已存在表的 TTL，因此启动时额外执行 `ALTER TABLE … MODIFY TTL`——**配置变更对老表同样生效**；ALTER 失败只记日志（镜像面是 best-effort，不因 TTL 应用失败而整体不可用）；
-2. 表级 TTL **只在后台 merge 时生效**，实际清理滞后于保留期；因此 `RunRetention` 在同一周期、同一切片时间上对镜像表主动 `ALTER TABLE … DELETE WHERE observed_at < cutoff`，让关系库与镜像在同一周期收敛。
+1. `CREATE TABLE IF NOT EXISTS` 不会修改已存在表的 TTL，因此启动时额外执行 `ALTER TABLE … MODIFY TTL`——**配置变更对老表同样生效**；ALTER 失败只记日志（不因 TTL 应用失败而整体不可用）；
+2. 表级 TTL 在后台 merge 时增量生效；周期清理（`RunRetention`）**不再**对 ClickHouse 表主动发 `ALTER TABLE … DELETE`，避免每小时对百万行表反复创建整表 mutation（`purgeBefore` 仅保留给运维手工/测试）。
 
 ### 2.7 进程级 Top-K 序列（指标面，issue #54）
 
@@ -194,7 +203,7 @@ Top-K 序列**不新建表**：落指标面 `metric_samples`，以保留前缀 `
 | 关系库分片上传会话（孤儿） | `ARTIFACT_UPLOAD_GRACE_HOURS`（env） | **24 小时** | 同一清理器：停滞会话（`updated_at` 超期）→ 删临时分片目录 + 会话行；`0` 表示不清理 |
 | 关系库审计 | `audit.retention_days` | 按合规配置 | `audit.RunRetention` 每小时分批清理 |
 | 关系库告警实例 | `alert.retention_days` | 按配置 | 告警引擎评估周期内每小时清理一次 |
-| ClickHouse 镜像（bpf 遥测两张表） | **同源同参** `BPF_RETENTION_HOURS` | **720 小时（30 天）** | 表级 TTL（按 `observed_at`）+ `RunRetention` 周期主动 purge；配置变更经 `ALTER TABLE … MODIFY TTL` 生效 |
+| ClickHouse（bpf 直方图镜像/事件主存储、指标面、插件数据） | 分别同源同参：`BPF_RETENTION_HOURS` / `METRIC_RETENTION_HOURS` / `plugin_data.retention_hours` | 720 / 168 / 168 小时 | 表级 TTL（按 `ts`/`observed_at`）在后台 merge 增量清理；配置变更经 `ALTER TABLE … MODIFY TTL` 生效；周期任务不再发整表 mutation |
 
 制品的两个 TTL 不是同一口径，不混用：
 

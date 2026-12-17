@@ -1,43 +1,47 @@
-// clickhouse.go bpf 遥测的 ClickHouse 镜像（issue #8 建议方案 3）。
+// clickhouse.go bpf 遥测的 ClickHouse 存储面。
 //
-// 关系库是主链路与降级查询面；这里只做长期分析的逐桶 / 事件镜像：
-//   - URL 未配置 → 镜像为 nil，摄取路径零开销（明确的降级形态：关系库摘要）；
-//   - 写入失败 → 仅记录日志，不影响摄取主链路（「不影响控制面主链路」）。
+// 存储分层（issue #8 + 控制面瘦身）：
+//   - 直方图沿用关系库主链路 + ClickHouse 逐桶镜像（bpf_histogram_buckets）；
+//   - 内核事件在配置 CLICKHOUSE_URL 时以 ClickHouse 为主存储：事件量大
+//     （cpu.throttling 可达每秒数条）、payload 大，放 SQLite 会持续膨胀
+//     控制面库；未配置或初始化失败时完整回退关系库 bpf_kernel_events。
 //
-// 表结构：
-//   - bpf_histogram_buckets(agent_id, resource_id, kind, le, count,
-//     sum/count/min/max 汇总冗余在摘要行, observed_at, ingested_at)
-//   - bpf_kernel_events(event_id 幂等去重, agent_id, resource_id, kind,
-//     severity, value, unit, payload_json, quality, reason,
-//     observed_at, ingested_at)
-//
-// 保留周期（issue #43）：两张镜像表都带表级 TTL，表达式与关系库同源同参
-// （conf.BPFTelemetry.RetentionHours，缺省 720 小时 = 30 天），且按
-// observed_at 过期——与关系库删除列（dao.DeleteHistogramsBefore /
-// DeleteEventsBefore 同样按 observed_at < cutoff）一致，保证两层语义相同。
-// 配置变更通过 ALTER TABLE … MODIFY TTL 生效（老表同样被修正）。
-// RetentionHours <= 0 时与关系库同语义：禁用自动清理（REMOVE TTL）。
+// 事件表 manage_bpf_kernel_events：
+//   - ORDER BY (agent_id, kind, observed_at, event_id) 同时服务
+//     「按节点 + 类型 + 时间窗口」查询与 ReplacingMergeTree 去重；
+//   - event_id 是内容指纹（含 agent/kind/observed_at），重复写入同一 Order
+//     Key 由 ReplacingMergeTree 合并，查询侧 FINAL 保证结果去重；
+//   - 表级 TTL 按 observed_at 过期，与配置 BPFTelemetry.RetentionHours 同源；
+//     周期清理不再发每小时 ALTER TABLE DELETE（避免整表 mutation）。
 package bpftelemetry
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/oekit/concurrency/breaker"
 	"github.com/oekit/logx"
 
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/pkg/upstream"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 var chIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+const kernelEventCHTable = "manage_bpf_kernel_events"
 
 type clickhouseMirror struct {
 	baseURL     string
@@ -71,7 +75,7 @@ func sharedClickHouseMirror() *clickhouseMirror {
 	}
 	mirror, err := newClickHouseMirror(cfg.URL, database, cfg.User, cfg.Password)
 	if err != nil {
-		logx.Warn("init clickhouse bpf mirror failed", "error", err.Error())
+		logx.Warn("init clickhouse bpf store failed", "error", err.Error())
 		return nil
 	}
 	sharedMirror = mirror
@@ -84,16 +88,25 @@ func newClickHouseMirror(baseURL, database, user, password string) (*clickhouseM
 	}
 	mirror := &clickhouseMirror{
 		baseURL: strings.TrimRight(baseURL, "/"), database: database,
-		bucketTable: "bpf_histogram_buckets", eventTable: "bpf_kernel_events",
+		bucketTable: "bpf_histogram_buckets", eventTable: kernelEventCHTable,
 		user: user, password: password,
 		client: newClickHouseHTTPClient(),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	if err := mirror.ensureDatabase(ctx); err != nil {
+		return nil, err
+	}
 	if err := mirror.ensureTables(ctx); err != nil {
 		return nil, err
 	}
 	return mirror, nil
+}
+
+func (c *clickhouseMirror) ensureDatabase(ctx context.Context) error {
+	_, err := c.execEndpoint(ctx, c.baseURL+"/",
+		fmt.Sprintf("CREATE DATABASE IF NOT EXISTS %s", c.database), nil)
+	return err
 }
 
 func (c *clickhouseMirror) ensureTables(ctx context.Context) error {
@@ -117,12 +130,17 @@ func (c *clickhouseMirror) ensureTables(ctx context.Context) error {
 			severity String,
 			value Float64,
 			unit String,
+			labels_json String,
 			payload_json String,
+			artifact_ref String,
+			source String,
 			quality String,
 			reason String,
+			plugin String,
+			agent_version String,
 			observed_at DateTime64(3),
 			ingested_at DateTime64(3)
-		) ENGINE = ReplacingMergeTree ORDER BY (event_id, observed_at)%s`, c.database, c.eventTable, ttl),
+		) ENGINE = ReplacingMergeTree ORDER BY (agent_id, kind, observed_at, event_id)%s`, c.database, c.eventTable, ttl),
 	}
 	for _, stmt := range statements {
 		if _, err := c.exec(ctx, stmt); err != nil {
@@ -131,8 +149,7 @@ func (c *clickhouseMirror) ensureTables(ctx context.Context) error {
 	}
 	// TTL 必须显式应用：CREATE TABLE IF NOT EXISTS 对已存在的表不会改 TTL，
 	// 配置变更（保留周期调整）只有在 MODIFY TTL 后才对老表生效。
-	// ALTER 失败只记日志：镜像本就是 best-effort 面，不能因 TTL 应用失败
-	// 让整块镜像不可用（数据仍可写，清理由 RunRetention 的 purge 兜底）。
+	// ALTER 失败只记日志：表本身已可用，不能让 TTL 对齐失败拖垮整块存储。
 	if err := c.applyTTL(ctx, chTTLExpr(hours)); err != nil {
 		logCHFailure("apply ttl", err)
 	}
@@ -154,9 +171,9 @@ func (c *clickhouseMirror) applyTTL(ctx context.Context, expr string) error {
 	return nil
 }
 
-// purgeBefore 按 cutoff 主动删除过期行（ALTER TABLE … DELETE WHERE）。
-// 表级 TTL 只在后台 merge 时生效，实际清理滞后于保留期；本方法让镜像
-// 与关系库在同一清理周期、同一切片时间上收敛。失败为 best-effort。
+// purgeBefore 按 cutoff 主动删除过期行（运维手工/测试用）。
+// 常规保留期由表级 TTL 在后台 merge 时增量清理，RunRetention 不再每小时
+// 发 ALTER TABLE DELETE，避免对百万行表反复创建整表 mutation。
 func (c *clickhouseMirror) purgeBefore(ctx context.Context, cutoff time.Time) error {
 	if c == nil {
 		return nil
@@ -164,7 +181,7 @@ func (c *clickhouseMirror) purgeBefore(ctx context.Context, cutoff time.Time) er
 	for _, table := range []string{c.bucketTable, c.eventTable} {
 		// ★ 时间必须带引号：ClickHouse 的内联 SQL 里未加引号的日期字面量
 		//   会被解析成语法错误（SYNTAX_ERROR），purge 静默失败 ⇒ 镜像表只增
-		//   不减（best-effort 只记一条警告）。真实环境验证见 issue #49。
+		//   不减（best-effort 只记一条警告日志）。真实环境验证见 issue #49。
 		stmt := fmt.Sprintf("ALTER TABLE %s.%s DELETE WHERE observed_at < '%s'",
 			c.database, table, chTime(cutoff))
 		if _, err := c.exec(ctx, stmt); err != nil {
@@ -202,38 +219,157 @@ func (c *clickhouseMirror) mirrorHistogram(agentID uint64,
 	}
 }
 
-// mirrorEvent 镜像一条内核事件（ReplacingMergeTree 按 event_id 幂等）。
-func (c *clickhouseMirror) mirrorEvent(agentID uint64, plugin string,
-	item plugindata.TypedItem, severity string, observed, now time.Time, quality, reason string,
-) {
-	if c == nil {
-		return
-	}
-	row := map[string]any{
-		"event_id": kernelEventID(agentID, plugin, item),
-		"agent_id": agentID, "resource_id": item.ResourceID, "kind": item.Kind,
-		"severity": severity, "value": item.Value, "unit": item.Unit,
-		"payload_json": string(item.Raw), "quality": quality, "reason": reason,
-		"observed_at": chTime(observed), "ingested_at": chTime(now),
-	}
-	raw, err := json.Marshal(row)
+// ExistingEventIDs 返回同一节点在时间窗口内已入库的 event_id 集合，
+// 供摄取路径做幂等判定（与关系库唯一索引同口径；并发重复最终由
+// ReplacingMergeTree + FINAL 兜底）。
+func (c *clickhouseMirror) ExistingEventIDs(ctx context.Context, agentID uint64,
+	from, to time.Time,
+) (map[string]bool, error) {
+	sql := fmt.Sprintf("SELECT DISTINCT event_id FROM %s.%s WHERE agent_id = %d AND observed_at >= %s AND observed_at <= %s FORMAT JSON",
+		c.database, c.eventTable, agentID, chTimeExpr(from), chTimeExpr(to))
+	raw, err := c.exec(ctx, sql)
 	if err != nil {
-		return
+		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	sql := fmt.Sprintf("INSERT INTO %s.%s (event_id, agent_id, resource_id, kind, severity, value, unit, payload_json, quality, reason, observed_at, ingested_at) FORMAT JSONEachRow",
+	var payload struct {
+		Data []struct {
+			EventID string `json:"event_id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(payload.Data))
+	for _, item := range payload.Data {
+		out[item.EventID] = true
+	}
+	return out, nil
+}
+
+// InsertEvents 批量写入内核事件（JSONEachRow）。重复 event_id 由调用方先
+// 过滤；即使并发重复写入，ReplacingMergeTree 按 Order Key 合并、查询 FINAL
+// 也会去重。
+func (c *clickhouseMirror) InsertEvents(ctx context.Context, rows []*model.BPFKernelEvent) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	var buf bytes.Buffer
+	for _, row := range rows {
+		item := map[string]any{
+			"event_id":      row.EventID,
+			"agent_id":      row.AgentID,
+			"resource_id":   row.ResourceID,
+			"kind":          row.Kind,
+			"severity":      row.Severity,
+			"value":         row.Value,
+			"unit":          row.Unit,
+			"labels_json":   row.LabelsJSON,
+			"payload_json":  row.PayloadJSON,
+			"artifact_ref":  row.ArtifactRef,
+			"source":        row.Source,
+			"quality":       row.Quality,
+			"reason":        row.Reason,
+			"plugin":        row.Plugin,
+			"agent_version": row.AgentVersion,
+			"observed_at":   chTime(row.ObservedAt),
+			"ingested_at":   chTime(row.IngestedAt),
+		}
+		raw, err := json.Marshal(item)
+		if err != nil {
+			return err
+		}
+		buf.Write(raw)
+		buf.WriteByte('\n')
+	}
+	sql := fmt.Sprintf("INSERT INTO %s.%s (event_id, agent_id, resource_id, kind, severity, value, unit, labels_json, payload_json, artifact_ref, source, quality, reason, plugin, agent_version, observed_at, ingested_at) FORMAT JSONEachRow",
 		c.database, c.eventTable)
-	if _, err := c.execBody(ctx, sql, raw); err != nil {
-		logCHFailure("event mirror", err)
+	_, err := c.execBody(ctx, sql, buf.Bytes())
+	return err
+}
+
+type chKernelEventRow struct {
+	EventID      string  `json:"event_id"`
+	AgentID      uint64  `json:"agent_id"`
+	ResourceID   string  `json:"resource_id"`
+	Kind         string  `json:"kind"`
+	Severity     string  `json:"severity"`
+	Value        float64 `json:"value"`
+	Unit         string  `json:"unit"`
+	LabelsJSON   string  `json:"labels_json"`
+	PayloadJSON  string  `json:"payload_json"`
+	ArtifactRef  string  `json:"artifact_ref"`
+	Source       string  `json:"source"`
+	Quality      string  `json:"quality"`
+	Reason       string  `json:"reason"`
+	Plugin       string  `json:"plugin"`
+	AgentVersion string  `json:"agent_version"`
+	ObservedAt   string  `json:"observed_at"`
+	IngestedAt   string  `json:"ingested_at"`
+}
+
+// QueryEvents 按事件过滤器查询内核事件（observed_at 倒序）。
+// FINAL 保证重复写入的 event_id 在查询结果中只出现一次。
+func (c *clickhouseMirror) QueryEvents(ctx context.Context, f dao.EventFilter) ([]*model.BPFKernelEvent, error) {
+	if f.Limit <= 0 || f.Limit > 2000 {
+		f.Limit = 500
 	}
+	where := []string{"1 = 1"}
+	if len(f.AgentIDs) > 0 {
+		where = append(where, fmt.Sprintf("agent_id IN (%s)", joinUint64IDs(f.AgentIDs)))
+	}
+	if f.AgentID > 0 {
+		where = append(where, fmt.Sprintf("agent_id = %d", f.AgentID))
+	}
+	if f.ResourceID != "" {
+		where = append(where, "resource_id = "+chQuote(f.ResourceID))
+	}
+	if f.Kind != "" {
+		where = append(where, "kind = "+chQuote(f.Kind))
+	}
+	if f.Severity != "" {
+		where = append(where, "severity = "+chQuote(f.Severity))
+	}
+	if f.Quality != "" {
+		where = append(where, "quality = "+chQuote(f.Quality))
+	}
+	if !f.From.IsZero() {
+		where = append(where, "observed_at >= "+chTimeExpr(f.From))
+	}
+	if !f.To.IsZero() {
+		where = append(where, "observed_at <= "+chTimeExpr(f.To))
+	}
+	sql := fmt.Sprintf("SELECT event_id, agent_id, resource_id, kind, severity, value, unit, labels_json, payload_json, artifact_ref, source, quality, reason, plugin, agent_version, observed_at, ingested_at FROM %s.%s FINAL WHERE %s ORDER BY observed_at DESC, event_id DESC LIMIT %d FORMAT JSON",
+		c.database, c.eventTable, strings.Join(where, " AND "), f.Limit)
+	raw, err := c.exec(ctx, sql)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Data []chKernelEventRow `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]*model.BPFKernelEvent, 0, len(payload.Data))
+	for _, item := range payload.Data {
+		out = append(out, &model.BPFKernelEvent{
+			EventID: item.EventID, AgentID: item.AgentID, ResourceID: item.ResourceID,
+			Kind: item.Kind, Severity: item.Severity, Value: item.Value, Unit: item.Unit,
+			LabelsJSON: item.LabelsJSON, PayloadJSON: item.PayloadJSON,
+			ArtifactRef: item.ArtifactRef, Source: item.Source,
+			Quality: item.Quality, Reason: item.Reason,
+			Plugin: item.Plugin, AgentVersion: item.AgentVersion,
+			ObservedAt: parseCHTime(item.ObservedAt), IngestedAt: parseCHTime(item.IngestedAt),
+		})
+	}
+	return out, nil
 }
 
 func logCHFailure(what string, err error) {
 	logx.Warn("clickhouse bpf "+what+" failed (best-effort)", "error", err.Error())
 }
 
-// chRetentionHours 读取镜像表保留周期（小时）。与关系库 RunRetention 同源
+// chRetentionHours 读取存储表保留周期（小时）。与关系库 RunRetention 同源
 // 同参：conf.BPFTelemetry.RetentionHours，缺省 720（30 天）；<= 0 表示
 // 禁用自动清理。
 func chRetentionHours() int {
@@ -251,10 +387,7 @@ func chRetentionHours() int {
 //
 //	（BAD_TTL_EXPRESSION: "TTL expression result column should have DateTime
 //	or Date type, but has DateTime64(3)"）。直接写 observed_at + INTERVAL 会让
-//	建表与 MODIFY TTL 双双失败 ⇒ 镜像面静默停用（best-effort 只会记一条
-//	警告日志），真实环境验证见 issue #49。
-//	表级 TTL 本身只在后台 merge 时生效，确定性的清理路径是 RunRetention 的
-//	主动 DELETE（按 observed_at 原列比较，不受此处秒级截断影响）。
+//	建表与 MODIFY TTL 双双失败 ⇒ 存储面静默停用。
 func chTTLExpr(hours int) string {
 	if hours <= 0 {
 		return ""
@@ -278,28 +411,75 @@ func (c *clickhouseMirror) exec(ctx context.Context, sql string) ([]byte, error)
 func (c *clickhouseMirror) execBody(ctx context.Context, sql string, body []byte) ([]byte, error) {
 	endpoint := c.baseURL + "/?database=" + url.QueryEscape(c.database) +
 		"&output_format_json_quote_64bit_integers=0"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	return c.execEndpoint(ctx, endpoint, sql, body)
+}
+
+var bpfCHBreaker = breaker.NewBreaker("clickhouse-bpf",
+	breaker.WithCooldown(30*time.Second),
+	breaker.WithProbeTimeout(10*time.Second))
+
+// execEndpoint 统一收口 ClickHouse HTTP 访问并走熔断：
+// 连接失败/5xx 快速失败，避免 CH 掉线时每次请求等满 30s 超时。
+func (c *clickhouseMirror) execEndpoint(ctx context.Context, endpoint, sql string, body []byte) ([]byte, error) {
+	raw, err := upstream.Call(ctx, bpfCHBreaker, c.client, 16<<20, "clickhouse",
+		func() (*http.Request, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+			if err != nil {
+				return nil, err
+			}
+			if strings.Contains(endpoint, "?") {
+				req.URL.RawQuery += "&query=" + url.QueryEscape(sql)
+			} else {
+				req.URL.RawQuery += "query=" + url.QueryEscape(sql)
+			}
+			req.Header.Set("X-ClickHouse-User", c.user)
+			if c.password != "" {
+				req.Header.Set("X-ClickHouse-Key", c.password)
+			}
+			return req, nil
+		})
 	if err != nil {
+		if errors.Is(err, breaker.ErrCircuitOpen) {
+			return nil, errors.New("clickhouse is temporarily unavailable (circuit open); retry shortly")
+		}
 		return nil, err
 	}
-	req.URL.RawQuery += "&query=" + url.QueryEscape(sql)
-	req.Header.Set("X-ClickHouse-User", c.user)
-	if c.password != "" {
-		req.Header.Set("X-ClickHouse-Key", c.password)
-	}
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("clickhouse HTTP %d", resp.StatusCode)
-	}
-	return nil, nil
+	return raw, nil
 }
 
 func chTime(value time.Time) string {
 	return value.UTC().Format("2006-01-02 15:04:05.000")
+}
+
+func chTimeExpr(value time.Time) string {
+	return "toDateTime64('" + chTime(value) + "', 3)"
+}
+
+func chQuote(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	value = strings.ReplaceAll(value, "'", `\'`)
+	return "'" + value + "'"
+}
+
+func joinUint64IDs(ids []uint64) string {
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		parts = append(parts, strconv.FormatUint(id, 10))
+	}
+	return strings.Join(parts, ",")
+}
+
+func parseCHTime(raw string) time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05.000", "2006-01-02 15:04:05"} {
+		if t, err := time.ParseInLocation(layout, raw, time.UTC); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
 }
 
 // newClickHouseHTTPClient 构造 ClickHouse HTTP 客户端。

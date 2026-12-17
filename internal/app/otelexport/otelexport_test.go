@@ -470,3 +470,14 @@ func (s *otlpSink) snapshotLogs(t *testing.T, n int) []byte {
 	}
 	return s.logs[n]
 }
+
+// TestNewDisabledWhenClickHousePrimary CH 主存储下关系库游标表不再有新行，
+// 导出器必须明确禁用（返回 nil），避免静默导出空数据。
+func TestNewDisabledWhenClickHousePrimary(t *testing.T) {
+	old := conf.GlobalConfig
+	conf.GlobalConfig = &conf.Config{ClickHouse: conf.ClickHouseConfig{URL: "http://clickhouse:8123"}}
+	t.Cleanup(func() { conf.GlobalConfig = old })
+	if exp := New(conf.OTelExportConfig{Enabled: true, Endpoint: "http://127.0.0.1:4318"}); exp != nil {
+		t.Fatal("exporter must be disabled when ClickHouse is the primary telemetry store")
+	}
+}

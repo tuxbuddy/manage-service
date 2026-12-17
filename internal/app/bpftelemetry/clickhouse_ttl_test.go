@@ -83,7 +83,7 @@ func TestEnsureTablesAppliesTTL(t *testing.T) {
 	if !fake.has("CREATE TABLE IF NOT EXISTS telemetry_db.bpf_histogram_buckets") {
 		t.Error("missing bucket table create statement")
 	}
-	if !fake.has("CREATE TABLE IF NOT EXISTS telemetry_db.bpf_kernel_events") {
+	if !fake.has("CREATE TABLE IF NOT EXISTS telemetry_db.manage_bpf_kernel_events") {
 		t.Error("missing event table create statement")
 	}
 	if !fake.has(wantTTL) {
@@ -92,7 +92,7 @@ func TestEnsureTablesAppliesTTL(t *testing.T) {
 	if !fake.has("ALTER TABLE telemetry_db.bpf_histogram_buckets MODIFY TTL " + wantExpr) {
 		t.Error("bucket table TTL not applied via ALTER TABLE")
 	}
-	if !fake.has("ALTER TABLE telemetry_db.bpf_kernel_events MODIFY TTL " + wantExpr) {
+	if !fake.has("ALTER TABLE telemetry_db.manage_bpf_kernel_events MODIFY TTL " + wantExpr) {
 		t.Error("event table TTL not applied via ALTER TABLE")
 	}
 	if fake.has("MODIFY TTL TTL") {
@@ -137,7 +137,7 @@ func TestEnsureTablesRemovesTTLWhenDisabled(t *testing.T) {
 	if !fake.has("ALTER TABLE telemetry_db.bpf_histogram_buckets REMOVE TTL") {
 		t.Error("bucket table TTL not removed")
 	}
-	if !fake.has("ALTER TABLE telemetry_db.bpf_kernel_events REMOVE TTL") {
+	if !fake.has("ALTER TABLE telemetry_db.manage_bpf_kernel_events REMOVE TTL") {
 		t.Error("event table TTL not removed")
 	}
 }
@@ -152,7 +152,7 @@ func TestEnsureTablesTolerateTTLFailure(t *testing.T) {
 	if _, err := newClickHouseMirror(srv.URL, "telemetry_db", "u", "p"); err != nil {
 		t.Fatalf("TTL apply failure must not break the mirror: %v", err)
 	}
-	if !fake.has("CREATE TABLE IF NOT EXISTS telemetry_db.bpf_kernel_events") {
+	if !fake.has("CREATE TABLE IF NOT EXISTS telemetry_db.manage_bpf_kernel_events") {
 		t.Error("tables should still be created when ALTER fails")
 	}
 }
@@ -175,7 +175,7 @@ func TestPurgeBefore(t *testing.T) {
 	if !fake.has(want) {
 		t.Errorf("missing purge statement %q: %v", want, fake.queries())
 	}
-	if !fake.has("ALTER TABLE telemetry_db.bpf_kernel_events DELETE WHERE observed_at <") {
+	if !fake.has("ALTER TABLE telemetry_db.manage_bpf_kernel_events DELETE WHERE observed_at <") {
 		t.Error("event table purge statement missing")
 	}
 }

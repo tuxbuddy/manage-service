@@ -377,7 +377,9 @@ func (s *Service) projectAgentIDs(ctx context.Context, projectID, agentID uint64
 	return ids, nil
 }
 
-// PurgeBefore 清理历史采样点（运维定时任务可调用）。
+// PurgeBefore 清理历史采样点（运维手工/测试可调用；ClickHouse 启用时
+// 发异步 mutation）。周期清理不走此路径：CH 表由表级 TTL 增量清理，
+// 关系库由 RunRetention 每小时 DELETE。
 func (s *Service) PurgeBefore(ctx context.Context, cutoff time.Time) (int64, error) {
 	if s.ch != nil {
 		if err := s.ch.PurgeBefore(ctx, cutoff); err != nil {
@@ -395,6 +397,12 @@ func (s *Service) RunRetention(ctx context.Context, retentionHours int, logger i
 	Info(msg string, keysAndValues ...interface{})
 }) {
 	if retentionHours <= 0 {
+		return
+	}
+	if s.ch != nil {
+		// ClickHouse 表已在建表/启动时对齐 TTL（METRIC_RETENTION_HOURS），
+		// 过期由后台 merge 增量完成；避免每小时 ALTER DELETE 造成整表 mutation。
+		logger.Info("metric retention delegated to clickhouse table TTL", "hours", retentionHours)
 		return
 	}
 	ticker := time.NewTicker(time.Hour)

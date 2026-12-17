@@ -60,6 +60,17 @@ func (s *Service) listRows(ctx context.Context, agentID uint64, plugin, group, k
 	return s.rows.List(ctx, agentID, plugin, group, keyword, limit)
 }
 
+func (s *Service) listLatestRows(ctx context.Context, agentID uint64, plugin, group, keyword string, limit int) ([]*model.InstancePluginData, error) {
+	if s.ch != nil {
+		return s.ch.ListLatest(ctx, agentID, plugin, group, keyword, limit)
+	}
+	rows, err := s.rows.List(ctx, agentID, plugin, group, keyword, limit)
+	if err != nil {
+		return nil, err
+	}
+	return dedupeLatest(rows), nil
+}
+
 // Ingest 解析一份原始插件上报并落库。
 //
 // data_type 分流（issue #8）：0/1 走旧 MetricsData 路径；41/42 委托给
@@ -187,23 +198,23 @@ func (s *Service) List(ctx context.Context, operator *model.User, agentID uint64
 	if _, err := agentsvc.NewService().GetFor(ctx, operator, agentID); err != nil {
 		return nil, err
 	}
+	if latest {
+		rows, err := s.listLatestRows(ctx, agentID, plugin, group, keyword, limit)
+		if err != nil {
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "list plugin data failed", err)
+		}
+		return rows, nil
+	}
 	rows, err := s.listRows(ctx, agentID, plugin, group, keyword, limit)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list plugin data failed", err)
 	}
-	if !latest {
-		return rows, nil
-	}
-	return dedupeLatest(rows), nil
+	return rows, nil
 }
 
 // LatestGroup 返回某节点某插件/分组的最新值；供 inventory 合并补丁/系统参数。
 func (s *Service) LatestGroup(ctx context.Context, agentID uint64, plugin, group string) ([]*model.InstancePluginData, error) {
-	rows, err := s.listRows(ctx, agentID, plugin, group, "", 5000)
-	if err != nil {
-		return nil, err
-	}
-	return dedupeLatest(rows), nil
+	return s.listLatestRows(ctx, agentID, plugin, group, "", 5000)
 }
 
 // Groups 返回插件/分组清单与最后上报时间。
@@ -238,6 +249,12 @@ func (s *Service) RunRetention(ctx context.Context, logger interface {
 	if hours <= 0 {
 		return
 	}
+	if s.ch != nil {
+		// ClickHouse 表已按保留期配置 TTL；周期清理不再发 ALTER DELETE，
+		// 避免每小时对千万行表创建 mutation。
+		logger.Info("plugin data retention delegated to clickhouse table TTL", "hours", hours)
+		return
+	}
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
@@ -246,15 +263,7 @@ func (s *Service) RunRetention(ctx context.Context, logger interface {
 			return
 		case <-ticker.C:
 			cutoff := time.Now().UTC().Add(-time.Duration(hours) * time.Hour)
-			var (
-				deleted int64
-				err     error
-			)
-			if s.ch != nil {
-				err = s.ch.DeleteBefore(ctx, cutoff)
-			} else {
-				deleted, err = s.rows.DeleteBefore(ctx, cutoff)
-			}
+			deleted, err := s.rows.DeleteBefore(ctx, cutoff)
 			if err != nil {
 				logger.Warn("plugin data retention failed", "error", err.Error())
 			} else if deleted > 0 {

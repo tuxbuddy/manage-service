@@ -104,6 +104,13 @@ func (s *Service) IngestTyped(ctx context.Context, agentID uint64, payload *plug
 	}
 	limit := maxItemsPerPayload()
 	inserted := 0
+	// ClickHouse 为主存储时先把内核事件攒批（一次上报最多 1000 条），
+	// 循环结束后统一做幂等查重 + 批量写入，避免逐条 HTTP 往返。
+	type pendingKernelEvent struct {
+		row      *model.BPFKernelEvent
+		itemType string
+	}
+	var pendingEvents []pendingKernelEvent
 	// 稳定资源标识（issue #6）：节点未显式携带 resource_id 的条目按 agent
 	// uuid 回填——历史证据引用不随 IP 漂移。一次解析整批复用。
 	agentResourceID := s.resolveAgentResourceID(ctx, agentID)
@@ -145,6 +152,13 @@ func (s *Service) IngestTyped(ctx context.Context, agentID uint64, payload *plug
 			}
 			continue
 		}
+		if s.ch != nil {
+			pendingEvents = append(pendingEvents, pendingKernelEvent{
+				row:      buildKernelEventRow(agentID, payload, item, observed, now, quality, reason),
+				itemType: itemType,
+			})
+			continue
+		}
 		ok, err := s.insertKernelEvent(ctx, agentID, payload, item, observed, now, quality, reason)
 		if err != nil {
 			return inserted, err
@@ -154,6 +168,24 @@ func (s *Service) IngestTyped(ctx context.Context, agentID uint64, payload *plug
 			countIngest(itemType, "accepted")
 		} else {
 			countIngest(itemType, "duplicate")
+		}
+	}
+	if len(pendingEvents) > 0 {
+		rows := make([]*model.BPFKernelEvent, len(pendingEvents))
+		for i, pending := range pendingEvents {
+			rows[i] = pending.row
+		}
+		added, err := s.insertKernelEventsCH(ctx, agentID, rows)
+		if err != nil {
+			return inserted, err
+		}
+		for i, pending := range pendingEvents {
+			if added[i] {
+				inserted++
+				countIngest(pending.itemType, "accepted")
+			} else {
+				countIngest(pending.itemType, "duplicate")
+			}
 		}
 	}
 	for i := limit; i < len(payload.Items); i++ {
@@ -216,14 +248,14 @@ func (s *Service) insertHistogram(ctx context.Context, agentID uint64, payload *
 	return true, nil
 }
 
-func (s *Service) insertKernelEvent(ctx context.Context, agentID uint64, payload *plugindata.TypedPayload,
+func buildKernelEventRow(agentID uint64, payload *plugindata.TypedPayload,
 	item plugindata.TypedItem, observed, now time.Time, quality, reason string,
-) (bool, error) {
+) *model.BPFKernelEvent {
 	severity := model.DefaultBPFSeverity(item.Kind)
 	if raw, ok := item.Labels["severity"].(string); ok && raw != "" {
 		severity = raw
 	}
-	row := &model.BPFKernelEvent{
+	return &model.BPFKernelEvent{
 		EventID: kernelEventID(agentID, payload.Plugin, item),
 		AgentID: agentID, ResourceID: item.ResourceID,
 		Kind: item.Kind, Severity: severity,
@@ -235,12 +267,63 @@ func (s *Service) insertKernelEvent(ctx context.Context, agentID uint64, payload
 		Plugin: payload.Plugin, AgentVersion: payload.Version,
 		ObservedAt: observed, IngestedAt: now,
 	}
-	inserted, err := s.repo.InsertKernelEvent(ctx, row)
-	if err != nil || !inserted {
-		return false, err
+}
+
+func (s *Service) insertKernelEvent(ctx context.Context, agentID uint64, payload *plugindata.TypedPayload,
+	item plugindata.TypedItem, observed, now time.Time, quality, reason string,
+) (bool, error) {
+	row := buildKernelEventRow(agentID, payload, item, observed, now, quality, reason)
+	return s.repo.InsertKernelEvent(ctx, row)
+}
+
+// insertKernelEventsCH 批量写入内核事件到 ClickHouse 并保持关系库的
+// 「新插入/重复」逐条语义：批内重复直接判重，再按同节点 + 时间窗口查已
+// 存在的 event_id 过滤重复，剩余新行一次批量 INSERT。
+func (s *Service) insertKernelEventsCH(ctx context.Context, agentID uint64,
+	rows []*model.BPFKernelEvent,
+) ([]bool, error) {
+	result := make([]bool, len(rows))
+	first := make(map[string]int, len(rows))
+	ids := make([]string, 0, len(rows))
+	minT, maxT := time.Time{}, time.Time{}
+	for i, row := range rows {
+		if _, ok := first[row.EventID]; ok {
+			continue
+		}
+		first[row.EventID] = i
+		ids = append(ids, row.EventID)
+		if minT.IsZero() || row.ObservedAt.Before(minT) {
+			minT = row.ObservedAt
+		}
+		if maxT.IsZero() || row.ObservedAt.After(maxT) {
+			maxT = row.ObservedAt
+		}
 	}
-	s.ch.mirrorEvent(agentID, payload.Plugin, item, severity, observed, now, quality, reason)
-	return true, nil
+	if len(ids) == 0 {
+		return result, nil
+	}
+	existing, err := s.ch.ExistingEventIDs(ctx, agentID, minT, maxT)
+	if err != nil {
+		return nil, err
+	}
+	fresh := make([]*model.BPFKernelEvent, 0, len(ids))
+	freshIDs := make(map[string]bool, len(ids))
+	for id, idx := range first {
+		if existing[id] {
+			continue
+		}
+		fresh = append(fresh, rows[idx])
+		freshIDs[id] = true
+	}
+	if len(fresh) > 0 {
+		if err := s.ch.InsertEvents(ctx, fresh); err != nil {
+			return nil, err
+		}
+	}
+	for id, idx := range first {
+		result[idx] = freshIDs[id]
+	}
+	return result, nil
 }
 
 // histogramEventID / kernelEventID 计算幂等去重指纹：agent + 插件 + 条目

@@ -12,7 +12,7 @@ Evidence Contract kind 对齐、开关与背压。
 
 | env | 缺省 | 说明 |
 |---|---|---|
-| `OTEL_EXPORT_ENABLED` | **false** | 总开关。缺省关闭：bootstrap 不拉起任何导出协程（`otelexport.New` 返回 nil，用例 `TestNewDefaultOff` / `TestLoadOTelExportConfig` 背书） |
+| `OTEL_EXPORT_ENABLED` | **false** | 总开关。缺省关闭：bootstrap 不拉起任何导出协程（`otelexport.New` 返回 nil，用例 `TestNewDefaultOff` / `TestLoadOTelExportConfig` 背书）。**与 ClickHouse 主存储互斥**：配置 `CLICKHOUSE_URL` 时关系库游标表不再有新行，导出器明确禁用并告警（用例 `TestNewDisabledWhenClickHousePrimary`），待实现 CH 增量游标后再开放 |
 | `OTEL_EXPORT_ENDPOINT` | `http://127.0.0.1:4318` | OTLP/HTTP 端点基址（不带 `/v1/metrics`、`/v1/logs`）；非法（非 http/https）记日志并保持关闭 |
 | `OTEL_EXPORT_INTERVAL_SEC` | 30 | 导出周期（秒） |
 | `OTEL_EXPORT_BATCH_SIZE` | 500 | 单个 OTLP 请求的最大行数（指标点 / 日志记录）；单轮每信号最多拉取 4 批 |

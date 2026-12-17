@@ -463,7 +463,7 @@ func (s *Service) QueryKernelEvents(ctx context.Context, operator *model.User, q
 	if len(agentIDs) == 0 {
 		return []*model.BPFKernelEvent{}, nil
 	}
-	rows, err := s.repo.ListKernelEvents(ctx, dao.EventFilter{
+	rows, err := s.listKernelEvents(ctx, dao.EventFilter{
 		AgentIDs: agentIDs, AgentID: q.AgentID, ResourceID: q.ResourceID,
 		Kind: q.Kind, Severity: q.Severity, Quality: q.Quality,
 		From: q.From, To: q.To, Limit: q.Limit,
@@ -472,6 +472,15 @@ func (s *Service) QueryKernelEvents(ctx context.Context, operator *model.User, q
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "query bpf kernel events failed", err)
 	}
 	return rows, nil
+}
+
+// listKernelEvents 统一的事件读取分支：ClickHouse 启用时读事件主存储，
+// 否则回退关系库（未启用 CH 时行为与历史完全一致）。
+func (s *Service) listKernelEvents(ctx context.Context, filter dao.EventFilter) ([]*model.BPFKernelEvent, error) {
+	if s.ch != nil {
+		return s.ch.QueryEvents(ctx, filter)
+	}
+	return s.repo.ListKernelEvents(ctx, filter)
 }
 
 // Kinds 返回窗口内出现过的直方图 kind 清单（看板下拉用）。
@@ -600,7 +609,7 @@ func (s *Service) KernelEventsForAgents(ctx context.Context, agentIDs []uint64, 
 	if limit <= 0 || limit > 2000 {
 		limit = 1000
 	}
-	rows, err := s.repo.ListKernelEvents(ctx, dao.EventFilter{
+	rows, err := s.listKernelEvents(ctx, dao.EventFilter{
 		AgentIDs: agentIDs, Kind: kind, From: from, To: to, Limit: limit,
 	})
 	if err != nil {
@@ -643,11 +652,8 @@ func (s *Service) RunRetention(ctx context.Context, logger interface {
 			if err := s.repo.DeleteOrphanHistogramBuckets(ctx); err != nil {
 				logger.Warn("bpf bucket retention failed", "error", err.Error())
 			}
-			// ClickHouse 镜像同步按同一 cutoff 清理（表级 TTL 只在后台 merge
-			// 时生效，滞后于保留期；此处主动 DELETE 让两层在同一周期收敛）。
-			if err := s.ch.purgeBefore(ctx, cutoff); err != nil {
-				logger.Warn("clickhouse bpf retention failed", "error", err.Error())
-			}
+			// ClickHouse 侧由表级 TTL 在后台 merge 时增量过期，不再每小时
+			// 发 ALTER TABLE DELETE（百万行表的重复 mutation 代价远高于 TTL）。
 			// rollup 分层清理：各层按自己的保留期独立清理（原始层缩短时
 			// 由 rollup 层承担长期留存，故不能用原始层 cutoff）。
 			for _, granularity := range rollupGranularities {

@@ -20,6 +20,7 @@ func TestDeleteAgentCascadesAssetRows(t *testing.T) {
 	}
 	if err := gormDB.AutoMigrate(&model.Agent{}, &model.InstanceIPMapping{}, &model.InstancePackage{},
 		&model.InstancePatch{}, &model.InstancePlugin{}, &model.InstanceSystemArg{},
+		&model.InstanceUser{}, &model.InstanceNIC{}, &model.InstanceDisk{}, &model.InstancePCIDevice{},
 		&model.InstancePluginData{}, &model.AgentCertificate{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -55,6 +56,18 @@ func TestDeleteAgentCascadesAssetRows(t *testing.T) {
 	if err := gormDB.Create(cert).Error; err != nil {
 		t.Fatalf("seed certificate: %v", err)
 	}
+	if err := gormDB.Create(&model.InstanceUser{AgentID: agent.ID, Name: "root"}).Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if err := gormDB.Create(&model.InstanceNIC{AgentID: agent.ID, Name: "eth0"}).Error; err != nil {
+		t.Fatalf("seed nic: %v", err)
+	}
+	if err := gormDB.Create(&model.InstanceDisk{AgentID: agent.ID, MountPoint: "/"}).Error; err != nil {
+		t.Fatalf("seed disk: %v", err)
+	}
+	if err := gormDB.Create(&model.InstancePCIDevice{AgentID: agent.ID, Slot: "00:01.0"}).Error; err != nil {
+		t.Fatalf("seed pci: %v", err)
+	}
 
 	if err := repo.Delete(ctx, agent.ID); err != nil {
 		t.Fatalf("delete agent: %v", err)
@@ -65,9 +78,15 @@ func TestDeleteAgentCascadesAssetRows(t *testing.T) {
 	gormDB.Model(&model.InstancePackage{}).Where("agent_id = ?", agent.ID).Count(&pkgCount)
 	gormDB.Model(&model.InstancePlugin{}).Where("agent_id = ?", agent.ID).Count(&pluginCount)
 	gormDB.Model(&model.AgentCertificate{}).Where("agent_id = ?", agent.ID).Count(&certCount)
-	if mapCount != 0 || pkgCount != 0 || pluginCount != 0 || certCount != 0 {
-		t.Errorf("deleted agent left orphan rows: ip=%d pkg=%d plugin=%d cert=%d",
-			mapCount, pkgCount, pluginCount, certCount)
+	var userCount, nicCount, diskCount, pciCount int64
+	gormDB.Model(&model.InstanceUser{}).Where("agent_id = ?", agent.ID).Count(&userCount)
+	gormDB.Model(&model.InstanceNIC{}).Where("agent_id = ?", agent.ID).Count(&nicCount)
+	gormDB.Model(&model.InstanceDisk{}).Where("agent_id = ?", agent.ID).Count(&diskCount)
+	gormDB.Model(&model.InstancePCIDevice{}).Where("agent_id = ?", agent.ID).Count(&pciCount)
+	if mapCount != 0 || pkgCount != 0 || pluginCount != 0 || certCount != 0 ||
+		userCount != 0 || nicCount != 0 || diskCount != 0 || pciCount != 0 {
+		t.Errorf("deleted agent left orphan rows: ip=%d pkg=%d plugin=%d cert=%d user=%d nic=%d disk=%d pci=%d",
+			mapCount, pkgCount, pluginCount, certCount, userCount, nicCount, diskCount, pciCount)
 	}
 
 	// 其他节点的资产不能被误删。

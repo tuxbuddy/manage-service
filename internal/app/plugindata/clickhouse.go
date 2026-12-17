@@ -219,6 +219,42 @@ func (c *clickhouseStore) List(ctx context.Context, agentID uint64, plugin, grou
 	}
 	sql := fmt.Sprintf("SELECT plugin, version, data_type, group_name, metric_name, num_value, str_value, tags_json, ts, created_at FROM %s.%s WHERE %s ORDER BY ts DESC LIMIT %d FORMAT JSON",
 		c.database, c.table, strings.Join(where, " AND "), limit)
+	return c.queryRows(ctx, agentID, sql)
+}
+
+// ListLatest 返回每个序列（plugin/group/metric/str_value）的最新一行。
+// 下推 LIMIT 1 BY 到 ClickHouse：先在库内按 ts 倒序取每组第一行，再按
+// 时间倒序取前 limit 条，避免「先取 limit 行原始数据再在 Go 侧去重」时
+// 高频指标把低频序列挤出窗口导致结果缺失。
+func (c *clickhouseStore) ListLatest(ctx context.Context, agentID uint64, plugin, group, keyword string,
+	limit int,
+) ([]*model.InstancePluginData, error) {
+	if limit <= 0 || limit > 5000 {
+		limit = 1000
+	}
+	where := []string{fmt.Sprintf("agent_id = %d", agentID)}
+	if plugin != "" {
+		where = append(where, "plugin = "+chQuote(plugin))
+	}
+	if group != "" {
+		where = append(where, "group_name = "+chQuote(group))
+	}
+	if keyword != "" {
+		kw := chQuote(keyword)
+		where = append(where, fmt.Sprintf("(positionCaseInsensitive(metric_name, %s) > 0 OR positionCaseInsensitive(str_value, %s) > 0)", kw, kw))
+	}
+	// dedupeLatest 的键是 plugin + group + metric + (非空 str_value)；
+	// 这里按同列组合分组取 ts 最新，外层再排序以保持与关系库路径一致的
+	// 「最近更新在前」返回顺序。
+	sql := fmt.Sprintf("SELECT plugin, version, data_type, group_name, metric_name, num_value, str_value, tags_json, ts, created_at FROM ("+
+		"SELECT plugin, version, data_type, group_name, metric_name, num_value, str_value, tags_json, ts, created_at "+
+		"FROM %s.%s WHERE %s ORDER BY ts DESC LIMIT 1 BY plugin, group_name, metric_name, str_value"+
+		") ORDER BY ts DESC LIMIT %d FORMAT JSON",
+		c.database, c.table, strings.Join(where, " AND "), limit)
+	return c.queryRows(ctx, agentID, sql)
+}
+
+func (c *clickhouseStore) queryRows(ctx context.Context, agentID uint64, sql string) ([]*model.InstancePluginData, error) {
 	raw, err := c.exec(ctx, sql)
 	if err != nil {
 		return nil, err

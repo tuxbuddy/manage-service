@@ -120,6 +120,13 @@ func New(cfg conf.OTelExportConfig) *Exporter {
 			"endpoint", endpoint)
 		return nil
 	}
+	// ClickHouse 已成为指标/插件数据与内核事件的主存储；本导出器仍以
+	// 关系库游标（metric_samples / bpf_kernel_events 的主键 id）增量拉取，
+	// 在 CH 主存储下这两张表不再有新行。与其静默导出空数据，明确禁用并告警。
+	if conf.GlobalConfig != nil && strings.TrimSpace(conf.GlobalConfig.ClickHouse.URL) != "" {
+		logx.Warn("otel export disabled: ClickHouse is the primary telemetry store; OTel export currently supports the SQLite store only")
+		return nil
+	}
 	registerMetrics()
 	return &Exporter{
 		cfg:      cfg,
