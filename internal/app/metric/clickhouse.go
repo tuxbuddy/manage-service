@@ -42,7 +42,7 @@ func newClickHouseStore(cfg conf.ClickHouseConfig) (*clickhouseStore, error) {
 	store := &clickhouseStore{
 		baseURL: cfg.URL, database: cfg.Database, table: cfg.Table,
 		user: cfg.User, password: cfg.Password,
-		client: &http.Client{Timeout: 30 * time.Second},
+		client: newClickHouseHTTPClient(),
 	}
 	if err := store.ensureTable(context.Background()); err != nil {
 		return nil, err
@@ -327,4 +327,15 @@ func chQuote(value string) string {
 
 func chTime(value time.Time) string {
 	return "toDateTime64('" + value.UTC().Format("2006-01-02 15:04:05.000") + "', 3)"
+}
+
+// newClickHouseHTTPClient 构造 ClickHouse HTTP 客户端。
+// ClickHouse 默认 keep_alive_timeout=3s，Go 默认 Transport 会复用空闲连接 90s；
+// 复用已被服务端关闭的连接会返回 EOF/connection reset，并被上游熔断器计为失败
+// （表现为「clickhouse is temporarily unavailable (circuit open)」）。
+// 集群内本地调用开销极小，直接禁用 keep-alive 避免陈旧连接。
+func newClickHouseHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DisableKeepAlives = true
+	return &http.Client{Timeout: 30 * time.Second, Transport: tr}
 }

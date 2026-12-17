@@ -86,7 +86,7 @@ func newClickHouseMirror(baseURL, database, user, password string) (*clickhouseM
 		baseURL: strings.TrimRight(baseURL, "/"), database: database,
 		bucketTable: "bpf_histogram_buckets", eventTable: "bpf_kernel_events",
 		user: user, password: password,
-		client: &http.Client{Timeout: 30 * time.Second},
+		client: newClickHouseHTTPClient(),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -300,4 +300,15 @@ func (c *clickhouseMirror) execBody(ctx context.Context, sql string, body []byte
 
 func chTime(value time.Time) string {
 	return value.UTC().Format("2006-01-02 15:04:05.000")
+}
+
+// newClickHouseHTTPClient 构造 ClickHouse HTTP 客户端。
+// ClickHouse 默认 keep_alive_timeout=3s，Go 默认 Transport 会复用空闲连接 90s；
+// 复用已被服务端关闭的连接会返回 EOF/connection reset，并被上游熔断器计为失败
+// （表现为「clickhouse is temporarily unavailable (circuit open)」）。
+// 集群内本地调用开销极小，直接禁用 keep-alive 避免陈旧连接。
+func newClickHouseHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DisableKeepAlives = true
+	return &http.Client{Timeout: 30 * time.Second, Transport: tr}
 }
