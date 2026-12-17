@@ -131,6 +131,112 @@ func relayPerform(t *testing.T, h *server.Hertz, method, path, body string, head
 	return rec.Code, envelope.Code, envelope.Message, envelope.Data
 }
 
+func TestRelayNodeHAConfigAndManifest(t *testing.T) {
+	env := newRelayEnv(t)
+	base := "/api/v1/projects/" + itoa(env.project.ID) + "/relay/nodes"
+	createBody := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"ha-node","node_id":"/ha/a/b"}`
+	status, code, msg, data := relayPerform(t, env.h, http.MethodPost, base, createBody)
+	if status != 200 || code != 0 {
+		t.Fatalf("create status=%d code=%d msg=%s", status, code, msg)
+	}
+	node, _ := data["node"].(map[string]any)
+	id := uint64(node["id"].(float64))
+	ha, _ := node["ha"].(map[string]any)
+	if ha == nil || ha["enabled"] != false || ha["failback"] != false {
+		t.Fatalf("ha defaults = %+v, want enabled=false failback=false", ha)
+	}
+	nodePath := "/api/v1/relay/nodes/" + itoa(id)
+	status, code, _, data = relayPerform(t, env.h, http.MethodGet, nodePath+"/yaml", "")
+	if status != 200 || code != 0 {
+		t.Fatalf("yaml status=%d code=%d", status, code)
+	}
+	plainYAML, _ := data["yaml"].(string)
+	if strings.Contains(plainYAML, "ha:") {
+		t.Fatalf("ha disabled manifest should omit ha section:\n%s", plainYAML)
+	}
+
+	dupLinks := `"links":[{"peer_id":"/ha/a","addr":"127.0.0.1:1","dial":"self","priority":0},` +
+		`{"peer_id":"/ha/a","addr":"127.0.0.1:2","dial":"self","priority":1}]`
+	disabledDup := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"ha-node","node_id":"/ha/a/b","enabled":true,` + dupLinks + `}`
+	if _, code, msg, _ := relayPerform(t, env.h, http.MethodPut, nodePath, disabledDup); code == 0 || !strings.Contains(msg, "duplicate peer_id") {
+		t.Fatalf("duplicate peer without HA accepted: code=%d msg=%s", code, msg)
+	}
+
+	samePriority := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"ha-node","node_id":"/ha/a/b","enabled":true,` +
+		`"ha":{"enabled":true,"failback":false},"links":[` +
+		`{"peer_id":"/ha/a","addr":"127.0.0.1:1","dial":"self","priority":0},` +
+		`{"peer_id":"/ha/a","addr":"127.0.0.1:2","dial":"self","priority":0}]}`
+	if _, code, msg, _ := relayPerform(t, env.h, http.MethodPut, nodePath, samePriority); code == 0 || !strings.Contains(msg, "same priority") {
+		t.Fatalf("same priority duplicate accepted: code=%d msg=%s", code, msg)
+	}
+	descDup := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"ha-node","node_id":"/ha/a/b","enabled":true,` +
+		`"ha":{"enabled":true},"links":[` +
+		`{"peer_id":"/ha/a/b/c","addr":"127.0.0.1:1","dial":"self","priority":0},` +
+		`{"peer_id":"/ha/a/b/c","addr":"127.0.0.1:2","dial":"self","priority":1}]}`
+	if _, code, msg, _ := relayPerform(t, env.h, http.MethodPut, nodePath, descDup); code == 0 || !strings.Contains(msg, "upstream parent") {
+		t.Fatalf("descendant duplicate accepted: code=%d msg=%s", code, msg)
+	}
+
+	valid := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"ha-node","node_id":"/ha/a/b","enabled":true,` +
+		`"ha":{"enabled":true,"failback":true},"links":[` +
+		`{"peer_id":"/ha/a","addr":"127.0.0.1:1","dial":"self","priority":0},` +
+		`{"peer_id":"/ha/a","addr":"127.0.0.1:2","dial":"self","priority":1}],` +
+		`"ingress":[{"listen":"127.0.0.1:18090","target":"/ha/a/b/c","service":"http"}]}`
+	status, code, msg, data = relayPerform(t, env.h, http.MethodPut, nodePath, valid)
+	if status != 200 || code != 0 {
+		t.Fatalf("update HA status=%d code=%d msg=%s", status, code, msg)
+	}
+	node, _ = data["node"].(map[string]any)
+	ha, _ = node["ha"].(map[string]any)
+	if ha == nil || ha["enabled"] != true || ha["failback"] != true {
+		t.Fatalf("updated ha = %+v", ha)
+	}
+	links, _ := node["links"].([]any)
+	if len(links) != 2 || links[1].(map[string]any)["priority"].(float64) != 1 {
+		t.Fatalf("updated links = %+v", node["links"])
+	}
+	status, code, _, data = relayPerform(t, env.h, http.MethodGet, nodePath+"/yaml", "")
+	if status != 200 || code != 0 {
+		t.Fatalf("yaml HA status=%d code=%d", status, code)
+	}
+	yamlText, _ := data["yaml"].(string)
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
+		t.Fatalf("yaml invalid: %v\n%s", err, yamlText)
+	}
+	relayDoc, _ := doc["relay"].(map[string]any)
+	haDoc, _ := relayDoc["ha"].(map[string]any)
+	if haDoc == nil || haDoc["enabled"] != true || haDoc["failback"] != true {
+		t.Fatalf("manifest ha = %+v\n%s", haDoc, yamlText)
+	}
+	linkDocs, _ := relayDoc["links"].([]any)
+	if len(linkDocs) != 2 || linkDocs[1].(map[string]any)["priority"] != 1 {
+		t.Fatalf("manifest links = %+v\n%s", linkDocs, yamlText)
+	}
+
+	// 关闭 ha 且恢复单链路：清单不再渲染 ha 段。
+	off := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"ha-node","node_id":"/ha/a/b","enabled":true,` +
+		`"ha":{"enabled":false,"failback":true},"links":[{"peer_id":"/ha/a","addr":"127.0.0.1:1","dial":"self"}],` +
+		`"ingress":[{"listen":"127.0.0.1:18090","target":"/ha/a/b/c","service":"http"}]}`
+	status, code, msg, data = relayPerform(t, env.h, http.MethodPut, nodePath, off)
+	if status != 200 || code != 0 {
+		t.Fatalf("disable HA status=%d code=%d msg=%s", status, code, msg)
+	}
+	node, _ = data["node"].(map[string]any)
+	ha, _ = node["ha"].(map[string]any)
+	if ha == nil || ha["enabled"] != false || ha["failback"] != false {
+		t.Fatalf("disabled ha view = %+v, want failback cleared", ha)
+	}
+	status, code, _, data = relayPerform(t, env.h, http.MethodGet, nodePath+"/yaml", "")
+	if status != 200 || code != 0 {
+		t.Fatalf("yaml off status=%d code=%d", status, code)
+	}
+	plainYAML, _ = data["yaml"].(string)
+	if strings.Contains(plainYAML, "ha:") {
+		t.Fatalf("HA disabled manifest should omit ha section:\n%s", plainYAML)
+	}
+}
+
 func TestRelayNodeE2EConfigAndManifest(t *testing.T) {
 	env := newRelayEnv(t)
 	base := "/api/v1/projects/" + itoa(env.project.ID) + "/relay/nodes"

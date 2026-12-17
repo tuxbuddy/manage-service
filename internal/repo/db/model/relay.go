@@ -26,6 +26,7 @@ type RelayNode struct {
 	TLSJSON       string `gorm:"column:tls_json;type:text" json:"-"`
 	TelemetryJSON string `gorm:"column:telemetry_json;type:text" json:"-"`
 	E2EJSON       string `gorm:"column:e2e_json;type:text" json:"-"`
+	HAJSON        string `gorm:"column:ha_json;type:text" json:"-"`
 	// LastApplyTaskID / LastAppliedAt 记录最近一次下发到节点的运维任务。
 	LastApplyTaskID uint64     `gorm:"not null;default:0" json:"last_apply_task_id"`
 	LastAppliedAt   *time.Time `json:"last_applied_at,omitempty"`

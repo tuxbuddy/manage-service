@@ -3598,6 +3598,21 @@
         ],
         "type": "object"
       },
+      "internal.app.relay.HA": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "failback": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "failback"
+        ],
+        "type": "object"
+      },
       "internal.app.relay.Ingress": {
         "properties": {
           "e2e": {
@@ -3760,6 +3775,9 @@
           },
           "peer_id": {
             "type": "string"
+          },
+          "priority": {
+            "type": "integer"
           }
         },
         "required": [
@@ -3786,6 +3804,9 @@
               "$ref": "#/components/schemas/internal.app.relay.Expose"
             },
             "type": "array"
+          },
+          "ha": {
+            "$ref": "#/components/schemas/internal.app.relay.HA"
           },
           "ingress": {
             "items": {
@@ -3830,7 +3851,8 @@
           "limits",
           "tls",
           "telemetry",
-          "e2e"
+          "e2e",
+          "ha"
         ],
         "type": "object"
       },
@@ -3944,6 +3966,9 @@
             },
             "type": "array"
           },
+          "ha": {
+            "$ref": "#/components/schemas/internal.app.relay.HA"
+          },
           "id": {
             "format": "int64",
             "type": "integer"
@@ -4013,6 +4038,7 @@
           "tls",
           "telemetry",
           "e2e",
+          "ha",
           "last_apply_task_id",
           "created_at",
           "updated_at",

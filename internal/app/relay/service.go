@@ -58,10 +58,19 @@ type Telemetry struct {
 }
 
 // Link 是一条到对端节点的隧道链路（dial: self=本节点出站；peer=对端出站）。
+// Priority 用于同一父 peer_id 多条链路（main/backup，0 最高，默认 0，需 ha.enabled=true）。
 type Link struct {
-	PeerID string `json:"peer_id" yaml:"peer_id"`
-	Addr   string `json:"addr" yaml:"addr"`
-	Dial   string `json:"dial" yaml:"dial"`
+	PeerID   string `json:"peer_id" yaml:"peer_id"`
+	Addr     string `json:"addr" yaml:"addr"`
+	Dial     string `json:"dial" yaml:"dial"`
+	Priority int    `json:"priority,omitempty" yaml:"priority,omitempty"`
+}
+
+// HA 是双上游主备配置（manage-agent#104）：默认关闭；开启后允许同一父 peer_id 多条链路，
+// priority 数值越小越优先；failback 默认 false（主恢复后不自动回切）。
+type HA struct {
+	Enabled  bool `json:"enabled" yaml:"enabled"`
+	Failback bool `json:"failback" yaml:"failback"`
 }
 
 // Expose 是端点服务白名单项（服务名 → 本地地址 + 来源 ACL）。
@@ -129,6 +138,7 @@ type NodeInput struct {
 	TLS       TLS       `json:"tls"`
 	Telemetry Telemetry `json:"telemetry"`
 	E2E       E2E       `json:"e2e"`
+	HA        HA        `json:"ha"`
 }
 
 // PluginState 是节点上 relay 插件的最近清单快照（来自 instance_plugins）。
@@ -160,6 +170,7 @@ type View struct {
 	TLS             TLS         `json:"tls"`
 	Telemetry       Telemetry   `json:"telemetry"`
 	E2E             E2E         `json:"e2e"`
+	HA              HA          `json:"ha"`
 	LastApplyTaskID uint64      `json:"last_apply_task_id"`
 	LastAppliedAt   *time.Time  `json:"last_applied_at,omitempty"`
 	CreatedAt       time.Time   `json:"created_at"`
@@ -489,6 +500,10 @@ func (s *Service) renderManifest(ctx context.Context, row *model.RelayNode) (str
 			Telemetry: parsed.Telemetry,
 		},
 	}
+	// ha 默认关闭时不渲染 ha 段，保持关闭态清单与旧版逐字节一致。
+	if parsed.HA.Enabled {
+		manifest.Relay.HA = &manifestHA{Enabled: true, Failback: parsed.HA.Failback}
+	}
 	// e2e 默认关闭时不渲染 e2e 段，保持关闭态清单与旧版逐字节一致。
 	if parsed.E2E.Enabled {
 		manifest.Relay.E2E = &manifestE2E{Enabled: true, TLS: parsed.E2E.TLS}
@@ -645,6 +660,7 @@ type normalizedInput struct {
 	TLS          TLS
 	Telemetry    Telemetry
 	E2E          E2E
+	HA           HA
 }
 
 func normalizeInput(in NodeInput, isUpdate bool, certIssuanceEnabled bool) (normalizedInput, error) {
@@ -673,13 +689,24 @@ func normalizeInput(in NodeInput, isUpdate bool, certIssuanceEnabled bool) (norm
 		}
 	}
 
+	// ha：默认关闭；关闭时 clear failback，保持与旧版等价的零值视图/清单。
+	out.HA = HA{Enabled: in.HA.Enabled, Failback: in.HA.Failback}
+	if !out.HA.Enabled {
+		out.HA.Failback = false
+	}
+
 	// links
-	seenPeer := map[string]bool{}
+	type seenPeerInfo struct {
+		dial       string
+		priorities map[int]bool
+	}
+	seenPeer := map[string]*seenPeerInfo{}
 	for i := range in.Links {
 		link := Link{
-			PeerID: strings.TrimSpace(in.Links[i].PeerID),
-			Addr:   strings.TrimSpace(in.Links[i].Addr),
-			Dial:   strings.ToLower(strings.TrimSpace(in.Links[i].Dial)),
+			PeerID:   strings.TrimSpace(in.Links[i].PeerID),
+			Addr:     strings.TrimSpace(in.Links[i].Addr),
+			Dial:     strings.ToLower(strings.TrimSpace(in.Links[i].Dial)),
+			Priority: in.Links[i].Priority,
 		}
 		if link.Dial == "" {
 			link.Dial = "self"
@@ -693,10 +720,9 @@ func normalizeInput(in NodeInput, isUpdate bool, certIssuanceEnabled bool) (norm
 		if !isPrefix(link.PeerID, out.NodeID) && !isPrefix(out.NodeID, link.PeerID) {
 			return out, apperrors.BadRequest(fmt.Sprintf("links[%d].peer_id must be an ancestor or descendant of node_id", i))
 		}
-		if seenPeer[link.PeerID] {
-			return out, apperrors.BadRequest(fmt.Sprintf("links[%d]: duplicate peer_id %q", i, link.PeerID))
+		if link.Priority < 0 {
+			return out, apperrors.BadRequest(fmt.Sprintf("links[%d].priority must be >= 0", i))
 		}
-		seenPeer[link.PeerID] = true
 		switch link.Dial {
 		case "self":
 			if link.Addr == "" {
@@ -714,6 +740,24 @@ func normalizeInput(in NodeInput, isUpdate bool, certIssuanceEnabled bool) (norm
 		default:
 			return out, apperrors.BadRequest(fmt.Sprintf("links[%d].dial must be self or peer", i))
 		}
+		if prev, ok := seenPeer[link.PeerID]; ok {
+			if !out.HA.Enabled {
+				return out, apperrors.BadRequest(fmt.Sprintf("links[%d]: duplicate peer_id %q", i, link.PeerID))
+			}
+			if link.PeerID == out.NodeID || !isPrefix(link.PeerID, out.NodeID) {
+				return out, apperrors.BadRequest(fmt.Sprintf("links[%d]: duplicate peer_id %q is only allowed for upstream parent links", i, link.PeerID))
+			}
+			if prev.dial != "self" || link.Dial != "self" {
+				return out, apperrors.BadRequest(fmt.Sprintf("links[%d]: duplicate peer_id %q requires dial=self", i, link.PeerID))
+			}
+			if prev.priorities[link.Priority] {
+				return out, apperrors.BadRequest(fmt.Sprintf("links[%d]: duplicate peer_id %q with same priority %d", i, link.PeerID, link.Priority))
+			}
+			prev.priorities[link.Priority] = true
+			out.Links = append(out.Links, link)
+			continue
+		}
+		seenPeer[link.PeerID] = &seenPeerInfo{dial: link.Dial, priorities: map[int]bool{link.Priority: true}}
 		out.Links = append(out.Links, link)
 	}
 
@@ -983,6 +1027,9 @@ func fillJSONColumns(row *model.RelayNode, in normalizedInput) error {
 	if row.E2EJSON, err = marshal(in.E2E); err != nil {
 		return err
 	}
+	if row.HAJSON, err = marshal(in.HA); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -997,6 +1044,7 @@ type parsedNode struct {
 	TLS       TLS
 	Telemetry Telemetry
 	E2E       E2E
+	HA        HA
 }
 
 func nodeFromModel(row *model.RelayNode) (parsedNode, error) {
@@ -1033,6 +1081,9 @@ func nodeFromModel(row *model.RelayNode) (parsedNode, error) {
 		return out, err
 	}
 	if err := decode(row.E2EJSON, &out.E2E); err != nil {
+		return out, err
+	}
+	if err := decode(row.HAJSON, &out.HA); err != nil {
 		return out, err
 	}
 	if strings.TrimSpace(out.Telemetry.PushInterval) == "" {
@@ -1072,7 +1123,7 @@ func (s *Service) toView(row *model.RelayNode, agent *model.Agent, plugin *model
 		Name: row.Name, NodeID: row.NodeID, Enabled: row.Enabled, Listen: row.Listen,
 		Links: parsed.Links, Expose: parsed.Expose, Ingress: parsed.Ingress,
 		Limits: parsed.Limits, TLS: parsed.TLS, Telemetry: parsed.Telemetry,
-		E2E:             parsed.E2E,
+		E2E: parsed.E2E, HA: parsed.HA,
 		LastApplyTaskID: row.LastApplyTaskID, LastAppliedAt: row.LastAppliedAt,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
@@ -1115,8 +1166,14 @@ type manifestRelay struct {
 	Limits    Limits         `yaml:"limits"`
 	Telemetry Telemetry      `yaml:"telemetry"`
 	E2E       *manifestE2E   `yaml:"e2e,omitempty"`
+	HA        *manifestHA    `yaml:"ha,omitempty"`
 	ACL       *manifestACL   `yaml:"acl,omitempty"`
 	Audit     *manifestAudit `yaml:"audit,omitempty"`
+}
+
+type manifestHA struct {
+	Enabled  bool `yaml:"enabled"`
+	Failback bool `yaml:"failback"`
 }
 
 type manifestE2E struct {
