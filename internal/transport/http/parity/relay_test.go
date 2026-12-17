@@ -131,6 +131,119 @@ func relayPerform(t *testing.T, h *server.Hertz, method, path, body string, head
 	return rec.Code, envelope.Code, envelope.Message, envelope.Data
 }
 
+func TestRelayNodeE2EConfigAndManifest(t *testing.T) {
+	env := newRelayEnv(t)
+	base := "/api/v1/projects/" + itoa(env.project.ID) + "/relay/nodes"
+	createBody := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"e2e-node","node_id":"/e2e/a"}`
+	status, code, msg, data := relayPerform(t, env.h, http.MethodPost, base, createBody)
+	if status != 200 || code != 0 {
+		t.Fatalf("create status=%d code=%d msg=%s", status, code, msg)
+	}
+	node, _ := data["node"].(map[string]any)
+	id := uint64(node["id"].(float64))
+	e2e, _ := node["e2e"].(map[string]any)
+	if e2e == nil || e2e["enabled"] != false {
+		t.Fatalf("e2e defaults = %+v, want enabled=false", e2e)
+	}
+	nodePath := "/api/v1/relay/nodes/" + itoa(id)
+	status, code, _, data = relayPerform(t, env.h, http.MethodGet, nodePath+"/yaml", "")
+	if status != 200 || code != 0 {
+		t.Fatalf("yaml status=%d code=%d", status, code)
+	}
+	plainYAML, _ := data["yaml"].(string)
+	if strings.Contains(plainYAML, "e2e:") {
+		t.Fatalf("e2e disabled manifest should omit e2e section:\n%s", plainYAML)
+	}
+	if strings.Contains(plainYAML, "\n    e2e: true") {
+		t.Fatalf("e2e disabled manifest should omit entry e2e fields:\n%s", plainYAML)
+	}
+
+	// 条目开启 e2e 但总开关关闭 → 明确拒绝。
+	disabledWithEntry := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"e2e-node","node_id":"/e2e/a","enabled":true,` +
+		`"ingress":[{"listen":"127.0.0.1:18090","target":"/e2e/a/b","service":"http","e2e":true}]}`
+	if _, code, msg, _ := relayPerform(t, env.h, http.MethodPut, nodePath, disabledWithEntry); code == 0 || !strings.Contains(msg, "e2e.enabled=true") {
+		t.Fatalf("entry e2e without e2e.enabled accepted: code=%d msg=%s", code, msg)
+	}
+	disabledExpose := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"e2e-node","node_id":"/e2e/a","enabled":true,` +
+		`"expose":[{"name":"http","addr":"127.0.0.1:18081","e2e":true}]}`
+	if _, code, msg, _ := relayPerform(t, env.h, http.MethodPut, nodePath, disabledExpose); code == 0 || !strings.Contains(msg, "e2e.enabled=true") {
+		t.Fatalf("expose e2e without e2e.enabled accepted: code=%d msg=%s", code, msg)
+	}
+	// 开启但证书/服务名缺失 → 拒绝。
+	missingTLS := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"e2e-node","node_id":"/e2e/a","e2e":{"enabled":true}}`
+	if _, code, msg, _ := relayPerform(t, env.h, http.MethodPut, nodePath, missingTLS); code == 0 || !strings.Contains(msg, "e2e.tls") {
+		t.Fatalf("e2e missing tls accepted: code=%d msg=%s", code, msg)
+	}
+	missingName := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"e2e-node","node_id":"/e2e/a","e2e":{"enabled":true,` +
+		`"tls":{"ca_file":"/etc/relay-tls/ca.crt","cert_file":"/etc/relay-tls/a.crt","key_file":"/etc/relay-tls/a.key"}}}`
+	if _, code, msg, _ := relayPerform(t, env.h, http.MethodPut, nodePath, missingName); code == 0 || !strings.Contains(msg, "server_name") {
+		t.Fatalf("e2e missing server_name accepted: code=%d msg=%s", code, msg)
+	}
+
+	// 合法配置：持久化、视图回读与清单渲染。
+	validBody := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"e2e-node","node_id":"/e2e/a","enabled":true,` +
+		`"listen":"0.0.0.0:19443",` +
+		`"ingress":[{"listen":"0.0.0.0:18090","target":"/e2e/a/b","service":"http","e2e":true}],` +
+		`"tls":{"ca_file":"/etc/relay-tls/ca.crt","cert_file":"/etc/relay-tls/a.crt","key_file":"/etc/relay-tls/a.key"},` +
+		`"e2e":{"enabled":true,"tls":{"ca_file":"/etc/relay-tls/ca.crt","cert_file":"/etc/relay-tls/a.crt","key_file":"/etc/relay-tls/a.key","server_name":"relay-d"}}}`
+	status, code, msg, data = relayPerform(t, env.h, http.MethodPut, nodePath, validBody)
+	if status != 200 || code != 0 {
+		t.Fatalf("update e2e status=%d code=%d msg=%s", status, code, msg)
+	}
+	node, _ = data["node"].(map[string]any)
+	e2e, _ = node["e2e"].(map[string]any)
+	if e2e == nil || e2e["enabled"] != true {
+		t.Fatalf("updated e2e = %+v", e2e)
+	}
+	e2eTLS, _ := e2e["tls"].(map[string]any)
+	if e2eTLS == nil || e2eTLS["server_name"] != "relay-d" || e2eTLS["cert_file"] != "/etc/relay-tls/a.crt" {
+		t.Fatalf("updated e2e.tls = %+v", e2eTLS)
+	}
+	ingress, _ := node["ingress"].([]any)
+	if len(ingress) != 1 || ingress[0].(map[string]any)["e2e"] != true {
+		t.Fatalf("updated ingress e2e = %+v", node["ingress"])
+	}
+	status, code, _, data = relayPerform(t, env.h, http.MethodGet, nodePath+"/yaml", "")
+	if status != 200 || code != 0 {
+		t.Fatalf("yaml e2e status=%d code=%d", status, code)
+	}
+	yamlText, _ := data["yaml"].(string)
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
+		t.Fatalf("yaml invalid: %v\n%s", err, yamlText)
+	}
+	relayDoc, _ := doc["relay"].(map[string]any)
+	e2eDoc, _ := relayDoc["e2e"].(map[string]any)
+	if e2eDoc == nil || e2eDoc["enabled"] != true {
+		t.Fatalf("manifest e2e section missing: %+v\n%s", relayDoc, yamlText)
+	}
+	e2eTLSDoc, _ := e2eDoc["tls"].(map[string]any)
+	if e2eTLSDoc == nil || e2eTLSDoc["server_name"] != "relay-d" || e2eTLSDoc["ca_file"] != "/etc/relay-tls/ca.crt" {
+		t.Fatalf("manifest e2e tls = %+v\n%s", e2eTLSDoc, yamlText)
+	}
+	ingressDoc, _ := relayDoc["ingress"].([]any)
+	if len(ingressDoc) != 1 || ingressDoc[0].(map[string]any)["e2e"] != true {
+		t.Fatalf("manifest ingress e2e = %+v\n%s", ingressDoc, yamlText)
+	}
+
+	// 关闭 e2e 后清单恢复无 e2e 段（默认关零残留）。
+	offBody := `{"agent_id":` + itoa(env.agent.ID) + `,"name":"e2e-node","node_id":"/e2e/a","enabled":true,` +
+		`"ingress":[{"listen":"0.0.0.0:18090","target":"/e2e/a/b","service":"http"}],` +
+		`"tls":{"ca_file":"/etc/relay-tls/ca.crt","cert_file":"/etc/relay-tls/a.crt","key_file":"/etc/relay-tls/a.key"}}`
+	status, code, msg, _ = relayPerform(t, env.h, http.MethodPut, nodePath, offBody)
+	if status != 200 || code != 0 {
+		t.Fatalf("disable e2e status=%d code=%d msg=%s", status, code, msg)
+	}
+	status, code, _, data = relayPerform(t, env.h, http.MethodGet, nodePath+"/yaml", "")
+	if status != 200 || code != 0 {
+		t.Fatalf("yaml off status=%d code=%d", status, code)
+	}
+	plainYAML, _ = data["yaml"].(string)
+	if strings.Contains(plainYAML, "e2e:") {
+		t.Fatalf("e2e disabled again manifest should omit e2e section:\n%s", plainYAML)
+	}
+}
+
 func TestRelayNodeCRUDAndApply(t *testing.T) {
 	env := newRelayEnv(t)
 	base := "/api/v1/projects/" + itoa(env.project.ID) + "/relay/nodes"

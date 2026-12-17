@@ -3535,6 +3535,44 @@
         ],
         "type": "object"
       },
+      "internal.app.relay.E2E": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "tls": {
+            "$ref": "#/components/schemas/internal.app.relay.E2ETLS"
+          }
+        },
+        "required": [
+          "enabled",
+          "tls"
+        ],
+        "type": "object"
+      },
+      "internal.app.relay.E2ETLS": {
+        "properties": {
+          "ca_file": {
+            "type": "string"
+          },
+          "cert_file": {
+            "type": "string"
+          },
+          "key_file": {
+            "type": "string"
+          },
+          "server_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ca_file",
+          "cert_file",
+          "key_file",
+          "server_name"
+        ],
+        "type": "object"
+      },
       "internal.app.relay.Expose": {
         "properties": {
           "addr": {
@@ -3545,6 +3583,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "e2e": {
+            "type": "boolean"
           },
           "name": {
             "type": "string"
@@ -3559,6 +3600,9 @@
       },
       "internal.app.relay.Ingress": {
         "properties": {
+          "e2e": {
+            "type": "boolean"
+          },
           "listen": {
             "type": "string"
           },
@@ -3731,6 +3775,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "e2e": {
+            "$ref": "#/components/schemas/internal.app.relay.E2E"
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -3782,7 +3829,8 @@
           "ingress",
           "limits",
           "tls",
-          "telemetry"
+          "telemetry",
+          "e2e"
         ],
         "type": "object"
       },
@@ -3884,6 +3932,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "e2e": {
+            "$ref": "#/components/schemas/internal.app.relay.E2E"
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -3961,6 +4012,7 @@
           "limits",
           "tls",
           "telemetry",
+          "e2e",
           "last_apply_task_id",
           "created_at",
           "updated_at",

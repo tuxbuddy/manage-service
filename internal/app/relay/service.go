@@ -69,6 +69,8 @@ type Expose struct {
 	Name      string   `json:"name" yaml:"name"`
 	Addr      string   `json:"addr" yaml:"addr"`
 	AllowFrom []string `json:"allow_from" yaml:"allow_from,omitempty"`
+	// E2E 为 true 时该服务要求 A↔D 内层 TLS 加密（需 e2e.enabled=true 且入口一致）。
+	E2E bool `json:"e2e,omitempty" yaml:"e2e,omitempty"`
 }
 
 // Ingress 是入口本地端口转发项。
@@ -76,6 +78,8 @@ type Ingress struct {
 	Listen  string `json:"listen" yaml:"listen"`
 	Target  string `json:"target" yaml:"target"`
 	Service string `json:"service" yaml:"service"`
+	// E2E 为 true 时该入口转发使用 A↔D 内层 TLS 加密（需 e2e.enabled=true）。
+	E2E bool `json:"e2e,omitempty" yaml:"e2e,omitempty"`
 }
 
 // Limits 是节点限额。
@@ -97,6 +101,20 @@ type TLS struct {
 	CRLFile        string `json:"crl_file" yaml:"crl_file,omitempty"`
 }
 
+// E2ETLS 是 A↔D 内层 TLS 1.3 双向认证证书配置（手工路径；与 relay 插件同口径）。
+type E2ETLS struct {
+	CAFile     string `json:"ca_file" yaml:"ca_file"`
+	CertFile   string `json:"cert_file" yaml:"cert_file"`
+	KeyFile    string `json:"key_file" yaml:"key_file"`
+	ServerName string `json:"server_name" yaml:"server_name"`
+}
+
+// E2E 是端到端内层加密总开关与证书配置（默认关闭；关闭时清单不渲染 e2e 段）。
+type E2E struct {
+	Enabled bool   `json:"enabled" yaml:"enabled"`
+	TLS     E2ETLS `json:"tls" yaml:"tls"`
+}
+
 // NodeInput 是创建/更新中继节点的入参。
 type NodeInput struct {
 	AgentID   uint64    `json:"agent_id"`
@@ -110,6 +128,7 @@ type NodeInput struct {
 	Limits    Limits    `json:"limits"`
 	TLS       TLS       `json:"tls"`
 	Telemetry Telemetry `json:"telemetry"`
+	E2E       E2E       `json:"e2e"`
 }
 
 // PluginState 是节点上 relay 插件的最近清单快照（来自 instance_plugins）。
@@ -140,6 +159,7 @@ type View struct {
 	Limits          Limits      `json:"limits"`
 	TLS             TLS         `json:"tls"`
 	Telemetry       Telemetry   `json:"telemetry"`
+	E2E             E2E         `json:"e2e"`
 	LastApplyTaskID uint64      `json:"last_apply_task_id"`
 	LastAppliedAt   *time.Time  `json:"last_applied_at,omitempty"`
 	CreatedAt       time.Time   `json:"created_at"`
@@ -469,6 +489,10 @@ func (s *Service) renderManifest(ctx context.Context, row *model.RelayNode) (str
 			Telemetry: parsed.Telemetry,
 		},
 	}
+	// e2e 默认关闭时不渲染 e2e 段，保持关闭态清单与旧版逐字节一致。
+	if parsed.E2E.Enabled {
+		manifest.Relay.E2E = &manifestE2E{Enabled: true, TLS: parsed.E2E.TLS}
+	}
 	// ACL/审计开关关闭时不渲染对应段，保持与 r32 清单逐字节一致。
 	if s.aclEnabled {
 		rules, lerr := s.aclRules.ListByProject(ctx, row.ProjectID)
@@ -620,6 +644,7 @@ type normalizedInput struct {
 	Limits       Limits
 	TLS          TLS
 	Telemetry    Telemetry
+	E2E          E2E
 }
 
 func normalizeInput(in NodeInput, isUpdate bool, certIssuanceEnabled bool) (normalizedInput, error) {
@@ -698,6 +723,7 @@ func normalizeInput(in NodeInput, isUpdate bool, certIssuanceEnabled bool) (norm
 		item := Expose{
 			Name: strings.TrimSpace(in.Expose[i].Name),
 			Addr: strings.TrimSpace(in.Expose[i].Addr),
+			E2E:  in.Expose[i].E2E,
 		}
 		if item.Name == "" {
 			return out, apperrors.BadRequest(fmt.Sprintf("expose[%d].name is required", i))
@@ -726,6 +752,7 @@ func normalizeInput(in NodeInput, isUpdate bool, certIssuanceEnabled bool) (norm
 			Listen:  strings.TrimSpace(in.Ingress[i].Listen),
 			Target:  strings.TrimSpace(in.Ingress[i].Target),
 			Service: strings.TrimSpace(in.Ingress[i].Service),
+			E2E:     in.Ingress[i].E2E,
 		}
 		if err := validateHostPort(item.Listen); err != nil {
 			return out, apperrors.BadRequest(fmt.Sprintf("ingress[%d].listen: %v", i, err))
@@ -806,6 +833,37 @@ func normalizeInput(in NodeInput, isUpdate bool, certIssuanceEnabled bool) (norm
 		}
 		if out.TLS.VerifyIdentity && tlsSet == 0 {
 			return out, apperrors.BadRequest("tls.verify_identity requires tls.ca_file, cert_file and key_file (mTLS)")
+		}
+	}
+
+	// e2e：默认关闭；开启时内层 TLS 四项必填；条目 e2e=true 必须总开关开启（与插件 Validate 同口径）。
+	out.E2E = E2E{
+		Enabled: in.E2E.Enabled,
+		TLS: E2ETLS{
+			CAFile:     strings.TrimSpace(in.E2E.TLS.CAFile),
+			CertFile:   strings.TrimSpace(in.E2E.TLS.CertFile),
+			KeyFile:    strings.TrimSpace(in.E2E.TLS.KeyFile),
+			ServerName: strings.TrimSpace(in.E2E.TLS.ServerName),
+		},
+	}
+	if !out.E2E.Enabled {
+		for i, item := range out.Expose {
+			if item.E2E {
+				return out, apperrors.BadRequest(fmt.Sprintf("expose[%d].e2e requires e2e.enabled=true", i))
+			}
+		}
+		for i, item := range out.Ingress {
+			if item.E2E {
+				return out, apperrors.BadRequest(fmt.Sprintf("ingress[%d].e2e requires e2e.enabled=true", i))
+			}
+		}
+		out.E2E.TLS = E2ETLS{}
+	} else {
+		if out.E2E.TLS.CAFile == "" || out.E2E.TLS.CertFile == "" || out.E2E.TLS.KeyFile == "" {
+			return out, apperrors.BadRequest("e2e.tls: ca_file, cert_file and key_file must all be set")
+		}
+		if out.E2E.TLS.ServerName == "" {
+			return out, apperrors.BadRequest("e2e.tls.server_name is required")
 		}
 	}
 
@@ -922,6 +980,9 @@ func fillJSONColumns(row *model.RelayNode, in normalizedInput) error {
 	if row.TelemetryJSON, err = marshal(in.Telemetry); err != nil {
 		return err
 	}
+	if row.E2EJSON, err = marshal(in.E2E); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -935,6 +996,7 @@ type parsedNode struct {
 	Limits    Limits
 	TLS       TLS
 	Telemetry Telemetry
+	E2E       E2E
 }
 
 func nodeFromModel(row *model.RelayNode) (parsedNode, error) {
@@ -968,6 +1030,9 @@ func nodeFromModel(row *model.RelayNode) (parsedNode, error) {
 		return out, err
 	}
 	if err := decode(row.TelemetryJSON, &out.Telemetry); err != nil {
+		return out, err
+	}
+	if err := decode(row.E2EJSON, &out.E2E); err != nil {
 		return out, err
 	}
 	if strings.TrimSpace(out.Telemetry.PushInterval) == "" {
@@ -1007,6 +1072,7 @@ func (s *Service) toView(row *model.RelayNode, agent *model.Agent, plugin *model
 		Name: row.Name, NodeID: row.NodeID, Enabled: row.Enabled, Listen: row.Listen,
 		Links: parsed.Links, Expose: parsed.Expose, Ingress: parsed.Ingress,
 		Limits: parsed.Limits, TLS: parsed.TLS, Telemetry: parsed.Telemetry,
+		E2E:             parsed.E2E,
 		LastApplyTaskID: row.LastApplyTaskID, LastAppliedAt: row.LastAppliedAt,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
@@ -1048,8 +1114,14 @@ type manifestRelay struct {
 	Ingress   []Ingress      `yaml:"ingress"`
 	Limits    Limits         `yaml:"limits"`
 	Telemetry Telemetry      `yaml:"telemetry"`
+	E2E       *manifestE2E   `yaml:"e2e,omitempty"`
 	ACL       *manifestACL   `yaml:"acl,omitempty"`
 	Audit     *manifestAudit `yaml:"audit,omitempty"`
+}
+
+type manifestE2E struct {
+	Enabled bool   `yaml:"enabled"`
+	TLS     E2ETLS `yaml:"tls"`
 }
 
 type manifestACL struct {
