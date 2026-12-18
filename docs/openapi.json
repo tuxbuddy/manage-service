@@ -8619,7 +8619,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 416 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 100/233；GET query 参数 21/177；响应 data 逐字段声明 302/416。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 418 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 100/233；GET query 参数 21/179；响应 data 逐字段声明 302/418。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -8629,18 +8629,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         21,
-        177
+        179
       ],
-      "operations_total": 416,
+      "operations_total": 418,
       "request_body_typed": [
         100,
         233
       ],
       "response_data_typed": [
         302,
-        416
+        418
       ],
-      "routes_total": 416,
+      "routes_total": 418,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -15218,7 +15218,7 @@
     },
     "/api/v1/auth/oidc/backchannel-logout": {
       "post": {
-        "description": "OIDCBackChannelLogout 处理 POST /api/v1/auth/oidc/backchannel-logout：\n接收 IdP 的 logout token（RFC 4.1 表单 logout_token=...，兼容裸 body），\n验签 + events 声明校验后吊销该用户全部 JWT 与会话（判据 3）。\n未启用 OIDC 时返回 403（不暴露端点语义）。",
+        "description": "OIDCBackChannelLogout 处理 POST /api/v1/auth/oidc/backchannel-logout：\n接收 IdP 的 logout token（RFC 4.1 表单 logout_token=...，兼容裸 body），\n验签 + typ/aud/iat/jti/nonce/events 校验后按 sid 精确吊销 OIDC 会话。\n未启用 OIDC 时返回 403（不暴露端点语义）。",
         "operationId": "post_api_v1_auth_oidc_backchannel_logout",
         "responses": {
           "200": {
@@ -15265,7 +15265,7 @@
     },
     "/api/v1/auth/oidc/callback": {
       "get": {
-        "description": "OIDCCallback 处理 GET /api/v1/auth/oidc/callback：\n- state 单次消费（伪造/重放 401），PKCE 换 token，id_token 验签 + nonce 比对；\n- email 匹配/绑定本地账号，无则 JIT 建户（角色映射见 auth 包）；\n- 签发本服务 JWT（Src=oidc，入 jti 吊销索引）+ Cookie 会话\n（AUTH_COOKIE_ENABLED 时，与口令登录同一套 Cookie）；\n- 302 回控制台：cookie 模式直接带会话；storage 模式前端从 fragment\n取 #oidc_token=\u003cjwt\u003e 后自行清理地址栏（fragment 不进 Referer/日志）。",
+        "description": "OIDCCallback 处理 GET /api/v1/auth/oidc/callback：\n- state 校验（Cookie 名按 query state 派生，回调解封比对；成功后清除），\n拒绝重复参数；PKCE 换 token（redirect_uri 只用 state 内保存值），\nid_token 验签 + nonce 比对；\n- 身份映射按 (iss, sub)（见 auth 包）；\n- 签发本服务 JWT + Cookie 会话（带 OIDC 身份元信息，供 back-channel 精确吊销）；\n- 成功 302 `/#\u003creturn_to 或 AUTH_OIDC_LOGIN_REDIRECT\u003e`（URL 不含 token）；\n失败 302 登录页 `?sso_error=\u003c白名单 code\u003e`，原始细节只写服务端日志。",
         "operationId": "get_api_v1_auth_oidc_callback",
         "responses": {
           "200": {
@@ -15309,7 +15309,7 @@
     },
     "/api/v1/auth/oidc/login": {
       "get": {
-        "description": "OIDCLogin 处理 GET /api/v1/auth/oidc/login：生成 state/nonce/PKCE 并\n302 跳转 IdP 授权端点。",
+        "description": "OIDCLogin 处理 GET /api/v1/auth/oidc/login：生成 state/nonce/PKCE，\n按 RedirectURL 或请求 origin 白名单选定 redirect_uri、校验 redirect（return_to），\n把上下文加密进按 state 派生的 HttpOnly state Cookie（防同浏览器并发登录互相覆盖），\n并 302 跳转 IdP 授权端点。",
         "operationId": "get_api_v1_auth_oidc_login",
         "responses": {
           "200": {
@@ -15341,12 +15341,100 @@
           }
         },
         "security": [],
-        "summary": "OIDCLogin 处理 GET /api/v1/auth/oidc/login：生成 state/nonce/PKCE 并",
+        "summary": "OIDCLogin 处理 GET /api/v1/auth/oidc/login：生成 state/nonce/PKCE，",
         "tags": [
           "oidc"
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCLogin",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/auth/oidc/logout": {
+      "get": {
+        "description": "OIDCLogout 处理 GET /api/v1/auth/oidc/logout：先清本地会话（Cookie + Bearer），\n再生成 logout state 写入 HttpOnly Cookie 并 302 到 zeus endsession。",
+        "operationId": "get_api_v1_auth_oidc_logout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          }
+        },
+        "security": [],
+        "summary": "OIDCLogout 处理 GET /api/v1/auth/oidc/logout：先清本地会话（Cookie + Bearer），",
+        "tags": [
+          "oidc"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCLogout",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/auth/oidc/logout/callback": {
+      "get": {
+        "description": "OIDCLogoutCallback 处理 GET /api/v1/auth/oidc/logout/callback：校验 logout\nstate → 再次清理本地会话 Cookie → 302 控制台登录页（无 fragment 回跳中转）。",
+        "operationId": "get_api_v1_auth_oidc_logout_callback",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          }
+        },
+        "security": [],
+        "summary": "OIDCLogoutCallback 处理 GET /api/v1/auth/oidc/logout/callback：校验 logout",
+        "tags": [
+          "oidc"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCLogoutCallback",
         "x-risk": "read",
         "x-source": "parity"
       }

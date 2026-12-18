@@ -33,7 +33,8 @@ func authFor(method, path string) string {
 		"/api/v1/openapi.json", "/api/v1/openapi/docs",
 		// OIDC 登录面（issue #23）：与 bootstrap skip 同一规则。
 		"/api/v1/auth/oidc/status", "/api/v1/auth/oidc/login",
-		"/api/v1/auth/oidc/callback", "/api/v1/auth/oidc/backchannel-logout":
+		"/api/v1/auth/oidc/callback", "/api/v1/auth/oidc/backchannel-logout",
+		"/api/v1/auth/oidc/logout", "/api/v1/auth/oidc/logout/callback":
 		return AuthPublic
 	}
 	// /metrics 抓取面（issue #66）：RequireAuth 豁免 + METRICS_TOKEN Bearer

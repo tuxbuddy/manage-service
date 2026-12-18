@@ -1,12 +1,10 @@
 // session.go 控制台 Cookie 会话（issue #3 / manage-frontend#3 后端配套）。
 //
-// 会话 Cookie 存不透明会话 ID（非 JWT 明文），会话记录在服务端内存存储：
-// 可吊销（登出/禁用用户即时失效）、空闲超时滑动续期、绝对过期——这是前端
-// docs/auth-cookie-migration.md 验收标准 #2 的前提。会话签发/校验必须落在
-// 同一 Service 实例（Default 单例）上，才能与认证缓存、防爆破锁保持一致。
-//
-// 多副本部署注意：会话为进程内存储，重启/多副本场景需会话粘滞或后续引入
-// 共享存储（Redis）；本地开发与单副本控制面不受影响。
+// 会话 Cookie 存不透明会话 ID（非 JWT 明文），会话记录存数据库（user_sessions）：
+// 登录/校验/吊销在任意副本间共享（多副本部署与滚动发版不掉登录）、支持空闲
+// 滑动续期与绝对过期、登出/禁用/back-channel 立即删行失效。记录同时保存登录
+// 来源与 OIDC 身份元数据（issuer/sub/sid/jti），用于按 sid 精确吊销 OIDC 会话
+// 而保留其他设备与本地口令会话。
 package auth
 
 import (
@@ -14,10 +12,13 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/oekit/logx"
+	"gorm.io/gorm"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -25,25 +26,40 @@ import (
 )
 
 const (
+	// SessionSourceOIDC / SessionSourcePassword 会话登录来源枚举（同 model 常量）。
+	SessionSourceOIDC     = model.SessionSourceOIDC
+	SessionSourcePassword = model.SessionSourcePassword
+
 	// CSRFHeaderName 是 CSRF 双提交的请求头名（与前端 CSRF_HEADER_NAME 一致）。
 	CSRFHeaderName = "X-CSRF-Token"
 
 	// sessionTokenBytes 会话 ID 与 CSRF 令牌的随机字节数（256 位熵）。
 	sessionTokenBytes = 32
-	// maxLiveSessions 会话数软上限：达到后触发一次过期清扫（尽力回收，
-	// 控制面登录频率下足够；不做强制淘汰以免挤掉活跃会话）。
-	maxLiveSessions = 8192
 	// sessionSweepEvery 每 N 次 Create 顺带清扫一次过期会话。
 	sessionSweepEvery = 256
 )
 
-// Session 是给传输层用的会话视图（值拷贝，不含内部锁）。
+// Session 是给传输层用的会话视图（值拷贝）。
 type Session struct {
-	ID        string    // 不透明会话 ID（Cookie manage_session 的值）
-	UserID    uint64    // 所属用户
-	CSRFToken string    // 双提交令牌（Cookie csrf_token 的值，前端回显 X-CSRF-Token）
-	CreatedAt time.Time // 登录时间（绝对过期基准）
-	LastSeen  time.Time // 最近活跃时间（空闲滑动超时基准，校验命中即续期）
+	ID         string    // 不透明会话 ID（Cookie manage_session 的值）
+	UserID     uint64    // 所属用户
+	CSRFToken  string    // 双提交令牌（Cookie csrf_token 的值，前端回显 X-CSRF-Token）
+	Source     string    // 登录来源：password / oidc
+	OIDCIssuer string    // OIDC issuer（仅 Source=oidc）
+	OIDCSub    string    // OIDC subject（仅 Source=oidc）
+	OIDCSID    string    // OIDC 会话标识（仅 Source=oidc）
+	TokenJTI   string    // 登录签发的 JWT jti（仅 Source=oidc 用于精确吊销）
+	CreatedAt  time.Time // 登录时间（绝对过期基准）
+	LastSeen   time.Time // 最近活跃时间（空闲滑动超时基准，校验命中即续期）
+}
+
+// SessionMeta 创建会话时的附加元数据（登录来源与 OIDC 身份）。
+type SessionMeta struct {
+	Source     string
+	OIDCIssuer string
+	OIDCSub    string
+	OIDCSID    string
+	TokenJTI   string
 }
 
 // cookieSettings 是 NewService 时从 conf 固化的生效配置（测试与运行期一致）。
@@ -128,96 +144,6 @@ func (s *Service) CSRFEnabled() bool { return s.cookie.csrfOn }
 // 由传输层按安全方法统一豁免，不在此列）。
 func (s *Service) ExemptFromCSRF(path string) bool { return s.cookie.csrfExempt[path] }
 
-// sessionRecord 是会话存储的内部记录（字段小写不外泄）。
-type sessionRecord struct {
-	id        string
-	userID    uint64
-	csrfToken string
-	createdAt time.Time
-	lastSeen  time.Time
-}
-
-// sessionStore 进程内会话存储（RWMutex；会话量 = 控制台登录用户量级）。
-type sessionStore struct {
-	mu       sync.Mutex
-	sessions map[string]*sessionRecord
-	// byUser 是 userID → sessionID 反向索引：back-channel 登出联动
-	// （issue #23 判据 3）按用户整批吊销会话，无索引就得全表扫。
-	byUser  map[uint64]map[string]struct{}
-	created int // Create 计数，用于按节奏顺带清扫
-}
-
-func newSessionStore() *sessionStore {
-	return &sessionStore{
-		sessions: make(map[string]*sessionRecord),
-		byUser:   make(map[uint64]map[string]struct{}),
-	}
-}
-
-func (st *sessionStore) add(rec *sessionRecord, sweep func()) {
-	st.mu.Lock()
-	if st.sessions == nil {
-		st.sessions = make(map[string]*sessionRecord)
-	}
-	if st.byUser == nil {
-		st.byUser = make(map[uint64]map[string]struct{})
-	}
-	st.sessions[rec.id] = rec
-	if st.byUser[rec.userID] == nil {
-		st.byUser[rec.userID] = make(map[string]struct{})
-	}
-	st.byUser[rec.userID][rec.id] = struct{}{}
-	st.created++
-	needSweep := st.created%sessionSweepEvery == 0 || len(st.sessions) >= maxLiveSessions
-	st.mu.Unlock()
-	// 清扫在锁外调用：sweep 自己加锁，嵌套加锁会死锁（原实现持锁调
-	// sweep，第 256 次 CreateSession 必挂——顺手修掉）。
-	if needSweep {
-		sweep()
-	}
-}
-
-func (st *sessionStore) get(id string) (*sessionRecord, bool) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	rec, ok := st.sessions[id]
-	if !ok {
-		return nil, false
-	}
-	// 返回拷贝，避免调用方持有引用绕过锁直接读写。
-	cp := *rec
-	return &cp, true
-}
-
-func (st *sessionStore) touch(id string, now time.Time) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if rec, ok := st.sessions[id]; ok {
-		rec.lastSeen = now
-	}
-}
-
-func (st *sessionStore) del(id string) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.delLocked(id)
-}
-
-// delLocked 删除会话并同步反向索引（调用方须已持 st.mu）。
-func (st *sessionStore) delLocked(id string) {
-	rec, ok := st.sessions[id]
-	if !ok {
-		return
-	}
-	delete(st.sessions, id)
-	if set, ok := st.byUser[rec.userID]; ok {
-		delete(set, id)
-		if len(set) == 0 {
-			delete(st.byUser, rec.userID)
-		}
-	}
-}
-
 // randomToken 生成 32 字节随机数的 URL-safe Base64（无填充）：仅含
 // [A-Za-z0-9_-]，hertz SetCookie 的 QueryEscape 不会改写，读取侧无需解码，
 // 避免 Cookie 序列化/解析口径不一致。
@@ -229,11 +155,38 @@ func randomToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
+func sessionFromRecord(rec *model.UserSession, lastSeen time.Time) *Session {
+	return &Session{
+		ID:         rec.ID,
+		UserID:     rec.UserID,
+		CSRFToken:  rec.CSRFToken,
+		Source:     rec.Source,
+		OIDCIssuer: rec.OIDCIssuer,
+		OIDCSub:    rec.OIDCSub,
+		OIDCSID:    rec.OIDCSID,
+		TokenJTI:   rec.TokenJTI,
+		CreatedAt:  rec.CreatedAt,
+		LastSeen:   lastSeen,
+	}
+}
+
 // CreateSession 登录成功后创建服务端会话：不透明会话 ID + CSRF 双提交令牌。
-// 只在 AUTH_COOKIE_ENABLED 时由登录 handler 调用。
-func (s *Service) CreateSession(userID uint64) (*Session, error) {
+// meta 可携带登录来源与 OIDC 身份元数据。只在 AUTH_COOKIE_ENABLED 时由登录
+// handler 调用；存储故障返回错误（调用方 fail-closed，不得假装登录成功）。
+func (s *Service) CreateSession(userID uint64, metas ...SessionMeta) (*Session, error) {
 	if userID == 0 {
 		return nil, apperrors.BadRequest("user id required for session")
+	}
+	meta := SessionMeta{Source: model.SessionSourcePassword}
+	if len(metas) > 0 {
+		meta = metas[0]
+	}
+	if meta.Source == "" {
+		meta.Source = model.SessionSourcePassword
+	}
+	if meta.Source != model.SessionSourceOIDC {
+		// 非 OIDC 会话不携带 OIDC 元数据，避免 back-channel 误匹配。
+		meta.OIDCIssuer, meta.OIDCSub, meta.OIDCSID, meta.TokenJTI = "", "", "", ""
 	}
 	sid, err := randomToken()
 	if err != nil {
@@ -244,21 +197,25 @@ func (s *Service) CreateSession(userID uint64) (*Session, error) {
 		return nil, apperrors.New(apperrors.CodeInternalError, "generate csrf token failed")
 	}
 	now := time.Now()
-	rec := &sessionRecord{
-		id:        sid,
-		userID:    userID,
-		csrfToken: csrf,
-		createdAt: now,
-		lastSeen:  now,
+	rec := &model.UserSession{
+		ID:         sid,
+		UserID:     userID,
+		CSRFToken:  csrf,
+		Source:     meta.Source,
+		OIDCIssuer: meta.OIDCIssuer,
+		OIDCSub:    meta.OIDCSub,
+		OIDCSID:    meta.OIDCSID,
+		TokenJTI:   meta.TokenJTI,
+		CreatedAt:  now,
+		LastSeenAt: now,
 	}
-	s.sessions.add(rec, func() { s.sweepExpiredSessions(now) })
-	return &Session{
-		ID:        rec.id,
-		UserID:    rec.userID,
-		CSRFToken: rec.csrfToken,
-		CreatedAt: rec.createdAt,
-		LastSeen:  rec.lastSeen,
-	}, nil
+	if err := s.sessionRepo.Create(context.Background(), rec); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "create session failed", err)
+	}
+	if s.sessionCreates.Add(1)%sessionSweepEvery == 0 {
+		s.sweepExpiredSessions(now)
+	}
+	return sessionFromRecord(rec, now), nil
 }
 
 // ValidateSession 校验会话并返回当前用户：绝对过期/空闲滑动超时/用户状态
@@ -270,39 +227,38 @@ func (s *Service) ValidateSession(ctx context.Context, sid string) (*Session, *m
 	if sid == "" {
 		return unauthorized()
 	}
-	rec, ok := s.sessions.get(sid)
-	if !ok {
-		return unauthorized()
+	rec, err := s.sessionRepo.Get(ctx, sid)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return unauthorized()
+		}
+		return nil, nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
 	now := time.Now()
-	if now.Sub(rec.createdAt) > s.cookie.maxAbs {
-		s.RevokeSession(sid) // 绝对过期：到点即回收
+	if now.Sub(rec.CreatedAt) > s.cookie.maxAbs || now.Sub(rec.LastSeenAt) > s.cookie.idle {
+		_ = s.sessionRepo.Delete(ctx, sid) // 过期：到点即回收
 		return unauthorized()
 	}
-	if now.Sub(rec.lastSeen) > s.cookie.idle {
-		s.RevokeSession(sid) // 空闲超时：会话即吊销，Cookie 即使被复制也已失效
+	touched, err := s.sessionRepo.Touch(ctx, sid, now) // 滑动续期
+	if err != nil {
+		return nil, nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if !touched { // 校验与并发吊销竞态：记录已不在
 		return unauthorized()
 	}
-	s.sessions.touch(sid, now) // 滑动续期
-	user, err := s.userCache.GetOrLoad(ctx, strconv.FormatUint(rec.userID, 10))
+	user, err := s.userCache.GetOrLoad(ctx, strconv.FormatUint(rec.UserID, 10))
 	if err != nil {
 		return nil, nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
 	if user == nil {
-		s.RevokeSession(sid) // 用户已删除：存量会话一并回收
+		_ = s.sessionRepo.Delete(ctx, sid) // 用户已删除：存量会话一并回收
 		return unauthorized()
 	}
 	if user.Status != model.UserStatusActive {
-		s.RevokeSession(sid) // 被禁用用户：会话立即失效（与 Bearer 语义一致）
+		_ = s.sessionRepo.Delete(ctx, sid) // 被禁用用户：会话立即失效（与 Bearer 语义一致）
 		return nil, nil, apperrors.Forbidden("user is disabled")
 	}
-	return &Session{
-		ID:        rec.id,
-		UserID:    rec.userID,
-		CSRFToken: rec.csrfToken,
-		CreatedAt: rec.createdAt,
-		LastSeen:  rec.lastSeen,
-	}, user, nil
+	return sessionFromRecord(rec, now), user, nil
 }
 
 // RevokeSession 吊销会话（登出/服务端踢出）；幂等，未知 ID 静默成功。
@@ -310,36 +266,78 @@ func (s *Service) RevokeSession(sid string) {
 	if sid == "" {
 		return
 	}
-	s.sessions.del(sid)
+	if err := s.sessionRepo.Delete(context.Background(), sid); err != nil {
+		logx.Warn("revoke session failed", logx.ErrKey, err)
+	}
 }
 
-// RevokeUserSessions 整批吊销某用户名下全部服务端会话（OIDC back-channel
-// 登出联动，issue #23 判据 3：平台侧登出 → manage 侧会话同步失效）。
+// RevokeUserSessions 整批吊销某用户名下全部服务端会话（改密/禁用/删用户联动）。
 // 返回吊销数量。
 func (s *Service) RevokeUserSessions(userID uint64) int {
 	if userID == 0 {
 		return 0
 	}
-	s.sessions.mu.Lock()
-	ids := make([]string, 0, 4)
-	for id := range s.sessions.byUser[userID] {
-		ids = append(ids, id)
+	n, err := s.sessionRepo.DeleteByUser(context.Background(), userID)
+	if err != nil {
+		logx.Warn("revoke user sessions failed", logx.ErrKey, err)
+		return 0
 	}
-	s.sessions.mu.Unlock()
-	for _, id := range ids {
-		s.sessions.del(id)
-	}
-	return len(ids)
+	return int(n)
 }
 
-// sweepExpiredSessions 清扫已过期会话（Create 达到节奏或会话数软上限时触发）。
-func (s *Service) sweepExpiredSessions(now time.Time) {
-	s.sessions.mu.Lock()
-	defer s.sessions.mu.Unlock()
-	for id, rec := range s.sessions.sessions {
-		if now.Sub(rec.createdAt) > s.cookie.maxAbs || now.Sub(rec.lastSeen) > s.cookie.idle {
-			s.sessions.delLocked(id)
+// RevokeSessionsByOIDCSID 按 OIDC sid 精确吊销该设备的 OIDC 会话，并联动吊销
+// 该会话登录时签发的 JWT（jti）；其他设备与本地口令会话不受影响。
+func (s *Service) RevokeSessionsByOIDCSID(ctx context.Context, issuer, sid string) int {
+	if issuer == "" || sid == "" {
+		return 0
+	}
+	rows, err := s.sessionRepo.ListByOIDCSID(ctx, issuer, sid)
+	if err != nil {
+		logx.Warn("list OIDC sessions by sid failed", logx.ErrKey, err)
+		return 0
+	}
+	return s.revokeSessionRows(ctx, rows)
+}
+
+// RevokeSessionsByOIDCIdentity 按 (issuer, sub) 吊销该用户的全部 OIDC 会话
+// （logout token 缺 sid 时的降级路径；仍保留本地口令会话）。
+func (s *Service) RevokeSessionsByOIDCIdentity(ctx context.Context, issuer, sub string) int {
+	if issuer == "" || sub == "" {
+		return 0
+	}
+	rows, err := s.sessionRepo.ListByOIDCIdentity(ctx, issuer, sub)
+	if err != nil {
+		logx.Warn("list OIDC sessions by identity failed", logx.ErrKey, err)
+		return 0
+	}
+	return s.revokeSessionRows(ctx, rows)
+}
+
+// revokeSessionRows 删除会话行并吊销各自关联的 JWT jti（按会话精确作用域）。
+func (s *Service) revokeSessionRows(ctx context.Context, rows []model.UserSession) int {
+	if len(rows) == 0 {
+		return 0
+	}
+	ids := make([]string, 0, len(rows))
+	expiresAt := time.Now().Add(s.ttl)
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+		if row.TokenJTI != "" {
+			s.revocations.revoke(ctx, row.TokenJTI, row.UserID, expiresAt)
 		}
+	}
+	n, err := s.sessionRepo.DeleteIDs(ctx, ids)
+	if err != nil {
+		logx.Warn("delete OIDC sessions failed", logx.ErrKey, err)
+		return 0
+	}
+	return int(n)
+}
+
+// sweepExpiredSessions 清扫已过期会话（Create 达到节奏时顺带触发）。
+func (s *Service) sweepExpiredSessions(now time.Time) {
+	if _, err := s.sessionRepo.DeleteExpired(context.Background(), now, s.cookie.idle, s.cookie.maxAbs); err != nil {
+		logx.Warn("sweep expired sessions failed", logx.ErrKey, err)
 	}
 }
 

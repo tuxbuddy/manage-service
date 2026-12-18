@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -32,14 +33,15 @@ type mockOIDCProvider struct {
 	key    *rsa.PrivateKey
 	issuer string
 
-	mu        sync.Mutex
-	nonce     string          // 下一枚 id_token 应带的 nonce
-	challenge string          // PKCE challenge（token 端点校验 code_verifier）
-	used      map[string]bool // 已换票的 challenge（授权码一次性）
-	email     string
-	sub       string
-	name      string
-	extra     map[string]any // 追加 claim
+	mu           sync.Mutex
+	nonce        string          // 下一枚 id_token 应带的 nonce
+	challenge    string          // PKCE challenge（token 端点校验 code_verifier）
+	wantRedirect string          // 非空时校验 token 交换表单的 redirect_uri
+	used         map[string]bool // 已换票的 challenge（授权码一次性）
+	email        string
+	sub          string
+	name         string
+	extra        map[string]any // 追加 claim
 }
 
 const mockClientID = "test-client"
@@ -59,6 +61,7 @@ func newMockOIDCProvider(t *testing.T) *mockOIDCProvider {
 			"authorization_endpoint":                m.issuer + "/authorize",
 			"token_endpoint":                        m.issuer + "/token",
 			"jwks_uri":                              m.issuer + "/jwks",
+			"end_session_endpoint":                  m.issuer + "/endsession",
 			"response_types_supported":              []string{"code"},
 			"subject_types_supported":               []string{"public"},
 			"id_token_signing_alg_values_supported": []string{"RS256"},
@@ -80,7 +83,7 @@ func newMockOIDCProvider(t *testing.T) *mockOIDCProvider {
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		m.mu.Lock()
-		wantNonce, wantChallenge := m.nonce, m.challenge
+		wantNonce, wantChallenge, wantRedirect := m.nonce, m.challenge, m.wantRedirect
 		claims := map[string]any{
 			"iss": m.issuer, "aud": mockClientID, "sub": m.sub,
 			"email": m.email, "name": m.name, "nonce": wantNonce,
@@ -93,6 +96,11 @@ func newMockOIDCProvider(t *testing.T) *mockOIDCProvider {
 		if r.FormValue("grant_type") != "authorization_code" || r.FormValue("code") != "valid-code" {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+			return
+		}
+		if wantRedirect != "" && r.FormValue("redirect_uri") != wantRedirect {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"redirect_uri mismatch"}`))
 			return
 		}
 		// PKCE：S256(verifier) 必须等于授权请求里的 challenge；同一 challenge
@@ -167,7 +175,8 @@ func newOIDCTestService(t *testing.T, m *mockOIDCProvider, mutate func(*conf.Aut
 	old := conf.GlobalConfig
 	conf.GlobalConfig = &conf.Config{Auth: conf.AuthConfig{
 		JWTSecret: "oidc-test-secret", TokenTTLHours: 1, AdminInitialPassword: "oidc-pass",
-		OIDC: oidcConf,
+		Cookie: conf.AuthCookieConfig{Enabled: true, SecureMode: "auto", SameSite: "lax", CSRFEnabled: true},
+		OIDC:   oidcConf,
 	}}
 	t.Cleanup(func() { conf.GlobalConfig = old })
 	return NewService()
@@ -177,9 +186,12 @@ func newOIDCTestService(t *testing.T, m *mockOIDCProvider, mutate func(*conf.Aut
 // 返回 query state 与待写入浏览器的 state Cookie 密文。
 func startOIDCFlow(t *testing.T, s *Service, m *mockOIDCProvider, extra map[string]any) (state, sealedState string) {
 	t.Helper()
-	authURL, sealed, err := s.OIDCAuthorizeURL(context.Background())
+	authURL, sealed, state, err := s.OIDCAuthorizeURL(context.Background())
 	if err != nil {
 		t.Fatalf("authorize url: %v", err)
+	}
+	if state == "" {
+		t.Fatal("login 应返回 state")
 	}
 	parsed, err := url.Parse(authURL)
 	if err != nil {
@@ -206,7 +218,7 @@ func TestOIDCDisabledByDefault(t *testing.T) {
 	if s.OIDCEnabled() {
 		t.Fatal("缺省应关闭")
 	}
-	if _, _, err := s.OIDCAuthorizeURL(context.Background()); err == nil {
+	if _, _, _, err := s.OIDCAuthorizeURL(context.Background()); err == nil {
 		t.Fatal("关闭时 login 应报错")
 	}
 	if _, _, _, err := s.OIDCCallback(context.Background(), "code", "state", "sealed"); err == nil {
@@ -257,10 +269,10 @@ func TestOIDCLoginFlow(t *testing.T) {
 	if _, _, err := s.AuthenticateWithMeta(ctx, token); err == nil {
 		t.Fatal("吊销后令牌应立即 401")
 	}
-	// OIDCSub 已绑定（登出联动靠它定位用户）。
-	u, err := dao.NewUserRepository().GetByOIDCSub(ctx, m.sub)
+	// (iss, sub) 身份绑定已落库（登出联动/会话精确吊销靠它定位身份）。
+	u, err := dao.NewUserRepository().GetByOIDCIdentity(ctx, m.issuer, m.sub)
 	if err != nil || u.Username != view.Username {
-		t.Fatalf("oidc_sub 绑定失败: %v", err)
+		t.Fatalf("oidc identity 绑定失败: %v", err)
 	}
 }
 
@@ -299,12 +311,12 @@ func TestOIDCNoEmailLinkByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load local: %v", err)
 	}
-	if got.OIDCSub != "" {
-		t.Fatalf("本地账号不应被绑定 oidc_sub: %q", got.OIDCSub)
+	if got.OIDCSub != nil || got.OIDCIssuer != nil {
+		t.Fatalf("本地账号不应被绑定 oidc 身份: %+v", got)
 	}
-	bound, err := repo.GetByOIDCSub(ctx, "sub-bob")
+	bound, err := repo.GetByOIDCIdentity(ctx, m.issuer, "sub-bob")
 	if err != nil || bound.ID != view.ID {
-		t.Fatalf("JIT 用户应绑定 sub-bob: %v (id=%d want=%d)", err, view.ID, local.ID)
+		t.Fatalf("JIT 用户应绑定 (iss, sub-bob): %v (id=%d want=%d)", err, view.ID, local.ID)
 	}
 	// 本地口令登录回落仍可用。
 	if _, _, err := s.Login(ctx, "bob", "bob-pass"); err != nil {
@@ -341,9 +353,9 @@ func TestOIDCLinkByEmailOptInAndGuards(t *testing.T) {
 	if view.ID != local.ID {
 		t.Fatalf("开启 link_by_email 应绑定本地账号: got %d want %d", view.ID, local.ID)
 	}
-	bound, err := repo.GetByOIDCSub(ctx, "sub-bob")
+	bound, err := repo.GetByOIDCIdentity(ctx, m.issuer, "sub-bob")
 	if err != nil || bound.ID != local.ID {
-		t.Fatalf("sub 绑定失败: %v", err)
+		t.Fatalf("OIDC 身份绑定失败: %v", err)
 	}
 
 	// 已绑定其他 sub 的同邮箱账号 → 拒绝（防身份劫持）。
@@ -367,8 +379,8 @@ func TestOIDCLinkByEmailOptInAndGuards(t *testing.T) {
 		t.Fatal("超管账号不应被 email 自动绑定")
 	}
 	admin, err = repo.GetByUsername(ctx, "admin")
-	if err != nil || admin.OIDCSub != "" {
-		t.Fatalf("超管 oidc_sub 应保持为空: %+v err=%v", admin, err)
+	if err != nil || admin.OIDCSub != nil || admin.OIDCIssuer != nil {
+		t.Fatalf("超管 oidc 绑定应保持为空: %+v err=%v", admin, err)
 	}
 
 	// 禁用账号拒绝（不绑定、不激活）。
@@ -547,7 +559,7 @@ func TestOIDCRejectsDevSecret(t *testing.T) {
 	if s.OIDCEnabled() {
 		t.Fatal("使用开发缺省密钥时 OIDC 应停用")
 	}
-	if _, _, err := s.OIDCAuthorizeURL(context.Background()); err == nil {
+	if _, _, _, err := s.OIDCAuthorizeURL(context.Background()); err == nil {
 		t.Fatal("dev 密钥形态下 login 应报错")
 	}
 	// 显式配置为公开开发密钥常量同样必须视为 dev 密钥并停用 OIDC。
@@ -561,61 +573,190 @@ func TestOIDCRejectsDevSecret(t *testing.T) {
 	}
 }
 
-// TestOIDCBackChannelLogout 判据 3 登出联动：IdP logout token 验签 +
-// events 声明 → 该用户全部 JWT 与服务端会话同步失效。
+// TestOIDCIdentityKeyIncludesIssuer 身份主键是 (iss, sub)：不同 issuer 下的
+// 同一 sub 不得关联到已有账号（zeus 的 sub 是十进制用户 ID，跨环境会撞号）。
+func TestOIDCIdentityKeyIncludesIssuer(t *testing.T) {
+	m := newMockOIDCProvider(t)
+	s := newOIDCTestService(t, m, nil)
+	ctx := context.Background()
+	repo := dao.NewUserRepository()
+	otherIssuer, otherSub := "https://other-idp.example", m.sub
+	existing := &model.User{
+		Username: "other-issuer-user", PasswordHash: mustBcrypt(t, "x-pass"),
+		Status: model.UserStatusActive, CreatedAt: time.Now(),
+		OIDCIssuer: &otherIssuer, OIDCSub: &otherSub,
+	}
+	if err := repo.Create(ctx, existing); err != nil {
+		t.Fatalf("create existing: %v", err)
+	}
+	state, sealed := startOIDCFlow(t, s, m, nil)
+	view, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed)
+	if err != nil {
+		t.Fatalf("callback: %v", err)
+	}
+	if view.ID == existing.ID {
+		t.Fatal("不同 issuer 的同一 sub 不应关联到已有账号")
+	}
+	bound, err := repo.GetByOIDCIdentity(ctx, m.issuer, m.sub)
+	if err != nil || bound.ID != view.ID {
+		t.Fatalf("新身份应绑定到新账号: %v", err)
+	}
+	// 原 issuer 的绑定不受影响。
+	kept, err := repo.GetByOIDCIdentity(ctx, otherIssuer, otherSub)
+	if err != nil || kept.ID != existing.ID {
+		t.Fatalf("原 issuer 绑定被破坏: %v", err)
+	}
+}
+
+// TestOIDCBackChannelLogout 判据 3 登出联动（按 sid 精确吊销）：
+// 只吊销 sid 对应的 OIDC 会话及其 JWT，其他设备 OIDC 会话与本地口令会话保留；
+// 校验 typ/aud/iat/jti/nonce/events；jti 重放幂等；缺 sid 时按 (iss, sub) 降级。
 func TestOIDCBackChannelLogout(t *testing.T) {
 	m := newMockOIDCProvider(t)
 	s := newOIDCTestService(t, m, nil)
 	ctx := context.Background()
 
-	state, sealed := startOIDCFlow(t, s, m, nil)
-	view, token, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed)
+	// 第一次 OIDC 登录（sid-1）→ 会话 + JWT。
+	state, sealed := startOIDCFlow(t, s, m, map[string]any{"sid": "sid-1"})
+	view, token, meta, err := s.OIDCCallback(ctx, "valid-code", state, sealed)
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}
-	// 造一个服务端会话（cookie 模式登录形态）。
-	sess, err := s.CreateSession(view.ID)
-	if err != nil {
-		t.Fatalf("create session: %v", err)
+	if meta.OIDCIssuer != m.issuer || meta.OIDCSub != m.sub || meta.OIDCSID != "sid-1" {
+		t.Fatalf("callback meta 缺 OIDC 身份: %+v", meta)
 	}
-	if _, _, err := s.ValidateSession(ctx, sess.ID); err != nil {
-		t.Fatalf("会话应有效: %v", err)
+	oidcSess1, err := s.CreateSession(view.ID, SessionMeta{
+		Source: SessionSourceOIDC, OIDCIssuer: meta.OIDCIssuer,
+		OIDCSub: meta.OIDCSub, OIDCSID: meta.OIDCSID, TokenJTI: meta.JTI,
+	})
+	if err != nil {
+		t.Fatalf("create session 1: %v", err)
+	}
+	// 第二次 OIDC 登录（同一用户，sid-2）→ 另一会话 + JWT。
+	state2, sealed2 := startOIDCFlow(t, s, m, map[string]any{"sid": "sid-2"})
+	_, token2, meta2, err := s.OIDCCallback(ctx, "valid-code", state2, sealed2)
+	if err != nil {
+		t.Fatalf("callback 2: %v", err)
+	}
+	oidcSess2, err := s.CreateSession(view.ID, SessionMeta{
+		Source: SessionSourceOIDC, OIDCIssuer: meta2.OIDCIssuer,
+		OIDCSub: meta2.OIDCSub, OIDCSID: meta2.OIDCSID, TokenJTI: meta2.JTI,
+	})
+	if err != nil {
+		t.Fatalf("create session 2: %v", err)
+	}
+	// 同用户的本地口令会话。
+	localSess, err := s.CreateSession(view.ID)
+	if err != nil {
+		t.Fatalf("create local session: %v", err)
 	}
 
-	// 平台侧登出：签发 back-channel logout token（RS256 + events 声明）。
-	logoutToken := signLogoutToken(t, m, m.sub)
+	// 平台侧登出 sid-1：仅该设备的 OIDC 会话 + JWT 失效。
+	// zeus 一定签发 sid、sub 可能缺失——这里刻意不带 sub 验证 sid 路径独立可用。
+	logoutToken := signLogoutTokenFor(t, m, "", "sid-1")
 	if err := s.OIDCBackChannelLogout(ctx, logoutToken); err != nil {
 		t.Fatalf("back-channel logout: %v", err)
 	}
 	if _, _, err := s.AuthenticateWithMeta(ctx, token); err == nil {
-		t.Fatal("登出联动后 JWT 应失效")
+		t.Fatal("sid-1 的 JWT 应失效")
 	}
-	if _, _, err := s.ValidateSession(ctx, sess.ID); err == nil {
-		t.Fatal("登出联动后服务端会话应失效")
+	if _, _, err := s.ValidateSession(ctx, oidcSess1.ID); err == nil {
+		t.Fatal("sid-1 的 OIDC 会话应失效")
+	}
+	if _, _, err := s.AuthenticateWithMeta(ctx, token2); err != nil {
+		t.Fatalf("其他设备 JWT 不应被误吊销: %v", err)
+	}
+	if _, _, err := s.ValidateSession(ctx, oidcSess2.ID); err != nil {
+		t.Fatalf("其他设备 OIDC 会话不应被误吊销: %v", err)
+	}
+	if _, _, err := s.ValidateSession(ctx, localSess.ID); err != nil {
+		t.Fatalf("本地口令会话不应被误吊销: %v", err)
 	}
 
-	// 非法 / 缺 events 的 token 拒绝；未知 sub 幂等成功。
+	// 同一 token 重放：幂等成功，无副作用。
+	if err := s.OIDCBackChannelLogout(ctx, logoutToken); err != nil {
+		t.Fatalf("重放应幂等成功: %v", err)
+	}
+	if _, _, err := s.ValidateSession(ctx, oidcSess2.ID); err != nil {
+		t.Fatalf("重放不应影响其他会话: %v", err)
+	}
+
+	// 非法 / 缺字段 token 拒绝。
 	if err := s.OIDCBackChannelLogout(ctx, "garbage"); err == nil {
 		t.Fatal("垃圾 token 应拒绝")
 	}
-	noEvents := signClaims(t, m, map[string]any{
-		"iss": m.issuer, "aud": mockClientID, "sub": "nobody",
-		"iat": time.Now().Unix(), "exp": time.Now().Add(time.Minute).Unix(),
-	})
-	if err := s.OIDCBackChannelLogout(ctx, noEvents); err == nil {
+	now := time.Now()
+	validClaims := func() map[string]any {
+		return map[string]any{
+			"iss": m.issuer, "aud": []string{mockClientID}, "sub": m.sub,
+			"iat": now.Unix(), "exp": now.Add(time.Minute).Unix(),
+			"jti":    nextTestJTI(),
+			"events": map[string]any{backChannelLogoutEvent: map[string]any{}},
+		}
+	}
+	noEvents := validClaims()
+	delete(noEvents, "events")
+	if err := s.OIDCBackChannelLogout(ctx, signClaimsTyp(t, m, noEvents, "logout+jwt")); err == nil {
 		t.Fatal("缺 back-channel-logout events 应拒绝")
 	}
-	unknownSub := signLogoutToken(t, m, "unknown-sub")
-	if err := s.OIDCBackChannelLogout(ctx, unknownSub); err != nil {
-		t.Fatalf("未知 sub 应幂等成功: %v", err)
+	wrongAud := validClaims()
+	wrongAud["aud"] = []string{"other-client"}
+	if err := s.OIDCBackChannelLogout(ctx, signClaimsTyp(t, m, wrongAud, "logout+jwt")); err == nil {
+		t.Fatal("aud 不含本 client 应拒绝")
+	}
+	withNonce := validClaims()
+	withNonce["nonce"] = "n-1"
+	if err := s.OIDCBackChannelLogout(ctx, signClaimsTyp(t, m, withNonce, "logout+jwt")); err == nil {
+		t.Fatal("含 nonce 的 logout token 应拒绝")
+	}
+	noJTI := validClaims()
+	delete(noJTI, "jti")
+	if err := s.OIDCBackChannelLogout(ctx, signClaimsTyp(t, m, noJTI, "logout+jwt")); err == nil {
+		t.Fatal("缺 jti 应拒绝")
+	}
+	if err := s.OIDCBackChannelLogout(ctx, signClaimsTyp(t, m, validClaims(), "JWT")); err == nil {
+		t.Fatal("typ != logout+jwt 应拒绝")
+	}
+	if err := s.OIDCBackChannelLogout(ctx, signClaimsTyp(t, m, validClaims(), "logout+jwt")); err != nil {
+		t.Fatalf("未知 sid（含 sub）应幂等成功: %v", err)
+	}
+
+	// 缺 sid 的降级路径：只吊销该 (iss, sub) 的 OIDC 会话，本地口令会话保留。
+	oidcSess3, err := s.CreateSession(view.ID, SessionMeta{
+		Source: SessionSourceOIDC, OIDCIssuer: m.issuer, OIDCSub: m.sub, OIDCSID: "sid-3",
+	})
+	if err != nil {
+		t.Fatalf("create session 3: %v", err)
+	}
+	if err := s.OIDCBackChannelLogout(ctx, signLogoutTokenFor(t, m, m.sub, "")); err != nil {
+		t.Fatalf("缺 sid 降级登出: %v", err)
+	}
+	if _, _, err := s.ValidateSession(ctx, oidcSess3.ID); err == nil {
+		t.Fatal("降级路径应吊销 OIDC 会话")
+	}
+	if _, _, err := s.ValidateSession(ctx, oidcSess2.ID); err == nil {
+		t.Fatal("降级路径应吊销该用户全部 OIDC 会话")
+	}
+	if _, _, err := s.ValidateSession(ctx, localSess.ID); err != nil {
+		t.Fatalf("降级路径仍应保留本地口令会话: %v", err)
 	}
 }
 
-// signClaims 用 mock 的 JWKS 私钥签任意 claims（RS256 + kid）。
-func signClaims(t *testing.T, m *mockOIDCProvider, claims map[string]any) string {
+var testLogoutJTISeq int
+
+func nextTestJTI() string {
+	testLogoutJTISeq++
+	return "jti-" + strconv.Itoa(testLogoutJTISeq)
+}
+
+// signClaimsTyp 用 mock 的 JWKS 私钥签任意 claims（RS256 + kid + 可选 typ）。
+func signClaimsTyp(t *testing.T, m *mockOIDCProvider, claims map[string]any, typ string) string {
 	t.Helper()
 	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims(claims))
 	tok.Header["kid"] = "test-key"
+	if typ != "" {
+		tok.Header["typ"] = typ
+	}
 	signed, err := tok.SignedString(m.key)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
@@ -623,14 +764,22 @@ func signClaims(t *testing.T, m *mockOIDCProvider, claims map[string]any) string
 	return signed
 }
 
-// signLogoutToken 签发合规的 back-channel logout token。
-func signLogoutToken(t *testing.T, m *mockOIDCProvider, sub string) string {
+// signLogoutTokenFor 签发合规的 back-channel logout token（sid/sub 按需）。
+func signLogoutTokenFor(t *testing.T, m *mockOIDCProvider, sub, sid string) string {
 	t.Helper()
-	return signClaims(t, m, map[string]any{
-		"iss": m.issuer, "aud": []string{mockClientID}, "sub": sub,
+	claims := map[string]any{
+		"iss": m.issuer, "aud": []string{mockClientID},
 		"iat": time.Now().Unix(), "exp": time.Now().Add(time.Minute).Unix(),
+		"jti":    nextTestJTI(),
 		"events": map[string]any{backChannelLogoutEvent: map[string]any{}},
-	})
+	}
+	if sub != "" {
+		claims["sub"] = sub
+	}
+	if sid != "" {
+		claims["sid"] = sid
+	}
+	return signClaimsTyp(t, m, claims, "logout+jwt")
 }
 
 // mustBcrypt 生成口令哈希（测试内失败即 fatal）。

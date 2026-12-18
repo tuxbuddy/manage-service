@@ -374,3 +374,76 @@ func TestLoadOTelExportConfig(t *testing.T) {
 		t.Fatal("OTEL_EXPORT_ENABLED=false 必须生效")
 	}
 }
+
+// TestLoadAuthOIDCConfig OIDC 配置 YAML 兜底 + env 覆盖（此前仅 env 接线，
+// YAML auth.oidc 段会被静默忽略）。ClientSecret 仅 env（yaml:"-"）。
+func TestLoadAuthOIDCConfig(t *testing.T) {
+	for _, k := range []string{
+		"AUTH_OIDC_ENABLED", "AUTH_OIDC_ISSUER_URL", "AUTH_OIDC_CLIENT_ID",
+		"AUTH_OIDC_CLIENT_SECRET", "AUTH_OIDC_REDIRECT_URL", "AUTH_OIDC_PUBLIC_ORIGINS",
+		"AUTH_OIDC_SCOPES", "AUTH_OIDC_EMAIL_CLAIM", "AUTH_OIDC_LINK_BY_EMAIL",
+		"AUTH_OIDC_LOGIN_REDIRECT", "AUTH_OIDC_POST_LOGOUT_REDIRECT",
+	} {
+		_ = os.Unsetenv(k)
+	}
+	t.Setenv("DB_DRIVER", "sqlite")
+	if err := Init(); err != nil {
+		t.Fatalf("Init default: %v", err)
+	}
+	def := GlobalConfig.Auth.OIDC
+	if def.Enabled || def.IssuerURL != "" || def.ClientID != "" || len(def.PublicOrigins) != 0 {
+		t.Fatalf("OIDC must default to disabled/empty: %+v", def)
+	}
+	if len(def.Scopes) != 3 || def.Scopes[0] != "openid" || def.EmailClaim != "email" ||
+		def.LoginRedirectURL != "/manage/dashboard" || def.LinkByEmail {
+		t.Fatalf("OIDC defaults wrong: %+v", def)
+	}
+
+	path := writeConfig(t, `
+auth:
+  oidc:
+    enabled: true
+    issuer_url: "https://zeus.example"
+    client_id: "tuxbuddy-manage"
+    redirect_url: "https://console.example/api/v1/auth/oidc/callback"
+    public_origins: ["https://console.example", "http://10.0.0.1:8080"]
+    scopes: ["openid", "profile"]
+    email_claim: "preferred_username"
+    link_by_email: true
+    login_redirect: "/manage/projects"
+    post_logout_redirect: "https://console.example/api/v1/auth/oidc/logout/callback"
+`)
+	if err := Init(path); err != nil {
+		t.Fatalf("Init(yaml): %v", err)
+	}
+	got := GlobalConfig.Auth.OIDC
+	if !got.Enabled || got.IssuerURL != "https://zeus.example" || got.ClientID != "tuxbuddy-manage" ||
+		got.RedirectURL != "https://console.example/api/v1/auth/oidc/callback" ||
+		len(got.PublicOrigins) != 2 || got.PublicOrigins[1] != "http://10.0.0.1:8080" ||
+		len(got.Scopes) != 2 || got.Scopes[1] != "profile" ||
+		got.EmailClaim != "preferred_username" || !got.LinkByEmail ||
+		got.LoginRedirectURL != "/manage/projects" ||
+		got.PostLogoutRedirectURL != "https://console.example/api/v1/auth/oidc/logout/callback" {
+		t.Fatalf("yaml OIDC config not applied: %+v", got)
+	}
+	if got.ClientSecret != "" {
+		t.Fatalf("client_secret must not be read from YAML: %q", got.ClientSecret)
+	}
+
+	// env 覆盖 YAML。
+	t.Setenv("AUTH_OIDC_ENABLED", "false")
+	t.Setenv("AUTH_OIDC_ISSUER_URL", "https://env-zeus.example")
+	t.Setenv("AUTH_OIDC_CLIENT_SECRET", "env-secret")
+	t.Setenv("AUTH_OIDC_PUBLIC_ORIGINS", "https://a.example,https://b.example")
+	t.Setenv("AUTH_OIDC_LINK_BY_EMAIL", "false")
+	t.Setenv("AUTH_OIDC_LOGIN_REDIRECT", "/")
+	if err := Init(path); err != nil {
+		t.Fatalf("Init(env): %v", err)
+	}
+	got = GlobalConfig.Auth.OIDC
+	if got.Enabled || got.IssuerURL != "https://env-zeus.example" || got.ClientSecret != "env-secret" ||
+		len(got.PublicOrigins) != 2 || got.PublicOrigins[0] != "https://a.example" ||
+		got.LinkByEmail || got.LoginRedirectURL != "/" {
+		t.Fatalf("env OIDC override wrong: %+v", got)
+	}
+}

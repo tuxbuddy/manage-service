@@ -93,7 +93,9 @@ auth:
   login_lockout_window_minutes: 10
   login_lockout_duration_minutes: 1
   cookie:
-    enabled: false
+    # OIDC 统一身份登录依赖 Cookie 会话：启用 OIDC 时必须 enabled: true，
+    # manage-frontend 同时需以 VITE_AUTH_MODE=cookie 构建。
+    enabled: true
     secure: "auto"
     same_site: "lax"
     idle_minutes: 30
@@ -105,7 +107,17 @@ auth:
     enabled: false
     issuer_url: ""
     client_id: ""
-    # client_secret 不在此文件（yaml:"-"）
+    # client_secret 不在此文件（yaml:"-"）；仅经环境变量 AUTH_OIDC_CLIENT_SECRET 注入。
+    # 显式回调地址优先；留空时按 public_origins 白名单从登录请求 origin 推导。
+    redirect_url: ""
+    public_origins: []
+    scopes: ["openid", "profile", "email"]
+    email_claim: "email"
+    link_by_email: false
+    login_redirect: "/manage/dashboard"
+    # 向 zeus 登记的登出中转地址（无 fragment）；留空时由 redirect_url 同源推导
+    # <origin>/api/v1/auth/oidc/logout/callback。
+    post_logout_redirect: ""
 
 repository:
   publish_root: "./data/publish"

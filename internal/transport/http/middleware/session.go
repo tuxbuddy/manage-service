@@ -8,7 +8,6 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol"
-	"github.com/oekit/logx"
 
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 )
@@ -29,18 +28,16 @@ const (
 //     （非 JWT 明文），Secure 按 secure 模式（auto 时跟随请求 scheme）；
 //   - csrf_token：非 HttpOnly 的双提交令牌，供前端回显 X-CSRF-Token。
 //
-// 未启用时为 no-op：storage 模式登录零变化。会话签发失败仅告警不阻断登录——
-// 响应体仍带 token，前端可按 storage 语义继续（迁移期双模式并存）。
-func IssueSessionCookies(c *app.RequestContext, auth *authsvc.Service, userID uint64) {
+// 未启用时为 no-op：storage 模式登录零变化。会话签发失败返回错误（fail-closed：
+// 调用方不得伪装登录成功——DB 不可用时无法保证会话可校验/可吊销）。
+func IssueSessionCookies(c *app.RequestContext, auth *authsvc.Service, userID uint64, meta ...authsvc.SessionMeta) error {
 	settings := auth.CookieSettings()
 	if !settings.Enabled {
-		return
+		return nil
 	}
-	sess, err := auth.CreateSession(userID)
+	sess, err := auth.CreateSession(userID, meta...)
 	if err != nil {
-		// 不泄露任何会话细节到日志（仅错误类型）；登录本身已成功。
-		logx.Warn("issue session cookie failed", logx.ErrKey, err)
-		return
+		return err
 	}
 	sameSite := sameSiteProto(settings.SameSite)
 	secure := secureCookie(c, settings.SecureMode)
@@ -50,6 +47,7 @@ func IssueSessionCookies(c *app.RequestContext, auth *authsvc.Service, userID ui
 	}
 	c.SetCookie(SessionCookieName, sess.ID, settings.MaxAgeSec, "/", "", sameSite, secure, true)
 	c.SetCookie(CSRFCookieName, sess.CSRFToken, settings.MaxAgeSec, "/", "", sameSite, secure, false)
+	return nil
 }
 
 // ClearSessionCookies 登出时过期下发两条会话 Cookie（幂等；未启用时 no-op）。

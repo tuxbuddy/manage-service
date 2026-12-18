@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/oekit/logx"
+	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 	"gorm.io/gorm"
 )
@@ -178,6 +179,8 @@ func schemaModels() []any {
 		&model.AIAttachment{},
 		&model.UserFavorite{},
 		&model.User{},
+		&model.UserSession{},
+		&model.OIDCLogoutJTI{},
 		&model.Project{},
 		&model.ProjectMember{},
 		&model.Repository{},
@@ -310,6 +313,9 @@ func RepairData() error {
 		// issue #69 性能回归：采样点 ts_unix（epoch 秒）存量回填，供
 		// idx_metric_epoch_cover 覆盖索引做无解析分桶（空回填门控：已就绪即跳过）。
 		{"backfillMetricTSUnix", backfillMetricTSUnix},
+		// OIDC 身份主键从 sub 收紧为 (iss, sub)：存量 oidc_sub 补 issuer、
+		// 空串归一为 NULL，并清理旧非唯一索引下的重复绑定（幂等）。
+		{"backfillUserOIDCIssuer", backfillUserOIDCIssuer},
 	}
 	for _, r := range repairs {
 		if err := r.fn(); err != nil {
@@ -464,5 +470,75 @@ func backfillMetricTSUnix() error {
 			break
 		}
 	}
+	return nil
+}
+
+// backfillUserOIDCIssuer 把存量 OIDC 绑定迁移到 (iss, sub) 复合主键形态：
+//  1. 旧模型 oidc_sub 是非指针 string，本地账号存量行可能是空串 ” 而非
+//     NULL —— 先归一为 NULL，避免复合唯一索引/绑定条件把本地账号当成已绑定；
+//  2. 旧非唯一索引下并发 JIT 可能产生同一 sub 绑多行 —— 保留最早一行、
+//     其余解除绑定（否则回填 issuer 会撞复合唯一索引；管理员可重新绑定）；
+//  3. 配置了 AUTH_OIDC_ISSUER_URL 时，为 oidc_sub 非空且 issuer 为空的存量
+//     行回填 issuer（单 issuer 部署的迁移口径；未配置则跳过并告警，待带
+//     issuer 配置执行迁移/重启后补齐）。
+//
+// 幂等：重复执行行数不变。
+func backfillUserOIDCIssuer() error {
+	if !DB.Migrator().HasTable(&model.User{}) ||
+		!DB.Migrator().HasColumn(&model.User{}, "oidc_issuer") {
+		return nil
+	}
+	if err := DB.Model(&model.User{}).Where("oidc_sub = ?", "").
+		Update("oidc_sub", nil).Error; err != nil {
+		return err
+	}
+	var dupSubs []string
+	if err := DB.Model(&model.User{}).
+		Where("oidc_sub IS NOT NULL AND oidc_issuer IS NULL").
+		Group("oidc_sub").Having("COUNT(*) > 1").
+		Pluck("oidc_sub", &dupSubs).Error; err != nil {
+		return err
+	}
+	for _, sub := range dupSubs {
+		var ids []uint64
+		if err := DB.Model(&model.User{}).
+			Where("oidc_sub = ? AND oidc_issuer IS NULL", sub).
+			Order("id ASC").Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) <= 1 {
+			continue
+		}
+		if err := DB.Model(&model.User{}).Where("id IN ?", ids[1:]).
+			Update("oidc_sub", nil).Error; err != nil {
+			return err
+		}
+		logx.Warn("duplicate legacy oidc_sub bindings cleared (keep earliest)",
+			"subject", sub, "kept_user_id", ids[0], "cleared", len(ids)-1)
+	}
+	issuer := ""
+	if conf.GlobalConfig != nil {
+		issuer = strings.TrimSpace(conf.GlobalConfig.Auth.OIDC.IssuerURL)
+	}
+	var pending int64
+	if err := DB.Model(&model.User{}).
+		Where("oidc_sub IS NOT NULL AND oidc_issuer IS NULL").Count(&pending).Error; err != nil {
+		return err
+	}
+	if pending == 0 {
+		return nil
+	}
+	if issuer == "" {
+		logx.Warn("legacy oidc_sub rows need issuer backfill; set AUTH_OIDC_ISSUER_URL and re-run migration",
+			"pending", pending)
+		return nil
+	}
+	res := DB.Model(&model.User{}).
+		Where("oidc_sub IS NOT NULL AND oidc_issuer IS NULL").
+		Update("oidc_issuer", issuer)
+	if res.Error != nil {
+		return res.Error
+	}
+	logx.Info("backfilled legacy oidc issuer", "issuer", issuer, "rows", res.RowsAffected)
 	return nil
 }

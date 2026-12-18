@@ -451,7 +451,13 @@ type AuthOIDCConfig struct {
 	ClientID     string `yaml:"client_id"`
 	ClientSecret string `yaml:"-"`
 	// RedirectURL 回调地址（须与 IdP 侧登记一致）。对应 AUTH_OIDC_REDIRECT_URL。
+	// 配置后为唯一回调地址（单入口/统一域名形态）；留空时按 PublicOrigins 白名单
+	// 从登录请求 origin 推导 <origin>/api/v1/auth/oidc/callback。
 	RedirectURL string `yaml:"redirect_url"`
+	// PublicOrigins 允许作为 OIDC 登录入口的 origin 白名单（逗号分隔，如
+	// https://console.example.com）；仅在 RedirectURL 未配置时生效。
+	// 对应 AUTH_OIDC_PUBLIC_ORIGINS。
+	PublicOrigins []string `yaml:"public_origins"`
 	// Scopes 授权范围；缺省 openid,profile,email。对应 AUTH_OIDC_SCOPES。
 	Scopes []string `yaml:"scopes"`
 	// EmailClaim 取邮箱的 claim 名（用于 JIT 用户名/展示与可选绑定）；缺省 email。
@@ -462,9 +468,15 @@ type AuthOIDCConfig struct {
 	// 开启时也只允许绑定普通 active 账号（超管/已绑其他 sub/禁用账号拒绝）。
 	// 对应 AUTH_OIDC_LINK_BY_EMAIL。
 	LinkByEmail bool `yaml:"link_by_email"`
-	// LoginRedirectURL 登录成功后浏览器跳转目标；缺省 "/"。
+	// LoginRedirectURL 登录成功后浏览器跳转目标（hash 路由站内路径）；缺省 "/manage/dashboard"。
 	// 对应 AUTH_OIDC_LOGIN_REDIRECT。
 	LoginRedirectURL string `yaml:"login_redirect"`
+	// PostLogoutRedirectURL 向 zeus 登记的 post_logout_redirect_uri：必须
+	// 无 fragment（zeus ValidRedirect 拒绝 #），指向本服务的登出中转端点
+	// <origin>/api/v1/auth/oidc/logout/callback；校验 state 后再 302 回控制台
+	// 登录页 /#/manage/login。缺省按 RedirectURL 同源推导。
+	// 对应 AUTH_OIDC_POST_LOGOUT_REDIRECT。
+	PostLogoutRedirectURL string `yaml:"post_logout_redirect"`
 }
 
 // AuthCookieConfig 控制台 Cookie 会话（不透明会话 ID + 服务端存储，可吊销）。
@@ -895,15 +907,17 @@ func Load() (*Config, error) {
 				CSRFExemptPaths: splitCSVDefault("AUTH_COOKIE_CSRF_EXEMPT", fileDefaults.authCookieCSRFExempt),
 			},
 			OIDC: AuthOIDCConfig{
-				Enabled:          parseBoolDefault("AUTH_OIDC_ENABLED", false),
-				IssuerURL:        config.Get("AUTH_OIDC_ISSUER_URL"),
-				ClientID:         config.Get("AUTH_OIDC_CLIENT_ID"),
-				ClientSecret:     config.Get("AUTH_OIDC_CLIENT_SECRET"),
-				RedirectURL:      config.Get("AUTH_OIDC_REDIRECT_URL"),
-				Scopes:           splitCSVDefault("AUTH_OIDC_SCOPES", "openid,profile,email"),
-				EmailClaim:       config.GetStringWithDefault("AUTH_OIDC_EMAIL_CLAIM", "email"),
-				LinkByEmail:      parseBoolDefault("AUTH_OIDC_LINK_BY_EMAIL", false),
-				LoginRedirectURL: config.GetStringWithDefault("AUTH_OIDC_LOGIN_REDIRECT", "/"),
+				Enabled:               parseBoolDefault("AUTH_OIDC_ENABLED", fileDefaults.authOIDCEnabled),
+				IssuerURL:             config.GetStringWithDefault("AUTH_OIDC_ISSUER_URL", fileDefaults.authOIDCIssuerURL),
+				ClientID:              config.GetStringWithDefault("AUTH_OIDC_CLIENT_ID", fileDefaults.authOIDCClientID),
+				ClientSecret:          config.Get("AUTH_OIDC_CLIENT_SECRET"),
+				RedirectURL:           config.GetStringWithDefault("AUTH_OIDC_REDIRECT_URL", fileDefaults.authOIDCRedirectURL),
+				PublicOrigins:         splitCSVDefault("AUTH_OIDC_PUBLIC_ORIGINS", fileDefaults.authOIDCPublicOrigins),
+				Scopes:                splitCSVDefault("AUTH_OIDC_SCOPES", fileDefaults.authOIDCScopes),
+				EmailClaim:            config.GetStringWithDefault("AUTH_OIDC_EMAIL_CLAIM", fileDefaults.authOIDCEmailClaim),
+				LinkByEmail:           parseBoolDefault("AUTH_OIDC_LINK_BY_EMAIL", fileDefaults.authOIDCLinkByEmail),
+				LoginRedirectURL:      config.GetStringWithDefault("AUTH_OIDC_LOGIN_REDIRECT", firstNonEmpty(fileDefaults.authOIDCLoginRedirect, "/manage/dashboard")),
+				PostLogoutRedirectURL: config.GetStringWithDefault("AUTH_OIDC_POST_LOGOUT_REDIRECT", fileDefaults.authOIDCPostLogoutRedirect),
 			},
 		},
 		Repository: RepositoryConfig{
@@ -1253,6 +1267,18 @@ type fileConfig struct {
 			CSRFEnabled     *bool    `yaml:"csrf_enabled"`
 			CSRFExemptPaths []string `yaml:"csrf_exempt_paths"`
 		} `yaml:"cookie"`
+		OIDC struct {
+			Enabled               bool     `yaml:"enabled"`
+			IssuerURL             string   `yaml:"issuer_url"`
+			ClientID              string   `yaml:"client_id"`
+			RedirectURL           string   `yaml:"redirect_url"`
+			PublicOrigins         []string `yaml:"public_origins"`
+			Scopes                []string `yaml:"scopes"`
+			EmailClaim            string   `yaml:"email_claim"`
+			LinkByEmail           bool     `yaml:"link_by_email"`
+			LoginRedirectURL      string   `yaml:"login_redirect"`
+			PostLogoutRedirectURL string   `yaml:"post_logout_redirect"`
+		} `yaml:"oidc"`
 	} `yaml:"auth"`
 	Repository struct {
 		PublishRoot            string `yaml:"publish_root"`
@@ -1345,36 +1371,47 @@ var fileDefaults struct {
 	authLoginLockoutDurationMin int
 	authAdminInitialPassword    string
 	// Cookie 会话（issue #3）：enabled 缺省 false（storage 兼容），其余见 init()。
-	authCookieEnabled        bool
-	authCookieSecureMode     string
-	authCookieSameSite       string
-	authCookieIdleMinutes    int
-	authCookieMaxHours       int
-	authCookieCSRFEnabled    bool
-	authCookieCSRFExempt     string
-	repoPublishRoot          string
-	repoPublicBaseURL        string
-	repoSigningKeyFile       string
-	repoSigningKeyPassphrase string
-	repoSigningKeyName       string
-	repoMaxPackageBytes      int64
-	repoDownloadWorkers      int
-	repoRevisionKeep         int
-	repoNodeCAFile           string
-	repoNodeClientCertFile   string
-	repoNodeClientKeyFile    string
-	repoNodeInsecureSkip     bool
-	repoLockMode             string
-	repoLocalWorkers         int
-	pluginDataRetentionHours int
-	metricRetentionHours     int
-	pluginDataMaxBytes       int64
-	auditReadEnabled         bool
-	auditRetentionDays       int
-	commandDefaultTimeoutSec int
-	commandMaxTimeoutSec     int
-	commandMaxOutputBytes    int64
-	commandPendingTTLMinutes int
+	authCookieEnabled     bool
+	authCookieSecureMode  string
+	authCookieSameSite    string
+	authCookieIdleMinutes int
+	authCookieMaxHours    int
+	authCookieCSRFEnabled bool
+	authCookieCSRFExempt  string
+	// OIDC RP 登录（issue #23）：YAML 兜底 + env 覆盖；ClientSecret 仅 env（yaml:"-"）。
+	authOIDCEnabled            bool
+	authOIDCIssuerURL          string
+	authOIDCClientID           string
+	authOIDCRedirectURL        string
+	authOIDCPublicOrigins      string
+	authOIDCScopes             string
+	authOIDCEmailClaim         string
+	authOIDCLinkByEmail        bool
+	authOIDCLoginRedirect      string
+	authOIDCPostLogoutRedirect string
+	repoPublishRoot            string
+	repoPublicBaseURL          string
+	repoSigningKeyFile         string
+	repoSigningKeyPassphrase   string
+	repoSigningKeyName         string
+	repoMaxPackageBytes        int64
+	repoDownloadWorkers        int
+	repoRevisionKeep           int
+	repoNodeCAFile             string
+	repoNodeClientCertFile     string
+	repoNodeClientKeyFile      string
+	repoNodeInsecureSkip       bool
+	repoLockMode               string
+	repoLocalWorkers           int
+	pluginDataRetentionHours   int
+	metricRetentionHours       int
+	pluginDataMaxBytes         int64
+	auditReadEnabled           bool
+	auditRetentionDays         int
+	commandDefaultTimeoutSec   int
+	commandMaxTimeoutSec       int
+	commandMaxOutputBytes      int64
+	commandPendingTTLMinutes   int
 }
 
 func applyFileDefaults(f *fileConfig) {
@@ -1527,6 +1564,37 @@ func applyFileDefaults(f *fileConfig) {
 	if len(f.Auth.Cookie.CSRFExemptPaths) > 0 {
 		fileDefaults.authCookieCSRFExempt = strings.Join(f.Auth.Cookie.CSRFExemptPaths, ",")
 	}
+	// OIDC：YAML 里有值才覆盖（env 仍可覆盖）；ClientSecret 不在 YAML（yaml:"-"）。
+	if f.Auth.OIDC.Enabled {
+		fileDefaults.authOIDCEnabled = true
+	}
+	if v := strings.TrimSpace(f.Auth.OIDC.IssuerURL); v != "" {
+		fileDefaults.authOIDCIssuerURL = v
+	}
+	if v := strings.TrimSpace(f.Auth.OIDC.ClientID); v != "" {
+		fileDefaults.authOIDCClientID = v
+	}
+	if v := strings.TrimSpace(f.Auth.OIDC.RedirectURL); v != "" {
+		fileDefaults.authOIDCRedirectURL = v
+	}
+	if len(f.Auth.OIDC.PublicOrigins) > 0 {
+		fileDefaults.authOIDCPublicOrigins = strings.Join(f.Auth.OIDC.PublicOrigins, ",")
+	}
+	if len(f.Auth.OIDC.Scopes) > 0 {
+		fileDefaults.authOIDCScopes = strings.Join(f.Auth.OIDC.Scopes, ",")
+	}
+	if v := strings.TrimSpace(f.Auth.OIDC.EmailClaim); v != "" {
+		fileDefaults.authOIDCEmailClaim = v
+	}
+	if f.Auth.OIDC.LinkByEmail {
+		fileDefaults.authOIDCLinkByEmail = true
+	}
+	if v := strings.TrimSpace(f.Auth.OIDC.LoginRedirectURL); v != "" {
+		fileDefaults.authOIDCLoginRedirect = v
+	}
+	if v := strings.TrimSpace(f.Auth.OIDC.PostLogoutRedirectURL); v != "" {
+		fileDefaults.authOIDCPostLogoutRedirect = v
+	}
 	if f.Auth.TokenTTLHours > 0 {
 		fileDefaults.authTokenTTLHours = f.Auth.TokenTTLHours
 		if f.Auth.LoginLockoutThreshold != 0 {
@@ -1632,6 +1700,10 @@ func init() {
 	fileDefaults.authCookieMaxHours = 12
 	fileDefaults.authCookieCSRFEnabled = true
 	fileDefaults.authCookieCSRFExempt = "/api/v1/auth/login"
+	// OIDC 缺省：总开关关闭、scope/email claim/默认落地与历史默认对齐。
+	fileDefaults.authOIDCScopes = "openid,profile,email"
+	fileDefaults.authOIDCEmailClaim = "email"
+	fileDefaults.authOIDCLoginRedirect = "/manage/dashboard"
 }
 
 func splitHostPort(addr, defHost string, defPort int) (string, int) {

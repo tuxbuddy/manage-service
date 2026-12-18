@@ -23,7 +23,7 @@
 
 | 项 | 取值 | 说明 |
 |---|---|---|
-| 会话 Cookie 名 | `manage_session` | 值为服务端**不透明会话 ID**（非 JWT 明文，256 位熵 URL-safe Base64），会话记录在服务端内存 |
+| 会话 Cookie 名 | `manage_session` | 值为服务端**不透明会话 ID**（非 JWT 明文，256 位熵 URL-safe Base64），会话记录存数据库 `user_sessions`（多副本共享） |
 | HttpOnly | 必须 | 令牌/会话对 JS 不可读 |
 | Secure | auto（缺省） | 跟随请求 scheme：TLS 直连或反代附加 `X-Forwarded-Proto: https` 均视为 HTTPS；可配置 `always` / `never` |
 | SameSite | Lax（缺省，可 strict/none） | 阻断跨站自动携带 |
@@ -39,7 +39,7 @@
 | `POST /api/v1/auth/logout` | 吊销服务端会话，`Set-Cookie` 过期两条 Cookie（`max-age=0`）；**幂等**——未登录/无会话也返回成功，前端无需区分。路径在 RequireAuth 豁免列表内，且不做 CSRF 校验（登出无危险副作用，SameSite=Lax 已阻断跨站写携带，避免「清不掉 Cookie」的死路） |
 | `GET /api/v1/auth/me` | 已有接口；cookie 模式下作为「会话恢复」入口，401 表示未登录（空闲/绝对过期或被吊销） |
 | 全部受保护接口 | `Authorization: Bearer` 优先（storage 客户端不变）；无 Bearer 头时接受会话 Cookie（仅 `AUTH_COOKIE_ENABLED=true`）。**写方法**（POST/PUT/DELETE/PATCH）额外校验 CSRF 双提交，失败 403；GET/HEAD/OPTIONS 不校验 |
-| 会话存储 | 服务端进程内存：可吊销（登出/禁用用户即时失效）、空闲超时滑动续期、绝对过期。多副本部署需会话粘滞，或后续引入共享存储（Redis） |
+| 会话存储 | 数据库 `user_sessions`（多副本共享）：可吊销（登出/禁用/back-channel 即时删行）、空闲超时滑动续期、绝对过期。记录登录来源与 OIDC `iss/sub/sid/jti`，支持按 sid 精确吊销 OIDC 会话；会话签发/写入失败时登录 fail-closed |
 
 **迁移期兼容保证**：
 
@@ -80,8 +80,9 @@ YAML（`auth.cookie`）与环境变量（优先）二选一或叠加：
 
 - 前端：`VITE_AUTH_MODE` 改回 `storage` 重新构建即可回到现状流程；
 - 服务端：`AUTH_COOKIE_ENABLED=false`（或直接回滚本版本）——存量会话立即全部
-  失效（内存存储），用户重新登录即可；Bearer 路径全程未受影响，两种模式在
-  兼容期内可并存。
+  失效（数据库会话不再被校验），用户重新登录即可；Bearer 路径全程未受影响，
+  两种模式在兼容期内可并存。旧版本回滚后不识别 `user_sessions` 表（忽略即可，
+  旧内存会话已随进程重启清空）。
 
 ## 6. 测试对照（issue #3 验收标准）
 

@@ -80,6 +80,23 @@ func TestCreateAndValidateSession(t *testing.T) {
 	}
 }
 
+func sessionRowExists(t *testing.T, id string) bool {
+	t.Helper()
+	var n int64
+	if err := db.GetDB().Model(&model.UserSession{}).Where("id = ?", id).Count(&n).Error; err != nil {
+		t.Fatalf("count session: %v", err)
+	}
+	return n > 0
+}
+
+func setSessionTimes(t *testing.T, id string, createdAt, lastSeen time.Time) {
+	t.Helper()
+	if err := db.GetDB().Model(&model.UserSession{}).Where("id = ?", id).
+		Updates(map[string]any{"created_at": createdAt, "last_seen_at": lastSeen}).Error; err != nil {
+		t.Fatalf("set session times: %v", err)
+	}
+}
+
 func TestSessionIdleAndAbsoluteExpiry(t *testing.T) {
 	// 空闲 1 分钟、绝对 1 小时：把 lastSeen/createdAt 拨到过期边界做断言。
 	svc := newTestCookieAuthService(t, func(c *conf.AuthCookieConfig) {
@@ -96,21 +113,21 @@ func TestSessionIdleAndAbsoluteExpiry(t *testing.T) {
 	}
 
 	// 滑动续期：lastSeen 在空闲窗口内持续推进的会话始终有效。
-	if _, ok := svc.sessions.get(sess.ID); !ok {
+	if !sessionRowExists(t, sess.ID) {
 		t.Fatal("session record missing")
 	}
 	now := time.Now()
-	svc.sessions.touch(sess.ID, now.Add(-30*time.Second))
+	setSessionTimes(t, sess.ID, now, now.Add(-30*time.Second))
 	if _, _, err := svc.ValidateSession(ctx, sess.ID); err != nil {
 		t.Fatalf("validate with fresh lastSeen: %v", err)
 	}
 
 	// 空闲超时：lastSeen 距今超过 idle 即吊销，旧 Cookie 即使被复制也不可用。
-	svc.sessions.touch(sess.ID, now.Add(-90*time.Second))
+	setSessionTimes(t, sess.ID, now, now.Add(-90*time.Second))
 	if _, _, err := svc.ValidateSession(ctx, sess.ID); err == nil {
 		t.Fatal("idle-expired session must be rejected")
 	}
-	if _, ok := svc.sessions.get(sess.ID); ok {
+	if sessionRowExists(t, sess.ID) {
 		t.Fatal("idle-expired session must be revoked server-side")
 	}
 
@@ -119,13 +136,11 @@ func TestSessionIdleAndAbsoluteExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create session 2: %v", err)
 	}
-	svc.sessions.mu.Lock()
-	svc.sessions.sessions[sess2.ID].createdAt = now.Add(-2 * time.Hour)
-	svc.sessions.mu.Unlock()
+	setSessionTimes(t, sess2.ID, now.Add(-2*time.Hour), now)
 	if _, _, err := svc.ValidateSession(ctx, sess2.ID); err == nil {
 		t.Fatal("absolute-expired session must be rejected")
 	}
-	if _, ok := svc.sessions.get(sess2.ID); ok {
+	if sessionRowExists(t, sess2.ID) {
 		t.Fatal("absolute-expired session must be revoked server-side")
 	}
 }
@@ -168,7 +183,7 @@ func TestSessionUserLifecycle(t *testing.T) {
 	if _, _, err := svc.ValidateSession(ctx, sess.ID); err == nil {
 		t.Fatal("disabled user session must be rejected")
 	}
-	if _, ok := svc.sessions.get(sess.ID); ok {
+	if sessionRowExists(t, sess.ID) {
 		t.Fatal("disabled user session must be revoked")
 	}
 
@@ -180,8 +195,83 @@ func TestSessionUserLifecycle(t *testing.T) {
 	if _, _, err := svc.ValidateSession(ctx, sess2.ID); err == nil {
 		t.Fatal("session for missing user must be rejected")
 	}
-	if _, ok := svc.sessions.get(sess2.ID); ok {
+	if sessionRowExists(t, sess2.ID) {
 		t.Fatal("session of deleted user must be revoked")
+	}
+}
+
+// TestSessionSharedAcrossInstances 多副本语义：副本 A 创建的会话副本 B 可校验，
+// 副本 B 吊销后副本 A 立即拒绝（会话记录在共享数据库而非进程内 map）。
+func TestSessionSharedAcrossInstances(t *testing.T) {
+	svc := newTestCookieAuthService(t, nil)
+	if _, err := svc.EnsureAdmin(context.Background()); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	ctx := context.Background()
+	sess, err := svc.CreateSession(1, SessionMeta{
+		Source: SessionSourceOIDC, OIDCIssuer: "https://issuer.example",
+		OIDCSub: "123", OIDCSID: "sid-1", TokenJTI: "jti-1",
+	})
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	other := NewService()
+	if other == svc {
+		t.Fatal("other should be an independent service instance")
+	}
+	got, _, err := other.ValidateSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("replica B must validate session created on A: %v", err)
+	}
+	if got.Source != SessionSourceOIDC || got.OIDCIssuer != "https://issuer.example" ||
+		got.OIDCSub != "123" || got.OIDCSID != "sid-1" || got.TokenJTI != "jti-1" {
+		t.Fatalf("session meta not persisted: %+v", got)
+	}
+	// 副本 B 吊销 → 副本 A 立即拒绝。
+	other.RevokeSession(sess.ID)
+	if _, _, err := svc.ValidateSession(ctx, sess.ID); err == nil {
+		t.Fatal("revocation on replica B must be visible on A")
+	}
+}
+
+// TestRevokeSessionsByOIDCSID 按 sid 精确吊销 OIDC 会话：同用户其他 OIDC 会话
+// 与本地口令会话不受影响；issuer 不同则不错杀。
+func TestRevokeSessionsByOIDCSID(t *testing.T) {
+	svc := newTestCookieAuthService(t, nil)
+	if _, err := svc.EnsureAdmin(context.Background()); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	ctx := context.Background()
+	local, err := svc.CreateSession(1)
+	if err != nil {
+		t.Fatalf("local session: %v", err)
+	}
+	oidcA, err := svc.CreateSession(1, SessionMeta{
+		Source: SessionSourceOIDC, OIDCIssuer: "iss-1", OIDCSub: "123", OIDCSID: "sid-a",
+	})
+	if err != nil {
+		t.Fatalf("oidc session A: %v", err)
+	}
+	oidcB, err := svc.CreateSession(1, SessionMeta{
+		Source: SessionSourceOIDC, OIDCIssuer: "iss-1", OIDCSub: "123", OIDCSID: "sid-b",
+	})
+	if err != nil {
+		t.Fatalf("oidc session B: %v", err)
+	}
+	if n := svc.RevokeSessionsByOIDCSID(ctx, "other-issuer", "sid-a"); n != 0 {
+		t.Fatalf("issuer mismatch revoked %d sessions, want 0", n)
+	}
+	if n := svc.RevokeSessionsByOIDCSID(ctx, "iss-1", "sid-a"); n != 1 {
+		t.Fatalf("revoke by sid = %d, want 1", n)
+	}
+	if sessionRowExists(t, oidcA.ID) {
+		t.Fatal("target OIDC session must be revoked")
+	}
+	if _, _, err := svc.ValidateSession(ctx, oidcB.ID); err != nil {
+		t.Fatalf("other OIDC session must survive: %v", err)
+	}
+	if _, _, err := svc.ValidateSession(ctx, local.ID); err != nil {
+		t.Fatalf("local password session must survive: %v", err)
 	}
 }
 

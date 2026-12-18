@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 416,
+    "total": 418,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 312
+      "parity": 314
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 46,
-      "manual": 312
+      "manual": 314
     },
     "by_domain": {
       "agent": 11,
@@ -40,7 +40,7 @@
       "instance": 32,
       "k8s": 1,
       "metric": 15,
-      "oidc": 4,
+      "oidc": 6,
       "openapi": 2,
       "ops": 8,
       "org": 10,
@@ -65,13 +65,13 @@
       "inbound-token": 2,
       "metrics-token": 1,
       "node-token": 6,
-      "public": 22,
+      "public": 24,
       "trpc-token": 42,
       "user": 322
     },
     "by_risk": {
       "admin": 32,
-      "read": 177,
+      "read": 179,
       "write": 207
     }
   },
@@ -1330,6 +1330,32 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCLogin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/oidc/logout",
+      "domain": "oidc",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCLogout"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/oidc/logout/callback",
+      "domain": "oidc",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCLogoutCallback"
     },
     {
       "method": "GET",

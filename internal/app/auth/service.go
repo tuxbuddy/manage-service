@@ -10,10 +10,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/oekit/logx"
 	"github.com/oekit/pkg/cache"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/oauth2"
@@ -57,9 +59,12 @@ type Service struct {
 
 	// cookie 会话生效配置（issue #3，NewService 时从 conf 固化）。
 	cookie cookieSettings
-	// sessions 服务端会话存储：会话签发（登录）与校验（中间件）必须落在
-	// 同一实例上，因此登录 handler 统一走 Default 单例（见 session.go）。
-	sessions *sessionStore
+	// sessionRepo 服务端会话存储（数据库共享：多副本可校验/吊销，见 session.go）。
+	sessionRepo *dao.SessionRepository
+	// oidcRepo OIDC 协议侧持久化账本（logout token jti 去重）。
+	oidcRepo *dao.OIDCRepository
+	// sessionCreates CreateSession 计数（按节奏顺带清扫过期会话）。
+	sessionCreates atomic.Uint64
 	// revocations JWT 吊销存储（issue #32）：登出黑名单 + 用户 jti 索引；
 	// 内存权威、Redis 可用时写穿共享（见 revocation.go）。
 	revocations *revocationStore
@@ -112,7 +117,8 @@ func NewService() *Service {
 		adminPwd:        adminPwd,
 		usingDevKey:     usingDevKey,
 		cookie:          resolveCookieSettings(cfg.Cookie),
-		sessions:        newSessionStore(),
+		sessionRepo:     dao.NewSessionRepository(),
+		oidcRepo:        dao.NewOIDCRepository(),
 		revocations:     newRevocationStore(),
 		serviceAccounts: dao.NewServiceAccountRepository(),
 		oidc:            cfg.OIDC,
@@ -128,6 +134,9 @@ func NewService() *Service {
 		// 用户不存在走 null marker 防穿透；被删用户 30 秒内不重复打库。
 		NullTTL: authCacheTTL,
 	}))
+	if cfg.OIDC.Enabled && !cfg.Cookie.Enabled {
+		logx.Warn("AUTH_OIDC_ENABLED requires AUTH_COOKIE_ENABLED=true; OIDC login is disabled")
+	}
 	return svc
 }
 
@@ -184,13 +193,18 @@ type claims struct {
 	Src string `json:"src,omitempty"`
 }
 
-// TokenMeta 是令牌的审计元信息：jti（唯一标识）+ 签发来源。
+// TokenMeta 是令牌的审计元信息：jti（唯一标识）+ 签发来源；OIDC 登录另带
+// 身份与会话标识（用于会话记录与 back-channel 按 sid 精确吊销）。
 type TokenMeta struct {
 	// JTI 令牌唯一标识；空 = 升级前签发的存量令牌（无 jti，宽限接受，
 	// 无法定向吊销，最多存活一个 TTL——见 Authenticate 注释）。
 	JTI string
 	// Src 签发来源（TokenSourceLogin / TokenSourceCookie / 空 = 存量令牌）。
 	Src string
+	// OIDCIssuer / OIDCSub / OIDCSID：OIDC 登录身份主键与会话标识（仅 Src=oidc）。
+	OIDCIssuer string
+	OIDCSub    string
+	OIDCSID    string
 }
 
 // Login 校验用户名密码并签发令牌。

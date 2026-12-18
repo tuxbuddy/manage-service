@@ -76,11 +76,14 @@ func TestOIDCHandlerDisabledByDefault(t *testing.T) {
 		t.Fatalf("login code=%d data=%v, want 403", code, data)
 	}
 
-	// callback：缺省关闭 → 403。
-	code, data = oidcRequest(t, h, http.MethodGet,
-		"/api/v1/auth/oidc/callback?code=x&state=y", "")
-	if code != 403 {
-		t.Fatalf("callback code=%d data=%v, want 403", code, data)
+	// callback：缺省关闭 → 302 登录页 sso_error=sso_disabled（不换票、不建会话）。
+	rec := ut.PerformRequest(h.Engine, http.MethodGet,
+		"/api/v1/auth/oidc/callback?code=x&state=y", nil)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("callback code=%d, want 302 sso_error redirect", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "/#/manage/sso/callback?sso_error=sso_disabled" {
+		t.Fatalf("callback location = %q, want sso_disabled redirect", loc)
 	}
 
 	// back-channel：缺省关闭 → 403；启用缺 token 的参数校验在 auth 层测试。
@@ -99,6 +102,7 @@ func TestOIDCBackChannelMissingToken(t *testing.T) {
 	old := conf.GlobalConfig
 	conf.GlobalConfig = &conf.Config{Auth: conf.AuthConfig{
 		JWTSecret: "oidc-handler-test", TokenTTLHours: 1,
+		Cookie: conf.AuthCookieConfig{Enabled: true, SecureMode: "auto", SameSite: "lax", CSRFEnabled: true},
 		OIDC: conf.AuthOIDCConfig{
 			Enabled: true, IssuerURL: "http://127.0.0.1:1", ClientID: "c",
 			RedirectURL: "http://localhost/cb",
@@ -112,5 +116,35 @@ func TestOIDCBackChannelMissingToken(t *testing.T) {
 		"/api/v1/auth/oidc/backchannel-logout", "")
 	if code != 400 {
 		t.Fatalf("code=%d data=%v, want 400", code, data)
+	}
+}
+
+// TestOIDCCallbackRedirectURLs 回调落地页 URL：成功只带站内 redirect（不携带
+// token），非法 redirect 回落 /manage/dashboard；错误带白名单 code，state 已
+// 验真时保留合法的 redirect 供重试。
+func TestOIDCCallbackRedirectURLs(t *testing.T) {
+	if got := oidcCallbackSuccessURL("/manage/instances/1?tab=overview"); got !=
+		"/#/manage/sso/callback?redirect=%2Fmanage%2Finstances%2F1%3Ftab%3Doverview" {
+		t.Fatalf("success url = %q", got)
+	}
+	if got := oidcCallbackSuccessURL("//evil.example/x"); got !=
+		"/#/manage/sso/callback?redirect=%2Fmanage%2Fdashboard" {
+		t.Fatalf("illegal redirect fallback = %q", got)
+	}
+	if got := oidcCallbackSuccessURL(""); got !=
+		"/#/manage/sso/callback?redirect=%2Fmanage%2Fdashboard" {
+		t.Fatalf("empty redirect fallback = %q", got)
+	}
+	if got := oidcCallbackErrorURL(authsvc.OIDCErrStateInvalid, ""); got !=
+		"/#/manage/sso/callback?sso_error=state_invalid" {
+		t.Fatalf("error url = %q", got)
+	}
+	if got := oidcCallbackErrorURL(authsvc.OIDCErrExchangeFailed, "/manage/instances/1?tab=overview"); got !=
+		"/#/manage/sso/callback?redirect=%2Fmanage%2Finstances%2F1%3Ftab%3Doverview&sso_error=exchange_failed" {
+		t.Fatalf("error url with redirect = %q", got)
+	}
+	if got := oidcCallbackErrorURL(authsvc.OIDCErrExchangeFailed, "//evil.example/x"); got !=
+		"/#/manage/sso/callback?sso_error=exchange_failed" {
+		t.Fatalf("error url illegal redirect = %q", got)
 	}
 }

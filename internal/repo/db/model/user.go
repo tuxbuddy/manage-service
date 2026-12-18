@@ -24,12 +24,13 @@ type User struct {
 	DisplayName  string `gorm:"size:128" json:"display_name"`
 	IsSuperAdmin bool   `gorm:"not null;default:false" json:"is_super_admin"`
 	Status       int8   `gorm:"not null;default:1" json:"status"`
-	// OIDCSub 统一身份绑定（issue #23 判据 4）：IdP 的 subject。本地账号
-	// 为空；OIDC 首次 JIT 建户或按 email 匹配登录时写入，back-channel
-	// 登出联动按此定位用户（sub 绑定优先，email 匹配兜底建联）。
-	OIDCSub   string    `gorm:"size:255;index;column:oidc_sub" json:"oidc_sub,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	// OIDCIssuer / OIDCSub 统一身份绑定（OIDC Core §5.7）：身份主键是
+	// (iss, sub)——不同 issuer 下的同一 sub（zeus 为十进制用户 ID）可能是
+	// 完全不同的账号。未绑定账号两列均为 NULL；联合唯一索引防并发双绑。
+	OIDCIssuer *string   `gorm:"size:255;column:oidc_issuer;uniqueIndex:uk_user_oidc_identity,priority:1" json:"oidc_issuer,omitempty"`
+	OIDCSub    *string   `gorm:"size:255;column:oidc_sub;uniqueIndex:uk_user_oidc_identity,priority:2" json:"oidc_sub,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 func (User) TableName() string {

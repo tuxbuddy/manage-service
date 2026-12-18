@@ -53,9 +53,8 @@ func Login(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	// 统一走进程级单例：Cookie 会话（issue #3）存储在 Service 实例上，
-	// per-request 实例会让 RequireAuth 校验不到登录侧创建的会话；登录防爆破
-	// 计数也随之真正收敛到同一实例。
+	// 统一走进程级单例：登录防爆破计数、认证缓存与用户变更失效必须收敛到
+	// 同一实例；Cookie 会话本身已落数据库共享（多副本一致）。
 	auth := appauth.Default()
 	view, token, err := auth.Login(ctx, req.Username, req.Password)
 	if err != nil {
@@ -65,7 +64,11 @@ func Login(ctx context.Context, c *app.RequestContext) {
 	// Cookie 会话（manage-frontend#3 后端配套）：AUTH_COOKIE_ENABLED 时登录即
 	// 签发 HttpOnly 会话 Cookie + 非 HttpOnly 的 csrf_token（双提交）。响应体
 	// 仍返回 token——storage 模式前端与迁移期灰度（双模式并存）零变化。
-	authmw.IssueSessionCookies(c, auth, view.ID)
+	// 会话签发失败 fail-closed（DB 不可用时不返回成功登录）。
+	if err := authmw.IssueSessionCookies(c, auth, view.ID); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
 	resp.Success(c, map[string]any{
 		"token": token,
 		"user":  toUserPB(view),
