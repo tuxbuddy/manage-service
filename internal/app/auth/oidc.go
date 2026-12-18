@@ -101,6 +101,10 @@ func (s *Service) sealOIDCState(rec oidcState) (string, error) {
 // openOIDCState 解封 state 上下文并校验 TTL；篡改/过期/缺字段一律拒绝。
 func (s *Service) openOIDCState(sealed string) (oidcState, error) {
 	var rec oidcState
+	// state Cookie 体积上限（正常密文约 300~400 字节），防止超大 Cookie 造成无谓解封开销。
+	if len(sealed) == 0 || len(sealed) > 4096 {
+		return rec, errors.New("state cookie size out of range")
+	}
 	raw, err := base64.RawURLEncoding.DecodeString(sealed)
 	if err != nil {
 		return rec, err
@@ -341,6 +345,8 @@ func (s *Service) upsertOIDCUser(ctx context.Context, sub string, claims map[str
 		}
 	}
 	// 3. JIT 建户（普通用户，不继承任何 claim 提权）。
+	//    users.username 列宽 64：长邮箱（RFC 允许 >64）不能直接透传，否则
+	//    MySQL 等严格模式建户失败；按 rune 截断后再走冲突退避。
 	username := email
 	if username == "" {
 		username = "oidc-" + sub[:min(len(sub), 12)]
@@ -354,14 +360,14 @@ func (s *Service) upsertOIDCUser(ctx context.Context, sub string, claims map[str
 	if err != nil {
 		return nil, apperrors.New(apperrors.CodeInternalError, "hash placeholder password failed")
 	}
-	displayName := strings.TrimSpace(name)
+	displayName := truncateRunes(strings.TrimSpace(name), 128)
 	if displayName == "" {
 		displayName = username
 	}
 	created := &model.User{
 		Username:     username,
 		PasswordHash: string(hash),
-		Email:        email,
+		Email:        truncateRunes(email, 255),
 		DisplayName:  displayName,
 		IsSuperAdmin: false,
 		Status:       model.UserStatusActive,
@@ -373,13 +379,31 @@ func (s *Service) upsertOIDCUser(ctx context.Context, sub string, claims map[str
 	return created, nil
 }
 
-// uniqueOIDCUsername 用户名冲突退避：整串被占 → local-part → local-part-N。
+// truncateRunes 按字符数截断（对齐 users 表 size:64/128/255 的 varchar 语义）。
+func truncateRunes(s string, max int) string {
+	if max <= 0 || s == "" {
+		return ""
+	}
+	rs := []rune(s)
+	if len(rs) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(rs[:max]))
+}
+
+// uniqueOIDCUsername 用户名冲突退避：整串被占 → local-part → local-part-N，
+// 所有候选都截断到 users.username 列宽 64 以内（为 -N 后缀预留空间）。
 func (s *Service) uniqueOIDCUsername(ctx context.Context, want string) string {
+	const maxLen = 64
+	want = truncateRunes(strings.TrimSpace(want), maxLen)
+	if want == "" {
+		want = "oidc-user"
+	}
 	base := want
 	if at := strings.Index(base, "@"); at > 0 {
 		base = base[:at]
 	}
-	base = strings.TrimSpace(base)
+	base = truncateRunes(strings.TrimSpace(base), maxLen-8)
 	if base == "" {
 		base = "oidc-user"
 	}
@@ -389,11 +413,13 @@ func (s *Service) uniqueOIDCUsername(ctx context.Context, want string) string {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return candidate
 			}
-			return fmt.Sprintf("%s-%d", base, time.Now().UnixNano()%100000)
+			suffix := fmt.Sprintf("-%d", time.Now().UnixNano()%100000)
+			return truncateRunes(base, maxLen-len(suffix)) + suffix
 		}
 		candidate = fmt.Sprintf("%s-%d", base, i+1)
 	}
-	return fmt.Sprintf("%s-%d", base, time.Now().UnixNano()%100000)
+	suffix := fmt.Sprintf("-%d", time.Now().UnixNano()%100000)
+	return truncateRunes(base, maxLen-len(suffix)) + suffix
 }
 
 // OIDCBackChannelLogout 处理 IdP 发来的 back-channel logout token（判据 3）：

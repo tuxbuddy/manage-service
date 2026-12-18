@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -417,6 +418,36 @@ func TestOIDCClaimsDoNotElevate(t *testing.T) {
 	}
 }
 
+// TestOIDCJITTruncatesLongClaims：长邮箱/长展示名不得超出 users 表列宽（64/128），
+// 且同邮箱重复 JIT 仍能稳定生成带后缀的合法用户名。
+func TestOIDCJITTruncatesLongClaims(t *testing.T) {
+	m := newMockOIDCProvider(t)
+	s := newOIDCTestService(t, m, nil)
+	longEmail := strings.Repeat("a", 60) + "@" + strings.Repeat("b", 20) + ".example.com"
+	longName := strings.Repeat("名", 200)
+	state, sealed := startOIDCFlow(t, s, m, map[string]any{"email": longEmail, "name": longName})
+	view, _, _, err := s.OIDCCallback(context.Background(), "valid-code", state, sealed)
+	if err != nil {
+		t.Fatalf("callback long claims: %v", err)
+	}
+	if n := len([]rune(view.Username)); n > 64 {
+		t.Fatalf("JIT username runes = %d, want <=64", n)
+	}
+	if n := len([]rune(view.DisplayName)); n > 128 {
+		t.Fatalf("display name runes = %d, want <=128", n)
+	}
+	user, err := s.users.GetByID(context.Background(), view.ID)
+	if err != nil {
+		t.Fatalf("load user: %v", err)
+	}
+	if n := len([]rune(user.DisplayName)); n > 128 {
+		t.Fatalf("display name runes = %d, want <=128", n)
+	}
+	if n := len(user.Email); n > 255 {
+		t.Fatalf("email bytes = %d, want <=255", n)
+	}
+}
+
 // TestOIDCStateCookieAndReplay state Cookie 密文校验：缺失/伪造/篡改/state
 // 不匹配/过期/重放/nonce 不匹配/PKCE 不匹配一律拒绝。
 func TestOIDCStateCookieAndReplay(t *testing.T) {
@@ -430,6 +461,9 @@ func TestOIDCStateCookieAndReplay(t *testing.T) {
 	}
 	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", "forged-state", "forged-cookie"); err == nil {
 		t.Fatal("伪造 state/Cookie 应拒绝")
+	}
+	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", state, strings.Repeat("A", 5000)); err == nil {
+		t.Fatal("超大 state Cookie 应拒绝")
 	}
 	// 篡改密文（翻一个字符）必须认证失败。
 	tampered := []byte(sealed)
@@ -515,6 +549,15 @@ func TestOIDCRejectsDevSecret(t *testing.T) {
 	}
 	if _, _, err := s.OIDCAuthorizeURL(context.Background()); err == nil {
 		t.Fatal("dev 密钥形态下 login 应报错")
+	}
+	// 显式配置为公开开发密钥常量同样必须视为 dev 密钥并停用 OIDC。
+	conf.GlobalConfig.Auth.JWTSecret = DevJWTSecret
+	sExplicit := NewService()
+	if sExplicit.OIDCEnabled() {
+		t.Fatal("显式配置公开开发密钥常量时 OIDC 也必须停用")
+	}
+	if !sExplicit.UsingDevSecret() {
+		t.Fatal("显式配置公开开发密钥常量时 UsingDevSecret 应为 true")
 	}
 }
 

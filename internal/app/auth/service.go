@@ -81,7 +81,7 @@ func NewService() *Service {
 	}
 	secret := cfg.JWTSecret
 	usingDevKey := false
-	if secret == "" {
+	if secret == "" || secret == DevJWTSecret {
 		secret = DevJWTSecret
 		usingDevKey = true
 	}
