@@ -24,6 +24,10 @@ func TestSQLiteDSN(t *testing.T) {
 	if !strings.Contains(mem, "_txlock=immediate") {
 		t.Fatalf("memory dsn %q missing _txlock=immediate", mem)
 	}
+	// busy_timeout 必须排在 journal_mode 之前（多副本并发打开新库时先设等待）。
+	if strings.Index(dsn, "_pragma=busy_timeout(5000)") > strings.Index(dsn, "_pragma=journal_mode(WAL)") {
+		t.Fatalf("dsn %q: busy_timeout must precede journal_mode", dsn)
+	}
 	// 调用方显式配置的 DSN 原样透传。
 	explicit := "file:/x.db?_pragma=busy_timeout(1)"
 	if got := sqliteDSN(explicit); got != explicit {

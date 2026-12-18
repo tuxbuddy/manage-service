@@ -53,9 +53,12 @@ func sqliteDSN(path string) string {
 		n := memDBSeq.Add(1)
 		return fmt.Sprintf("file:memdb-%d-%d?mode=memory&cache=shared&_pragma=busy_timeout(5000)&_txlock=immediate", os.Getpid(), n)
 	}
+	// busy_timeout 必须排在 journal_mode(WAL) 之前：driver 按 DSN 顺序执行
+	// pragma，先切 WAL 需要写锁，若 busy_timeout 尚未设置，另一副本正在初始化/
+	// 迁移持锁时新连接会立刻 SQLITE_BUSY 失败（多副本并发启动实测）。
 	return "file:" + path +
-		"?_pragma=journal_mode(WAL)" +
-		"&_pragma=busy_timeout(5000)" +
+		"?_pragma=busy_timeout(5000)" +
+		"&_pragma=journal_mode(WAL)" +
 		"&_pragma=synchronous(NORMAL)" +
 		"&_txlock=immediate"
 }
@@ -73,6 +76,16 @@ func gormLoggerOption() gormx.OpenOption {
 		IgnoreRecordNotFoundError: true,
 		Colorful:                  false,
 	}))
+}
+
+// isSQLiteBusy 判断建连失败是否属于 SQLite 写锁竞争（可重试）。
+func isSQLiteBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlite_busy") || strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked")
 }
 
 // Init 按驱动打开数据库。
@@ -101,8 +114,20 @@ func Init(cfg *conf.DatabaseConfig) error {
 		db, err = gormx.Open(postgres.Open(cfg.DSN()),
 			gormx.WithConnectionPool(100, 10, time.Hour), gormLoggerOption())
 	case "sqlite":
-		db, err = sqlitedrv.Open(sqliteDSN(cfg.DBName),
-			gormx.WithConnectionPool(sqliteMaxOpenConns, sqliteMaxOpenConns, 0), gormLoggerOption())
+		// 多副本并发启动：另一副本可能正持写锁初始化/迁移，建连阶段即使
+		// busy_timeout 已提前也可能等超时；对 SQLITE_BUSY 做有界重试，直到
+		// 迁移锁释放，避免副本直接退出进入 CrashLoopBackOff。
+		dsn := sqliteDSN(cfg.DBName)
+		opt := gormx.WithConnectionPool(sqliteMaxOpenConns, sqliteMaxOpenConns, 0)
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			db, err = sqlitedrv.Open(dsn, opt, gormLoggerOption())
+			if err == nil || !isSQLiteBusy(err) || time.Now().After(deadline) {
+				break
+			}
+			logx.Warn("sqlite busy on open, retrying", logx.ErrKey, err)
+			time.Sleep(200 * time.Millisecond)
+		}
 	default:
 		return fmt.Errorf("unsupported database driver: %s", cfg.Driver)
 	}
