@@ -3,13 +3,60 @@
 > 本文件由 `scripts/gen-changelog.sh` 从 git tag + 提交信息自动生成，请勿手工编辑。
 > 发版流程见 docs/RELEASE.md：`--new vX.Y.Z` 生成待发版段 → 提交 → 立刻打 tag。
 
-## [v0.1.0] - 2026-12-14
+## [v0.1.0] - 2026-12-18
 
 ### 新增
 
+- OIDC 登录 P0/P1 加固（DB 共享会话/身份主键/登出/SSO 回调页） (67f7778)
+- OIDC state 改为加密 Cookie，收紧首次登录账号策略 (8b1a13d)
+- 内核事件主存储切 ClickHouse，插件 latest 查询下推并清理孤儿资产 (3c0e141)
+- 插件原始数据切 ClickHouse 并提供 SQLite 回退；指标表补 TTL (825be2c)
+- 流控限额配置模型/校验/清单渲染与契约 (#105) (8e6026b)
+- HA 双上游配置模型/持久化/清单渲染与契约 (#104) (245ceff)
+- 节点 E2E 配置模型/持久化/清单渲染与契约 (#103) (ac65de9)
+- 1k 并发流压测工具与入口 yamux backlog 扩容 (#20) (dfeb4bb)
+- manage-service 内置中继入口与 HTTP 反代/热重载 (#83) (bdfce57)
+- ACL 规则管理与 OPEN 审计查询/上报 (#82) (4ed3f73)
+- 控制面签发/轮换/吊销中继节点证书并绑定 node_id 身份 (#81) (0b42d6d)
+- 配置面支持 telemetry 开关与 push_interval 渲染下发 (#102) (888f622)
+- 新增 /api/v2/ai/* BFF 代理，修复 cookie 会话模式 AI 401 (#85) (22926db)
+- 中继节点配置面——CRUD + 插件清单渲染/下发（plugin_action configure） (5e9cfee)
+- 摄取侧同步 profile.oncpu kind 与黄金向量（manage-agent#84） (de780ec)
+- kind 表同步 kernel.hung_task / kernel.softlockup 内核异常事件（manage-agent#73） (de1255f)
+- kind 表同步 blockio 三段定位与 IO 大小分布（manage-agent#71） (1202f0f)
+- 服务身份校验中间件——RPC metadata 携带服务账号,拒人类 JWT (#19 收尾) (eb54406)
+- 资源 Provider 扩展——内置 inventory/k8s/agent Provider 与只读资源面 (3fedb45)
+- 外部告警入站接入契约——Alertmanager/Prometheus 推送进闭环发现阶段 (#38) (6eca8bc)
+- 磁盘健康指标落库与坏盘告警规则——metric 阈值规则族 + 证据回溯 (#37) (187e83b)
+- 发现梯子（NNS→静态回退→静态直连）+ trace 透传缺省开 + 服务端 trace 恢复接线（#36） (cc66f7e)
+- 指标与内核事件的 OpenTelemetry 语义导出——映射表/缺省关闭/有界队列背压 (#39) (11ae6ae)
+- 服务间调用治理——按服务名发现 + 熔断 + 换实例重试 + 多级降级客户端（#35） (00435fd)
+- 进程级 Top-K 指标序列产出面——上报契约/指标面存储/高基数上限/查询 (#54) (d959b87)
+- 只读 k8s.node / container.instance Provider——agent 侧采集、控制面零凭据 (manage-service#40) (bf38d43)
+- 配置面接入 Nacos——dataId 命名口径 + prod 后缀强校验 + 热更白名单 + 本地回落（#21） (bc3f345)
+- 摄取 cpu.throttling 节流证据——kind 表/严重级/诊断联动/查询回归(manage-service#47) (3483c10)
+- 高危审批改一次性凭证绑定 params 哈希 + 覆盖率度量 (manage-service#48) (39d9b3b)
+- bpfevent 同步 18 kind——blockio.error/disk.smart/memory.edac 按向量序补齐(data_type=42 摄取不再 unknown_kind 拒收) (40e0ad2)
+- 修复效果验证任务——修复前后指标对比与证据回填（#31，闭环第 8 阶段） (b503fb5)
+- 周期入口多副本协调——LeaderGate 领导门 + 全量台账（#22） (3da1d64)
+- 审计模型补 request_id/服务身份/业务语义动作 + 查询扩展（#33） (da0b460)
+- 业务写接口幂等键——命令下发/运维与仓库任务写面去重回放（#29） (85bbd93)
+- Profiling 制品落保留期与孤儿清理 —— 节点侧制品带过期时刻 + CAS 引用计数回收 (#53) (291d6c4)
+- 原始层响应显式标注 granularity=raw —— 粒度契约不靠省略字段表达 (#44) (a6949ff)
+- 落存储层 rollup 降采样 —— 1m/5m/1h 三层 + 按窗口选层 + 粒度标注 (#44) (8d90da5)
+- OIDC RP 单点登录对接平台统一身份 —— PKCE + JIT 建户 + back-channel 登出联动（#23） (d1047d7)
+- 出站变更事件——Webhook(HMAC+重试+熔断) 与 SSE 推送节点在线/任务终态（#18） (19944d9)
+- 对内 Kitex RPC 服务面 + NNS 注册发现 (1d9ad50)
+- 服务级非交互凭据 service account / API Key —— 签发/吊销/轮换 + X-API-Key scope 鉴权（#17） (dfb9420)
+- ClickHouse 镜像表补表级 TTL + 周期 purge，与关系库 RetentionHours 同源同参 (#43) (52bb88d)
+- 发布机读 API 契约（OpenAPI 3）+ CI 漂移门禁 + /api/v1/openapi.json（#16） (de1e2cb)
+- 客户端证书吊销/状态查询 API + CRL 代际失效的 blocked TLS 准入（#30） (cf915af)
+- 接入令牌 TTL/吊销 + 接入面按 agent 限流 + 监听器明文告警（#34） (0fb73f3)
+- JWT 吊销面——jti 签发 + 登出黑名单 + 联动批量吊销 + 管理员吊销 API（#32） (4085a34)
 - 心跳 persistence_stats/edge 块解析与控制面查询（manage-agent#42/#43 配套） (2611426)
 - 自助升级控制面——清单发布/事件上报/状态查询端点（manage-agent#38 M4） (fd2c399)
 - 全量 HTTP 路由清单与漂移检测——routes.json 单一真相源 + parity 接线完整性（#13） (2f516f0)
+- 自助升级清单发布/制品直链/事件上报端点（M4） (352ebd7)
 - 资源 Provider 扩展机制——契约/注册表/内置 inventory Provider（#7） (5abd6cb)
 - 内核异常告警规则与 L1→L2 自动限时诊断联动（#10） (f88749e)
 - HttpOnly Cookie 会话与 CSRF 双重提交（manage-frontend#3 后端配套） (c86c20c)
@@ -19,6 +66,8 @@
 - eBPF 直方图与内核事件摄取，对齐 bpf-event/v1 遥测分级契约 (#8) (2a03cbb)
 - Legacy Adapter 旧入口调用量指标 + 鉴权审计对齐新协议 (#5) (288bb43)
 - 仓库任务改用数据库租约+Fencing Token，注册边界收紧到一次性令牌 (#1 #2) (bd3bf4e)
+- 仓库同步/发布/迁移改用数据库租约与 Fencing Token (c22c8d0)
+- 一次性注册令牌，release 模式禁止共享令牌注册 (9007b78)
 - 审计日志接口支持 from/to 时间范围筛选 (70c5686)
 - 旧 tRPC 契约前缀 ocmanager -> manage，与前端改名对齐 (9caec13)
 - 软件包补「入库时间」（CreatedAt） (cbcfbe4)
@@ -53,6 +102,54 @@
 
 ### 修复
 
+- 端口校验拒绝非数字或越界端口 (fb9eb4a)
+- 显式开发密钥停用 OIDC，并限制 JIT 长 claim 列宽与 state Cookie 体积 (54b1ad3)
+- 迁移锁先查后插消除启动 ERROR 日志；补充插件 latest 表文档 (58156de)
+- 内置入口节点日志接入 service 日志器 (aa7dccc)
+- Call 的 acceptable 谓词将成功(nil)判为可接受，修复熔断器恒开 (5763541)
+- 客户端禁用 keep-alive，避免复用服务端已关闭连接触发熔断 (cef37ba)
+- 生产环境 GORM 日志降为 Warn，sqlite 显式传连接池选项 (#86) (56888ad)
+- HTTP 中间件审计将证书签发记为 certificate.issue (#81) (9863f23)
+- 签发证书审计语义动作区分 certificate.issue (#81) (4d99407)
+- 事件订阅/投递查无记录返回 404 并补鉴权白名单测试 (#84) (1930e19)
+- validatePrefix 改正逻辑判断——staticcheck QF1001 De Morgan 告警（lint 门禁） (e585723)
+- agent-releases 公开放行收窄为 manifest/artifacts——status 查询恢复 JWT 注入 (5a6bf55)
+- agent 拉取任务时空 params/result 不再 panic 500（#74 回归） (28c1a3c)
+- k8s-resources 主监听器补注册——仅连主监听器的 agent 上报恒 404（TuxBuddy#9 演示发现） (299b8b1)
+- deps-drift 矩阵补 httpx v0.16.3 + 三文件 gofmt——修 de1255f/d740746 双红 (ae85504)
+- 审计补 remote_addr 双留档与操作人 user_name 别名，yaml 可信网段配置打通 (#64) (f221d6b)
+- agent 侧 diagnosis-tasks 拉取/回报端点补进主监听器 + 创建时能力近似门禁 (#74) (c9ba44d)
+- 来源 IP 只信可信代理网段，转发链头原样留档（#64） (a7e05ad)
+- agent 面诊断拉取/回报路由双监听器注册——仅连主监听器的 agent 恒 404（#74） (ec221c2)
+- 内置命令重写为特权面兼容的单 argv 形态 + 下发前预检 (manage-service#60) (6d5920b)
+- 下发前节点能力门禁——老版本 agent 拒绝下发而非静默超时 (#62) (53ee1d4)
+- 未配置 AI_SERVICE_BASE_URL 时创建会话显式 503，废除 id=0 假成功 (#61) (7023120)
+- /metrics 加 Bearer 抓取鉴权，缺省端点关闭 (#66) (73e593c)
+- 上传/下载归属校验，越权读 404 不泄露存在性 (#79) (5a60d2d)
+- 控制台安全响应头（CSP 缺省 Report-Only）+ 文档页哈希放行 (#73) (b4fffd3)
+- CSV 导出公式注入中和 + hostname/maintainer 源头校验 (#72) (e5e1693)
+- 物料列表/详情/下载按项目隔离，堵住跨部门直连读取 (#75) (0420767)
+- /api/v1/agents 按 project_id 走项目级数据范围，非成员 403 (#76) (a9704c3)
+- 未知路由/方法统一 JSON 信封，405 带 Allow，探针全公开 (#77) (34f7534)
+- 用户/环境/部门唯一性冲突改中文提示，业务码 1005 不变（#65） (cc5d12e)
+- from > to 时间窗返回 400，logs/browse 共用同一套校验（#67） (ddda8c1)
+- 改密/重置/禁用/删除统一吊销服务端会话——旧 manage_session 立即 401（#70） (75a899b)
+- 登录锁定改分层节流——递增延迟+短时锁定、正确密码锁定期内可登录、中文提示+Retry-After、锁定/解锁审计（#71） (a3a8c2e)
+- Top-K 改走指标面选层存储——CH 启用时随镜像面读写（ADR-0002 §决策 1 路径 A） (ac96704)
+- gitleaks 豁免 rpcx 假 trace id 字面量;inbound.go Fprintf errcheck(双红) (7ff0fb7)
+- profile 更新改成真正的 PATCH 语义 (f753121)
+- agent 拒绝执行回执落 failed，删节点当轮收尾在途任务 (1140c5e)
+- POST 清单发布归 JWT 面——IsAgentEndpoint 按 method 分流清单路径 (39391f3)
+- 矩阵补 oekit/httpx+nns-endpoint 登记;caller_test errcheck(lint/deps-drift 双红) (be7a54a)
+- 清单 GET 公开只读——配了共享令牌时不再被 401 挡下 (dd77b9c)
+- 同步 oekit 版本矩阵台账（registry/nacos、registry/nacosimpl 抬版后未登记） (4eb12b1)
+- 镜像表 TTL 表达式与 purge 时间戳修正 —— 真实环境暴露的两处静默失效 (#49) (4eec8a9)
+- 无桶样本不计入分母也不计入分布 —— 保持分母与分布同源 (#45) (cff9f8a)
+- 直方图合并按样本结转 + 分布与分母同源 —— 修稀疏尾桶错并与分母失配 (#45/#46) (39a2f41)
+- 修复主干 secret-scan 与 lint 红灯 (6c0a6af)
+- 修复主干 secret-scan 与 lint 红灯 (99eaeee)
+- CORS_ALLOW_ORIGINS 接线生效——空白名单缺省关闭不再静默通配 + 生产显式告警（#28） (cd01624)
+- 制品直链改用 ServeFileUncompressed 流式发送 (a9e1a1d)
 - 构建器镜像 golang:1.26→1.27(go.mod 已要求 go 1.27,GOTOOLCHAIN=local 下 1.26 直接构建失败) (a474fd9)
 - 部门名称补唯一约束并把并发冲突映射为 409 (4e4a2e6)
 - 主机列表支持设备类型与在线状态独立筛选 (1348234)
@@ -92,10 +189,18 @@
 
 ### 性能
 
+- latest 查询改读物化视图维护的最新序列表 (f5e64d6)
+- 采样表 epoch 覆盖索引——聚合零回表免解析，修 6 图并发 5s/25s（#69 回归） (a54dbb1)
+- /metrics/series 聚合下推 SQL + 显式截断语义 + 读并发闸 (#69) (9254aeb)
+- 指标名维度表替代全表扫——/metrics/names 3.7s → 索引点查 (#68) (fd18a06)
 - SQLite WAL+连接池、热表索引、收割节流与 N+1 收敛 (a6580b0)
 
 ### 重构
 
+- YAML 加载与 ${VAR} 展开委托 core/config.LoadFile (1f0dbf2)
+- 手写基础逻辑改用 oekit 原语 (930d9ed)
+- 分位目标序抽成 targetOrder——消掉魔数 + 用例背书 (849e339)
+- 拆分 schema 迁移与数据修复、迁移锁、prod 可关启动期迁移 (#26) (5560247)
 - 仓库域执行层解耦——本地执行池独立限流 + 可执行架构边界（#11） (97221e6)
 - 移除自建 LLM 会话主链路，AI 入口收敛转发 ai-service (#4) (f5508ff)
 - 帧协议独立成 internal/protocol，去掉 gitee 间接依赖 (ec73557)
@@ -109,10 +214,30 @@
 
 ### 文档
 
+- 头部状态改「生效中」——ADR-0002 已过审 Accepted (f49da50)
+- 澄清质量四态的作用面——本表只派生 valid/stale（D5 复核） (098da7c)
+- 分层原则按数据类写死双写/选层 + §2.7 实现状态 + G7 闭合 (d6494bc)
+- §1 三行按事实更正 + §9 新增 G7（ADR-0002 §决策 1 归属不一致） (5f6371a)
+- §2.7 回写跨仓事实——/proc 进程级 Top-K 按 topk. 契约上报 (9678cd8)
+- 修 RPC 目录文档漂移，并加文档路径一致性门禁 (#55) (03cb66e)
+- 存储设计文档同步 —— 存储层 rollup 落地（schema/TTL/选层/容量收益），G2 关闭 (#44) (7033a21)
+- 合并 #18 后再生路由清单/openapi/PARITY 统计（366 条，events+release 两域并存） (8c5e68c)
+- 存储设计文档同步 —— ClickHouse 镜像 TTL 落地，G1 关闭 (#43) (d20c512)
+- 遥测存储设计文档 —— 分层/schema/TTL/降采样/桶合并与分位口径/时间对齐/高基数/资源关联 (#42) (a60234c)
+- 遥测存储设计文档 —— 分层/schema/TTL/降采样/桶合并与分位口径/时间对齐/高基数/资源关联 (#42) (e5e3f74)
+- 产品定位 —— 分布式系统观测与健康管理服务 (0cfffd2)
+- 产品定位 —— 分布式系统观测与健康管理服务 (542e263)
 - update parity matrix for legacy metrics, async tasks and profiles (a99d1c3)
 
 ### 测试
 
+- 补 #64 审计来源 IPv6 回归——直连伪造头忽略 + 可信链多跳剥除 (11108ed)
+- 跨仓契约字节级回归——agent 报文原样打摄取面再从查询面读回(manage-service#54) (8e8806a)
+- POST 清单发布安全方案同步 bearerAuth（-update 再生成） (0c8c3b7)
+- 清单 GET 期望改为公开只读（200）——原断言 401 与 #14 的公开豁免自相矛盾 (04e00a1)
+- required_capability 端到端用例——控制面下发→节点拒收→状态可查 (manage-service#41) (830e606)
+- rollup 真实环境行数与分位一致性验证 + 实测口径回写文档 (#52) (672cf1f)
+- mysql 聚合采样 truncate 到分钟——now 恰逢 :59 跨桶 1/60 flake(存量,CI 实证) (0005cea)
 - 1000 节点规模压测——cmd/perf1000 + 一键脚本 + 实测报告（#15） (f7c6950)
 - legacy-trpc 脚本跟随前缀改名 ocmanager -> manage (4b7ccd6)
 - 给 toTaskPB 的字段映射加护栏 (80fde05)
@@ -123,12 +248,18 @@
 
 ### CI
 
-- 静态检查与漏洞/secret 扫描门禁 (#24) (eb6dcb6)
+- 静态检查与漏洞/secret 扫描门禁 (#24) (089acab)
 
 ### 杂项
 
-- oekit 版本钉版矩阵与漂移门禁 (#27) (77200e0)
+- Dockerfile 支持 GOPROXY/GOSUMDB 构建参数 (8aebd0c)
+- 依赖升级至最新（oekit BOM v0.15.7 等） (d740746)
+- 重新生成路由清单与 OpenAPI 契约（rebase 后按最新注册面刷新） (3cbcc98)
+- 依赖地板追到矩阵钉版（oekit/oagentkit） (f56394a)
+- 登记新增 oekit 模块到版本矩阵 (afe582a)
+- oekit 版本钉版矩阵与漂移门禁 (#27) (e0cde72)
 - 全依赖升级——oekit BOM v0.15.7 + 生态最新 (4245aca)
+- 升级依赖至最新版本 (f9b30ba)
 - .gitignore 排除本地 .worktrees/ 检出目录 (f706577)
 - oekit BOM v0.12.18 → v0.15.1 (4c6557d)
 - Go 版本升到 1.27 (3400183)
@@ -140,15 +271,38 @@
 
 ### 其他
 
+- audit_ip_test QF1008——去嵌入字段 Engine 选择器(11108ed lint 红) (5ab744e)
+- builtin_test gofmt(lint 红) (01bc828)
+- rows.Close errcheck + QF1008 嵌入字段选择器(lint 红) (6d3e059)
+- 全仓 gofmt(lint 门禁红:MS-D 七件系文件) (b15c4f2)
+- OTel 配置测试 os.Unsetenv/Setenv 补 errcheck(lint 红) (a65ee59)
+- 删除未使用的 trimSpace(lint unused 红) (cbd16a3)
+- 全仓 gofmt(lint 门禁红:verify/diagnosis/services) (2a2d13d)
+- alert/service.go gofmt(lint 门禁红) (c558983)
+- r.db.Dialector.Name() → r.db.Name()（golangci-lint QF1008，去掉多余嵌入字段选择器） (#45) (51f6741)
+- event.go gofmt(lint 门禁红) (d15754d)
+- import 重排与对齐（goimports 机械格式化，零语义变更） (1a03675)
+
+### 其他
+
+- Merge pull request #58 from tuxbuddy/fix/manifest-publish-jwt (14475e0)
+- Merge pull request #57 from tuxbuddy/fix/public-release-manifest (52423e8)
+- Merge remote-tracking branch 'origin/feat/nns-rpc-service-discovery' (49f9bf6)
+- Merge remote-tracking branch 'origin/fix/ci-red-main' (3a4b336)
+- Merge remote-tracking branch 'origin/feat/rpc-nns-service-discovery' (5a0af98)
+- Merge remote-tracking branch 'origin/main' (14d66a3)
+- Merge branch 'origin/feat/agent-release-endpoints'——M4/M5 整合：清单发布+制品上传/直链（agentrelease）接线到主/agent 双监听器，清单读取改为「控制面已发布优先、流水线转发兜底」，事件上报统一走 selfupdate 入账面（分支侧同名 model/dao 事件栈移除，避免双表双注册） (1b962be)
+- Merge remote-tracking branch 'origin/feat/rpc-nns-service-discovery' (3b78e82)
+- Merge branch 'origin/feat/registration-token-and-sync-lease'（内容已被 bd3bf4e #1 #2 吸收：一次性注册令牌/租约 Fencing/依赖与 README 均为 main 更新版，树无变更） (7c7f6c6)
 - Merge remote-tracking branch 'origin/main' (9b0f12e)
 - restore functional default path in gen-legacy-trpc-descriptors.sh (1d28987)
 - rename AI domain: AI -> AI (types/routes/tables/package) (6b960b6)
 
 ### 其他
 
-- 部门总览主机列表按独立维度筛选（fix/hostlist-filter） (849aec0)
+- 可追溯发布面——release 工作流 + 版本/CHANGELOG 门禁 + 构建清单 (#25) (f4c56f6)
 
 ### 其他
 
-- import 重排与对齐（goimports 机械格式化，零语义变更） (1a03675)
+- 部门总览主机列表按独立维度筛选（fix/hostlist-filter） (849aec0)
 
