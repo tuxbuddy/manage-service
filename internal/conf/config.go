@@ -742,38 +742,10 @@ func Init(configPaths ...string) error {
 	return nil
 }
 
-// expandEnvPlaceholders 仅展开 ${VAR} 形态；未设置变量与 $VAR/$$ 等 shell 特殊写法保持字面量。
-func expandEnvPlaceholders(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] == '$' && i+2 < len(s) && s[i+1] == '{' {
-			rel := s[i+2:]
-			if j := strings.IndexByte(rel, '}'); j >= 0 {
-				key := rel[:j]
-				if key != "" {
-					if v, ok := os.LookupEnv(key); ok {
-						b.WriteString(v)
-					} else {
-						b.WriteString(s[i : i+3+j])
-					}
-					i += 3 + j
-					continue
-				}
-			}
-		}
-		b.WriteByte(s[i])
-		i++
-	}
-	return b.String()
-}
-
+// loadYAMLExpanded 读取 YAML 并解码（${VAR} / ${VAR:default} 展开、YAML 注入
+// 防护与解码由 oekit/core/config.LoadFile 单点实现）。
 func loadYAMLExpanded(path string, dst any) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	return config.Unmarshal([]byte(expandEnvPlaceholders(string(data))), dst)
+	return config.LoadFile(path, dst)
 }
 
 func Load() (*Config, error) {
