@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -106,14 +107,18 @@ func (r *ArtifactRepository) UpdateUpload(ctx context.Context, id uint64, fields
 }
 
 func (r *ArtifactRepository) PutChunk(ctx context.Context, chunk *model.ArtifactChunk) error {
-	return r.db.WithContext(ctx).Where("upload_id = ? AND `index` = ?", chunk.UploadID, chunk.Index).
-		Assign("size", chunk.Size).Assign("path", chunk.Path).
+	// index 是保留字：用 map 让 GORM 按方言引用标识符（sqlite/mysql 反引号、pg 双引号）。
+	return r.db.WithContext(ctx).Where(map[string]any{
+		"upload_id": chunk.UploadID, "index": chunk.Index,
+	}).Assign("size", chunk.Size).Assign("path", chunk.Path).
 		FirstOrCreate(chunk).Error
 }
 
 func (r *ArtifactRepository) ListChunks(ctx context.Context, uploadID uint64) ([]*model.ArtifactChunk, error) {
 	var rows []*model.ArtifactChunk
-	err := r.db.WithContext(ctx).Where("upload_id = ?", uploadID).Order("`index` ASC").Find(&rows).Error
+	err := r.db.WithContext(ctx).Where("upload_id = ?", uploadID).
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "index"}}).
+		Find(&rows).Error
 	return rows, err
 }
 

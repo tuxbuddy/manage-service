@@ -100,10 +100,32 @@ func releaseMigrationLock(holder string) {
 		Update("expires_unix", time.Now().Unix()).Error
 }
 
+// pgMigrationLockAdvisoryKey 是 PostgreSQL 事务级 advisory lock 的固定键，
+// 用于串行化多副本首次建 schema_migration_locks（PG 并发 CREATE TABLE 会
+// 在 pg_class 唯一索引上报 duplicate key ERROR，虽然重试可恢复但会刷错误日志）。
+const pgMigrationLockAdvisoryKey int64 = 0x6d69677261
+
 // ensureMigrationLockTable 建锁表（幂等 + 并发竞态重试）：多副本首次同时
 // 启动时 CREATE 可能撞「already exists」，AutoMigrate 幂等 ⇒ 重试即可。
+// PostgreSQL 用事务级 advisory lock 让并发建表排队，避免刷 ERROR 日志
+// （advisory xact lock 绑定当前事务连接，提交/回滚自动释放）。
 func ensureMigrationLockTable() error {
 	var err error
+	if DB.Name() == "postgres" {
+		for i := 0; i < 5; i++ {
+			err = DB.Transaction(func(tx *gorm.DB) error {
+				if lockErr := tx.Exec("SELECT pg_advisory_xact_lock(?)", pgMigrationLockAdvisoryKey).Error; lockErr != nil {
+					return lockErr
+				}
+				return tx.Migrator().AutoMigrate(&migrationLockRow{})
+			})
+			if err == nil {
+				return nil
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		return fmt.Errorf("create migration lock table: %w", err)
+	}
 	for i := 0; i < 5; i++ {
 		if err = DB.Migrator().AutoMigrate(&migrationLockRow{}); err == nil {
 			return nil

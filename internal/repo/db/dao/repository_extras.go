@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -218,13 +219,16 @@ func (r *RepositoryUploadRepository) Update(ctx context.Context, id uint64, fiel
 }
 
 func (r *RepositoryUploadRepository) PutChunk(ctx context.Context, chunk *model.RepositoryUploadChunk) error {
-	return r.db.WithContext(ctx).Where("upload_id = ? AND `index` = ?", chunk.UploadID, chunk.Index).
-		Assign("size", chunk.Size).Assign("path", chunk.Path).FirstOrCreate(chunk).Error
+	return r.db.WithContext(ctx).Where(map[string]any{
+		"upload_id": chunk.UploadID, "index": chunk.Index,
+	}).Assign("size", chunk.Size).Assign("path", chunk.Path).FirstOrCreate(chunk).Error
 }
 
 func (r *RepositoryUploadRepository) ListChunks(ctx context.Context, uploadID uint64) ([]*model.RepositoryUploadChunk, error) {
 	var rows []*model.RepositoryUploadChunk
-	err := r.db.WithContext(ctx).Where("upload_id = ?", uploadID).Order("`index` ASC").Find(&rows).Error
+	err := r.db.WithContext(ctx).Where("upload_id = ?", uploadID).
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "index"}}).
+		Find(&rows).Error
 	return rows, err
 }
 
