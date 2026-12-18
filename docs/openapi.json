@@ -15265,7 +15265,7 @@
     },
     "/api/v1/auth/oidc/callback": {
       "get": {
-        "description": "OIDCCallback 处理 GET /api/v1/auth/oidc/callback：\n- state 校验（Cookie 名按 query state 派生，回调解封比对；成功后清除），\n拒绝重复参数；PKCE 换 token（redirect_uri 只用 state 内保存值），\nid_token 验签 + nonce 比对；\n- 身份映射按 (iss, sub)（见 auth 包）；\n- 签发本服务 JWT + Cookie 会话（带 OIDC 身份元信息，供 back-channel 精确吊销）；\n- 成功 302 `/#\u003creturn_to 或 AUTH_OIDC_LOGIN_REDIRECT\u003e`（URL 不含 token）；\n失败 302 登录页 `?sso_error=\u003c白名单 code\u003e`，原始细节只写服务端日志。",
+        "description": "OIDCCallback 处理 GET /api/v1/auth/oidc/callback：\n- state 校验（Cookie 名按 query state 派生，回调解封比对；成功后清除），\n拒绝重复参数；PKCE 换 token（redirect_uri 只用 state 内保存值），\nid_token 验签 + nonce 比对；\n- 身份映射按 (iss, sub)（见 auth 包）；\n- 签发本服务 JWT + Cookie 会话（带 OIDC 身份元信息，供 back-channel 精确吊销）；\n- 成功 302 `/#/manage/sso/callback?redirect=\u003creturn_to 或 AUTH_OIDC_LOGIN_REDIRECT\u003e`\n（URL 不含 token）；失败 302 `/#/manage/sso/callback?sso_error=\u003c白名单 code\u003e`\n（state 已验真时附带 redirect），原始细节只写服务端日志。",
         "operationId": "get_api_v1_auth_oidc_callback",
         "responses": {
           "200": {
