@@ -37,14 +37,19 @@ const (
 	DefaultAgentThreshold = 180 * time.Second
 )
 
-// Watcher 事件源巡检器（进程内一份，状态在内存）。
+// Watcher 事件源巡检器（每个服务副本进程内一份）。
+//
+// 节点在线状态以持久化表 agent_presence_states 为权威：seq 作为 CAS 版本与
+// 确定性 event_id 的序号，避免多副本重复 Webhook 与陈旧副本回写（ABA）。
+// 本地 agentPrev/agentSeq 仅记录本副本上次观察到的状态与序号，用于给本副本
+// 的 SSE 消费者补推其他副本已推进的同一次迁移。
 type Watcher struct {
-	bus    *Bus
-	cfg    WatcherConfig
-	seeded bool
+	bus *Bus
+	cfg WatcherConfig
 
-	// agentPrev 上一轮各节点在线状态（id → online）；首轮播种。
+	// agentPrev/agentSeq 本副本上次观察到的节点在线状态与对应持久化序号。
 	agentPrev map[uint64]bool
+	agentSeq  map[uint64]uint64
 	// watermarks 各任务表的增量水位（time.Time 零值 = 未播种）。
 	taskWatermark time.Time
 	// emitted 任务终态去重（进程内）：(event_id) 已发过不再发。
@@ -67,6 +72,7 @@ func NewWatcher(bus *Bus, cfg WatcherConfig) *Watcher {
 		bus:       bus,
 		cfg:       cfg,
 		agentPrev: map[uint64]bool{},
+		agentSeq:  map[uint64]uint64{},
 		emitted:   map[string]bool{},
 	}
 }
@@ -104,7 +110,15 @@ func (w *Watcher) RunTaskWatch(ctx context.Context) {
 }
 
 // RunAgentOnce 一轮在线状态巡检：推导 online（now - last_seen_at ≤ 阈值），
-// 与上一轮对比发迁移事件。首轮只播种（进程重启不重放历史在线状态）。
+// 以持久化状态表为权威做 CAS 迁移并发布事件。
+//
+// 分布式口径：
+//   - 首次见到某节点（无持久化行）只建基线（EnsurePresenceState，不推进 seq、
+//     不发事件），多个副本并发初始化由主键冲突收敛到同一行；
+//   - 持久化状态 != 当前状态时以 (online, seq) 做 CAS：只有一个副本成功
+//     seq+1，其他副本若看到同一 seq 则生成同一 event_id 供本地 SSE；
+//   - 若 CAS 失败且持久化状态已被推进到更晚（含 ABA），采纳当前状态、不发
+//     陈旧事件，杜绝旧快照把状态"复活"。
 func (w *Watcher) RunAgentOnce(ctx context.Context) error {
 	repo := dao.NewEventRepository()
 	agents, err := repo.ListAgentPresence(ctx)
@@ -112,23 +126,21 @@ func (w *Watcher) RunAgentOnce(ctx context.Context) error {
 		return err
 	}
 	now := time.Now()
+	states, err := repo.ListPresenceStates(ctx)
+	if err != nil {
+		return err
+	}
 	seen := make(map[uint64]bool, len(agents))
-	for _, a := range agents {
-		online := !a.LastSeenAt.IsZero() && now.Sub(a.LastSeenAt) <= w.cfg.AgentThreshold
-		seen[a.ID] = online
-		if !w.seeded {
-			continue // 首轮播种
-		}
-		prev, ok := w.agentPrev[a.ID]
-		if !ok || prev == online {
-			continue
-		}
+
+	emit := func(a dao.AgentPresence, online bool, seq uint64) {
 		eventType := TypeAgentOffline
+		state := "offline"
 		if online {
 			eventType = TypeAgentOnline
+			state = "online"
 		}
 		w.bus.Publish(Event{
-			ID:        NewEventID(),
+			ID:        ContentEventID(eventType, "agent:"+itoa(a.ID), state, seq),
 			Type:      eventType,
 			ProjectID: a.ProjectID,
 			Time:      now.UTC(),
@@ -139,14 +151,55 @@ func (w *Watcher) RunAgentOnce(ctx context.Context) error {
 			},
 		})
 	}
-	// 被删除的节点从状态表清理（避免残留）。
+
+	for _, a := range agents {
+		seen[a.ID] = true
+		online := !a.LastSeenAt.IsZero() && now.Sub(a.LastSeenAt) <= w.cfg.AgentThreshold
+		st, ok := states[a.ID]
+		if !ok {
+			// 首次见到该节点（含播种后新注册的节点）：建立持久化基线，不发事件。
+			ensured, err := repo.EnsurePresenceState(ctx, a.ID, online, now)
+			if err != nil {
+				return err
+			}
+			states[a.ID] = ensured
+			w.agentPrev[a.ID] = ensured.Online
+			w.agentSeq[a.ID] = ensured.Seq
+			continue
+		}
+		if st.Online == online {
+			// 持久化状态已等于当前状态：若本副本此前观察到不同状态且持久化
+			// 序号已由其他副本推进，则补发同一确定性事件（供本地 SSE）。
+			if prev, has := w.agentPrev[a.ID]; has && prev != online && st.Seq > w.agentSeq[a.ID] {
+				emit(a, online, st.Seq)
+			}
+			w.agentPrev[a.ID] = online
+			w.agentSeq[a.ID] = st.Seq
+			continue
+		}
+		seq, curOnline, applied, err := repo.RecordPresenceTransition(
+			ctx, a.ID, st.Online, st.Seq, online, now)
+		if err != nil {
+			return err
+		}
+		if applied || (curOnline == online && seq == st.Seq+1) {
+			// applied：本副本完成迁移；否则为其他副本刚完成同一次迁移
+			// （seq 恰好 +1 且目标状态一致），两副本生成同一 event_id。
+			emit(a, online, seq)
+			w.agentPrev[a.ID] = online
+			w.agentSeq[a.ID] = seq
+			continue
+		}
+		// 持久化状态已被推进到更晚（或发生 ABA）：采纳当前状态，不发陈旧事件。
+		w.agentPrev[a.ID] = curOnline
+		w.agentSeq[a.ID] = seq
+	}
 	for id := range w.agentPrev {
-		if _, ok := seen[id]; !ok {
+		if !seen[id] {
 			delete(w.agentPrev, id)
+			delete(w.agentSeq, id)
 		}
 	}
-	w.agentPrev = seen
-	w.seeded = true
 	return nil
 }
 

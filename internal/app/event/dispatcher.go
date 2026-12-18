@@ -42,6 +42,9 @@ type Dispatcher struct {
 	client      *http.Client
 	maxAttempts int
 	retryBase   time.Duration
+	// claimLease 投递行抢占租约：须大于单次 Webhook 超时，保证处理中行不被
+	// 其他副本重复领取；持有者崩溃时租约到期后自动可接管。
+	claimLease time.Duration
 
 	// breakers 按订阅维度熔断（镜像 repositoryNodeBreaker：目标端点挂掉时
 	// 快速失败，不把重试打成对故障端点的持续压力）。
@@ -73,11 +76,16 @@ func NewDispatcher(bus *Bus, cfg DispatcherConfig) *Dispatcher {
 	if cfg.DispatchInterval <= 0 {
 		cfg.DispatchInterval = DefaultDispatchIntervalSec * time.Second
 	}
+	claimLease := cfg.WebhookTimeout + 20*time.Second
+	if claimLease < 30*time.Second {
+		claimLease = 30 * time.Second
+	}
 	d := &Dispatcher{
 		bus:         bus,
 		client:      &http.Client{Timeout: cfg.WebhookTimeout},
 		maxAttempts: cfg.MaxAttempts,
 		retryBase:   cfg.RetryBase,
+		claimLease:  claimLease,
 		kick:        make(chan struct{}, 1),
 	}
 	bus.Subscribe(d.enqueue)
@@ -166,8 +174,18 @@ func (d *Dispatcher) RunOnce(ctx context.Context) error {
 	return nil
 }
 
-// deliver 单条投递：成功落 delivered；失败按指数退避重排，达到上限置 dead。
+// deliver 单条投递：先原子抢占该投递行（多副本只有一个能抢到），再执行
+// HTTP 投递；成功落 delivered，失败按指数退避重排，达到上限置 dead。
 func (d *Dispatcher) deliver(ctx context.Context, repo *dao.EventRepository, row *model.EventDelivery) {
+	claimed, err := repo.ClaimDelivery(ctx, row.ID, time.Now(), d.claimLease)
+	if err != nil {
+		logx.Warn("event deliver: claim delivery failed",
+			"delivery_id", row.ID, logx.ErrKey, err)
+		return
+	}
+	if !claimed {
+		return // 其他副本已抢占/已完成
+	}
 	sub, err := repo.GetSubscription(ctx, row.SubscriptionID)
 	if err != nil || !sub.Enabled {
 		// 订阅被删/停用：终止投递（记录原因，失败列表可见）。

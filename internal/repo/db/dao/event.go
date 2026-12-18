@@ -114,6 +114,89 @@ func (r *EventRepository) UpdateDelivery(ctx context.Context, id uint64, fields 
 		Where("id = ?", id).Updates(fields).Error
 }
 
+// ClaimDelivery 原子抢占一条到期待投递行：仅当仍为 pending 且已到点
+// （next_attempt_at <= now）时把 next_attempt_at 推后 lease，成功返回 true。
+// 多副本并发投递同一行时只有一个副本能抢到，避免重复 Webhook POST；
+// 持有者崩溃时租约到期后其他副本可自动接管重试（at-least-once）。
+func (r *EventRepository) ClaimDelivery(ctx context.Context, id uint64, now time.Time,
+	lease time.Duration,
+) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.EventDelivery{}).
+		Where("id = ? AND status = ? AND next_attempt_at <= ?", id, model.EventDeliveryPending, now).
+		Updates(map[string]any{"next_attempt_at": now.Add(lease), "updated_at": now})
+	return res.RowsAffected == 1, res.Error
+}
+
+// ListPresenceStates 返回全部节点在线状态持久化行（按 agent_id 索引）。
+func (r *EventRepository) ListPresenceStates(ctx context.Context) (map[uint64]*model.AgentPresenceState, error) {
+	var rows []*model.AgentPresenceState
+	if err := r.db.WithContext(ctx).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[uint64]*model.AgentPresenceState, len(rows))
+	for _, row := range rows {
+		out[row.AgentID] = row
+	}
+	return out, nil
+}
+
+// EnsurePresenceState 为一轮巡检中首次出现的节点建立持久化状态行；已存在则
+// 原样返回（不覆盖、不推进 seq）。多个副本并发初始化同一节点时由主键冲突
+// 收敛到同一行，避免旧实现「按当前状态覆盖」吞掉另一副本刚记录的迁移。
+func (r *EventRepository) EnsurePresenceState(ctx context.Context, agentID uint64,
+	online bool, now time.Time,
+) (*model.AgentPresenceState, error) {
+	row := &model.AgentPresenceState{AgentID: agentID, Online: online, Seq: 0, UpdatedAt: now}
+	if err := r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "agent_id"}},
+		DoNothing: true,
+	}).Create(row).Error; err != nil {
+		return nil, err
+	}
+	var out model.AgentPresenceState
+	if err := r.db.WithContext(ctx).Where("agent_id = ?", agentID).First(&out).Error; err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RecordPresenceTransition 原子记录一次在线状态迁移并返回该迁移的全局 seq。
+// CAS 以 (online, seq) 为版本：只有仍处于 expectedOnline/expectedSeq 的副本
+// 能把状态推进到 online 并 seq+1；陈旧副本（两次迁移后持旧快照）会失败，
+// 不会把状态"复活"。返回当前持久化状态 (seq, curOnline, applied)：
+//   - applied=true：本副本完成迁移，seq 为新序号；
+//   - applied=false 且 curOnline==online && seq==expectedSeq+1：其他副本刚完成
+//     同一次迁移，调用方可用同一 seq 生成同一确定性 event_id（本地 SSE 仍可见）；
+//   - 其余情况：状态已被推进到更晚，调用方应采纳当前状态而不发陈旧事件。
+func (r *EventRepository) RecordPresenceTransition(ctx context.Context, agentID uint64,
+	expectedOnline bool, expectedSeq uint64, online bool, now time.Time,
+) (seq uint64, curOnline bool, applied bool, err error) {
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.AgentPresenceState{}).
+			Where("agent_id = ? AND online = ? AND seq = ?", agentID, expectedOnline, expectedSeq).
+			Updates(map[string]any{
+				"online":     online,
+				"seq":        gorm.Expr("seq + 1"),
+				"updated_at": now,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		applied = res.RowsAffected == 1
+		var row model.AgentPresenceState
+		if err := tx.Where("agent_id = ?", agentID).First(&row).Error; err != nil {
+			return err
+		}
+		seq = row.Seq
+		curOnline = row.Online
+		return nil
+	})
+	if err != nil {
+		return 0, false, false, err
+	}
+	return seq, curOnline, applied, nil
+}
+
 // ListDeliveries 分页查询投递记录（status / event_type 过滤，失败列表用）。
 func (r *EventRepository) ListDeliveries(ctx context.Context, page, pageSize int,
 	status, eventType string,

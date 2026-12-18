@@ -63,3 +63,18 @@ type EventDelivery struct {
 
 // TableName 表名。
 func (EventDelivery) TableName() string { return "event_deliveries" }
+
+// AgentPresenceState 是节点在线状态的持久化迁移序号（多副本事件去重）。
+//
+// 在线迁移事件（agent.online/agent.offline）在两个副本上会被各自 watcher
+// 同时检测到；seq 通过条件更新原子递增，同一次迁移两副本读到同一 seq，
+// 据此生成相同的确定性 event_id，投递表唯一键 (event_id, subscription_id)
+// 保证 Webhook 只入队一次，同时各副本仍可向本地 SSE 连接推送同一事件。
+type AgentPresenceState struct {
+	AgentID   uint64    `gorm:"primaryKey" json:"agent_id"`
+	Online    bool      `gorm:"not null" json:"online"`
+	Seq       uint64    `gorm:"not null;default:0" json:"seq"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (AgentPresenceState) TableName() string { return "agent_presence_states" }
