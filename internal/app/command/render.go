@@ -8,6 +8,9 @@
 package command
 
 import (
+	"github.com/oekit/pkg/shellx"
+	"github.com/oekit/pkg/slicex"
+
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -86,7 +89,7 @@ func ValidateParams(params []Param) error {
 			if len(param.Options) == 0 {
 				return fmt.Errorf("param %q: list type requires options", name)
 			}
-			if len(param.Default) > 0 && !containsString(param.Options, param.Default) {
+			if len(param.Default) > 0 && !slicex.Contains(param.Options, param.Default) {
 				return fmt.Errorf("param %q: default %q is not in options", name, param.Default)
 			}
 		default:
@@ -128,7 +131,7 @@ func Render(content string, params []Param, values map[string]string) (string, e
 		if strings.TrimSpace(value) == "" {
 			value = param.Default
 		}
-		if param.Type == ParamTypeList && value != "" && !containsString(param.Options, value) {
+		if param.Type == ParamTypeList && value != "" && !slicex.Contains(param.Options, value) {
 			return "", fmt.Errorf("param %q must be one of %s", param.Name, strings.Join(param.Options, ", "))
 		}
 		if param.Required && strings.TrimSpace(value) == "" {
@@ -151,14 +154,5 @@ func Render(content string, params []Param, values map[string]string) (string, e
 
 // shellQuote 用单引号包裹参数值，避免命令注入。
 func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
-}
-
-func containsString(items []string, target string) bool {
-	for _, item := range items {
-		if item == target {
-			return true
-		}
-	}
-	return false
+	return shellx.Quote(value)
 }

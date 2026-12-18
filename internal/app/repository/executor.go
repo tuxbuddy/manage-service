@@ -15,10 +15,11 @@ package repository
 
 import (
 	"errors"
-	"fmt"
 	"sync"
+	"sync/atomic"
 
-	"github.com/oekit/logx"
+	"github.com/oekit/concurrency/async"
+	"github.com/oekit/concurrency/syncx"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 )
@@ -33,8 +34,10 @@ const defaultLocalWorkers = 2
 
 // LocalExecutor 有界本地执行池。
 type LocalExecutor struct {
-	slots chan struct{}
-	wg    sync.WaitGroup
+	gate     *syncx.Gate
+	capacity int
+	inFlight atomic.Int32
+	wg       sync.WaitGroup
 }
 
 // NewLocalExecutor 构造执行池；workers<=0 用缺省 2。
@@ -42,41 +45,36 @@ func NewLocalExecutor(workers int) *LocalExecutor {
 	if workers <= 0 {
 		workers = defaultLocalWorkers
 	}
-	return &LocalExecutor{slots: make(chan struct{}, workers)}
+	return &LocalExecutor{gate: syncx.NewGate(workers), capacity: workers}
 }
 
 // Submit 提交一个长任务：非阻塞占位，池满返回 ErrExecutorBusy。
 // fn 在独立 goroutine 中运行，panic 被恢复并记日志（进程不受影响）。
 // fn 自带 ctx 生命周期管理（仓库任务不受请求 ctx 取消影响，与旧行为一致）。
 func (e *LocalExecutor) Submit(label string, fn func()) error {
-	select {
-	case e.slots <- struct{}{}:
-	default:
+	release, ok := e.gate.TryAcquire()
+	if !ok {
 		return ErrExecutorBusy
 	}
+	e.inFlight.Add(1)
 	e.wg.Add(1)
-	go func() {
+	async.GoSafeLabeled("repository.local.executor."+label, func() {
 		defer e.wg.Done()
-		defer func() { <-e.slots }()
-		defer func() {
-			if r := recover(); r != nil {
-				logx.Error("repository local task panicked",
-					"label", label, "panic", fmt.Sprint(r))
-			}
-		}()
+		defer e.inFlight.Add(-1)
+		defer release()
 		fn()
-	}()
+	})
 	return nil
 }
 
 // Busy 报告池是否已满（监控/测试用）。
 func (e *LocalExecutor) Busy() bool {
-	return len(e.slots) == cap(e.slots)
+	return int(e.inFlight.Load()) >= e.capacity
 }
 
 // Capacity 执行池并发上限。
 func (e *LocalExecutor) Capacity() int {
-	return cap(e.slots)
+	return e.capacity
 }
 
 // Wait 等待全部在途任务完成（测试用；进程运行期不调用）。

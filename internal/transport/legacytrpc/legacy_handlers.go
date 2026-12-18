@@ -2,10 +2,7 @@ package legacytrpc
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,6 +13,8 @@ import (
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/oekit/pkg/encoding"
+	"github.com/oekit/pkg/stringx"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
@@ -2654,16 +2653,15 @@ func handleRepositoryNodeEnroll(ctx context.Context, c *app.RequestContext, toke
 		writeLegacyError(c, 500002, "unexpected backend response")
 		return
 	}
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
+	randomPart, err := stringx.RandomToken(24, stringx.TokenBase64RawURL)
+	if err != nil {
 		writeLegacyError(c, 500001, err.Error())
 		return
 	}
-	bootstrapToken := "nre_" + base64.RawURLEncoding.EncodeToString(buf)
-	sum := sha256.Sum256([]byte(bootstrapToken))
+	bootstrapToken := "nre_" + randomPart
 	expires := time.Now().UTC().Add(24 * time.Hour)
 	enrollment := &model.RepositoryNodeEnrollment{
-		RepositoryID: 0, NodeID: nodeID, TokenHash: hex.EncodeToString(sum[:]),
+		RepositoryID: 0, NodeID: nodeID, TokenHash: encoding.Sha256Hex([]byte(bootstrapToken)),
 		TokenPrefix: bootstrapToken[:12], ExpiresAt: expires, CreatedAt: time.Now().UTC(),
 	}
 	if err := db.GetDB().WithContext(ctx).Create(enrollment).Error; err != nil {
@@ -3217,10 +3215,9 @@ func handleInventoryExport(ctx context.Context, c *app.RequestContext, token str
 		"summary": map[string]any{"repositories": len(definitions)},
 	}
 	content, _ := json.MarshalIndent(document, "", "  ")
-	sum := sha256.Sum256(content)
 	writeLegacyData(c, map[string]any{
 		"file_name": "repository-inventory.json", "content_type": "application/json",
-		"sha256": hex.EncodeToString(sum[:]), "content": string(content),
+		"sha256": encoding.Sha256Hex(content), "content": string(content),
 	})
 }
 

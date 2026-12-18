@@ -6,6 +6,8 @@
 package task
 
 import (
+	"github.com/oekit/pkg/slicex"
+
 	"context"
 	"sort"
 	"strings"
@@ -157,7 +159,7 @@ func (s *Service) Get(ctx context.Context, operator *model.User, domain string, 
 	if err != nil {
 		return nil, err
 	}
-	if !operator.IsSuperAdmin && !containsID(projectIDs, item.ProjectID) {
+	if !operator.IsSuperAdmin && !slicex.Contains(projectIDs, item.ProjectID) {
 		return nil, apperrors.NotFound("task not found")
 	}
 	return item, nil
@@ -181,21 +183,12 @@ func (s *Service) visibleProjects(ctx context.Context, operator *model.User, pro
 		return nil, err
 	}
 	if projectID > 0 {
-		if !containsID(ids, projectID) {
+		if !slicex.Contains(ids, projectID) {
 			return nil, apperrors.Forbidden("project access required")
 		}
 		return []uint64{projectID}, nil
 	}
 	return ids, nil
-}
-
-func containsID(ids []uint64, id uint64) bool {
-	for _, item := range ids {
-		if item == id {
-			return true
-		}
-	}
-	return false
 }
 
 // unifiedScanLimit 单域单次扫描上限：统一查询面是审计/看板入口，

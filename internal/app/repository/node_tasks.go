@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/pkg/encoding"
+
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -201,8 +203,7 @@ func (s *Service) ExchangeEnrollment(ctx context.Context, token, version string)
 	if token == "" {
 		return nil, apperrors.Unauthorized("enrollment token required")
 	}
-	sum := sha256.Sum256([]byte(token))
-	hash := hex.EncodeToString(sum[:])
+	hash := encoding.Sha256Hex([]byte(token))
 	row, err := dao.NewEnrollmentRepository().GetByHash(ctx, hash)
 	if err != nil || row.UsedAt != nil || time.Now().UTC().After(row.ExpiresAt) {
 		return nil, apperrors.Unauthorized("invalid or expired enrollment token")

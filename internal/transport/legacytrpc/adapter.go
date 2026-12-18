@@ -7,8 +7,6 @@ package legacytrpc
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/oekit/pkg/encoding"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -980,10 +980,10 @@ func handleRepositoryNodeSpecial(ctx context.Context, c *app.RequestContext, spe
 			writeLegacyError(c, 500001, err.Error())
 			return
 		}
-		sum := sha256.Sum256([]byte(stringValue(body["task_id"]) + "|" +
+		commitToken := encoding.Sha256Hex([]byte(stringValue(body["task_id"]) + "|" +
 			stringValue(body["worker_id"]) + "|" + stringValue(body["revision_id"])))
 		writeLegacyData(c, map[string]any{
-			"commit_token": hex.EncodeToString(sum[:]), "revision_id": stringValue(body["revision_id"]),
+			"commit_token": commitToken, "revision_id": stringValue(body["revision_id"]),
 			"manifest_sha256": stringValue(body["manifest_sha256"]), "state": status,
 		})
 	case "node_confirm_commit":

@@ -3,8 +3,6 @@ package repository
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -14,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/oekit/pkg/encoding"
 
 	"github.com/oekit/concurrency/fanout"
 
@@ -380,8 +380,7 @@ func (s *Service) materializeOne(ctx context.Context, client *http.Client, repos
 }
 
 func hashBytes(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	return encoding.Sha256Hex(data)
 }
 
 // ListPackages 分页查询仓库的包索引。

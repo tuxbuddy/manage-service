@@ -14,11 +14,9 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"golang.org/x/time/rate"
 
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -40,31 +38,28 @@ const (
 )
 
 // serviceAccountLimiters 按 "sa:<id>" 保存成功请求限流器。
-var serviceAccountLimiters sync.Map
+var serviceAccountLimiters = newKeyedTokenBucket(saKeyInterval, saKeyBurst)
 
 // serviceAccountIPLimiters 按来源 IP 保存尝试限流器（查库前拦截）。
-var serviceAccountIPLimiters sync.Map
+var serviceAccountIPLimiters = newKeyedTokenBucket(saIPInterval, saIPBurst)
 
 // allowServiceAccountRequest 该服务账号是否还有成功请求配额。
 func allowServiceAccountRequest(id uint64) bool {
-	key := "sa:" + strconv.FormatUint(id, 10)
-	limiter, _ := serviceAccountLimiters.LoadOrStore(key,
-		rate.NewLimiter(rate.Every(saKeyInterval), saKeyBurst))
-	return limiter.(*rate.Limiter).Allow()
+	return serviceAccountLimiters.Allow("sa:" + strconv.FormatUint(id, 10))
 }
 
 // allowServiceAccountIP 该来源 IP 是否还有 API Key 尝试配额（查库前调用）。
 func allowServiceAccountIP(clientIP string) bool {
-	limiter, _ := serviceAccountIPLimiters.LoadOrStore(clientIP,
-		rate.NewLimiter(rate.Every(saIPInterval), saIPBurst))
-	return limiter.(*rate.Limiter).Allow()
+	return serviceAccountIPLimiters.Allow(clientIP)
 }
 
 // ResetServiceAccountLimitersForTest 清空服务账号限流器（测试隔离用：
-// 进程内 sync.Map 跨用例残留会让同一 key/ID 的配额被上一个用例耗掉）。
+// 进程内限流器表跨用例残留会让同一 key/ID 的配额被上一个用例耗掉）。
 func ResetServiceAccountLimitersForTest() {
-	serviceAccountLimiters.Range(func(k, _ any) bool { serviceAccountLimiters.Delete(k); return true })
-	serviceAccountIPLimiters.Range(func(k, _ any) bool { serviceAccountIPLimiters.Delete(k); return true })
+	_ = serviceAccountLimiters.Close(context.Background())
+	serviceAccountLimiters = newKeyedTokenBucket(saKeyInterval, saKeyBurst)
+	_ = serviceAccountIPLimiters.Close(context.Background())
+	serviceAccountIPLimiters = newKeyedTokenBucket(saIPInterval, saIPBurst)
 }
 
 // authenticateServiceAccount 校验 X-API-Key 并装载服务账号主体。

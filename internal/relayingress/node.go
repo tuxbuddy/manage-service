@@ -2,10 +2,8 @@ package relayingress
 
 import (
 	"context"
-	cryptorand "crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -19,6 +17,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
+	"github.com/oekit/authx/uidgen"
 )
 
 const (
@@ -899,11 +898,11 @@ func (n *Node) openTimeout() time.Duration {
 func NewTraceID() string { return newTraceID() }
 
 func newTraceID() string {
-	var buf [8]byte
-	if _, err := cryptorand.Read(buf[:]); err != nil {
+	id, err := uidgen.RandomHexE(8)
+	if err != nil {
 		return fmt.Sprintf("%x", time.Now().UnixNano())
 	}
-	return hex.EncodeToString(buf[:])
+	return id
 }
 
 func validatePrefix(prefix string) error {

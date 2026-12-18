@@ -2,11 +2,7 @@ package agent
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"strings"
 	"time"
@@ -16,6 +12,7 @@ import (
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 
+	"github.com/oekit/pkg/encoding"
 	"github.com/oekit/pkg/stringx"
 )
 
@@ -194,11 +191,11 @@ func (s *Service) RevokeAgentToken(ctx context.Context, operator *model.User, ag
 
 // newOpaqueToken 生成带前缀的随机令牌，返回明文、sha256 与短前缀。
 func newOpaqueToken(prefix string) (plain, hash, shortPrefix string, err error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
+	randomPart, err := stringx.RandomToken(32, stringx.TokenBase64RawURL)
+	if err != nil {
 		return "", "", "", err
 	}
-	plain = prefix + base64.RawURLEncoding.EncodeToString(buf)
+	plain = prefix + randomPart
 	hash = hashToken(plain)
 	if len(plain) > 12 {
 		shortPrefix = plain[:12]
@@ -209,8 +206,7 @@ func newOpaqueToken(prefix string) (plain, hash, shortPrefix string, err error) 
 }
 
 func hashToken(plain string) string {
-	sum := sha256.Sum256([]byte(plain))
-	return hex.EncodeToString(sum[:])
+	return encoding.Sha256Hex([]byte(plain))
 }
 
 func toRegisterTokenView(row *model.AgentRegisterToken) *RegisterTokenView {

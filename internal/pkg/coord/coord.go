@@ -17,12 +17,13 @@ package coord
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"os"
 	"sync"
 	"time"
 
+	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/logx"
+	"github.com/oekit/pkg/timex"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
@@ -37,9 +38,9 @@ func Jitter(d time.Duration) time.Duration {
 	if d <= 0 {
 		return d
 	}
-	// rand 跨副本无需可复现：抖动本身就是非确定性行为。
-	delta := (rand.Float64()*2 - 1) * JitterRatio
-	return time.Duration(float64(d) * (1 + delta))
+	base := time.Duration(float64(d) * (1 - JitterRatio))
+	span := int64(float64(d) * 2 * JitterRatio)
+	return timex.AddJitter(base, span)
 }
 
 // enabled 读取 coordination.enabled（缺省 true；conf 未装配时视为关闭，
@@ -255,9 +256,7 @@ func newInstanceID() string {
 		if err != nil || host == "" {
 			host = "unknown"
 		}
-		suffix := make([]byte, 4)
-		_, _ = rand.Read(suffix)
-		raw := fmt.Sprintf("%s-%d-%x", host, os.Getpid(), suffix)
+		raw := fmt.Sprintf("%s-%d-%s", host, os.Getpid(), uidgen.RandomHex(4))
 		if len(raw) > 128 {
 			raw = raw[:128]
 		}

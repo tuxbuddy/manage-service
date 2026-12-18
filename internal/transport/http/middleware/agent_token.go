@@ -6,11 +6,10 @@ import (
 	"crypto/tls"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"golang.org/x/time/rate"
+	"github.com/oekit/concurrency/ratelimit"
 
 	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -30,14 +29,37 @@ const (
 	sharedRegisterBurst    = 5
 )
 
+// limiterIdleTTL 是按 key 限流器的空闲回收时长：key 闲置超过该时长后
+// 释放其令牌桶（防止来源 IP / agent 基数增长导致的内存无界膨胀）。
+const limiterIdleTTL = 10 * time.Minute
+
+// limiterMaxEntries 是按 key 限流器的容量护栏：表满时先触发空闲回收，
+// 仍满则新 key 暂时被拒（安全方向，防哈希碰撞式内存打爆）。
+const limiterMaxEntries = 1 << 16
+
+// newKeyedTokenBucket 构造按 key 隔离的令牌桶管理器（rps = 1/interval，
+// burst = burst）。
+func newKeyedTokenBucket(interval time.Duration, burst int) *ratelimit.KeyedLimiter {
+	rps := 1.0 / interval.Seconds()
+	return ratelimit.NewKeyedLimiterByFunc[string](
+		func(string) ratelimit.Limiter { return ratelimit.NewTokenBucketFloat(rps, burst) },
+		ratelimit.WithIdleTTL[string](limiterIdleTTL),
+		ratelimit.WithMaxEntries[string](limiterMaxEntries),
+	)
+}
+
 // sharedRegisterLimiters 按来源 IP 保存共享令牌注册路径的限流器。
-var sharedRegisterLimiters sync.Map
+var sharedRegisterLimiters = newKeyedTokenBucket(sharedRegisterInterval, sharedRegisterBurst)
 
 // allowSharedRegister 判断该来源 IP 是否允许走共享令牌注册（超出速率返回 false）。
 func allowSharedRegister(clientIP string) bool {
-	limiter, _ := sharedRegisterLimiters.LoadOrStore(clientIP,
-		rate.NewLimiter(rate.Every(sharedRegisterInterval), sharedRegisterBurst))
-	return limiter.(*rate.Limiter).Allow()
+	return sharedRegisterLimiters.Allow(clientIP)
+}
+
+// resetSharedRegisterLimitersForTest 重置共享注册限流器（测试隔离）。
+func resetSharedRegisterLimitersForTest() {
+	_ = sharedRegisterLimiters.Close(context.Background())
+	sharedRegisterLimiters = newKeyedTokenBucket(sharedRegisterInterval, sharedRegisterBurst)
 }
 
 // agent 接入端点（注册之外）的限流参数（issue #34，按 agent 维度）：
@@ -51,13 +73,17 @@ const (
 )
 
 // agentEndpointLimiters 按 "agent:<id>" / "ip:<addr>" 保存接入端点限流器。
-var agentEndpointLimiters sync.Map
+var agentEndpointLimiters = newKeyedTokenBucket(agentEndpointInterval, agentEndpointBurst)
 
 // allowAgentEndpoint 判断该计量键是否允许继续（超出速率返回 false）。
 func allowAgentEndpoint(key string) bool {
-	limiter, _ := agentEndpointLimiters.LoadOrStore(key,
-		rate.NewLimiter(rate.Every(agentEndpointInterval), agentEndpointBurst))
-	return limiter.(*rate.Limiter).Allow()
+	return agentEndpointLimiters.Allow(key)
+}
+
+// resetAgentEndpointLimitersForTest 重置接入端点限流器（测试隔离）。
+func resetAgentEndpointLimitersForTest() {
+	_ = agentEndpointLimiters.Close(context.Background())
+	agentEndpointLimiters = newKeyedTokenBucket(agentEndpointInterval, agentEndpointBurst)
 }
 
 // agentRateKey 返回接入端点的限流计量键：路径带 agent_id 时按 agent 维度，

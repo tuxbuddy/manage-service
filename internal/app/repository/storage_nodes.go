@@ -2,15 +2,8 @@ package repository
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
-	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
-	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 	"io"
 	"net/http"
 	"net/url"
@@ -19,6 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/oekit/pkg/encoding"
+	"github.com/oekit/pkg/stringx"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // storage_nodes.go — 存储节点/预检/节点注册/安装源/allowlist/迁移与远端推送。
@@ -51,11 +50,11 @@ func (s *Service) CreateStorageNode(ctx context.Context, operator *model.User, p
 	}
 	secret := ""
 	if kind == "remote" {
-		buf := make([]byte, 24)
-		if _, err := rand.Read(buf); err != nil {
+		randomPart, err := stringx.RandomToken(24, stringx.TokenBase64RawURL)
+		if err != nil {
 			return nil, apperrors.Wrap(apperrors.CodeInternalError, "generate node token failed", err)
 		}
-		secret = "rnode_" + base64.RawURLEncoding.EncodeToString(buf)
+		secret = "rnode_" + randomPart
 	}
 	node := &model.RepositoryStorageNode{
 		ProjectID: projectID, Name: name, Kind: kind, BaseURL: strings.TrimSpace(in.BaseURL),
@@ -208,15 +207,14 @@ func (s *Service) CreateEnrollment(ctx context.Context, operator *model.User, re
 	if ttlHours <= 0 {
 		ttlHours = 24
 	}
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
+	randomPart, err := stringx.RandomToken(24, stringx.TokenBase64RawURL)
+	if err != nil {
 		return "", nil, apperrors.Wrap(apperrors.CodeInternalError, "generate enrollment token failed", err)
 	}
-	plain := "nre_" + base64.RawURLEncoding.EncodeToString(buf)
-	sum := sha256.Sum256([]byte(plain))
+	plain := "nre_" + randomPart
 	row := &model.RepositoryNodeEnrollment{
 		RepositoryID: repositoryID, NodeID: nodeID,
-		TokenHash: hex.EncodeToString(sum[:]), TokenPrefix: plain[:12],
+		TokenHash: encoding.Sha256Hex([]byte(plain)), TokenPrefix: plain[:12],
 		ExpiresAt: time.Now().UTC().Add(time.Duration(ttlHours) * time.Hour), CreatedAt: time.Now().UTC(),
 	}
 	if err := dao.NewEnrollmentRepository().Create(ctx, row); err != nil {

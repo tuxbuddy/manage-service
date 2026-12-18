@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/pkg/stringx"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -73,10 +74,8 @@ func decodeRelayOpenEventItems(data []byte) ([]RelayOpenEvent, error) {
 }
 
 func truncateField(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max]
+	out, _ := stringx.TruncBytes(s, max)
+	return out
 }
 
 func (s *Service) ingestRelayOpenEvents(agent *model.Agent, events []RelayOpenEvent) (int, error) {

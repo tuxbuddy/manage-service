@@ -10,13 +10,10 @@ import (
 	"github.com/cloudwego/hertz/pkg/common/ut"
 )
 
-// resetAgentEndpointLimiters 清空接入端点限流器（测试隔离：包级 sync.Map
-// 在整个测试进程内存活，与 resetSharedRegisterLimiters 同因）。
+// resetAgentEndpointLimiters 清空接入端点限流器（测试隔离：包级限流器
+// 表在整个测试进程内存活，与 resetSharedRegisterLimiters 同因）。
 func resetAgentEndpointLimiters() {
-	agentEndpointLimiters.Range(func(key, _ any) bool {
-		agentEndpointLimiters.Delete(key)
-		return true
-	})
+	resetAgentEndpointLimitersForTest()
 }
 
 // TestAllowAgentEndpointBurstAndIsolation 突发额度内放行、超出拒绝，

@@ -18,11 +18,11 @@ package bpftelemetry
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/oekit/pkg/encoding"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -330,8 +330,7 @@ func (s *Service) insertKernelEventsCH(ctx context.Context, agentID uint64,
 // 内容（kind/observed_at/单位/标签/桶或值）。agent 重试与 spool 补发产生
 // 相同字节流 → 相同指纹 → 唯一索引去重，避免重复告警。
 func fingerprint(parts ...string) string {
-	sum := sha256.Sum256([]byte(joinParts(parts)))
-	return hex.EncodeToString(sum[:])
+	return encoding.Sha256Hex([]byte(joinParts(parts)))
 }
 
 func histogramEventID(agentID uint64, plugin string, item plugindata.TypedItem) string {

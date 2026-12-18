@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/pkg/encoding"
+
 	"gorm.io/gorm"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
@@ -406,8 +408,7 @@ func previewSecret() []byte {
 
 func encodeLegacyPreview(payload legacyPreviewPayload) (string, string) {
 	raw, _ := json.Marshal(payload)
-	sum := sha256.Sum256(raw)
-	digest := hex.EncodeToString(sum[:])
+	digest := encoding.Sha256Hex(raw)
 	mac := hmac.New(sha256.New, previewSecret())
 	mac.Write(raw)
 	token := base64.RawURLEncoding.EncodeToString(raw) + "." + hex.EncodeToString(mac.Sum(nil))
@@ -439,8 +440,7 @@ func decodeLegacyPreview(token, digest string) (*legacyPreviewPayload, error) {
 	if payload.ExpiresAt > 0 && time.Now().Unix() > payload.ExpiresAt {
 		return nil, errors.New("preview expired")
 	}
-	sum := sha256.Sum256(raw)
-	if digest = strings.TrimSpace(digest); digest != "" && hex.EncodeToString(sum[:]) != digest {
+	if digest = strings.TrimSpace(digest); digest != "" && encoding.Sha256Hex(raw) != digest {
 		return nil, errors.New("preview digest mismatch")
 	}
 	return &payload, nil

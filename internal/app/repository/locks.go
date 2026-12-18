@@ -2,8 +2,6 @@ package repository
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/concurrency/async"
 	"github.com/oekit/concurrency/syncx"
 
@@ -164,12 +163,11 @@ var (
 func instanceHolder() string {
 	holderOnce.Do(func() {
 		host, _ := os.Hostname()
-		suffix := make([]byte, 4)
-		if _, err := rand.Read(suffix); err != nil {
-			suffix = []byte{0, 0, 0, 0}
+		suffix, err := uidgen.RandomHexE(4)
+		if err != nil {
+			suffix = "00000000"
 		}
-		holderValue = truncate(fmt.Sprintf("%s-%d-%s", host, os.Getpid(),
-			hex.EncodeToString(suffix)), 128)
+		holderValue = truncate(fmt.Sprintf("%s-%d-%s", host, os.Getpid(), suffix), 128)
 	})
 	return holderValue
 }

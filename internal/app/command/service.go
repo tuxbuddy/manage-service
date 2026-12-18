@@ -2,8 +2,6 @@ package command
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +19,8 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 
+	"github.com/oekit/authx/uidgen"
+	"github.com/oekit/pkg/slicex"
 	"github.com/oekit/pkg/stringx"
 )
 
@@ -932,24 +932,11 @@ func operatorName(operator *model.User) string {
 }
 
 func newBatchID() (string, error) {
-	raw := make([]byte, 8)
-	if _, err := rand.Read(raw); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(raw), nil
+	return uidgen.RandomHexE(8)
 }
 
 func dedupeIDs(values []uint64) []uint64 {
-	seen := make(map[uint64]bool, len(values))
-	result := make([]uint64, 0, len(values))
-	for _, value := range values {
-		if value == 0 || seen[value] {
-			continue
-		}
-		seen[value] = true
-		result = append(result, value)
-	}
-	return result
+	return slicex.Unique(slicex.Filter(values, func(v uint64) bool { return v != 0 }))
 }
 
 // truncateText 收敛 oekit stringx 单源（字节预算：命令输出落库上限）。

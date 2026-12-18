@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oekit/pkg/stringx"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -369,10 +370,8 @@ func validateEvent(e Event) string {
 }
 
 func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max]
+	out, _ := stringx.TruncBytes(s, max)
+	return out
 }
 
 // ---- 状态查询 ----

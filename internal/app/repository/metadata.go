@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/md5"
-	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -12,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/oekit/pkg/encoding"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -360,8 +361,7 @@ func fileRecord(rel string, data []byte) revisionFile {
 }
 
 func sha256Hex(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	return encoding.Sha256Hex(data)
 }
 
 func escapeXMLText(value string) string {

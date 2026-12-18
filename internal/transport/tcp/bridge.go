@@ -3,9 +3,7 @@ package tcp
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +18,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 
+	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/logx"
 
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
@@ -514,9 +513,11 @@ func (b *bridge) handleUploadFinish(ctx context.Context, conn net.Conn, frame *p
 }
 
 func legacyUploadToken() string {
-	buf := make([]byte, 18)
-	_, _ = rand.Read(buf)
-	return "lup_" + hex.EncodeToString(buf)
+	token, err := uidgen.RandomHexE(18)
+	if err != nil {
+		token = fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return "lup_" + token
 }
 
 func encodeUploadMetaResp(token string, code int, errMsg string) []byte {

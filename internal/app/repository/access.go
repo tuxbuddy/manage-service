@@ -2,12 +2,11 @@ package repository
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/oekit/pkg/stringx"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -43,11 +42,11 @@ func (s *Service) RotateStorageNodeSecret(ctx context.Context, operator *model.U
 	if node.Kind != "remote" {
 		return nil, "", apperrors.BadRequest("only remote storage nodes use an access token")
 	}
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
+	randomPart, err := stringx.RandomToken(24, stringx.TokenBase64RawURL)
+	if err != nil {
 		return nil, "", apperrors.Wrap(apperrors.CodeInternalError, "generate node token failed", err)
 	}
-	secret := "rnode_" + base64.RawURLEncoding.EncodeToString(buf)
+	secret := "rnode_" + randomPart
 	if err := repo.Update(ctx, nodeID, map[string]any{
 		"secret":     secret,
 		"status":     "unknown",

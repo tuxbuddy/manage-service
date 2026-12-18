@@ -2,8 +2,6 @@ package repository
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +12,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/oekit/authx/uidgen"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
@@ -305,11 +304,11 @@ func loadConfiguredSigner() (*Signer, error) {
 }
 
 func newRevisionKey(now time.Time) string {
-	suffix := make([]byte, 4)
-	if _, err := rand.Read(suffix); err != nil {
+	suffix, err := uidgen.RandomHexE(4)
+	if err != nil {
 		return fmt.Sprintf("%s-%08x", now.UTC().Format("20060102T150405Z"), now.UnixNano()&0xffffffff)
 	}
-	return now.UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(suffix)
+	return now.UTC().Format("20060102T150405Z") + "-" + suffix
 }
 
 func toRevisionView(revision *model.RepositoryRevision) *RevisionView {

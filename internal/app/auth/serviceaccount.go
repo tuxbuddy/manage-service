@@ -9,17 +9,16 @@ package auth
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/oekit/pkg/encoding"
+	"github.com/oekit/pkg/stringx"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -218,18 +217,16 @@ func toServiceAccountView(sa *model.ServiceAccount) *ServiceAccountView {
 
 // generateServiceAccountKey 生成 msk_ 明文密钥与展示前缀。
 func generateServiceAccountKey() (plaintext, prefix string, err error) {
-	buf := make([]byte, apiKeyRandomBytes)
-	if _, err = rand.Read(buf); err != nil {
+	randomPart, err := stringx.RandomToken(apiKeyRandomBytes, stringx.TokenBase64RawURL)
+	if err != nil {
 		return "", "", err
 	}
-	randomPart := base64.RawURLEncoding.EncodeToString(buf)
 	return APIKeyPrefix + randomPart, APIKeyPrefix + randomPart[:apiKeyPrefixLen], nil
 }
 
 // hashServiceAccountKey 密钥明文 → sha256 hex（库内唯一存法）。
 func hashServiceAccountKey(plaintext string) string {
-	sum := sha256.Sum256([]byte(plaintext))
-	return hex.EncodeToString(sum[:])
+	return encoding.Sha256Hex([]byte(plaintext))
 }
 
 // CreateServiceAccount 创建服务账号并返回明文密钥（**只此一次**，响应后
@@ -406,12 +403,8 @@ func (s *Service) AuthenticateServiceAccount(ctx context.Context, key string) (*
 		}
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
-	want, err := hex.DecodeString(sa.KeyHash)
-	if err != nil || len(want) != sha256.Size {
-		return unauthorized()
-	}
-	got := sha256.Sum256([]byte(key))
-	if subtle.ConstantTimeCompare(got[:], want) != 1 {
+	got := encoding.Sha256Hex([]byte(key))
+	if subtle.ConstantTimeCompare([]byte(got), []byte(sa.KeyHash)) != 1 {
 		return unauthorized()
 	}
 	if sa.RevokedAt != nil {

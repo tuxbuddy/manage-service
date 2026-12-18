@@ -4,6 +4,8 @@
 package ops
 
 import (
+	"github.com/oekit/pkg/slicex"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -916,16 +918,7 @@ func toView(task *model.OpsTask, targets []*model.OpsTaskTarget) *View {
 }
 
 func dedupe(ids []uint64) []uint64 {
-	seen := make(map[uint64]bool, len(ids))
-	out := make([]uint64, 0, len(ids))
-	for _, id := range ids {
-		if id == 0 || seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, id)
-	}
-	return out
+	return slicex.Unique(slicex.Filter(ids, func(id uint64) bool { return id != 0 }))
 }
 
 func operatorName(user *model.User) string {

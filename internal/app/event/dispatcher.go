@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/oekit/concurrency/breaker"
+	"github.com/oekit/concurrency/retry"
 	"github.com/oekit/logx"
+	"github.com/oekit/pkg/stringx"
 
 	"github.com/tuxbuddy/manage-service/internal/pkg/upstream"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
@@ -244,27 +246,15 @@ func (d *Dispatcher) post(ctx context.Context, sub *model.EventSubscription,
 	return model.EventDeliveryPending, 0, err.Error()
 }
 
-// truncate 截断字符串（错误描述落列前防超长）。
+// truncate 截断字符串（错误描述落列前防超长，UTF-8 安全）。
 func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max]
+	out, _ := stringx.TruncBytes(s, max)
+	return out
 }
 
 // backoff 指数退避：retryBase * 2^(attempts-1)，封顶 retryBackoffCap。
 func (d *Dispatcher) backoff(attempts int) time.Duration {
-	if attempts < 1 {
-		attempts = 1
-	}
-	if attempts > 16 {
-		attempts = 16
-	}
-	delay := d.retryBase << (attempts - 1)
-	if delay > retryBackoffCap || delay <= 0 {
-		return retryBackoffCap
-	}
-	return delay
+	return retry.SaturatedBackoff(d.retryBase, retryBackoffCap, attempts)
 }
 
 // breakerFor 取（或建）订阅维度熔断器。

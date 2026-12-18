@@ -113,10 +113,7 @@ func callRegister(t *testing.T, handler app.HandlerFunc, headers map[string]stri
 }
 
 func resetSharedRegisterLimiters() {
-	sharedRegisterLimiters.Range(func(key, _ any) bool {
-		sharedRegisterLimiters.Delete(key)
-		return true
-	})
+	resetSharedRegisterLimitersForTest()
 }
 
 // 注册边界（issue #2）：仅一次性令牌模式下，共享令牌（含放进 X-Register-Token

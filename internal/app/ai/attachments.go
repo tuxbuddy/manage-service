@@ -4,15 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
-	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
-	"gorm.io/gorm"
 	"io"
 	"mime"
 	"net/http"
@@ -21,6 +15,12 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/oekit/authx/uidgen"
+	"github.com/oekit/pkg/encoding"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+	"gorm.io/gorm"
 )
 
 // attachments.go — AI 会话附件：上传/下载/删除、过期清扫、聊天注入与 docx/pdf 抽文本。
@@ -67,8 +67,8 @@ func (s *Service) UploadAttachment(ctx context.Context, user *model.User, sessio
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
 
-	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(reader, s.maxAttachmentSize+1))
+	src := encoding.NewHashingSHA256Reader(io.LimitReader(reader, s.maxAttachmentSize+1))
+	written, err := io.Copy(tmp, src)
 	closeErr := tmp.Close()
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "write attachment failed", err)
@@ -94,7 +94,7 @@ func (s *Service) UploadAttachment(ctx context.Context, user *model.User, sessio
 	}
 	row := &model.AIAttachment{
 		SessionID: sessionID, UserID: user.ID, Filename: filename, MIME: mimeType,
-		Size: written, SHA256: hex.EncodeToString(hasher.Sum(nil)), StoragePath: finalPath,
+		Size: written, SHA256: src.Sum(), StoragePath: finalPath,
 		CreatedAt: time.Now().UTC(),
 	}
 	if err := s.repo.CreateAttachment(ctx, row); err != nil {
@@ -214,11 +214,7 @@ func toAttachmentView(row *model.AIAttachment) *AttachmentView {
 }
 
 func randomHex(bytesCount int) (string, error) {
-	buf := make([]byte, bytesCount)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(buf), nil
+	return uidgen.RandomHexE(bytesCount)
 }
 
 // sanitizeAttachmentName 只保留文件名本体，去掉目录与控制字符，并限制长度。

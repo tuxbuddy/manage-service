@@ -7,11 +7,11 @@
 package agent
 
 import (
+	"github.com/oekit/pkg/slicex"
+
 	"context"
-	"crypto/rand"
 	"crypto/subtle"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +25,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/oekit/authx/uidgen"
 	commandsvc "github.com/tuxbuddy/manage-service/internal/app/command"
 	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
@@ -517,7 +518,7 @@ func (s *Service) visibleAgent(ctx context.Context, operator *model.User, agentI
 	if err != nil {
 		return nil, err
 	}
-	if !all && (agent.ProjectID == 0 || !containsID(projectIDs, agent.ProjectID)) {
+	if !all && (agent.ProjectID == 0 || !slicex.Contains(projectIDs, agent.ProjectID)) {
 		return nil, apperrors.Forbidden("no permission for this agent")
 	}
 	return agent, nil
@@ -921,21 +922,12 @@ func (s *Service) requireAgentAdmin(ctx context.Context, operator *model.User, a
 	return nil
 }
 
-func containsID(ids []uint64, id uint64) bool {
-	for _, item := range ids {
-		if item == id {
-			return true
-		}
-	}
-	return false
-}
-
 func randomHex(n int) string {
-	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err != nil {
+	token, err := uidgen.RandomHexE(n)
+	if err != nil {
 		return strconv.FormatInt(time.Now().UnixNano(), 16)
 	}
-	return hex.EncodeToString(buf)
+	return token
 }
 
 // ParseID 解析路径中的节点 ID。

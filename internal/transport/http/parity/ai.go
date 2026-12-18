@@ -14,14 +14,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
-	"github.com/oekit/concurrency/async"
+	hertzsse "github.com/oekit/hertz/sse"
 
 	aiapp "github.com/tuxbuddy/manage-service/internal/app/ai"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
@@ -476,30 +475,20 @@ func aiChat(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, fmt.Errorf("AI is not configured (set AI_SERVICE_BASE_URL)"))
 		return
 	}
-	c.SetContentType("text/event-stream")
-	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
 	c.Header("X-Accel-Buffering", "no")
-	reader, writer := io.Pipe()
-	c.SetBodyStream(reader, -1)
-	async.GoSafeLabeled("ai-sse-forward", func() {
-		defer writer.Close()
-		emit := func(event string, payload any) error {
-			data, _ := json.Marshal(payload)
-			if event == "" {
-				_, err := fmt.Fprintf(writer, "data: %s\n\n", data)
-				return err
-			}
-			_, err := fmt.Fprintf(writer, "event: %s\ndata: %s\n\n", event, data)
-			return err
-		}
-		chatErr := svc.ProxyChat(context.Background(), authsvc.TokenFrom(ctx), user, req, emit)
-		if chatErr != nil {
-			errData, _ := json.Marshal(map[string]string{"error": chatErr.Error()})
-			_, _ = fmt.Fprintf(writer, "event: error\ndata: %s\n\n", errData)
-		}
-		_, _ = fmt.Fprint(writer, "data: [DONE]\n\n")
-	})
+	stream := hertzsse.NewStream(c)
+	defer stream.Close()
+	emit := func(event string, payload any) error {
+		data, _ := json.Marshal(payload)
+		return stream.SendRaw("", event, data)
+	}
+	chatErr := svc.ProxyChat(ctx, authsvc.TokenFrom(ctx), user, req, emit)
+	if chatErr != nil {
+		errData, _ := json.Marshal(map[string]string{"error": chatErr.Error()})
+		_ = stream.SendRaw("", "error", errData)
+	}
+	_ = stream.SendRaw("", "", []byte("[DONE]"))
 }
 
 // countAI 兼容入口的补充计数形态：供需要在 handler 内区分上游错误类别

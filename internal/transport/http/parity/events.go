@@ -14,17 +14,16 @@ package parity
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"strings"
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
+	hertzsse "github.com/oekit/hertz/sse"
+	"github.com/oekit/pkg/stringx"
 	"gorm.io/gorm"
 
 	eventapp "github.com/tuxbuddy/manage-service/internal/app/event"
@@ -89,12 +88,11 @@ func CreateEventSubscription(ctx context.Context, c *app.RequestContext) {
 	if len(req.EventTypes) == 0 {
 		req.EventTypes = []string{"*"}
 	}
-	secretBuf := make([]byte, 32)
-	if _, err := rand.Read(secretBuf); err != nil {
+	secret, err := stringx.RandomToken(32, stringx.TokenBase64RawURL)
+	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	secret := base64.RawURLEncoding.EncodeToString(secretBuf)
 	operator, _ := currentUser(ctx)
 	sub := &model.EventSubscription{
 		Name:       req.Name,
@@ -285,13 +283,11 @@ func EventStream(ctx context.Context, c *app.RequestContext) {
 		return pid != 0 && visible[pid]
 	}
 
-	c.SetContentType("text/event-stream; charset=utf-8")
-	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
 	c.Header("X-Accel-Buffering", "no")
 	c.SetStatusCode(consts.StatusOK)
-	reader, writer := io.Pipe()
-	c.SetBodyStream(reader, -1)
+	stream := hertzsse.NewStream(c)
+	defer stream.Close()
 
 	// 缓冲中转：总线 Publish 同步扇出，慢客户端不得阻塞事件源；
 	// 缓冲满即丢弃（SSE 是尽力而为的实时面，可靠性由 Webhook 投递表承担）。
@@ -308,38 +304,30 @@ func EventStream(ctx context.Context, c *app.RequestContext) {
 		default: // 溢出丢弃，不阻塞总线
 		}
 	})
+	defer cancel()
 
-	go func() {
-		defer cancel()
-		defer writer.Close()
-		heartbeat := time.NewTicker(15 * time.Second)
-		defer heartbeat.Stop()
-		write := func(chunk string) bool {
-			_, err := io.WriteString(writer, chunk)
-			return err == nil
-		}
-		// 首字节立即写出：Hertz 对 body stream 是「读到首块才冲响应头」，
-		// 不先发一行注释的话，客户端要等到首个事件或 15s 心跳才拿到 200。
-		if !write(": connected\n\n") {
+	// 首字节立即写出：先发一行注释冲刷响应头，客户端尽快拿到 200。
+	if err := stream.WriteComment(" connected"); err != nil {
+		return
+	}
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case ev := <-pending:
+			payload, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			if err := stream.SendRaw(ev.ID, ev.Type, payload); err != nil {
+				return // 客户端断连：写失败即清理
+			}
+		case <-heartbeat.C:
+			if err := stream.WriteComment(" ping"); err != nil {
+				return
+			}
+		case <-ctx.Done():
 			return
 		}
-		for {
-			select {
-			case ev := <-pending:
-				payload, err := json.Marshal(ev)
-				if err != nil {
-					continue
-				}
-				chunk := "id: " + ev.ID + "\nevent: " + ev.Type +
-					"\ndata: " + string(payload) + "\n\n"
-				if !write(chunk) {
-					return // 客户端断连：写失败即清理
-				}
-			case <-heartbeat.C:
-				if !write(": ping\n\n") {
-					return
-				}
-			}
-		}
-	}()
+	}
 }

@@ -15,13 +15,14 @@
 package event
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/oekit/authx/uidgen"
+	"github.com/oekit/pkg/encoding"
+	"github.com/oekit/pkg/subhub"
 )
 
 // 事件类型常量。
@@ -52,23 +53,22 @@ type Event struct {
 // NewEventID 生成随机事件 id（在线迁移这类可反复发生的事件用，
 // 保证每次迁移都是新事件）。
 func NewEventID() string {
-	buf := make([]byte, 16)
-	if _, err := rand.Read(buf); err != nil {
+	id, err := uidgen.RandomHexE(16)
+	if err != nil {
 		// crypto/rand 失败即进程级异常；退化为时间戳 id 保底（不阻断推送）。
 		return fmt.Sprintf("t-%d", time.Now().UnixNano())
 	}
-	return hex.EncodeToString(buf)
+	return id
 }
 
 // ContentEventID 按内容推导确定性事件 id（任务终态用）：同一
 // (type, key, status[, extra]) 重放得到同一 id，投递表幂等去重。
 func ContentEventID(kind, key, status string, extra ...any) string {
-	h := sha256.New()
-	fmt.Fprintf(h, "%s|%s|%s", kind, key, status)
+	payload := fmt.Appendf(nil, "%s|%s|%s", kind, key, status)
 	for _, e := range extra {
-		fmt.Fprintf(h, "|%v", e)
+		payload = fmt.Appendf(payload, "|%v", e)
 	}
-	return hex.EncodeToString(h.Sum(nil))[:32]
+	return encoding.Sha256Hex(payload)[:32]
 }
 
 // MatchEventType 判断事件类型是否命中订阅过滤条目：
@@ -109,45 +109,27 @@ type Handler func(Event)
 
 // Bus 进程内事件总线：订阅扇出，Publish 同步调用各 handler
 // （handler 必须非阻塞——SSE 侧经缓冲 channel 中转，dispatcher 侧为
-// 幂等插入）。
+// 幂等插入）。快照式订阅表与 panic 隔离委托 oekit/pkg/subhub.Registry。
 type Bus struct {
-	mu     sync.RWMutex
-	nextID uint64
-	subs   map[uint64]Handler
+	reg subhub.Registry[Event]
 }
 
 // NewBus 构造总线。
 func NewBus() *Bus {
-	return &Bus{subs: map[uint64]Handler{}}
+	return &Bus{}
 }
 
 // Subscribe 注册消费者，返回 id 与取消函数（幂等取消）。
 func (b *Bus) Subscribe(h Handler) (uint64, func()) {
-	b.mu.Lock()
-	b.nextID++
-	id := b.nextID
-	b.subs[id] = h
-	b.mu.Unlock()
+	handle := b.reg.Add(h)
 	var once sync.Once
 	cancel := func() {
-		once.Do(func() {
-			b.mu.Lock()
-			delete(b.subs, id)
-			b.mu.Unlock()
-		})
+		once.Do(func() { b.reg.Remove(handle) })
 	}
-	return id, cancel
+	return uint64(handle), cancel
 }
 
 // Publish 同步扇出事件（调用方负责时序；handler 内不得做慢 IO）。
 func (b *Bus) Publish(ev Event) {
-	b.mu.RLock()
-	handlers := make([]Handler, 0, len(b.subs))
-	for _, h := range b.subs {
-		handlers = append(handlers, h)
-	}
-	b.mu.RUnlock()
-	for _, h := range handlers {
-		h(ev)
-	}
+	b.reg.Notify(ev)
 }

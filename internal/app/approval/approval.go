@@ -16,10 +16,6 @@ package approval
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +29,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	ekitmetrics "github.com/oekit/metrics"
+	"github.com/oekit/pkg/encoding"
+	"github.com/oekit/pkg/stringx"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -108,8 +106,7 @@ func ParamsHash(durationSec int, params json.RawMessage) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(canonical)
-	return hex.EncodeToString(sum[:]), nil
+	return encoding.Sha256Hex(canonical), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -153,15 +150,13 @@ func Grant(ctx context.Context, in GrantInput) (*Credential, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw := make([]byte, tokenBytes)
-	if _, err := rand.Read(raw); err != nil {
+	token, err := stringx.RandomToken(tokenBytes, stringx.TokenBase64RawURL)
+	if err != nil {
 		return nil, fmt.Errorf("generate approval token: %w", err)
 	}
-	token := base64.RawURLEncoding.EncodeToString(raw)
-	sum := sha256.Sum256([]byte(token))
 	now := time.Now().UTC()
 	cred := &model.ApprovalCredential{
-		TokenHash:     hex.EncodeToString(sum[:]),
+		TokenHash:     encoding.Sha256Hex([]byte(token)),
 		Action:        in.Action,
 		ProjectID:     in.ProjectID,
 		AgentID:       in.AgentID,
@@ -205,8 +200,7 @@ func Consume(ctx context.Context, in ConsumeInput) (*model.ApprovalCredential, e
 	if token == "" {
 		return reject(ReasonMissing, "approval credential is required")
 	}
-	sum := sha256.Sum256([]byte(token))
-	tokenHash := hex.EncodeToString(sum[:])
+	tokenHash := encoding.Sha256Hex([]byte(token))
 	repo := dao.NewApprovalRepository()
 	cred, err := repo.GetByTokenHash(ctx, tokenHash)
 	if err != nil {

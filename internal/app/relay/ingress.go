@@ -21,6 +21,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/oekit/pkg/stringx"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/relayingress"
@@ -523,10 +524,8 @@ func (s *Service) checkIngressACL(ctx context.Context, projectID uint64, origin,
 }
 
 func truncateAuditField(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max]
+	out, _ := stringx.TruncBytes(s, max)
+	return out
 }
 
 func (s *Service) recordIngressAudit(projectID uint64, nodeID, traceID, origin, target, service, result string,

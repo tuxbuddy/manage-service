@@ -10,10 +10,10 @@
 package aisvc
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/pkg/sse"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 )
@@ -212,33 +213,26 @@ func (c *Client) ChatStream(ctx context.Context, userJWT string, body map[string
 			fmt.Sprintf("ai-service chat HTTP %d: %s", resp.StatusCode, upstreamMessage(payload)))
 	}
 	sessionID := ""
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64<<10), 1<<20)
-	event := ""
-	for scanner.Scan() {
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if line == "" {
-			event = ""
-			continue
+	frames := sse.NewFrameReader(resp.Body)
+	for {
+		frame, err := frames.ReadFrame()
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		if strings.HasPrefix(line, ":") {
-			continue // keepalive 注释帧
+		if err != nil {
+			return sessionID, apperrors.Wrap(apperrors.CodeInternalError, "read ai-service stream failed", err)
 		}
-		if strings.HasPrefix(line, "event:") {
-			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-			continue
+		if !frame.HasData {
+			continue // 注释帧 / 无 data 帧不派发事件
 		}
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		data := strings.TrimSpace(frame.Data)
 		if data == "" {
 			continue
 		}
 		if data == "[DONE]" {
 			break
 		}
-		if event == "data" {
+		if frame.Type == "data" {
 			var prelude struct {
 				SessionID string `json:"session_id"`
 			}
@@ -247,13 +241,10 @@ func (c *Client) ChatStream(ctx context.Context, userJWT string, body map[string
 			}
 		}
 		if onEvent != nil {
-			if err := onEvent(event, []byte(data)); err != nil {
+			if err := onEvent(frame.Type, []byte(data)); err != nil {
 				return sessionID, err
 			}
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return sessionID, apperrors.Wrap(apperrors.CodeInternalError, "read ai-service stream failed", err)
 	}
 	return sessionID, nil
 }

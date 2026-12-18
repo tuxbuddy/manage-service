@@ -5,10 +5,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -19,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/oekit/pkg/encoding"
 )
 
 const defaultCertTTL = 365 * 24 * time.Hour
@@ -117,8 +117,7 @@ func (i *CertIssuer) Issue(agentID uint64) (*IssuedCert, error) {
 
 // certFingerprint 返回证书 DER 的 SHA-256 十六进制指纹。
 func certFingerprint(der []byte) string {
-	sum := sha256.Sum256(der)
-	return hex.EncodeToString(sum[:])
+	return encoding.Sha256Hex(der)
 }
 
 // RelayCertSpec 是控制面为中继节点签发证书的模板参数（manage-service#81）。

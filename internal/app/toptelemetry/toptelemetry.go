@@ -40,6 +40,7 @@ import (
 	"gorm.io/gorm"
 
 	ekitmetrics "github.com/oekit/metrics"
+	"github.com/oekit/pkg/stringx"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -545,8 +546,6 @@ func parseProcessTags(raw string) (uint32, string, string, bool) {
 
 // truncate 按字节截断字符串（维度长度上限）。
 func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max]
+	out, _ := stringx.TruncBytes(s, max)
+	return out
 }

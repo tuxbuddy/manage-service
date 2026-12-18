@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/oekit/pkg/stringx"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
@@ -522,10 +523,8 @@ func operatorName(user *model.User) string {
 
 // truncate 收敛到列宽。
 func truncate(text string, limit int) string {
-	if len(text) <= limit {
-		return text
-	}
-	return text[:limit]
+	out, _ := stringx.TruncBytes(text, limit)
+	return out
 }
 
 // positiveOr 正值透传，否则取缺省。
