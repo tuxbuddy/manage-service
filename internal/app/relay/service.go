@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -978,6 +979,10 @@ func validateHostPort(addr string) error {
 	}
 	if port == "" {
 		return fmt.Errorf("port is required in %q", addr)
+	}
+	portNum, err := strconv.Atoi(port)
+	if err != nil || portNum < 0 || portNum > 65535 {
+		return fmt.Errorf("invalid port %q in %q", port, addr)
 	}
 	return nil
 }
