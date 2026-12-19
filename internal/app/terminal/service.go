@@ -1,0 +1,329 @@
+// Package terminal 实现远程终端（会话式 shell）的控制面：
+//
+//   - 浏览器创建会话（按节点所属项目鉴权），提交行级输入，轮询输出片段，关闭会话；
+//   - agent 以轮询方式拉取「活跃会话列表 + 未投递输入」，本地维持持久 shell 进程，
+//     将输出片段与进程退出状态回传（见 manage-agent internal/httpreport/terminal_worker.go）；
+//   - 输入/输出全部落库（可审计），单条输入上限 4 KiB，输出片段上限 256 KiB。
+//
+// 与 1Panel 的 Web 终端不同，这里不依赖入站 WebSocket/PTY：agent 仅出站长轮询，
+// 因此天然适配 NAT/防火墙后的节点；代价是全屏交互程序（vim/top）不可用。
+package terminal
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+)
+
+const (
+	// maxInputBytes 单条浏览器输入上限（一行命令）。
+	maxInputBytes = 4096
+	// maxOutputChunkBytes agent 单次回传输出上限（超出截断）。
+	maxOutputChunkBytes = 256 << 10
+	// maxWorkInputs 单次 agent 拉取输入条数。
+	maxWorkInputs = 50
+)
+
+// Service 远程终端领域服务。
+type Service struct {
+	repo     *dao.TerminalRepository
+	agents   *dao.AgentRepository
+	projects *projectsvc.Service
+	audit    *auditsvc.Service
+	now      func() time.Time
+}
+
+func NewService() *Service {
+	return &Service{
+		repo:     dao.NewTerminalRepository(),
+		agents:   dao.NewAgentRepository(),
+		projects: projectsvc.NewService(),
+		audit:    auditsvc.NewService(),
+		now:      func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// SessionView 终端会话对外视图。
+type SessionView struct {
+	ID           uint64     `json:"id"`
+	ProjectID    uint64     `json:"project_id"`
+	AgentID      uint64     `json:"agent_id"`
+	OperatorID   uint64     `json:"operator_id"`
+	OperatorName string     `json:"operator_name,omitempty"`
+	State        string     `json:"state"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	ClosedAt     *time.Time `json:"closed_at,omitempty"`
+}
+
+func toView(row *model.TerminalSession) *SessionView {
+	return &SessionView{
+		ID: row.ID, ProjectID: row.ProjectID, AgentID: row.AgentID,
+		OperatorID: row.OperatorID, OperatorName: row.OperatorName,
+		State: row.State, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		ClosedAt: row.ClosedAt,
+	}
+}
+
+// OutputView 输出轮询结果：片段列表（按 id 升序）+ 会话状态。
+type OutputView struct {
+	List  []*model.TerminalOutput `json:"list"`
+	State string                  `json:"state"`
+}
+
+// AgentWork agent 侧单轮拉取结果。
+type AgentWork struct {
+	Sessions []uint64      `json:"sessions"`
+	Inputs   []*AgentInput `json:"inputs"`
+}
+
+// AgentInput 下发给 agent 的一条输入。
+type AgentInput struct {
+	ID        uint64 `json:"id"`
+	SessionID uint64 `json:"session_id"`
+	Data      string `json:"data"`
+}
+
+// AgentOutput agent 回传的输出片段 + 退出标记。
+type AgentOutput struct {
+	SessionID uint64 `json:"session_id"`
+	Data      string `json:"data"`
+	Exited    bool   `json:"exited"`
+	ExitCode  int    `json:"exit_code"`
+}
+
+func (s *Service) loadSession(ctx context.Context, sessionID uint64) (*model.TerminalSession, error) {
+	row, err := s.repo.GetSession(ctx, sessionID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("terminal session not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "load terminal session failed", err)
+	}
+	return row, nil
+}
+
+// authorizeSession 会话访问校验：按会话所属项目校验操作者权限
+// （未归属项目的节点仅超级管理员可访问）。
+func (s *Service) authorizeSession(ctx context.Context, operator *model.User,
+	row *model.TerminalSession,
+) error {
+	if row.ProjectID == 0 {
+		if operator != nil && operator.IsSuperAdmin {
+			return nil
+		}
+		return apperrors.Forbidden("agent is not assigned to a project")
+	}
+	_, err := s.projects.Get(ctx, operator, row.ProjectID)
+	return err
+}
+
+func (s *Service) recordAudit(ctx context.Context, operator *model.User, action string,
+	row *model.TerminalSession, status int,
+) {
+	detail, _ := json.Marshal(map[string]any{
+		"human":      fmt.Sprintf("terminal %s: session=%d agent=%d", action, row.ID, row.AgentID),
+		"session_id": row.ID, "agent_id": row.AgentID,
+		"operator_id": row.OperatorID, "result_action": action,
+	})
+	userID := row.OperatorID
+	username := row.OperatorName
+	if operator != nil {
+		userID = operator.ID
+		username = operator.Username
+	}
+	s.audit.Record(ctx, auditsvc.Entry{
+		UserID: userID, Username: username,
+		Action: model.AuditActionWrite, Method: "POST",
+		Path: "/api/v1/terminal/sessions/" + action, ModuleID: "terminal",
+		ResourceType: "terminal_session", ResourceID: fmt.Sprintf("%d", row.ID),
+		Status: status, Detail: string(detail),
+	})
+}
+
+// CreateSession 创建终端会话（同一操作者 + 节点上的旧活跃会话会被关闭）。
+func (s *Service) CreateSession(ctx context.Context, operator *model.User, agentID uint64,
+) (*SessionView, error) {
+	agent, err := s.agents.GetByID(ctx, agentID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("agent not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "load agent failed", err)
+	}
+	if agent.ProjectID == 0 {
+		if operator == nil || !operator.IsSuperAdmin {
+			return nil, apperrors.Forbidden("agent is not assigned to a project")
+		}
+	} else if _, err := s.projects.Get(ctx, operator, agent.ProjectID); err != nil {
+		return nil, err
+	}
+	now := s.now()
+	if err := s.repo.CloseActiveForOperator(ctx, agent.ID, operator.ID, now); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "close previous terminal sessions failed", err)
+	}
+	name := strings.TrimSpace(operator.DisplayName)
+	if name == "" {
+		name = operator.Username
+	}
+	row := &model.TerminalSession{
+		ProjectID: agent.ProjectID, AgentID: agent.ID,
+		OperatorID: operator.ID, OperatorName: name,
+		State: model.TerminalStateActive, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := s.repo.CreateSession(ctx, row); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "create terminal session failed", err)
+	}
+	s.recordAudit(ctx, operator, "create", row, 200)
+	return toView(row), nil
+}
+
+// GetSession 查询会话（需项目权限）。
+func (s *Service) GetSession(ctx context.Context, operator *model.User, sessionID uint64,
+) (*SessionView, error) {
+	row, err := s.loadSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.authorizeSession(ctx, operator, row); err != nil {
+		return nil, err
+	}
+	return toView(row), nil
+}
+
+// Input 提交一行输入（1..4 KiB；会话必须 active）。
+func (s *Service) Input(ctx context.Context, operator *model.User, sessionID uint64, data string) error {
+	row, err := s.loadSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if err := s.authorizeSession(ctx, operator, row); err != nil {
+		return err
+	}
+	if row.State != model.TerminalStateActive {
+		return apperrors.BadRequest("terminal session is closed")
+	}
+	if len(data) == 0 || len(data) > maxInputBytes {
+		return apperrors.BadRequest("terminal input must be 1-4096 bytes")
+	}
+	in := &model.TerminalInput{SessionID: row.ID, Data: data, CreatedAt: s.now()}
+	if err := s.repo.CreateInput(ctx, in); err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "create terminal input failed", err)
+	}
+	if err := s.repo.TouchSession(ctx, row.ID, s.now()); err != nil {
+		_ = err
+	}
+	return nil
+}
+
+// Output 拉取 afterID 之后的输出片段与会话状态。
+func (s *Service) Output(ctx context.Context, operator *model.User, sessionID, afterID uint64,
+	limit int,
+) (*OutputView, error) {
+	row, err := s.loadSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.authorizeSession(ctx, operator, row); err != nil {
+		return nil, err
+	}
+	rows, err := s.repo.ListOutputs(ctx, row.ID, afterID, limit)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "list terminal outputs failed", err)
+	}
+	if rows == nil {
+		rows = []*model.TerminalOutput{}
+	}
+	return &OutputView{List: rows, State: row.State}, nil
+}
+
+// Close 关闭会话（幂等）。
+func (s *Service) Close(ctx context.Context, operator *model.User, sessionID uint64) error {
+	row, err := s.loadSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if err := s.authorizeSession(ctx, operator, row); err != nil {
+		return err
+	}
+	if row.State == model.TerminalStateClosed {
+		return nil
+	}
+	if err := s.repo.CloseSession(ctx, row.ID, s.now()); err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "close terminal session failed", err)
+	}
+	s.recordAudit(ctx, operator, "close", row, 200)
+	return nil
+}
+
+// ---- agent 面 ----
+
+// AgentWork 拉取本节点活跃会话与未投递输入（输入领取即标记已投递）。
+func (s *Service) AgentWork(ctx context.Context, agentID uint64, limit int) (*AgentWork, error) {
+	sessions, err := s.repo.ListActiveSessionsByAgent(ctx, agentID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "list active terminal sessions failed", err)
+	}
+	out := &AgentWork{Sessions: make([]uint64, 0, len(sessions)), Inputs: []*AgentInput{}}
+	ids := make([]uint64, 0, len(sessions))
+	for _, row := range sessions {
+		out.Sessions = append(out.Sessions, row.ID)
+		ids = append(ids, row.ID)
+	}
+	if limit <= 0 || limit > maxWorkInputs {
+		limit = maxWorkInputs
+	}
+	inputs, err := s.repo.PullUndeliveredInputs(ctx, ids, limit)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "pull terminal inputs failed", err)
+	}
+	for _, in := range inputs {
+		out.Inputs = append(out.Inputs, &AgentInput{ID: in.ID, SessionID: in.SessionID, Data: in.Data})
+	}
+	return out, nil
+}
+
+// AgentOutput 回传输出片段；Exited=true 表示 shell 已退出，会话随之关闭。
+func (s *Service) AgentOutput(ctx context.Context, agentID uint64, in AgentOutput) error {
+	if in.SessionID == 0 {
+		return apperrors.BadRequest("session_id is required")
+	}
+	row, err := s.loadSession(ctx, in.SessionID)
+	if err != nil {
+		return err
+	}
+	if row.AgentID != agentID {
+		return apperrors.NotFound("terminal session not found")
+	}
+	if data := in.Data; strings.TrimSpace(data) != "" {
+		if len(data) > maxOutputChunkBytes {
+			data = data[:maxOutputChunkBytes]
+		}
+		if err := s.repo.AppendOutput(ctx, &model.TerminalOutput{
+			SessionID: row.ID, Data: data, CreatedAt: s.now(),
+		}); err != nil {
+			return apperrors.Wrap(apperrors.CodeDBError, "append terminal output failed", err)
+		}
+	}
+	if in.Exited {
+		if err := s.repo.CloseSession(ctx, row.ID, s.now()); err != nil {
+			return apperrors.Wrap(apperrors.CodeDBError, "close terminal session failed", err)
+		}
+		return nil
+	}
+	if err := s.repo.TouchSession(ctx, row.ID, s.now()); err != nil {
+		_ = err
+	}
+	return nil
+}

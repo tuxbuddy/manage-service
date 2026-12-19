@@ -273,6 +273,7 @@ func IsAgentEndpoint(method, path string) bool {
 	if strings.Contains(path, "/repository-configs") || strings.Contains(path, "/command-tasks") ||
 		strings.Contains(path, "/ops-tasks") || strings.Contains(path, "/diagnosis-tasks") ||
 		strings.Contains(path, "/relay-certificates") ||
+		strings.HasSuffix(path, "/terminal-work") || strings.HasSuffix(path, "/terminal-output") ||
 		strings.HasSuffix(path, "/cert-renew") {
 		return true
 	}

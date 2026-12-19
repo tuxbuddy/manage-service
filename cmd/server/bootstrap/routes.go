@@ -96,6 +96,9 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	parityhttp.RegisterResources(h)
 	// 内核异常告警面（issue #10）：规则 CRUD + 告警实例列表/确认/关闭。
 	parityhttp.RegisterAlerts(h)
+	// 远程终端（会话式 shell）：浏览器会话接口 + 主监听器上的 agent 拉取/回传面。
+	parityhttp.RegisterTerminal(h)
+	parityhttp.RegisterTerminalAgentMain(h)
 	// 自助升级控制面（manage-agent#38 M4）：清单发布 + 事件上报 + 状态查询。
 	parityhttp.RegisterSelfUpdate(h)
 	// agent 自助升级发布面（M5 发布脚本闭环）：清单发布 + 制品上传/直链。
@@ -155,6 +158,8 @@ func RegisterAgentRoutes(ah *server.Hertz, healthDB *sql.DB) {
 	// （结果 / probe_unload 卸载确认），协议形态与 ops 域同构。
 	ah.GET("/api/v1/agents/:agent_id/diagnosis-tasks", parityhttp.PullAgentDiagnosisTasks)
 	ah.POST("/api/v1/agents/:agent_id/diagnosis-tasks/:task_id/result", parityhttp.ReportAgentDiagnosisTask)
+	// 远程终端 agent 面：拉取活跃会话/输入 + 回传输出/退出。
+	parityhttp.RegisterTerminalAgentRoutes(ah)
 	ah.POST("/api/v1/agents/:agent_id/metrics", parityhttp.IngestMetrics)
 	ah.POST("/api/v1/agents/:agent_id/plugin-data", parityhttp.IngestPluginData)
 	ah.GET("/api/v1/agents/:agent_id/artifacts/:artifact_id/download", parityhttp.AgentDownloadArtifact)

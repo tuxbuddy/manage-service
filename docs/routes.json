@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 424,
+    "total": 431,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 320
+      "parity": 327
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 46,
-      "manual": 320
+      "manual": 327
     },
     "by_domain": {
       "agent": 11,
@@ -58,22 +58,23 @@
       "serviceaccount": 5,
       "storage_node_access": 3,
       "task_query": 3,
+      "terminal": 7,
       "user": 2,
       "verification": 5
     },
     "by_auth": {
-      "agent-token": 21,
+      "agent-token": 23,
       "inbound-token": 2,
       "metrics-token": 1,
       "node-token": 6,
       "public": 24,
       "trpc-token": 42,
-      "user": 328
+      "user": 333
     },
     "by_risk": {
       "admin": 32,
-      "read": 181,
-      "write": 211
+      "read": 184,
+      "write": 215
     }
   },
   "routes": [
@@ -771,6 +772,34 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.UpdateAgentStatus"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/terminal-output",
+      "domain": "terminal",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.reportAgentTerminalOutput"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/terminal-work",
+      "domain": "terminal",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "read",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.pullAgentTerminalWork"
     },
     {
       "method": "POST",
@@ -4568,6 +4597,71 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.reconcileTask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/terminal/sessions",
+      "domain": "terminal",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createTerminalSession"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/terminal/sessions/:session_id",
+      "domain": "terminal",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getTerminalSession"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/terminal/sessions/:session_id/close",
+      "domain": "terminal",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.closeTerminalSession"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/terminal/sessions/:session_id/input",
+      "domain": "terminal",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.inputTerminalSession"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/terminal/sessions/:session_id/output",
+      "domain": "terminal",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.outputTerminalSession"
     },
     {
       "method": "DELETE",
