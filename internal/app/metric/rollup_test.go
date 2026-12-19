@@ -60,7 +60,7 @@ func TestRollupWorkerGeneratesAndSeals(t *testing.T) {
 	svc, _, _, agent := setup(t)
 	ctx := context.Background()
 
-	b0 := alignBucket(300, 20) // 20 分钟前的 5m 桶
+	b0 := alignBucket(300, 80) // 80 分钟前的 5m 桶（确保所在 1h 桶已封口，避免跨小时边界抖动）
 	for i := 0; i < 5; i++ {
 		ts := time.Unix(b0+int64(i)*60, 0)
 		row := &model.MetricSample{AgentID: agent.ID, Metric: "cpu_usage",
@@ -71,11 +71,12 @@ func TestRollupWorkerGeneratesAndSeals(t *testing.T) {
 	}
 
 	// 首轮回放从 48h 前开始、单轮上限 240 桶：循环调用直到追平 b0。
-	state, err := svc.metrics.RollupStateGet(ctx, 300)
+	state, _ := svc.metrics.RollupStateGet(ctx, 300)
 	for i := 0; i < 10 && (state == nil || state.LastBucket < b0); i++ {
 		if err := svc.rollupOnce(ctx, 300); err != nil {
 			t.Fatalf("rollup 300: %v", err)
 		}
+		var err error
 		state, err = svc.metrics.RollupStateGet(ctx, 300)
 		if err != nil {
 			t.Fatalf("rollup state: %v", err)
