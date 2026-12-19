@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -87,4 +88,27 @@ func invalidateAgentAuthCache(ctx context.Context, agentID uint64) {
 	cctx, cancel := context.WithTimeout(context.Background(), agentAuthCacheOpTimeout)
 	defer cancel()
 	_ = redis.Del(cctx, agentAuthCacheKey(agentID))
+}
+
+const heartbeatPersistKeyPrefix = "agent:hb:persist:"
+
+// claimHeartbeatPersist 判断本次心跳是否需要持久化到 DB：
+//   - 未配置 Redis：恒为 true（保持原行为，每次心跳写库）；
+//   - 配置 Redis：SETNX agent:hb:persist:<id> EX ttl 成功才写库。同一节点在
+//     ttl 窗口内的心跳只更新内存响应、不再每 30s 打一次 agents UPDATE；
+//     默认 ttl = offlineThreshold/2（180s 阈值 → 90s），最坏 last_seen 滞后
+//     约 90s，仍远小于离线阈值，在线判定语义不变（离线判定只会更保守）。
+//   - Redis 异常时返回 true 回落写库，避免状态长期陈旧。
+func claimHeartbeatPersist(ctx context.Context, agentID uint64, ttl time.Duration) bool {
+	if redis.GetClient() == nil || agentID == 0 {
+		return true
+	}
+	cctx, cancel := context.WithTimeout(ctx, agentAuthCacheOpTimeout)
+	defer cancel()
+	ok, err := redis.GetClient().SetNX(cctx,
+		heartbeatPersistKeyPrefix+strconv.FormatUint(agentID, 10), "1", ttl).Result()
+	if err != nil {
+		return true
+	}
+	return ok
 }

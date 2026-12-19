@@ -458,8 +458,16 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 		persistenceJSON = string(blocks.PersistenceStats)
 		edgeJSON = string(blocks.Edge)
 	}
-	if err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON); err != nil {
-		return nil, wrapDBError(err)
+	// Redis 节流：同一节点在窗口内的心跳不重复写库（默认 offlineThreshold/2，
+	// 180s 阈值 → 90s）；未配置 Redis/Redis 异常时回落每次写库。
+	persistTTL := s.offlineThreshold / 2
+	if persistTTL < 15*time.Second {
+		persistTTL = 15 * time.Second
+	}
+	if claimHeartbeatPersist(ctx, agentID, persistTTL) {
+		if err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON); err != nil {
+			return nil, wrapDBError(err)
+		}
 	}
 	if version != "" {
 		current.AgentVersion = version
