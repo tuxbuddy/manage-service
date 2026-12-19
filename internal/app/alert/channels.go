@@ -24,8 +24,11 @@ import (
 	"net/http"
 	"net/smtp"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -59,6 +62,10 @@ type ChannelConfig struct {
 	From       string   `json:"from,omitempty"`
 	To         []string `json:"to,omitempty"`
 	UseTLS     bool     `json:"use_tls,omitempty"`
+	// SecurityMode 安全模式三态（#97）：none（明文）/ starttls（明文连接后按
+	// 服务器广告升级，通常 587/25）/ tls（隐式 TLS，通常 465）。缺省空 = 按
+	// UseTLS 派生（存量配置行为不变）；新建渠道由前端显式下发，缺省 starttls。
+	SecurityMode string `json:"security_mode,omitempty"`
 }
 
 // ChannelInput 渠道创建/更新入参。
@@ -141,8 +148,21 @@ func normalizeChannelConfig(typ string, raw json.RawMessage, existing *ChannelCo
 		if cfg.SMTPHost == "" || strings.ContainsAny(cfg.SMTPHost, " \t\r\n") {
 			return cfg, apperrors.BadRequest("email channel requires smtp_host")
 		}
+		// 安全模式校验与派生（#97）：显式值优先；空 = 按 UseTLS 派生
+		// （true=tls 隐式，false=starttls），存量渠道行为不变。
+		switch cfg.SecurityMode {
+		case "", "none", "starttls", "tls":
+		default:
+			return cfg, apperrors.BadRequest("email channel security_mode must be none, starttls or tls")
+		}
+		if cfg.SecurityMode == "" && cfg.UseTLS {
+			cfg.SecurityMode = "tls"
+		}
 		if cfg.SMTPPort == 0 {
 			cfg.SMTPPort = 587
+			if cfg.SecurityMode == "tls" {
+				cfg.SMTPPort = 465
+			}
 		}
 		if cfg.SMTPPort < 1 || cfg.SMTPPort > 65535 {
 			return cfg, apperrors.BadRequest("email channel smtp_port must be 1-65535")
@@ -249,6 +269,7 @@ func (s *Service) CreateChannel(ctx context.Context, operator *model.User, in Ch
 	if err := s.rules.CreateChannel(ctx, row); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create alert channel failed", err)
 	}
+	invalidateChannelCache()
 	s.auditChannel(ctx, operator, "create", row, 200)
 	return channelView(row), nil
 }
@@ -291,6 +312,7 @@ func (s *Service) UpdateChannel(ctx context.Context, operator *model.User, chann
 	if err != nil {
 		return nil, err
 	}
+	invalidateChannelCache()
 	s.auditChannel(ctx, operator, "update", fresh, 200)
 	return channelView(fresh), nil
 }
@@ -307,6 +329,7 @@ func (s *Service) DeleteChannel(ctx context.Context, operator *model.User, chann
 	if err := s.rules.DeleteChannel(ctx, channelID); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "delete alert channel failed", err)
 	}
+	invalidateChannelCache()
 	s.auditChannel(ctx, operator, "delete", row, 200)
 	return nil
 }
@@ -444,8 +467,77 @@ func (n alertNotice) markdown() string {
 }
 
 // channelNotifier 多渠道通知器：发送所有启用的 DB 渠道 + 兼容旧环境变量
-// ALERT_WEBHOOK_URL（作为额外 Webhook 渠道）。
+// ALERT_WEBHOOK_URL（作为额外 Webhook 渠道）。渠道列表走进程内缓存
+// （30s TTL + CRUD 失效，#92）；每渠道按分钟限速
+// （ALERT_NOTIFY_RATE_PER_MIN，0 = 不限），群机器人平台配额内不再被打爆。
 type channelNotifier struct{}
+
+// channelCacheState 渠道列表缓存（CRUD 经 invalidateChannelCache 失效）。
+var channelCacheState = struct {
+	mu      sync.Mutex
+	rows    []*model.AlertChannel
+	expires time.Time
+	gen     uint64
+}{}
+var channelCacheGen atomic.Uint64
+
+const channelCacheTTL = 30 * time.Second
+
+func invalidateChannelCache() { channelCacheGen.Add(1) }
+
+func listEnabledChannelsCached(ctx context.Context, r *dao.AlertRepository) ([]*model.AlertChannel, error) {
+	gen := channelCacheGen.Load()
+	channelCacheState.mu.Lock()
+	defer channelCacheState.mu.Unlock()
+	if channelCacheState.rows != nil && channelCacheState.gen == gen &&
+		time.Now().Before(channelCacheState.expires) {
+		return channelCacheState.rows, nil
+	}
+	rows, err := r.ListEnabledChannels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	channelCacheState.rows = rows
+	channelCacheState.gen = gen
+	channelCacheState.expires = time.Now().Add(channelCacheTTL)
+	return rows, nil
+}
+
+// channelRateWindow 每渠道固定窗口分钟计数（key → 窗口起点 + 已发条数）。
+var channelRateState = struct {
+	mu   sync.Mutex
+	sent map[string][2]int64 // key → [窗口起点 unix 分钟, 计数]
+}{sent: map[string][2]int64{}}
+
+func channelRatePerMinute() int {
+	if raw := strings.TrimSpace(os.Getenv("ALERT_NOTIFY_RATE_PER_MIN")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// allowChannelSend 每渠道限速判定；0 = 不限速。
+func allowChannelSend(key string) bool {
+	limit := channelRatePerMinute()
+	if limit <= 0 {
+		return true
+	}
+	minute := time.Now().Unix() / 60
+	channelRateState.mu.Lock()
+	defer channelRateState.mu.Unlock()
+	cur, ok := channelRateState.sent[key]
+	if !ok || cur[0] != minute {
+		channelRateState.sent[key] = [2]int64{minute, 1}
+		return true
+	}
+	if cur[1] >= int64(limit) {
+		return false
+	}
+	channelRateState.sent[key] = [2]int64{minute, cur[1] + 1}
+	return true
+}
 
 func (channelNotifier) Notify(ctx context.Context, payload []byte) error {
 	n := noticeFromPayload(payload)
@@ -459,7 +551,7 @@ func (channelNotifier) Notify(ctx context.Context, payload []byte) error {
 		targets = append(targets, target{name: "env-webhook", typ: ChannelTypeWebhook,
 			cfg: ChannelConfig{URL: strings.TrimSpace(conf.GlobalConfig.Alert.WebhookURL)}})
 	}
-	rows, err := dao.NewAlertRepository().ListEnabledChannels(ctx)
+	rows, err := listEnabledChannelsCached(ctx, dao.NewAlertRepository())
 	if err != nil {
 		// 渠道读取失败不阻断告警本身：返回错误交由 notify_error 留痕。
 		return fmt.Errorf("load alert channels: %w", err)
@@ -471,7 +563,12 @@ func (channelNotifier) Notify(ctx context.Context, payload []byte) error {
 		return nil
 	}
 	var errs []string
-	for _, t := range targets {
+	for i, t := range targets {
+		rateKey := strconv.Itoa(i) + ":" + t.name
+		if !allowChannelSend(rateKey) {
+			errs = append(errs, fmt.Sprintf("%s: rate limited (ALERT_NOTIFY_RATE_PER_MIN)", t.name))
+			continue
+		}
 		if err := sendChannel(ctx, t.typ, t.cfg, n, n.payloadMap()); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", t.name, err))
 		}
@@ -588,12 +685,31 @@ func sendEmail(ctx context.Context, cfg ChannelConfig, n alertNotice) error {
 		return errors.New("email channel missing from/to")
 	}
 	subject := mime.QEncoding.Encode("utf-8", n.Title)
+	// Date / Message-ID：反垃圾的基本要素，此前一直缺失（#97）。
+	msgIDHost := "localhost"
+	if h, herr := os.Hostname(); herr == nil && h != "" {
+		msgIDHost = h
+	}
+	msgID := fmt.Sprintf("<alert.%d@%s>", time.Now().UnixNano(), msgIDHost)
 	msg := []byte("To: " + strings.Join(to, ", ") + "\r\n" +
 		"From: " + cfg.From + "\r\n" +
 		"Subject: " + subject + "\r\n" +
+		"Date: " + time.Now().Format(time.RFC1123Z) + "\r\n" +
+		"Message-ID: " + msgID + "\r\n" +
 		"MIME-Version: 1.0\r\n" +
 		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
 		n.Text + "\r\n")
+	// 安全模式解析（#97）：显式 security_mode 优先；空 = 按 UseTLS 派生
+	// （存量配置行为不变）。none=明文不升级；starttls=按广告升级；
+	// tls=隐式 TLS。
+	mode := cfg.SecurityMode
+	if mode == "" {
+		if cfg.UseTLS {
+			mode = "tls"
+		} else {
+			mode = "starttls"
+		}
+	}
 	addr := net.JoinHostPort(cfg.SMTPHost, strconv.Itoa(cfg.SMTPPort))
 	// ctx 已带更近的 deadline 时沿用；否则给整体预算。
 	if _, ok := ctx.Deadline(); !ok {
@@ -609,9 +725,7 @@ func sendEmail(ctx context.Context, cfg ChannelConfig, n alertNotice) error {
 	if d, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(d)
 	}
-	// UseTLS = 隐式 TLS（通常 465）；否则与旧 smtp.SendMail 同语义：服务器
-	// 广告 STARTTLS 时升级（通常 587/25）。
-	if cfg.UseTLS {
+	if mode == "tls" {
 		conn = tls.Client(conn, &tls.Config{ServerName: cfg.SMTPHost, MinVersion: tls.VersionTLS12})
 	}
 	client, err := smtp.NewClient(conn, cfg.SMTPHost)
@@ -620,7 +734,7 @@ func sendEmail(ctx context.Context, cfg ChannelConfig, n alertNotice) error {
 		return fmt.Errorf("smtp client: %w", err)
 	}
 	defer func() { _ = client.Close() }()
-	if !cfg.UseTLS {
+	if mode == "starttls" {
 		if ok, _ := client.Extension("STARTTLS"); ok {
 			if err := client.StartTLS(&tls.Config{ServerName: cfg.SMTPHost, MinVersion: tls.VersionTLS12}); err != nil {
 				return fmt.Errorf("smtp starttls: %w", err)
