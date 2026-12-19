@@ -93,6 +93,69 @@ func TestRegisterIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestRegisterSeparatesClonedUUIDByMAC(t *testing.T) {
+	svc := newTestService(t, time.Minute)
+	ctx := context.Background()
+
+	// 原始节点
+	r1, err := svc.RegisterWithOptions(ctx, sampleInput(), RegisterOptions{})
+	if err != nil {
+		t.Fatalf("register original: %v", err)
+	}
+	// 克隆机：共享 machine-id（agent_uuid）与 hostname 前缀，但网卡 MAC 不同
+	cloneIn := sampleInput()
+	cloneIn.Hostname = "node-b"
+	cloneIn.MAC = "AA:BB:CC:DD:EE:02"
+	r2, err := svc.RegisterWithOptions(ctx, cloneIn, RegisterOptions{})
+	if err != nil {
+		t.Fatalf("register clone: %v", err)
+	}
+	if r2.Agent.ID == r1.Agent.ID {
+		t.Fatalf("clone shared agent id %d; want separate identity", r1.Agent.ID)
+	}
+	if !strings.HasPrefix(r2.Agent.AgentUUID, "uuid-0001#") || r2.Agent.AgentUUID == r1.Agent.AgentUUID {
+		t.Fatalf("clone uuid = %q, want derived uuid with uuid-0001# prefix", r2.Agent.AgentUUID)
+	}
+
+	// 克隆再次注册必须命中自己的派生行，且行为稳定（不新增第三行）
+	r2again, err := svc.RegisterWithOptions(ctx, cloneIn, RegisterOptions{})
+	if err != nil {
+		t.Fatalf("re-register clone: %v", err)
+	}
+	if r2again.Agent.ID != r2.Agent.ID || r2again.Agent.AgentUUID != r2.Agent.AgentUUID {
+		t.Fatalf("clone re-register changed identity: %d/%s -> %d/%s",
+			r2.Agent.ID, r2.Agent.AgentUUID, r2again.Agent.ID, r2again.Agent.AgentUUID)
+	}
+	if r2again.AgentToken == r2.AgentToken {
+		t.Fatalf("clone re-register should rotate its own token")
+	}
+
+	// 克隆注册不得轮换原始节点的 token：原 token 仍可鉴权
+	if _, err := svc.Authenticate(ctx, r1.Agent.ID, r1.AgentToken); err != nil {
+		t.Fatalf("original token invalidated by clone registration: %v", err)
+	}
+	if _, err := svc.Authenticate(ctx, r2again.Agent.ID, r2again.AgentToken); err != nil {
+		t.Fatalf("clone token invalid: %v", err)
+	}
+
+	// 原节点自身再次注册仍按原 uuid 更新原行（不改用派生身份）
+	r1again, err := svc.RegisterWithOptions(ctx, sampleInput(), RegisterOptions{})
+	if err != nil {
+		t.Fatalf("re-register original: %v", err)
+	}
+	if r1again.Agent.ID != r1.Agent.ID || r1again.Agent.AgentUUID != "uuid-0001" {
+		t.Fatalf("original identity drifted: %d/%s", r1again.Agent.ID, r1again.Agent.AgentUUID)
+	}
+
+	_, total, _, _, err := svc.List(ctx, 1, 20, "", "")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if total != 2 {
+		t.Fatalf("total = %d, want 2 (original + one clone)", total)
+	}
+}
+
 func TestRegisterValidation(t *testing.T) {
 	svc := newTestService(t, time.Minute)
 	ctx := context.Background()

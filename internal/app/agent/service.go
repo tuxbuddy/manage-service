@@ -229,9 +229,32 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "generate agent token", err)
 	}
 
-	existing, err := s.repo.GetByUUID(ctx, in.AgentUUID)
+	// 身份解析（克隆 machine-id 冲突隔离）：agent_uuid 仍是主身份，但克隆虚拟机
+	// 会共享同一个 machine-id；若直接用 uuid 覆盖同一行并轮换令牌，多台节点会
+	// 互相把对方的 token 打成 401 并反复重注册（生产 17/18/26 实测每分百余次）。
+	// 同一 uuid 下按 MAC 区分物理主机：MAC 相同视为同一台机器（重命名/重装正常
+	// 更新），MAC 不同则派生稳定 uuid（<uuid>#<hash16>）建立独立节点行，各自持有
+	// 独立 agent_id/token，互不干扰。
+	identityUUID := in.AgentUUID
+	existing, err := s.repo.GetByUUID(ctx, identityUUID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, wrapDBError(err)
+	}
+	// 原 uuid 行已被禁用时，即使 MAC 不同的克隆机也不允许另起新行绕过禁用。
+	if existing != nil && existing.Status != model.AgentStatusAllowed {
+		return nil, apperrors.Forbidden("agent is blocked")
+	}
+	if existing != nil && !sameRegisteredHost(existing, in) {
+		identityUUID = disambiguatedAgentUUID(in.AgentUUID, in.Hostname, in.MAC)
+		alt, altErr := s.repo.GetByUUID(ctx, identityUUID)
+		if altErr != nil && !errors.Is(altErr, gorm.ErrRecordNotFound) {
+			return nil, wrapDBError(altErr)
+		}
+		if errors.Is(altErr, gorm.ErrRecordNotFound) {
+			existing = nil
+		} else {
+			existing = alt
+		}
 	}
 	now := time.Now().UTC()
 	if existing != nil {
@@ -272,7 +295,7 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, wrapDBError(err)
 	}
-	if byMAC != nil && byMAC.AgentUUID != in.AgentUUID {
+	if byMAC != nil && byMAC.AgentUUID != identityUUID {
 		if byMAC.AgentInstalled {
 			return nil, apperrors.Conflict("mac is already registered to another agent")
 		}
@@ -280,7 +303,7 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 			return nil, apperrors.Forbidden("agent is blocked")
 		}
 		fields := map[string]any{
-			"agent_uuid":            in.AgentUUID,
+			"agent_uuid":            identityUUID,
 			"hostname":              in.Hostname,
 			"ip":                    in.IP,
 			"os_name":               in.OSName,
@@ -307,7 +330,7 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 	}
 
 	agent := &model.Agent{
-		AgentUUID:          in.AgentUUID,
+		AgentUUID:          identityUUID,
 		Hostname:           in.Hostname,
 		IP:                 in.IP,
 		MAC:                in.MAC,
@@ -361,6 +384,33 @@ func (s *Service) finishRegister(ctx context.Context, agentID uint64, view *View
 // applyHardwareFields 把 agent 上报的内核版本与设备类型合并进更新字段。
 // 只在非空时覆盖：老版本 agent 不上报这两项，若直接用空值覆盖会把
 // 控制台手工填写的「设备类型」「内核版本」清空。
+// sameRegisteredHost 判断已有 agent 行是否就是本次注册的同一台物理主机。
+// MAC 是稳定硬件指纹：MAC 相同视为同一台机器（允许 hostname/IP 变更）；
+// 老数据 MAC 为空时退回 hostname 比较。克隆机器共享 agent_uuid 但 MAC 不同，
+// 会被判定为不同主机并走派生身份分支。
+func sameRegisteredHost(existing *model.Agent, in RegisterInput) bool {
+	if existing == nil {
+		return false
+	}
+	if existing.MAC != "" {
+		return existing.MAC == in.MAC
+	}
+	return strings.EqualFold(existing.Hostname, in.Hostname)
+}
+
+// disambiguatedAgentUUID 为共享 agent_uuid 的不同物理主机派生稳定身份键：
+//   - 确定性：同一 (uuid, hostname, mac) 每次得到相同结果，重注册可命中同一行；
+//   - 不超列宽：agent_uuid 列 64 字符，派生格式为 <base47>#<hash16>；
+//   - 保留原 uuid 可读性，'#' 后缀也便于排障时识别克隆冲突行。
+func disambiguatedAgentUUID(agentUUID, hostname, mac string) string {
+	base := agentUUID
+	if len(base) > 47 {
+		base = base[:47]
+	}
+	seed := agentUUID + "\x00" + hostname + "\x00" + mac
+	return base + "#" + hashToken(seed)[:16]
+}
+
 func applyHardwareFields(fields map[string]any, in RegisterInput) {
 	if v := strings.TrimSpace(in.OSKernel); v != "" {
 		fields["os_kernel"] = v
