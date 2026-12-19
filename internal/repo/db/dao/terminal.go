@@ -51,6 +51,13 @@ func (r *TerminalRepository) TouchSession(ctx context.Context, id uint64, now ti
 		Where("id = ?", id).Update("updated_at", now).Error
 }
 
+// MarkBrowserPoll 记录浏览器输出轮询时刻（issue #96 空闲口径）：只写
+// last_browser_poll_at，不动 updated_at（后者保持「agent 侧活动」语义）。
+func (r *TerminalRepository) MarkBrowserPoll(ctx context.Context, id uint64, now time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.TerminalSession{}).
+		Where("id = ?", id).Update("last_browser_poll_at", now).Error
+}
+
 func (r *TerminalRepository) ListActiveSessionsByAgent(ctx context.Context, agentID uint64,
 ) ([]*model.TerminalSession, error) {
 	var rows []*model.TerminalSession
@@ -60,12 +67,15 @@ func (r *TerminalRepository) ListActiveSessionsByAgent(ctx context.Context, agen
 	return rows, err
 }
 
-// CloseIdleSessions 关闭窗口内无任何输入/输出活动的活跃会话
-// （浏览器异常退出 / agent 长时间失联的兜底，防止僵尸 shell 常驻）。
+// CloseIdleSessions 关闭浏览器轮询停更超过窗口的活跃会话（issue #96 空闲
+// 口径：COALESCE(last_browser_poll_at, created_at) < cutoff——agent 持续
+// 回传输出不再保活；从未轮询过的会话按 created_at 兜底）。
+// 浏览器异常退出 / agent 长时间失联的兜底，防止僵尸 shell 常驻。
 func (r *TerminalRepository) CloseIdleSessions(ctx context.Context, cutoff, now time.Time,
 ) (int64, error) {
 	res := r.db.WithContext(ctx).Model(&model.TerminalSession{}).
-		Where("state = ? AND updated_at < ?", model.TerminalStateActive, cutoff).
+		Where("state = ? AND COALESCE(last_browser_poll_at, created_at) < ?",
+			model.TerminalStateActive, cutoff).
 		Updates(map[string]any{
 			"state": model.TerminalStateClosed, "closed_at": now, "updated_at": now,
 		})
@@ -76,9 +86,18 @@ func (r *TerminalRepository) CreateInput(ctx context.Context, row *model.Termina
 	return r.db.WithContext(ctx).Create(row).Error
 }
 
-// PullUndeliveredInputs 领取并标记已投递的输入（单事务；无会话时直接返回空）。
-func (r *TerminalRepository) PullUndeliveredInputs(ctx context.Context, sessionIDs []uint64,
-	limit int,
+// inputLeaseDuration 输入投递租约时长（issue #96）：拉取方在此窗口内独占
+// 该输入，窗口内 agent 未确认（ack_input_ids）则租约过期、重新可投递。
+const inputLeaseDuration = 15 * time.Second
+
+// PullDeliverableInputs 领取当前可投递的输入并对每条发放投递租约。
+//
+// 可投递 = 未确认（acked_at IS NULL）且无有效租约（lease_until IS NULL 或
+// 已过期）。逐条 CAS（WHERE acked_at IS NULL AND (lease_until IS NULL OR
+// lease_until < ?)）保证两个并发拉取不会重复投递同一条：只有把租约写进去
+// 的拉取者把该输入带给 agent（issue #96 判据「至多一个在途投递」）。
+func (r *TerminalRepository) PullDeliverableInputs(ctx context.Context, sessionIDs []uint64,
+	limit int, now time.Time,
 ) ([]*model.TerminalInput, error) {
 	if len(sessionIDs) == 0 {
 		return nil, nil
@@ -86,25 +105,55 @@ func (r *TerminalRepository) PullUndeliveredInputs(ctx context.Context, sessionI
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	var rows []*model.TerminalInput
+	var leased []*model.TerminalInput
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("session_id IN ? AND delivered = ?", sessionIDs, false).
-			Order("id ASC").Limit(limit).Find(&rows).Error; err != nil {
+		var candidates []*model.TerminalInput
+		if err := tx.Where("session_id IN ? AND acked_at IS NULL AND (lease_until IS NULL OR lease_until < ?)",
+			sessionIDs, now).Order("id ASC").Limit(limit).Find(&candidates).Error; err != nil {
 			return err
 		}
-		if len(rows) == 0 {
-			return nil
+		for _, row := range candidates {
+			until := now.Add(inputLeaseDuration)
+			result := tx.Model(&model.TerminalInput{}).
+				Where("id = ? AND acked_at IS NULL AND (lease_until IS NULL OR lease_until < ?)",
+					row.ID, now).
+				Updates(map[string]any{
+					"lease_until":  until,
+					"delivered_at": gorm.Expr("COALESCE(delivered_at, ?)", now),
+				})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 1 {
+				row.LeaseUntil = &until
+				if row.DeliveredAt == nil {
+					row.DeliveredAt = &now
+				}
+				leased = append(leased, row)
+			}
 		}
-		ids := make([]uint64, 0, len(rows))
-		for _, row := range rows {
-			ids = append(ids, row.ID)
-		}
-		return tx.Model(&model.TerminalInput{}).Where("id IN ?", ids).Update("delivered", true).Error
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return rows, nil
+	return leased, nil
+}
+
+// AckInputs agent 确认一批输入已处理（issue #96）：置 acked_at 并清租约。
+// 只确认归属该 agent 会话的输入（按 agent_id 过滤），越权 id 静默忽略；
+// 幂等：重复确认仍成功。
+func (r *TerminalRepository) AckInputs(ctx context.Context, agentID uint64,
+	inputIDs []uint64, now time.Time,
+) (int64, error) {
+	if len(inputIDs) == 0 {
+		return 0, nil
+	}
+	res := r.db.WithContext(ctx).Model(&model.TerminalInput{}).
+		Where("id IN ? AND acked_at IS NULL AND session_id IN (?)", inputIDs,
+			r.db.Model(&model.TerminalSession{}).Select("id").Where("agent_id = ?", agentID)).
+		Updates(map[string]any{"acked_at": now, "lease_until": nil})
+	return res.RowsAffected, res.Error
 }
 
 func (r *TerminalRepository) AppendOutput(ctx context.Context, row *model.TerminalOutput) error {

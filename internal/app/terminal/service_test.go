@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
@@ -40,7 +41,9 @@ func setupNamed(t *testing.T, dbName string) (*Service, *model.User, *model.Agen
 		t.Fatalf("create project: %v", err)
 	}
 	agent := &model.Agent{AgentUUID: "uuid-t1", Hostname: "node-a", IP: "10.0.0.5",
-		ProjectID: project.ID, Status: model.AgentStatusAllowed, AgentInstalled: true}
+		ProjectID: project.ID, Status: model.AgentStatusAllowed, AgentInstalled: true,
+		// 在线且支持终端（issue #96 创建门禁的合法基线）：心跳新鲜 + 版本达标。
+		LastSeenAt: time.Now().UTC(), AgentVersion: "0.4.0"}
 	if err := dao.NewAgentRepository().Create(ctx, agent); err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
@@ -67,7 +70,7 @@ func TestTerminalSessionLifecycle(t *testing.T) {
 		t.Fatalf("input: %v", err)
 	}
 
-	// agent 拉取：活跃会话 + 未投递输入（只投递一次）。
+	// agent 拉取：活跃会话 + 未投递输入（领取即持 15s 投递租约）。
 	work, err := svc.AgentWork(ctx, agent.ID, 50, 0)
 	if err != nil {
 		t.Fatalf("agent work: %v", err)
@@ -80,7 +83,12 @@ func TestTerminalSessionLifecycle(t *testing.T) {
 		t.Fatalf("agent work 2: %v", err)
 	}
 	if len(work2.Inputs) != 0 {
-		t.Fatalf("inputs should be delivered only once: %+v", work2.Inputs)
+		t.Fatalf("leased input must not be re-delivered within lease: %+v", work2.Inputs)
+	}
+	// 输入确认（issue #96）：agent 处理完随回传 ack，之后不再投递。
+	if err := svc.AgentOutput(ctx, agent.ID, AgentOutput{
+		SessionID: view.ID, AckInputIDs: []uint64{work.Inputs[0].ID}}); err != nil {
+		t.Fatalf("agent output with ack: %v", err)
 	}
 
 	// 回传输出：浏览器按 after_id 增量拉取。
@@ -151,8 +159,8 @@ func TestTerminalSessionLifecycle(t *testing.T) {
 }
 
 // TestTerminalIdleCloseAndRetention 空闲兜底关闭与保留期清理（issue #95：
-// 空闲兜底从 AgentWork 请求路径移入 RunRetention 的后台巡检——AgentWork
-// 拉取本身不再产生写事务）。
+// 空闲兜底从 AgentWork 请求路径移入 RunRetention 的后台巡检；issue #96：
+// 空闲口径 = 浏览器输出轮询停更时长，agent 回传输出不再保活）。
 func TestTerminalIdleCloseAndRetention(t *testing.T) {
 	svc, admin, agent := setup(t)
 	ctx := context.Background()
@@ -161,11 +169,12 @@ func TestTerminalIdleCloseAndRetention(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
-	// 会话 updated_at 回填到空闲窗口之外：AgentWork 拉取不关闭它（纯读），
+	// 浏览器轮询时刻回填到空闲窗口之外：AgentWork 拉取不关闭它（纯读），
 	// 后台 sweep（RunRetention 巡检同路径）关闭它。
 	if err := db.GetDB().WithContext(ctx).Model(&model.TerminalSession{}).
 		Where("id = ?", view.ID).
-		Update("updated_at", time.Now().UTC().Add(-terminalIdleTimeout-time.Minute)).Error; err != nil {
+		Update("last_browser_poll_at",
+			time.Now().UTC().Add(-svc.idleTimeout-time.Minute)).Error; err != nil {
 		t.Fatalf("backdate session: %v", err)
 	}
 	work, err := svc.AgentWork(ctx, agent.ID, 50, 0)
@@ -176,7 +185,7 @@ func TestTerminalIdleCloseAndRetention(t *testing.T) {
 		t.Fatalf("agent work must not close idle sessions (no write path), got %+v", work.Sessions)
 	}
 	if closed, err := svc.repo.CloseIdleSessions(ctx,
-		time.Now().UTC().Add(-terminalIdleTimeout), time.Now().UTC()); err != nil || closed != 1 {
+		time.Now().UTC().Add(-svc.idleTimeout), time.Now().UTC()); err != nil || closed != 1 {
 		t.Fatalf("idle sweep: closed=%d err=%v", closed, err)
 	}
 	row, err := svc.GetSession(ctx, admin, view.ID)
@@ -189,16 +198,16 @@ func TestTerminalIdleCloseAndRetention(t *testing.T) {
 	if err := db.GetDB().WithContext(ctx).Create(fresh).Error; err != nil {
 		t.Fatalf("create fresh output: %v", err)
 	}
-	stale := &model.TerminalOutput{SessionID: view.ID, Data: "stale", CreatedAt: time.Now().UTC().AddDate(0, 0, -terminalRetentionDays-1)}
+	stale := &model.TerminalOutput{SessionID: view.ID, Data: "stale", CreatedAt: time.Now().UTC().AddDate(0, 0, -svc.retentionDays-1)}
 	if err := db.GetDB().WithContext(ctx).Create(stale).Error; err != nil {
 		t.Fatalf("create stale output: %v", err)
 	}
 	if err := db.GetDB().WithContext(ctx).Model(&model.TerminalSession{}).
 		Where("id = ?", view.ID).
-		Update("updated_at", time.Now().UTC().AddDate(0, 0, -terminalRetentionDays-1)).Error; err != nil {
+		Update("updated_at", time.Now().UTC().AddDate(0, 0, -svc.retentionDays-1)).Error; err != nil {
 		t.Fatalf("backdate closed session: %v", err)
 	}
-	removed, err := svc.repo.PurgeBefore(ctx, time.Now().UTC().AddDate(0, 0, -terminalRetentionDays))
+	removed, err := svc.repo.PurgeBefore(ctx, time.Now().UTC().AddDate(0, 0, -svc.retentionDays))
 	if err != nil {
 		t.Fatalf("purge: %v", err)
 	}
@@ -404,4 +413,283 @@ func TestAgentWakePoolWakeAll(t *testing.T) {
 	pool.deregister(7, ch2)
 	pool.deregister(8, ch3)
 	pool.wake(7) // 无人等待：不得 panic
+}
+
+// TestTerminalInputLeaseRedelivery issue #96 投递语义：
+// 拉取发 15s 租约 → 租约内不重投 → 租约过期重新可投 → ack 后永不再投；
+// 越权 ack（别的 agent 的输入 id）不生效。
+func TestTerminalInputLeaseRedelivery(t *testing.T) {
+	svc, admin, agent := setup(t)
+	ctx := context.Background()
+
+	view, err := svc.CreateSession(ctx, admin, agent.ID)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if err := svc.Input(ctx, admin, view.ID, "lease me\n"); err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	work, err := svc.AgentWork(ctx, agent.ID, 50, 0)
+	if err != nil || len(work.Inputs) != 1 {
+		t.Fatalf("first pull: %+v err=%v", work, err)
+	}
+	inputID := work.Inputs[0].ID
+
+	// 租约内重复拉取：不重投（至多一个在途投递）。
+	work2, err := svc.AgentWork(ctx, agent.ID, 50, 0)
+	if err != nil {
+		t.Fatalf("second pull: %v", err)
+	}
+	if len(work2.Inputs) != 0 {
+		t.Fatalf("input re-delivered within lease: %+v", work2.Inputs)
+	}
+
+	// 并发拉取 CAS：把租约回填到过去模拟「响应丢失 + 租约到期」，重新可投。
+	if err := db.GetDB().WithContext(ctx).Model(&model.TerminalInput{}).
+		Where("id = ?", inputID).
+		Update("lease_until", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+	work3, err := svc.AgentWork(ctx, agent.ID, 50, 0)
+	if err != nil {
+		t.Fatalf("third pull: %v", err)
+	}
+	if len(work3.Inputs) != 1 || work3.Inputs[0].ID != inputID {
+		t.Fatalf("expired lease must be re-deliverable: %+v", work3.Inputs)
+	}
+
+	// 越权 ack：另一只 agent 确认不属于自己会话的输入 → 不生效。
+	agent2 := &model.Agent{AgentUUID: "uuid-t3", Hostname: "node-c", IP: "10.0.0.7",
+		ProjectID: agent.ProjectID, Status: model.AgentStatusAllowed, AgentInstalled: true,
+		LastSeenAt: time.Now().UTC(), AgentVersion: "0.4.0"}
+	if err := dao.NewAgentRepository().Create(ctx, agent2); err != nil {
+		t.Fatalf("create agent2: %v", err)
+	}
+	if err := svc.AgentOutput(ctx, agent2.ID, AgentOutput{
+		SessionID: view.ID, AckInputIDs: []uint64{inputID}}); err == nil {
+		t.Fatal("cross-agent ack must be rejected (session belongs to another agent)")
+	}
+
+	// 属主 ack：确认后置 acked_at 并清租约。
+	if err := svc.AgentOutput(ctx, agent.ID, AgentOutput{
+		SessionID: view.ID, AckInputIDs: []uint64{inputID}}); err != nil {
+		t.Fatalf("owner ack: %v", err)
+	}
+	var row model.TerminalInput
+	if err := db.GetDB().WithContext(ctx).First(&row, inputID).Error; err != nil {
+		t.Fatalf("load input: %v", err)
+	}
+	if row.AckedAt == nil || row.LeaseUntil != nil {
+		t.Fatalf("acked input state: acked_at=%v lease_until=%v", row.AckedAt, row.LeaseUntil)
+	}
+	// 已确认 + 租约过期（模拟最坏组合）：ack 优先，仍不投。
+	if err := db.GetDB().WithContext(ctx).Model(&model.TerminalInput{}).
+		Where("id = ?", inputID).
+		Update("lease_until", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+		t.Fatalf("expire lease again: %v", err)
+	}
+	work4, err := svc.AgentWork(ctx, agent.ID, 50, 0)
+	if err != nil {
+		t.Fatalf("fourth pull: %v", err)
+	}
+	if len(work4.Inputs) != 0 {
+		t.Fatalf("acked input must never be re-delivered: %+v", work4.Inputs)
+	}
+}
+
+// TestTerminalOwnerAuthz issue #96：Input/Output/Close 只允许会话属主
+// （超管可代管接管）；TERMINAL_LEGACY_AUTHZ=true 回退到项目成员口径；
+// GetSession 保持项目成员可查看。
+func TestTerminalOwnerAuthz(t *testing.T) {
+	svc, admin, agent := setup(t)
+	ctx := context.Background()
+
+	view, err := svc.CreateSession(ctx, admin, agent.ID)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	// 项目成员但非属主。
+	member := &model.User{Username: "member-t1", PasswordHash: "x", DisplayName: "member",
+		Status: model.UserStatusActive}
+	if err := dao.NewUserRepository().Create(ctx, member); err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	if err := db.GetDB().WithContext(ctx).Create(&model.ProjectMember{
+		ProjectID: agent.ProjectID, UserID: member.ID, Role: model.ProjectRoleMember,
+	}).Error; err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+
+	if err := svc.Input(ctx, member, view.ID, "nope\n"); err == nil {
+		t.Fatal("non-owner member must not submit input")
+	}
+	if _, err := svc.Output(ctx, member, view.ID, 0, 100); err == nil {
+		t.Fatal("non-owner member must not poll output")
+	}
+	if err := svc.Close(ctx, member, view.ID); err == nil {
+		t.Fatal("non-owner member must not close session")
+	}
+	// 会话元数据查看保持项目成员可访问。
+	if _, err := svc.GetSession(ctx, member, view.ID); err != nil {
+		t.Fatalf("member must still view session metadata: %v", err)
+	}
+	// 超管代管：放行（审计留痕）。
+	super := &model.User{Username: "super-t1", PasswordHash: "x", DisplayName: "super",
+		IsSuperAdmin: true, Status: model.UserStatusActive}
+	if err := dao.NewUserRepository().Create(ctx, super); err != nil {
+		t.Fatalf("create super: %v", err)
+	}
+	if err := svc.Input(ctx, super, view.ID, "echo takeover\n"); err != nil {
+		t.Fatalf("super admin takeover input: %v", err)
+	}
+	// 属主本人：放行。
+	if err := svc.Input(ctx, admin, view.ID, "echo own\n"); err != nil {
+		t.Fatalf("owner input: %v", err)
+	}
+
+	// Legacy 回退：项目成员恢复全部操作权限。
+	svc.legacyAuthz = true
+	if err := svc.Input(ctx, member, view.ID, "echo legacy\n"); err != nil {
+		t.Fatalf("legacy authz member input: %v", err)
+	}
+	if _, err := svc.Output(ctx, member, view.ID, 0, 100); err != nil {
+		t.Fatalf("legacy authz member output: %v", err)
+	}
+	svc.legacyAuthz = false
+	if err := svc.Close(ctx, member, view.ID); err == nil {
+		t.Fatal("owner authz restored after flag off")
+	}
+}
+
+// TestCreateSessionGating issue #96：创建会话拒绝 blocked / offline /
+// 不支持终端的节点；能力判定 = 心跳 terminal_enabled 标志优先，
+// 缺席时按 agent_version >= 0.4.0 兜底。
+func TestCreateSessionGating(t *testing.T) {
+	svc, admin, agent := setup(t)
+	ctx := context.Background()
+
+	// blocked：恒拒绝（哪怕在线、能力开启）。
+	if err := db.GetDB().WithContext(ctx).Model(&model.Agent{}).
+		Where("id = ?", agent.ID).Update("status", model.AgentStatusBlocked).Error; err != nil {
+		t.Fatalf("block agent: %v", err)
+	}
+	if _, err := svc.CreateSession(ctx, admin, agent.ID); err == nil {
+		t.Fatal("blocked agent must be rejected")
+	}
+	if err := db.GetDB().WithContext(ctx).Model(&model.Agent{}).
+		Where("id = ?", agent.ID).Update("status", model.AgentStatusAllowed).Error; err != nil {
+		t.Fatalf("unblock agent: %v", err)
+	}
+
+	// 离线：心跳超过离线阈值拒绝。
+	stale := time.Now().UTC().Add(-2 * agentapp.OfflineThreshold())
+	if err := db.GetDB().WithContext(ctx).Model(&model.Agent{}).
+		Where("id = ?", agent.ID).Update("last_seen_at", stale).Error; err != nil {
+		t.Fatalf("backdate heartbeat: %v", err)
+	}
+	if _, err := svc.CreateSession(ctx, admin, agent.ID); err == nil {
+		t.Fatal("offline agent must be rejected")
+	}
+	fresh := time.Now().UTC()
+	if err := db.GetDB().WithContext(ctx).Model(&model.Agent{}).
+		Where("id = ?", agent.ID).Updates(map[string]any{
+		"last_seen_at": fresh, "agent_version": "", "terminal_enabled": nil,
+	}).Error; err != nil {
+		t.Fatalf("restore heartbeat: %v", err)
+	}
+
+	// 无标志 + 版本过低：拒绝；无标志 + 版本达标：放行。
+	if _, err := svc.CreateSession(ctx, admin, agent.ID); err == nil {
+		t.Fatal("agent without terminal flag and version < 0.4.0 must be rejected")
+	}
+	if err := db.GetDB().WithContext(ctx).Model(&model.Agent{}).
+		Where("id = ?", agent.ID).Update("agent_version", "0.4.1").Error; err != nil {
+		t.Fatalf("bump version: %v", err)
+	}
+	if _, err := svc.CreateSession(ctx, admin, agent.ID); err != nil {
+		t.Fatalf("version fallback must allow >= 0.4.0: %v", err)
+	}
+
+	// 显式上报 false（0.4.x 关了 enable_terminal）：即使版本达标也拒绝。
+	if err := db.GetDB().WithContext(ctx).Model(&model.Agent{}).
+		Where("id = ?", agent.ID).Update("terminal_enabled", false).Error; err != nil {
+		t.Fatalf("set terminal_enabled=false: %v", err)
+	}
+	if _, err := svc.CreateSession(ctx, admin, agent.ID); err == nil {
+		t.Fatal("terminal_enabled=false must be rejected despite version")
+	}
+	// 显式上报 true：放行。
+	if err := db.GetDB().WithContext(ctx).Model(&model.Agent{}).
+		Where("id = ?", agent.ID).Update("terminal_enabled", true).Error; err != nil {
+		t.Fatalf("set terminal_enabled=true: %v", err)
+	}
+	if _, err := svc.CreateSession(ctx, admin, agent.ID); err != nil {
+		t.Fatalf("terminal_enabled=true must be allowed: %v", err)
+	}
+}
+
+// TestIdleBasisBrowserPoll issue #96：agent 持续回传输出（updated_at 新鲜）
+// 不再保活；浏览器轮询停更才关闭；浏览器活跃的会话不被 sweep 误杀。
+func TestIdleBasisBrowserPoll(t *testing.T) {
+	svc, admin, agent := setup(t)
+	ctx := context.Background()
+
+	// A：agent 每片输出都触碰 updated_at（模拟长命令刷屏），浏览器早已离开。
+	viewA, err := svc.CreateSession(ctx, admin, agent.ID)
+	if err != nil {
+		t.Fatalf("create session A: %v", err)
+	}
+	if err := svc.AgentOutput(ctx, agent.ID, AgentOutput{SessionID: viewA.ID, Data: "spam\n"}); err != nil {
+		t.Fatalf("agent output A: %v", err)
+	}
+	// B：浏览器刚刚还在轮询（markBrowserPoll 生效）。
+	viewB, err := svc.CreateSession(ctx, admin, agent.ID)
+	if err != nil {
+		t.Fatalf("create session B: %v", err)
+	}
+	if err := svc.Close(ctx, admin, viewA.ID); err != nil {
+		t.Fatalf("close A to keep B only: %v", err)
+	}
+	_ = viewA
+	if err := db.GetDB().WithContext(ctx).Model(&model.TerminalSession{}).
+		Where("id = ?", viewB.ID).Update("last_browser_poll_at", time.Now().UTC()).Error; err != nil {
+		t.Fatalf("mark browser poll B: %v", err)
+	}
+
+	closed, err := svc.repo.CloseIdleSessions(ctx,
+		time.Now().UTC().Add(-svc.idleTimeout), time.Now().UTC())
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if closed != 0 {
+		t.Fatalf("browser-active session must survive sweep (closed=%d)", closed)
+	}
+	rowB, err := svc.repo.GetSession(ctx, viewB.ID)
+	if err != nil || rowB.State != model.TerminalStateActive {
+		t.Fatalf("session B must stay active: %+v err=%v", rowB, err)
+	}
+
+	// B 的浏览器轮询停更到窗口外 → sweep 关闭。
+	if err := db.GetDB().WithContext(ctx).Model(&model.TerminalSession{}).
+		Where("id = ?", viewB.ID).Update("last_browser_poll_at",
+		time.Now().UTC().Add(-svc.idleTimeout-time.Minute)).Error; err != nil {
+		t.Fatalf("backdate poll B: %v", err)
+	}
+	if closed, err := svc.repo.CloseIdleSessions(ctx,
+		time.Now().UTC().Add(-svc.idleTimeout), time.Now().UTC()); err != nil || closed != 1 {
+		t.Fatalf("stale browser poll must close session: closed=%d err=%v", closed, err)
+	}
+}
+
+// TestRetentionKnob issue #96：TERMINAL_RETENTION_DAYS 配置化——
+// 保留天数走 svc.retentionDays（NewService 时从 conf 固化，缺省 7）。
+func TestRetentionKnob(t *testing.T) {
+	svc, _, _ := setup(t)
+	if svc.retentionDays != 7 {
+		t.Fatalf("default retentionDays = %d, want 7", svc.retentionDays)
+	}
+	svc.retentionDays = 2
+	if svc.retentionDays == 7 {
+		t.Fatal("retention knob must be overridable")
+	}
 }

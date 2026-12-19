@@ -406,6 +406,17 @@ type TerminalConfig struct {
 	// /agents/:id/terminal-work 接受 wait_ms（上限 25s）：拉空时挂起等待
 	// 本进程内「新会话 / 新输入」唤醒事件（每秒兜底查库，兼容多副本）。
 	LongPollEnabled bool `yaml:"long_poll_enabled"`
+	// RetentionDays 终端输入/输出与会话记录保留天数
+	//（TERMINAL_RETENTION_DAYS）；缺省 7（与原常量一致）。
+	RetentionDays int `yaml:"retention_days"`
+	// IdleTimeoutMin 会话空闲自动关闭窗口（分钟，TERMINAL_IDLE_TIMEOUT_MIN）；
+	// 缺省 30（与原常量一致）。空闲口径 = 浏览器输出轮询的停更时长
+	//（issue #96：agent 持续回传输出不再把无人会话「保活」）。
+	IdleTimeoutMin int `yaml:"idle_timeout_min"`
+	// LegacyAuthz 回退到旧会话鉴权口径（TERMINAL_LEGACY_AUTHZ，缺省
+	// false）：true 时 Input/Output/Close 恢复「项目成员即可」，false 时
+	// 只有会话属主（或超管代管）可以操作（issue #96）。
+	LegacyAuthz bool `yaml:"legacy_authz"`
 }
 
 // RelayConfig 中继证书签发能力开关（manage-service#81）。
@@ -963,9 +974,13 @@ func Load() (*Config, error) {
 			RollupIntervalSec: config.GetIntWithDefault("METRIC_ROLLUP_INTERVAL_SEC", fileDefaults.metricRollupIntervalSec),
 		},
 		// 远程终端（issue #95/#96）：长轮询缺省关闭；保留期/空闲窗口缺省与
-		// 原常量一致（7 天 / 30 分钟），只是把常量做成配置。
+		// 原常量一致（7 天 / 30 分钟），只是把常量做成配置；会话鉴权缺省
+		// 收紧为属主口径（TERMINAL_LEGACY_AUTHZ=true 显式回退）。
 		Terminal: TerminalConfig{
 			LongPollEnabled: parseBoolDefault("TERMINAL_LONG_POLL_ENABLED", false),
+			RetentionDays:   config.GetIntWithDefault("TERMINAL_RETENTION_DAYS", 7),
+			IdleTimeoutMin:  config.GetIntWithDefault("TERMINAL_IDLE_TIMEOUT_MIN", 30),
+			LegacyAuthz:     parseBoolDefault("TERMINAL_LEGACY_AUTHZ", false),
 		},
 		// issue #66：/metrics 抓取令牌，缺省空 = 端点关闭。
 		Metrics: MetricsConfig{

@@ -324,6 +324,10 @@ func RepairData() error {
 		// OIDC 身份主键从 sub 收紧为 (iss, sub)：存量 oidc_sub 补 issuer、
 		// 空串归一为 NULL，并清理旧非唯一索引下的重复绑定（幂等）。
 		{"backfillUserOIDCIssuer", backfillUserOIDCIssuer},
+		// issue #96：终端输入投递语义从 delivered 布尔换成 租约+确认 三列。
+		// 旧列 delivered=true 的行（旧语义「已投递、永不再投」）回填
+		// acked_at，升级后不会被重新投递给 agent 重放历史命令。
+		{"backfillTerminalInputAcks", backfillTerminalInputAcks},
 	}
 	for _, r := range repairs {
 		if err := r.fn(); err != nil {
@@ -548,5 +552,27 @@ func backfillUserOIDCIssuer() error {
 		return res.Error
 	}
 	logx.Info("backfilled legacy oidc issuer", "issuer", issuer, "rows", res.RowsAffected)
+	return nil
+}
+
+// backfillTerminalInputAcks 把旧投递语义（delivered 布尔）迁移到租约+确认
+// 语义（issue #96）：delivered=true 的存量行回填 acked_at（= created_at，
+// 语义「已投递即视同已确认、永不再投」），避免升级后这些历史输入因
+// acked_at IS NULL 而被重新投给 agent 重放。幂等（WHERE delivered = 1 AND
+// acked_at IS NULL 门控 + 旧列缺失即跳过——全新库没有 delivered 列）。
+func backfillTerminalInputAcks() error {
+	if !DB.Migrator().HasTable(&model.TerminalInput{}) ||
+		!DB.Migrator().HasColumn(&model.TerminalInput{}, "delivered") {
+		return nil
+	}
+	res := DB.Exec("UPDATE terminal_inputs SET acked_at = created_at " +
+		"WHERE delivered = 1 AND acked_at IS NULL")
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected > 0 {
+		logx.Info("backfilled terminal input acks from legacy delivered flag",
+			"rows", res.RowsAffected)
+	}
 	return nil
 }

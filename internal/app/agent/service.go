@@ -44,6 +44,16 @@ const (
 	maxPageSize             = 100
 )
 
+// OfflineThreshold 返回节点在线判定窗口（AGENT_OFFLINE_THRESHOLD_SEC 可
+// 覆盖，缺省 180s）。导出为包级函数供跨域复用同一口径（issue #96：终端
+// 创建会话门禁按同一阈值判定节点离线）。
+func OfflineThreshold() time.Duration {
+	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.OfflineThresholdSec > 0 {
+		return time.Duration(conf.GlobalConfig.Agent.OfflineThresholdSec) * time.Second
+	}
+	return DefaultOfflineThreshold
+}
+
 // Service 受管节点资产域服务。
 type Service struct {
 	repo             *dao.AgentRepository
@@ -79,10 +89,7 @@ func (s *Service) certGeneration() uint64 { return s.certGen.Load() }
 // NewService 构造服务；离线阈值与令牌 TTL 来自 conf.GlobalConfig（缺省
 // 180 秒 / 不过期）。
 func NewService() *Service {
-	threshold := DefaultOfflineThreshold
-	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.OfflineThresholdSec > 0 {
-		threshold = time.Duration(conf.GlobalConfig.Agent.OfflineThresholdSec) * time.Second
-	}
+	threshold := OfflineThreshold()
 	var tokenTTL time.Duration
 	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.TokenTTLHours > 0 {
 		tokenTTL = time.Duration(conf.GlobalConfig.Agent.TokenTTLHours) * time.Hour
@@ -441,7 +448,8 @@ func tokenID(row *model.AgentRegisterToken) uint64 {
 	return row.ID
 }
 
-// Heartbeat 刷新节点心跳，并落库本次携带的运行时观测块快照（可为 nil）。
+// Heartbeat 刷新节点心跳，并落库本次携带的运行时观测块快照（可为 nil）与
+// 终端能力开关（terminalEnabled：nil = 本次心跳未上报，保留旧值，issue #96）。
 // 心跳是全节点最高频的请求，校验直接复用已加载的行、回包用本地补丁的
 // last_seen_at/agent_version 构造视图：3 次查询（GetByID+Touch+Get 重读）
 // 收敛为 1 次写。
@@ -451,7 +459,7 @@ func tokenID(row *model.AgentRegisterToken) uint64 {
 // 保证「控制面看到的就是最近一次心跳上报的」。心跳 30s 一次、1000 节点
 // 量级下单行 UPDATE 代价可忽略，不做节流（简单更新优先）。
 func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion string,
-	blocks *HeartbeatBlocks,
+	blocks *HeartbeatBlocks, terminalEnabled *bool,
 ) (*View, error) {
 	current, err := s.repo.GetForHeartbeat(ctx, agentID)
 	if err != nil {
@@ -478,7 +486,8 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 		persistTTL = 15 * time.Second
 	}
 	if claimHeartbeatPersist(ctx, agentID, persistTTL) {
-		if err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON); err != nil {
+		if err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON,
+			terminalEnabled); err != nil {
 			return nil, wrapDBError(err)
 		}
 	}

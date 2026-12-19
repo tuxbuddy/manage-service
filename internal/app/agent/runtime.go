@@ -60,6 +60,25 @@ func jsonKindIs(raw json.RawMessage, kind byte) bool {
 	return len(trimmed) > 0 && trimmed[0] == kind
 }
 
+// ParseHeartbeatTerminalEnabled 从心跳原始 JSON 体解析终端能力开关
+// （issue #96，字段契约 terminal_enabled bool omitempty，manage-agent#115）。
+//
+// 返回 nil = 字段缺席（旧版本 agent 从未上报，调用方按 agent_version 兜底
+// 判定能力）；非 nil = 最近一次心跳上报的实际 enable_terminal 值。解析失败
+// 与缺席同口径返回 nil（能力标志异常绝不影响心跳本体——心跳是存活路径）。
+func ParseHeartbeatTerminalEnabled(body []byte) *bool {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return nil
+	}
+	var raw struct {
+		TerminalEnabled *bool `json:"terminal_enabled"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil
+	}
+	return raw.TerminalEnabled
+}
+
 // rawJSON 把落库的 JSON 文本转成响应用的 RawMessage；空串 → nil（omitempty 省略）。
 func rawJSON(text string) json.RawMessage {
 	if text == "" {

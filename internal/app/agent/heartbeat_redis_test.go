@@ -20,7 +20,7 @@ func TestHeartbeatPersistThrottleRedis(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v1", nil); err != nil {
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v1", nil, nil); err != nil {
 		t.Fatalf("first heartbeat: %v", err)
 	}
 	var first model.Agent
@@ -32,7 +32,7 @@ func TestHeartbeatPersistThrottleRedis(t *testing.T) {
 	}
 
 	// 窗口内第二次心跳：响应更新，但不写 DB。
-	view, err := svc.Heartbeat(ctx, res.Agent.ID, "v2", nil)
+	view, err := svc.Heartbeat(ctx, res.Agent.ID, "v2", nil, nil)
 	if err != nil {
 		t.Fatalf("second heartbeat: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestHeartbeatPersistThrottleRedis(t *testing.T) {
 
 	// TTL 到期（miniredis FastForward）后立即恢复写库。
 	mr.FastForward(31 * time.Second)
-	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v3", nil); err != nil {
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v3", nil, nil); err != nil {
 		t.Fatalf("third heartbeat: %v", err)
 	}
 	var third model.Agent
@@ -62,10 +62,10 @@ func TestHeartbeatPersistThrottleRedis(t *testing.T) {
 
 	// Redis 故障降级：熔断打开后每次心跳都回落写库，响应不报错。
 	mr.SetError("ERR simulated outage")
-	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v4", nil); err != nil {
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v4", nil, nil); err != nil {
 		t.Fatalf("heartbeat v4 during outage: %v", err)
 	}
-	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v5", nil); err != nil {
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v5", nil, nil); err != nil {
 		t.Fatalf("heartbeat v5 during outage: %v", err)
 	}
 	var fourth model.Agent
@@ -80,10 +80,10 @@ func TestHeartbeatPersistThrottleRedis(t *testing.T) {
 	mr.SetError("")
 	redis.ResetBreakerForTest()
 	mr.FastForward(31 * time.Second)
-	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v6", nil); err != nil {
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v6", nil, nil); err != nil {
 		t.Fatalf("heartbeat v6: %v", err)
 	}
-	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v7", nil); err != nil {
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v7", nil, nil); err != nil {
 		t.Fatalf("heartbeat v7: %v", err)
 	}
 	var fifth model.Agent

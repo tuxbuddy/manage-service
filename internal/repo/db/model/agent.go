@@ -71,10 +71,15 @@ type Agent struct {
 	// EdgeStatusJSON 存 edge 对象（离线窗口起止/本地计划/补发计数）。
 	// 每次心跳整体覆盖——块缺席即「最新快照里没有它」，不保留旧值；
 	// 字段名以 manage-agent 线上形态为准，控制面原样透传不裁剪。
-	PersistenceStatsJSON string    `gorm:"column:persistence_stats_json;type:text" json:"-"`
-	EdgeStatusJSON       string    `gorm:"column:edge_status_json;type:text" json:"-"`
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
+	PersistenceStatsJSON string `gorm:"column:persistence_stats_json;type:text" json:"-"`
+	EdgeStatusJSON       string `gorm:"column:edge_status_json;type:text" json:"-"`
+	// TerminalEnabled 心跳上报的终端能力开关（issue #96，字段契约
+	// terminal_enabled bool omitempty，manage-agent#115）：NULL = 该 agent
+	// 从未上报过（旧版本，创建会话时按 agent_version >= 0.4.0 兜底判定）；
+	// true/false = 最近一次心跳的实际 enable_terminal 值。
+	TerminalEnabled *bool     `gorm:"column:terminal_enabled" json:"-"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // TableName 固定表名，避免 GORM 复数化规则变化。

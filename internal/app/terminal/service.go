@@ -19,8 +19,10 @@ import (
 
 	"gorm.io/gorm"
 
+	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	selfupdate "github.com/tuxbuddy/manage-service/internal/app/selfupdate"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
@@ -34,11 +36,14 @@ const (
 	maxOutputChunkBytes = 256 << 10
 	// maxWorkInputs 单次 agent 拉取输入条数。
 	maxWorkInputs = 50
-	// terminalIdleTimeout 会话空闲自动关闭窗口：窗口内既无输入也无输出/退出回报，
-	// 视为浏览器异常退出（或主机长时间失联），控制面主动关闭并让 agent 回收 shell。
-	terminalIdleTimeout = 30 * time.Minute
-	// terminalRetentionDays 终端输入/输出与会话记录保留天数（保留期清理）。
-	terminalRetentionDays = 7
+	// defaultIdleTimeout 会话空闲自动关闭窗口缺省值（TERMINAL_IDLE_TIMEOUT_MIN
+	// 可覆盖，issue #96）：空闲口径 = 浏览器输出轮询停更时长——窗口内浏览器
+	// 没有来拉过输出即视为离开（agent 持续回传输出不再保活），控制面主动
+	// 关闭并让 agent 回收 shell。
+	defaultIdleTimeout = 30 * time.Minute
+	// defaultRetentionDays 终端输入/输出与会话记录保留天数缺省值
+	//（TERMINAL_RETENTION_DAYS 可覆盖，issue #96）。
+	defaultRetentionDays = 7
 	// idleSweepInterval 空闲兜底关闭的后台巡检间隔（issue #95：清理移出
 	// 请求路径——此前每次 AgentWork 都先发一条全局 UPDATE，零命中也抢
 	// SQLite 单写锁，N 节点 = 3.3N 次/秒的写事务）。
@@ -53,6 +58,10 @@ const (
 	// longPollRecheckInterval 长轮询挂起期间的兜底查库间隔：多副本部署下
 	// 其他副本创建的会话/输入收不到本进程唤醒，靠周期重查兜底。
 	longPollRecheckInterval = time.Second
+	// terminalMinAgentVersion 终端能力兜底版本（issue #96）：心跳未上报
+	// terminal_enabled 标志的旧 agent 按 agent_version >= 0.4.0 判定
+	//（manage-agent#115 起新版本在心跳里上报实际开关值）。
+	terminalMinAgentVersion = "0.4.0"
 )
 
 // Service 远程终端领域服务。
@@ -64,26 +73,44 @@ type Service struct {
 	now      func() time.Time
 	// longPollEnabled 长轮询开关（TERMINAL_LONG_POLL_ENABLED，缺省 false）。
 	longPollEnabled bool
+	// idleTimeout 空闲关闭窗口（TERMINAL_IDLE_TIMEOUT_MIN，缺省 30 分钟）。
+	idleTimeout time.Duration
+	// retentionDays 保留期天数（TERMINAL_RETENTION_DAYS，缺省 7）。
+	retentionDays int
+	// legacyAuthz 旧鉴权口径回退开关（TERMINAL_LEGACY_AUTHZ，缺省 false）。
+	legacyAuthz bool
 	// wakes 按 agent_id 的「有新工作」唤醒器（长轮询开启时使用）。
 	wakes *agentWakePool
-	// touches TouchSession 进程内节流（issue #95）。
+	// touches TouchSession（agent 活动）的进程内节流（issue #95）。
 	touches touchThrottle
+	// polls 浏览器轮询时刻（last_browser_poll_at）的进程内节流；与 touches
+	// 相互独立（同一会话的 agent 触碰不得吞掉浏览器活性记录，反之亦然）。
+	polls touchThrottle
 }
 
 func NewService() *Service {
-	var longPoll bool
+	svc := &Service{
+		repo:          dao.NewTerminalRepository(),
+		agents:        dao.NewAgentRepository(),
+		projects:      projectsvc.NewService(),
+		audit:         auditsvc.NewService(),
+		now:           func() time.Time { return time.Now().UTC() },
+		idleTimeout:   defaultIdleTimeout,
+		retentionDays: defaultRetentionDays,
+		wakes:         newAgentWakePool(),
+	}
 	if conf.GlobalConfig != nil {
-		longPoll = conf.GlobalConfig.Terminal.LongPollEnabled
+		t := conf.GlobalConfig.Terminal
+		svc.longPollEnabled = t.LongPollEnabled
+		svc.legacyAuthz = t.LegacyAuthz
+		if t.IdleTimeoutMin > 0 {
+			svc.idleTimeout = time.Duration(t.IdleTimeoutMin) * time.Minute
+		}
+		if t.RetentionDays > 0 {
+			svc.retentionDays = t.RetentionDays
+		}
 	}
-	return &Service{
-		repo:            dao.NewTerminalRepository(),
-		agents:          dao.NewAgentRepository(),
-		projects:        projectsvc.NewService(),
-		audit:           auditsvc.NewService(),
-		now:             func() time.Time { return time.Now().UTC() },
-		longPollEnabled: longPoll,
-		wakes:           newAgentWakePool(),
-	}
+	return svc
 }
 
 // SessionView 终端会话对外视图。
@@ -97,6 +124,9 @@ type SessionView struct {
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`
 	ClosedAt     *time.Time `json:"closed_at,omitempty"`
+	// LastBrowserPollAt 浏览器最近一次输出轮询时刻（issue #96 空闲口径），
+	// 从未轮询过则省略。
+	LastBrowserPollAt *time.Time `json:"last_browser_poll_at,omitempty"`
 }
 
 func toView(row *model.TerminalSession) *SessionView {
@@ -104,7 +134,7 @@ func toView(row *model.TerminalSession) *SessionView {
 		ID: row.ID, ProjectID: row.ProjectID, AgentID: row.AgentID,
 		OperatorID: row.OperatorID, OperatorName: row.OperatorName,
 		State: row.State, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
-		ClosedAt: row.ClosedAt,
+		ClosedAt: row.ClosedAt, LastBrowserPollAt: row.LastBrowserPollAt,
 	}
 }
 
@@ -127,12 +157,17 @@ type AgentInput struct {
 	Data      string `json:"data"`
 }
 
-// AgentOutput agent 回传的输出片段 + 退出标记。
+// AgentOutput agent 回传的输出片段 + 退出标记 + 输入确认。
 type AgentOutput struct {
 	SessionID uint64 `json:"session_id"`
 	Data      string `json:"data"`
 	Exited    bool   `json:"exited"`
 	ExitCode  int    `json:"exit_code"`
+	// AckInputIDs agent 已处理完成的输入 id（issue #96 投递确认）：
+	// 确认后服务端置 acked_at、清投递租约，这些输入永不再投。响应丢失的
+	// 输入（未确认）在租约（15s）过期后重新投递——命令至多重执行一次，
+	// 不再静默丢失。manage-agent#115 的客户端需要随每轮回传携带本字段。
+	AckInputIDs []uint64 `json:"ack_input_ids,omitempty"`
 }
 
 func (s *Service) loadSession(ctx context.Context, sessionID uint64) (*model.TerminalSession, error) {
@@ -146,7 +181,7 @@ func (s *Service) loadSession(ctx context.Context, sessionID uint64) (*model.Ter
 	return row, nil
 }
 
-// authorizeSession 会话访问校验：按会话所属项目校验操作者权限
+// authorizeSession 会话查看校验：按会话所属项目校验操作者权限
 // （未归属项目的节点仅超级管理员可访问）。
 func (s *Service) authorizeSession(ctx context.Context, operator *model.User,
 	row *model.TerminalSession,
@@ -159,6 +194,22 @@ func (s *Service) authorizeSession(ctx context.Context, operator *model.User,
 	}
 	_, err := s.projects.Get(ctx, operator, row.ProjectID)
 	return err
+}
+
+// authorizeSessionOwner 会话操作校验（issue #96）：Input/Output/Close 只允许
+// 会话属主（同一操作者）；超管可代管（接管他人遗留会话属审计行为，留有
+// 审计轨迹）；TERMINAL_LEGACY_AUTHZ=true 显式回退到旧的项目成员口径。
+// GetSession 保持项目成员可查看（会话元数据不含输出内容，便于协作排查）。
+func (s *Service) authorizeSessionOwner(ctx context.Context, operator *model.User,
+	row *model.TerminalSession,
+) error {
+	if s.legacyAuthz {
+		return s.authorizeSession(ctx, operator, row)
+	}
+	if operator != nil && (operator.IsSuperAdmin || operator.ID == row.OperatorID) {
+		return nil
+	}
+	return apperrors.Forbidden("only the session owner (or a super admin) may operate this terminal session")
 }
 
 func (s *Service) recordAudit(ctx context.Context, operator *model.User, action string,
@@ -185,6 +236,10 @@ func (s *Service) recordAudit(ctx context.Context, operator *model.User, action 
 }
 
 // CreateSession 创建终端会话（同一操作者 + 节点上的旧活跃会话会被关闭）。
+//
+// 创建门禁（issue #96）：会话一开就是要求节点执行命令的授权面，创建时
+// 必须拒绝明显打不通的组合——节点被禁用 / 离线 / 不支持终端（心跳上报
+// terminal_enabled=false，或旧版本 agent 且 agent_version < 0.4.0）。
 func (s *Service) CreateSession(ctx context.Context, operator *model.User, agentID uint64,
 ) (*SessionView, error) {
 	agent, err := s.agents.GetByID(ctx, agentID)
@@ -199,6 +254,9 @@ func (s *Service) CreateSession(ctx context.Context, operator *model.User, agent
 			return nil, apperrors.Forbidden("agent is not assigned to a project")
 		}
 	} else if _, err := s.projects.Get(ctx, operator, agent.ProjectID); err != nil {
+		return nil, err
+	}
+	if err := s.checkAgentTerminalReady(agent); err != nil {
 		return nil, err
 	}
 	now := s.now()
@@ -223,6 +281,32 @@ func (s *Service) CreateSession(ctx context.Context, operator *model.User, agent
 	return toView(row), nil
 }
 
+// checkAgentTerminalReady 创建会话前的节点状态 / 能力门禁（issue #96）。
+func (s *Service) checkAgentTerminalReady(agent *model.Agent) error {
+	if agent.Status != model.AgentStatusAllowed {
+		return apperrors.Forbidden("agent is blocked; unblock it before opening a terminal")
+	}
+	threshold := agentapp.OfflineThreshold()
+	if agent.LastSeenAt.IsZero() || s.now().Sub(agent.LastSeenAt) > threshold {
+		return apperrors.Conflict("agent is offline; open the terminal after its next heartbeat")
+	}
+	if !agentSupportsTerminal(agent) {
+		return apperrors.BadRequest("agent does not support terminal " +
+			"(needs enable_terminal enabled, or agent >= 0.4.0)")
+	}
+	return nil
+}
+
+// agentSupportsTerminal 节点终端能力判定：心跳上报过 terminal_enabled
+// 标志（manage-agent#115 字段契约）以最近一次上报值为准；从未上报过的
+// 旧 agent 按 agent_version >= 0.4.0 兜底（0.4.0 起才有终端 worker）。
+func agentSupportsTerminal(agent *model.Agent) bool {
+	if agent.TerminalEnabled != nil {
+		return *agent.TerminalEnabled
+	}
+	return selfupdate.CompareVersions(agent.AgentVersion, terminalMinAgentVersion) >= 0
+}
+
 // GetSession 查询会话（需项目权限）。
 func (s *Service) GetSession(ctx context.Context, operator *model.User, sessionID uint64,
 ) (*SessionView, error) {
@@ -236,13 +320,13 @@ func (s *Service) GetSession(ctx context.Context, operator *model.User, sessionI
 	return toView(row), nil
 }
 
-// Input 提交一行输入（1..4 KiB；会话必须 active）。
+// Input 提交一行输入（1..4 KiB；会话必须 active；仅属主/超管，issue #96）。
 func (s *Service) Input(ctx context.Context, operator *model.User, sessionID uint64, data string) error {
 	row, err := s.loadSession(ctx, sessionID)
 	if err != nil {
 		return err
 	}
-	if err := s.authorizeSession(ctx, operator, row); err != nil {
+	if err := s.authorizeSessionOwner(ctx, operator, row); err != nil {
 		return err
 	}
 	if row.State != model.TerminalStateActive {
@@ -261,7 +345,9 @@ func (s *Service) Input(ctx context.Context, operator *model.User, sessionID uin
 	return nil
 }
 
-// Output 拉取 afterID 之后的输出片段与会话状态。
+// Output 拉取 afterID 之后的输出片段与会话状态（仅属主/超管，issue #96）。
+// 轮询本身是浏览器活性的证明：节流记录 last_browser_poll_at，空闲兜底
+// （issue #96 空闲口径）据此判定浏览器是否已离开。
 func (s *Service) Output(ctx context.Context, operator *model.User, sessionID, afterID uint64,
 	limit int,
 ) (*OutputView, error) {
@@ -269,7 +355,7 @@ func (s *Service) Output(ctx context.Context, operator *model.User, sessionID, a
 	if err != nil {
 		return nil, err
 	}
-	if err := s.authorizeSession(ctx, operator, row); err != nil {
+	if err := s.authorizeSessionOwner(ctx, operator, row); err != nil {
 		return nil, err
 	}
 	rows, err := s.repo.ListOutputs(ctx, row.ID, afterID, limit)
@@ -279,16 +365,31 @@ func (s *Service) Output(ctx context.Context, operator *model.User, sessionID, a
 	if rows == nil {
 		rows = []*model.TerminalOutput{}
 	}
-	return &OutputView{List: rows, State: row.State}, nil
+	if row.State == model.TerminalStateActive {
+		s.markBrowserPoll(ctx, row.ID, s.now())
+	}
+	view := &OutputView{List: rows, State: row.State}
+	return view, nil
 }
 
-// Close 关闭会话（幂等）。
+// markBrowserPoll 节流写浏览器轮询时刻（同一会话 5s 一次足够——空闲判定
+// 粒度是分钟级）。
+func (s *Service) markBrowserPoll(ctx context.Context, sessionID uint64, now time.Time) {
+	if !s.polls.allow(sessionID, now, touchThrottleWindow) {
+		return
+	}
+	if err := s.repo.MarkBrowserPoll(ctx, sessionID, now); err != nil {
+		_ = err
+	}
+}
+
+// Close 关闭会话（幂等；仅属主/超管，issue #96）。
 func (s *Service) Close(ctx context.Context, operator *model.User, sessionID uint64) error {
 	row, err := s.loadSession(ctx, sessionID)
 	if err != nil {
 		return err
 	}
-	if err := s.authorizeSession(ctx, operator, row); err != nil {
+	if err := s.authorizeSessionOwner(ctx, operator, row); err != nil {
 		return err
 	}
 	if row.State == model.TerminalStateClosed {
@@ -361,7 +462,8 @@ func longPollWaitDuration(waitMs int) time.Duration {
 	return wait
 }
 
-// pullAgentWork 一轮拉取：活跃会话 + 未投递输入（纯读路径，无写事务）。
+// pullAgentWork 一轮拉取：活跃会话 + 可投递输入（领取即发 15s 投递租约，
+// issue #96——输入至多一个在途投递，租约过期未确认自动重新可投）。
 func (s *Service) pullAgentWork(ctx context.Context, agentID uint64, limit int) (*AgentWork, error) {
 	sessions, err := s.repo.ListActiveSessionsByAgent(ctx, agentID)
 	if err != nil {
@@ -376,7 +478,7 @@ func (s *Service) pullAgentWork(ctx context.Context, agentID uint64, limit int) 
 	if limit <= 0 || limit > maxWorkInputs {
 		limit = maxWorkInputs
 	}
-	inputs, err := s.repo.PullUndeliveredInputs(ctx, ids, limit)
+	inputs, err := s.repo.PullDeliverableInputs(ctx, ids, limit, s.now())
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "pull terminal inputs failed", err)
 	}
@@ -397,7 +499,8 @@ func (s *Service) touch(ctx context.Context, sessionID uint64, now time.Time) {
 	}
 }
 
-// AgentOutput 回传输出片段；Exited=true 表示 shell 已退出，会话随之关闭。
+// AgentOutput 回传输出片段、确认已处理的输入；Exited=true 表示 shell 已
+// 退出，会话随之关闭。
 func (s *Service) AgentOutput(ctx context.Context, agentID uint64, in AgentOutput) error {
 	if in.SessionID == 0 {
 		return apperrors.BadRequest("session_id is required")
@@ -408,6 +511,13 @@ func (s *Service) AgentOutput(ctx context.Context, agentID uint64, in AgentOutpu
 	}
 	if row.AgentID != agentID {
 		return apperrors.NotFound("terminal session not found")
+	}
+	// 投递确认（issue #96）：先落 ack（失败则整个回传报错重试——ack 丢失
+	// 的后果是重复投递，方向安全），越权/未知 id 由 DAO 静默忽略。
+	if len(in.AckInputIDs) > 0 {
+		if _, err := s.repo.AckInputs(ctx, agentID, in.AckInputIDs, s.now()); err != nil {
+			return apperrors.Wrap(apperrors.CodeDBError, "ack terminal inputs failed", err)
+		}
 	}
 	if data := in.Data; strings.TrimSpace(data) != "" {
 		if len(data) > maxOutputChunkBytes {
@@ -437,15 +547,17 @@ type Logger interface {
 
 // RunRetention 保留期清理循环（bootstrap 拉起，随 ctx 退出）：
 //   - 每 30s 一轮空闲兜底关闭（issue #95：从 AgentWork 请求路径移出——
-//     超窗口无活动的活跃会话被关闭并让 agent 回收 shell）；
-//   - 每小时清理一次过期的终端输入/输出与会话行；活跃会话永不清理。
+//     浏览器轮询停更超过 TERMINAL_IDLE_TIMEOUT_MIN 的活跃会话被关闭并让
+//     agent 回收 shell）；
+//   - 每小时清理一次过期的终端输入/输出与会话行（保留期
+//     TERMINAL_RETENTION_DAYS）；活跃会话永不清理。
 func (s *Service) RunRetention(ctx context.Context, logger Logger) {
 	sweep := time.NewTicker(idleSweepInterval)
 	defer sweep.Stop()
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	purge := func() {
-		cutoff := s.now().AddDate(0, 0, -terminalRetentionDays)
+		cutoff := s.now().AddDate(0, 0, -s.retentionDays)
 		removed, err := s.repo.PurgeBefore(ctx, cutoff)
 		if err != nil {
 			logger.Warn("terminal retention purged failed", "error", err.Error())
@@ -456,7 +568,7 @@ func (s *Service) RunRetention(ctx context.Context, logger Logger) {
 		}
 	}
 	idle := func() {
-		if _, err := s.repo.CloseIdleSessions(ctx, s.now().Add(-terminalIdleTimeout), s.now()); err != nil {
+		if _, err := s.repo.CloseIdleSessions(ctx, s.now().Add(-s.idleTimeout), s.now()); err != nil {
 			// 空闲兜底失败不致命（下一轮重试）。
 			logger.Warn("terminal idle sweep failed", "error", err.Error())
 		}

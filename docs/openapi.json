@@ -5256,6 +5256,13 @@
       },
       "internal.app.terminal.AgentOutput": {
         "properties": {
+          "ack_input_ids": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
           "data": {
             "type": "string"
           },
@@ -5335,6 +5342,10 @@
           "id": {
             "format": "int64",
             "type": "integer"
+          },
+          "last_browser_poll_at": {
+            "format": "date-time",
+            "type": "string"
           },
           "operator_id": {
             "format": "int64",

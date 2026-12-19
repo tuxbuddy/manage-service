@@ -492,8 +492,9 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	// 轻量分层（简易监控去 ClickHouse）：5m/1h rollup 汇总 + 过期清理。
 	// ClickHouse 面启用时 worker 内部让位。
 	async.GoSafeLabeled("metric-rollup", func() { metricsvc.NewService().RunRollup(app.Context(), logger) })
-	// 远程终端保留期（输入/输出与会话行 7 天清理）+ 空闲兜底关闭（30 分钟
-	// 无活动，issue #95：从 AgentWork 请求路径移出的 30s 后台巡检）。
+	// 远程终端保留期（输入/输出与会话行清理，TERMINAL_RETENTION_DAYS 缺省
+	// 7 天）+ 空闲兜底关闭（浏览器轮询停更超 TERMINAL_IDLE_TIMEOUT_MIN 缺省
+	// 30 分钟，issue #95/#96：从 AgentWork 请求路径移出的 30s 后台巡检）。
 	async.GoSafeLabeled("terminal-retention", func() { terminalapp.NewService().RunRetention(app.Context(), logger) })
 	// bpf 遥测保留期（issue #8）：直方图/内核事件过期行清理。
 	async.GoSafeLabeled("bpf-telemetry-retention", func() { bpftelemetry.NewService().RunRetention(app.Context(), logger) })

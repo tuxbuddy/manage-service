@@ -209,8 +209,11 @@ func handleHeartbeat(ctx context.Context, conn net.Conn, svc *agentsvc.Service,
 	}
 	// system_info 里的 #42/#43 观测块：缺字段/坏 JSON 都容忍（老 agent），
 	// 解析结果随心跳整体落库（见 Service.Heartbeat 的块覆盖语义）。
-	blocks := agentsvc.ParseHeartbeatBlocks(decodeHeartbeatSystemInfo(frame.Payload))
-	if _, err := svc.Heartbeat(ctx, agentID, agentVersion, blocks); err != nil {
+	// 终端能力开关（issue #96，manage-agent#115）同一 blob 解析：缺席保持旧值。
+	sysInfo := decodeHeartbeatSystemInfo(frame.Payload)
+	blocks := agentsvc.ParseHeartbeatBlocks(sysInfo)
+	terminalEnabled := agentsvc.ParseHeartbeatTerminalEnabled(sysInfo)
+	if _, err := svc.Heartbeat(ctx, agentID, agentVersion, blocks, terminalEnabled); err != nil {
 		_ = writeFrame(conn, frame.SeqID, protocol.TypeError, []byte(err.Error()))
 		return
 	}

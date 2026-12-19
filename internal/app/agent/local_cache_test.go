@@ -116,7 +116,7 @@ func TestHeartbeatPersistThrottleLocalWithoutRedis(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v1", nil); err != nil {
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v1", nil, nil); err != nil {
 		t.Fatalf("first heartbeat: %v", err)
 	}
 	var first model.Agent
@@ -128,7 +128,7 @@ func TestHeartbeatPersistThrottleLocalWithoutRedis(t *testing.T) {
 	}
 
 	// 窗口内第二次心跳：响应更新，但不写 DB。
-	view, err := svc.Heartbeat(ctx, res.Agent.ID, "v2", nil)
+	view, err := svc.Heartbeat(ctx, res.Agent.ID, "v2", nil, nil)
 	if err != nil {
 		t.Fatalf("second heartbeat: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestHeartbeatPersistThrottleLocalWithoutRedis(t *testing.T) {
 
 	// TTL 到期后立即恢复写库。
 	*now = now.Add(31 * time.Second)
-	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v3", nil); err != nil {
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "v3", nil, nil); err != nil {
 		t.Fatalf("third heartbeat: %v", err)
 	}
 	var third model.Agent

@@ -78,12 +78,14 @@ func (r *AgentRepository) UpdateRegistration(ctx context.Context, id uint64, fie
 	return r.db.WithContext(ctx).Model(&model.Agent{}).Where("id = ?", id).Updates(fields).Error
 }
 
-// Touch 刷新最后心跳时间、agent 版本与最近一次心跳的运行时观测块快照。
-// persistenceJSON / edgeJSON 为原样 JSON 文本：空串即清空该块（最新快照里
-// 没有它），非空即整体覆盖——每次心跳一行 UPDATE，不做节流（30s 心跳、
-// 千级节点量级下单行更新代价可忽略）。
+// Touch 刷新最后心跳时间、agent 版本、终端能力开关与最近一次心跳的运行时
+// 观测块快照。persistenceJSON / edgeJSON 为原样 JSON 文本：空串即清空该块
+// （最新快照里没有它），非空即整体覆盖。terminalEnabled 三态：nil = 本次
+// 心跳未上报（旧版本 agent），保留旧值不动；非 nil = 覆盖为上报值
+// （issue #96，manage-agent#115 字段契约 terminal_enabled bool omitempty）。
+// 每次心跳一行 UPDATE，不做节流（30s 心跳、千级节点量级下单行更新代价可忽略）。
 func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time,
-	agentVersion, persistenceJSON, edgeJSON string,
+	agentVersion, persistenceJSON, edgeJSON string, terminalEnabled *bool,
 ) error {
 	fields := map[string]any{
 		"last_seen_at":           seenAt,
@@ -92,6 +94,9 @@ func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time
 	}
 	if agentVersion != "" {
 		fields["agent_version"] = agentVersion
+	}
+	if terminalEnabled != nil {
+		fields["terminal_enabled"] = *terminalEnabled
 	}
 	return r.db.WithContext(ctx).Model(&model.Agent{}).Where("id = ?", id).Updates(fields).Error
 }
