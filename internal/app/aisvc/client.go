@@ -121,7 +121,7 @@ func (c *Client) do(ctx context.Context, req *http.Request) (json.RawMessage, in
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := upstreamMessage(raw)
-		return nil, resp.StatusCode, apperrors.New(apperrors.CodeServiceUnavailable,
+		return nil, resp.StatusCode, upstreamHTTPError(resp.StatusCode,
 			fmt.Sprintf("ai-service HTTP %d: %s", resp.StatusCode, msg))
 	}
 	// 信封 {code, msg, data}：code==0 且带 data 时拆包；纯数组/对象原样返回。
@@ -146,6 +146,32 @@ func (c *Client) do(ctx context.Context, req *http.Request) (json.RawMessage, in
 		return envelope.Data, resp.StatusCode, nil
 	}
 	return json.RawMessage(raw), resp.StatusCode, nil
+}
+
+// upstreamHTTPError 把 ai-service 非 2xx 状态映射为本服务业务码：
+// 保留上游 4xx 的语义（参数错/认证/权限/不存在/冲突/限流），仅 5xx 或
+// 非 4xx 异常状态归为 ServiceUnavailable，避免把客户端错误吞成 503。
+func upstreamHTTPError(status int, message string) *apperrors.AppError {
+	code := apperrors.CodeServiceUnavailable
+	switch status {
+	case http.StatusBadRequest:
+		code = apperrors.CodeBadRequest
+	case http.StatusUnauthorized:
+		code = apperrors.CodeUnauthorized
+	case http.StatusForbidden:
+		code = apperrors.CodeForbidden
+	case http.StatusNotFound:
+		code = apperrors.CodeNotFound
+	case http.StatusConflict:
+		code = apperrors.CodeConflict
+	case http.StatusTooManyRequests:
+		code = apperrors.CodeTooManyRequests
+	default:
+		if status >= 400 && status < 500 {
+			code = apperrors.CodeBadRequest
+		}
+	}
+	return apperrors.New(code, message)
 }
 
 func upstreamMessage(raw []byte) string {
@@ -209,7 +235,7 @@ func (c *Client) ChatStream(ctx context.Context, userJWT string, body map[string
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		payload, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", apperrors.New(apperrors.CodeServiceUnavailable,
+		return "", upstreamHTTPError(resp.StatusCode,
 			fmt.Sprintf("ai-service chat HTTP %d: %s", resp.StatusCode, upstreamMessage(payload)))
 	}
 	sessionID := ""

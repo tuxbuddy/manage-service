@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
@@ -92,6 +93,59 @@ func TestUpstreamErrorSurfacesMessage(t *testing.T) {
 	var biz *apperrors.AppError
 	if !errorsAs(err, &biz) || biz.BizCode != apperrors.CodeServiceUnavailable {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestUpstream4xxMapsToBusinessCodes(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		upMsg    string
+		wantCode int
+	}{
+		{"400", http.StatusBadRequest, "MISSING_KEYWORD", apperrors.CodeBadRequest},
+		{"401", http.StatusUnauthorized, "UNAUTHORIZED", apperrors.CodeUnauthorized},
+		{"403", http.StatusForbidden, "FORBIDDEN", apperrors.CodeForbidden},
+		{"404", http.StatusNotFound, "SESSION_NOT_FOUND", apperrors.CodeNotFound},
+		{"409", http.StatusConflict, "CONFLICT", apperrors.CodeConflict},
+		{"429", http.StatusTooManyRequests, "RATE_LIMITED", apperrors.CodeTooManyRequests},
+		{"418", http.StatusTeapot, "UNKNOWN_4XX", apperrors.CodeBadRequest},
+		{"503", http.StatusServiceUnavailable, "DOWN", apperrors.CodeServiceUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"code":1,"msg":"` + tc.upMsg + `"}`))
+			})
+			_, status, err := client.Get(context.Background(), "", "/api/v2/ai/sessions/1", nil)
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if status != tc.status {
+				t.Fatalf("upstream status = %d, want %d", status, tc.status)
+			}
+			var biz *apperrors.AppError
+			if !errorsAs(err, &biz) {
+				t.Fatalf("err = %T %v, want *AppError", err, err)
+			}
+			if biz.BizCode != tc.wantCode {
+				t.Fatalf("biz code = %d, want %d", biz.BizCode, tc.wantCode)
+			}
+			if !strings.Contains(biz.Error(), "ai-service HTTP ") || !strings.Contains(biz.Error(), tc.upMsg) {
+				t.Fatalf("message = %q, want HTTP status + upstream msg", biz.Error())
+			}
+		})
+	}
+	// ChatStream 同样保留 4xx 语义。
+	client, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"code":1,"msg":"SESSION_NOT_FOUND"}`))
+	})
+	_, err := client.ChatStream(context.Background(), "", map[string]any{}, nil)
+	var biz *apperrors.AppError
+	if !errorsAs(err, &biz) || biz.BizCode != apperrors.CodeNotFound {
+		t.Fatalf("chat stream err = %v, want not found", err)
 	}
 }
 
