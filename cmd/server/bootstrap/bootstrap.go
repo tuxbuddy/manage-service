@@ -487,6 +487,9 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	async.GoSafeLabeled("ai-attachment-sweeper", func() { aiapp.Default().RunAttachmentSweeper(app.Context()) })
 	async.GoSafeLabeled("plugindata-retention", func() { plugindata.NewService().RunRetention(app.Context(), logger) })
 	async.GoSafeLabeled("metric-retention", func() { metricsvc.NewService().RunRetention(app.Context(), cfg.Metric.RetentionHours, logger) })
+	// 轻量分层（简易监控去 ClickHouse）：5m/1h rollup 汇总 + 过期清理。
+	// ClickHouse 面启用时 worker 内部让位。
+	async.GoSafeLabeled("metric-rollup", func() { metricsvc.NewService().RunRollup(app.Context(), logger) })
 	// 远程终端保留期（输入/输出与会话行 7 天清理）；空闲兜底关闭（30 分钟无
 	// 活动）由 AgentWork 拉取路径自愈，不需要独立循环。
 	async.GoSafeLabeled("terminal-retention", func() { terminalapp.NewService().RunRetention(app.Context(), logger) })

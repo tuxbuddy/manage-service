@@ -594,6 +594,12 @@ type ReleaseConfig struct {
 type MetricConfig struct {
 	// RetentionHours 采样点保留小时数；0 表示不自动清理，缺省 720（30 天）。
 	RetentionHours int `yaml:"retention_hours"`
+	// RawRetentionHours 原始样本保留小时数（轻量分层，简易监控去 ClickHouse）：
+	// 原始样本只保留该窗口，更早的数据读 metric_rollups（5m/1h 汇总）。
+	// 缺省 48；0 = 禁用分层（原始样本按 retention_hours 全量保留，rollup 照常生成）。
+	RawRetentionHours int `yaml:"raw_retention_hours"`
+	// RollupIntervalSec rollup worker 的巡检周期（秒）；缺省 60，最小 30。
+	RollupIntervalSec int `yaml:"rollup_interval_sec"`
 }
 
 // PluginDataConfig 控制旧 agent 插件数据（sysinfo_collector / os_monitor）的保留与上限。
@@ -927,7 +933,9 @@ func Load() (*Config, error) {
 			PendingTTLMinutes: config.GetIntWithDefault("COMMAND_PENDING_TTL_MINUTES", fileDefaults.commandPendingTTLMinutes),
 		},
 		Metric: MetricConfig{
-			RetentionHours: config.GetIntWithDefault("METRIC_RETENTION_HOURS", fileDefaults.metricRetentionHours),
+			RetentionHours:    config.GetIntWithDefault("METRIC_RETENTION_HOURS", fileDefaults.metricRetentionHours),
+			RawRetentionHours: config.GetIntWithDefault("METRIC_RAW_RETENTION_HOURS", fileDefaults.metricRawRetentionHours),
+			RollupIntervalSec: config.GetIntWithDefault("METRIC_ROLLUP_INTERVAL_SEC", fileDefaults.metricRollupIntervalSec),
 		},
 		// issue #66：/metrics 抓取令牌，缺省空 = 端点关闭。
 		Metrics: MetricsConfig{
@@ -1273,7 +1281,9 @@ type fileConfig struct {
 		MaxPayloadBytes int64 `yaml:"max_payload_bytes"`
 	} `yaml:"plugin_data"`
 	Metric struct {
-		RetentionHours int `yaml:"retention_hours"`
+		RetentionHours    int `yaml:"retention_hours"`
+		RawRetentionHours int `yaml:"raw_retention_hours"`
+		RollupIntervalSec int `yaml:"rollup_interval_sec"`
 	} `yaml:"metric"`
 	Audit struct {
 		ReadEnabled   bool `yaml:"read_enabled"`
@@ -1377,6 +1387,8 @@ var fileDefaults struct {
 	repoLocalWorkers           int
 	pluginDataRetentionHours   int
 	metricRetentionHours       int
+	metricRawRetentionHours    int
+	metricRollupIntervalSec    int
 	pluginDataMaxBytes         int64
 	auditReadEnabled           bool
 	auditRetentionDays         int
@@ -1619,6 +1631,12 @@ func applyFileDefaults(f *fileConfig) {
 	if f.Metric.RetentionHours != 0 {
 		fileDefaults.metricRetentionHours = f.Metric.RetentionHours
 	}
+	if f.Metric.RawRetentionHours >= 0 {
+		fileDefaults.metricRawRetentionHours = f.Metric.RawRetentionHours
+	}
+	if f.Metric.RollupIntervalSec > 0 {
+		fileDefaults.metricRollupIntervalSec = f.Metric.RollupIntervalSec
+	}
 	if f.PluginData.MaxPayloadBytes > 0 {
 		fileDefaults.pluginDataMaxBytes = f.PluginData.MaxPayloadBytes
 	}
@@ -1657,6 +1675,8 @@ func init() {
 	fileDefaults.repoRevisionKeep = 10
 	fileDefaults.pluginDataRetentionHours = 168
 	fileDefaults.metricRetentionHours = 720
+	fileDefaults.metricRawRetentionHours = 48
+	fileDefaults.metricRollupIntervalSec = 60
 	fileDefaults.auditRetentionDays = 180
 	fileDefaults.pluginDataMaxBytes = 20 << 20
 	fileDefaults.agentMTLSCertTTLHours = 8760

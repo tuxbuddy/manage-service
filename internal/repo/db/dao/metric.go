@@ -2,6 +2,7 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -306,4 +307,185 @@ func (r *MetricRepository) Aggregate(ctx context.Context, projectID, agentID uin
 		rows[i], rows[j] = rows[j], rows[i]
 	}
 	return rows, nil
+}
+
+// ---- 轻量分层（简易监控去 ClickHouse）：rollup / latest / 分批清理 ----
+
+// AggregateRawBuckets 对原始样本按 [start, end) epoch 秒窗口做
+// (agent_id, metric) 粒度聚合——rollup worker 的单桶来源。
+func (r *MetricRepository) AggregateRawBuckets(ctx context.Context, start, end int64,
+) ([]*model.MetricRollup, error) {
+	var rows []*model.MetricRollup
+	err := r.db.WithContext(ctx).Table("metric_samples").
+		Select("agent_id, metric, AVG(value) AS avg, MIN(value) AS min, "+
+			"MAX(value) AS max, SUM(value) AS sum, COUNT(*) AS cnt").
+		Where("ts_unix >= ? AND ts_unix < ?", start, end).
+		Group("agent_id, metric").Scan(&rows).Error
+	return rows, err
+}
+
+// UpsertRollups 幂等合并 rollup 行（同桶跨轮可能重复处理）：存在即读旧值
+// 在 Go 侧合并（sum/cnt 累加、min/max 收敛、avg 重算）后按唯一键覆盖写。
+func (r *MetricRepository) UpsertRollups(ctx context.Context, rows []*model.MetricRollup) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, row := range rows {
+			var old model.MetricRollup
+			err := tx.Where("agent_id = ? AND metric = ? AND step_sec = ? AND bucket = ?",
+				row.AgentID, row.Metric, row.StepSec, row.Bucket).First(&old).Error
+			switch {
+			case err == nil:
+				row.Sum += old.Sum
+				row.Cnt += old.Cnt
+				if old.Min < row.Min {
+					row.Min = old.Min
+				}
+				if old.Max > row.Max {
+					row.Max = old.Max
+				}
+				if row.Cnt > 0 {
+					row.Avg = row.Sum / float64(row.Cnt)
+				}
+			case errors.Is(err, gorm.ErrRecordNotFound):
+				// 新桶，直接插入。
+			default:
+				return err
+			}
+			row.UpdatedAt = time.Now().UTC()
+			if err := tx.Where("agent_id = ? AND metric = ? AND step_sec = ? AND bucket = ?",
+				row.AgentID, row.Metric, row.StepSec, row.Bucket).
+				Assign(map[string]any{
+					"avg": row.Avg, "min": row.Min, "max": row.Max, "sum": row.Sum,
+					"cnt": row.Cnt, "updated_at": row.UpdatedAt,
+				}).FirstOrCreate(row).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// RollupStateGet 读游标（无行返回 nil，不视为错误）。
+func (r *MetricRepository) RollupStateGet(ctx context.Context, stepSec int) (*model.MetricRollupState, error) {
+	var row model.MetricRollupState
+	err := r.db.WithContext(ctx).Where("step_sec = ?", stepSec).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+// RollupStateSet 写游标（upsert；SQLite/MySQL/PG 各自支持本方言的 upsert 语法，
+// 这里为保持方言中立用「删后插」的幂等写）。
+func (r *MetricRepository) RollupStateSet(ctx context.Context, stepSec int, lastBucket int64) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("step_sec = ?", stepSec).Delete(&model.MetricRollupState{}).Error; err != nil {
+			return err
+		}
+		return tx.Create(&model.MetricRollupState{StepSec: stepSec, LastBucket: lastBucket,
+			UpdatedAt: time.Now().UTC()}).Error
+	})
+}
+
+// AggregateRollup 从 rollup 表读聚合序列：storedStep 为存储粒度（300/3600），
+// 目标分桶在 SQL 侧按 targetStep 重分桶（avg 按样本数加权 = sum/cnt）。
+func (r *MetricRepository) AggregateRollup(ctx context.Context, agentIDs []uint64, metric string,
+	from, to time.Time, storedStep, targetStep, limit int,
+) ([]AggregateRow, error) {
+	if len(agentIDs) == 0 {
+		return nil, nil
+	}
+	if storedStep <= 0 || targetStep <= 0 {
+		return nil, fmt.Errorf("metric rollup aggregate: step must be > 0")
+	}
+	if limit <= 0 {
+		limit = MaxAggregateBuckets + 1
+	}
+	// 目标桶起始 = bucket - bucket % targetStep（300/3600 均为 60 倍数，恒整对齐）。
+	outer := fmt.Sprintf("(r.bucket - (r.bucket %% %d))", targetStep)
+	query := r.db.WithContext(ctx).Table("metric_rollups AS r").
+		Select(outer+" AS bucket, CASE WHEN SUM(r.cnt) > 0 THEN SUM(r.sum)/SUM(r.cnt) ELSE 0 END AS avg_v, "+
+			"MIN(r.min) AS min_v, MAX(r.max) AS max_v, SUM(r.sum) AS sum_v, SUM(r.cnt) AS cnt").
+		Where("r.step_sec = ?", storedStep).
+		Where("r.bucket >= ? AND r.bucket <= ?", from.Unix()-int64(storedStep)+1, to.Unix()).
+		Where("r.agent_id IN ?", agentIDs)
+	if metric != "" {
+		query = query.Where("r.metric = ?", metric)
+	}
+	var rows []AggregateRow
+	if err := query.Group("bucket").Order("bucket DESC").Limit(limit).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
+	return rows, nil
+}
+
+// RollupPurgeBefore 清理过期 rollup 行（按 step 粒度）。
+func (r *MetricRepository) RollupPurgeBefore(ctx context.Context, stepSec int, cutoff time.Time,
+) (int64, error) {
+	res := r.db.WithContext(ctx).
+		Where("step_sec = ? AND bucket < ?", stepSec, cutoff.Unix()).
+		Delete(&model.MetricRollup{})
+	return res.RowsAffected, res.Error
+}
+
+// LatestUpsert 批量覆盖写最新值缓存（Ingest 顺手维护）。
+func (r *MetricRepository) LatestUpsert(ctx context.Context, rows []*model.MetricLatest) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, row := range rows {
+			if err := tx.Where("agent_id = ? AND metric = ?", row.AgentID, row.Metric).
+				Assign(map[string]any{"value": row.Value, "ts": row.TS, "updated_at": row.UpdatedAt}).
+				FirstOrCreate(row).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// LatestFromTable 读最新值缓存表；返回 model.MetricSample 形态以对齐查询面契约。
+func (r *MetricRepository) LatestFromTable(ctx context.Context, agentID uint64,
+) ([]*model.MetricSample, error) {
+	var rows []*model.MetricLatest
+	if err := r.db.WithContext(ctx).Where("agent_id = ?", agentID).
+		Order("metric ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]*model.MetricSample, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, &model.MetricSample{
+			AgentID: row.AgentID, Metric: row.Metric, Value: row.Value, TS: time.Unix(row.TS, 0).UTC(),
+		})
+	}
+	return out, nil
+}
+
+// DeleteSamplesBatch 分批删除过期采样点：先按覆盖索引取主键，再按主键删
+// （SQLite/PG 无 DELETE ... LIMIT；分批避免长事务锁表）。
+func (r *MetricRepository) DeleteSamplesBatch(ctx context.Context, cutoff time.Time, limit int,
+) (int64, error) {
+	if limit <= 0 || limit > 10000 {
+		limit = 5000
+	}
+	var ids []uint64
+	if err := r.db.WithContext(ctx).Model(&model.MetricSample{}).
+		Where("ts < ?", cutoff).Limit(limit).Pluck("id", &ids).Error; err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res := r.db.WithContext(ctx).Where("id IN ?", ids).Delete(&model.MetricSample{})
+	return res.RowsAffected, res.Error
 }

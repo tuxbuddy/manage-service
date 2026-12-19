@@ -163,6 +163,13 @@ func (s *Service) InsertSamples(ctx context.Context, rows []*model.MetricSample)
 	} else if err := s.metrics.Insert(ctx, rows); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "insert metrics failed", err)
 	}
+	if s.ch == nil {
+		// 轻量分层：关系库路径顺手维护每节点×指标最新值缓存（O(series) 点查
+		// 供 KPI/最新值卡），失败不阻断上报。
+		if err := s.updateLatest(ctx, rows); err != nil {
+			logx.Warn("update metric latest failed", "error", err)
+		}
+	}
 	// 上报成功后登记指标名维度（issue #68）：/metrics/names 从此只读
 	// metric_catalog，不再全表扫采样表。指标名极少新增，EnsureCatalog 先查
 	// 后插（稳态批次仅一次索引读、零写放大）；失败只告警不阻断上报——
@@ -358,7 +365,41 @@ func (s *Service) Latest(ctx context.Context, operator *model.User, agentID uint
 	if s.ch != nil {
 		return s.ch.Latest(ctx, agentID)
 	}
+	// 轻量分层：优先读最新值缓存表（点查）；表为空（存量部署首轮上报前）
+	// 回退旧查询，下一批上报后即入快路径。
+	rows, err := s.metrics.LatestFromTable(ctx, agentID)
+	if err == nil && len(rows) > 0 {
+		return rows, nil
+	}
 	return s.metrics.Latest(ctx, agentID)
+}
+
+// updateLatest 维护每节点×指标最新值缓存（关系库路径，Ingest 顺手写）。
+func (s *Service) updateLatest(ctx context.Context, rows []*model.MetricSample) error {
+	latest := make([]*model.MetricLatest, 0, len(rows))
+	seen := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		key := row.Metric
+		if _, ok := seen[key]; ok {
+			// 同批同指标重复：保留更晚样本。
+			for _, prev := range latest {
+				if prev.Metric == row.Metric && row.TSUnix > prev.TS {
+					prev.Value = row.Value
+					prev.TS = row.TSUnix
+				}
+			}
+			continue
+		}
+		seen[key] = struct{}{}
+		latest = append(latest, &model.MetricLatest{
+			AgentID: row.AgentID, Metric: row.Metric,
+			Value: row.Value, TS: row.TSUnix, UpdatedAt: time.Now().UTC(),
+		})
+	}
+	if len(latest) == 0 {
+		return nil
+	}
+	return s.metrics.LatestUpsert(ctx, latest)
 }
 
 // projectAgentIDs 返回项目内节点 ID；agentID>0 时校验归属。
@@ -387,7 +428,23 @@ func (s *Service) PurgeBefore(ctx context.Context, cutoff time.Time) (int64, err
 		}
 		return 0, nil
 	}
-	return s.metrics.DeleteBefore(ctx, cutoff)
+	return s.purgeRawBatched(ctx, cutoff)
+}
+
+// purgeRawBatched 分批删除过期原始样本（防 SQLite 长锁/长事务）：
+// 先按覆盖索引取主键再按主键删，直至删净。
+func (s *Service) purgeRawBatched(ctx context.Context, cutoff time.Time) (int64, error) {
+	total := int64(0)
+	for {
+		removed, err := s.metrics.DeleteSamplesBatch(ctx, cutoff, purgeBatchSize)
+		if err != nil {
+			return total, err
+		}
+		total += removed
+		if removed < int64(purgeBatchSize) {
+			return total, nil
+		}
+	}
 }
 
 // RunRetention 每小时清理超过保留窗口的采样点。此前 PurgeBefore 没有任何
@@ -509,6 +566,15 @@ func (s *Service) Aggregate(ctx context.Context, operator *model.User, q Query,
 		}
 		rows, err = s.ch.Aggregate(ctx, agentIDs, strings.TrimSpace(q.Metric),
 			q.From, q.To, stepSec, limit)
+	} else if storedStep, ok := s.rollupLayerFor(int64(q.To.Sub(q.From).Seconds())); ok {
+		// 轻量分层：窗口超过原始保留窗口时整段走 rollup 层（简易监控去
+		// ClickHouse，见 rollup.go）。avg 按样本数加权（rollup 表存 sum/cnt）。
+		agentIDs, aerr := s.projectAgentIDs(ctx, q.ProjectID, q.AgentID)
+		if aerr != nil {
+			return nil, coverage, aerr
+		}
+		rows, err = s.metrics.AggregateRollup(ctx, agentIDs, strings.TrimSpace(q.Metric),
+			q.From, q.To, storedStep, stepSec, limit)
 	} else {
 		rows, err = s.metrics.Aggregate(ctx, q.ProjectID, q.AgentID, strings.TrimSpace(q.Metric),
 			q.From, q.To, stepSec, limit)

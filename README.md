@@ -94,6 +94,12 @@ GET /repo/<repository_id>/revisions/<revision_key>/<path>   # 不可变版本
 | agent 面 | `GET /api/v1/agents/:id/terminal-work`（活跃会话 + 未投递输入，领取即标记）与 `POST .../terminal-output`（输出片段 / shell 退出），双监听器注册；节点侧门控 `execute_commands && enable_terminal`（默认关） |
 | 会话治理 | 同一操作者 + 节点新会话顶替旧会话；30 分钟无活动自动关闭（防僵尸 shell）；输入/输出/会话记录保留 7 天（`terminal-retention` 后台清理）；会话式 shell 不支持 vim/top 等全屏交互程序 |
 
+第七阶段已交付 **轻量分层指标存储（简易监控零额外组件）**：关系库路径默认原始样本 48h 短保留
+（`METRIC_RAW_RETENTION_HOURS`），后台 rollup worker 生成 5m/1h 汇总（`metric_rollups`，游标
+推进 + 幂等合并）并维护每节点×指标最新值缓存（`metric_latest`）；长窗口查询/聚合按窗口自动
+选层（近期原始、远期汇总），原始样本清理改分批删除防长锁；`CLICKHOUSE_URL` 保留为大规模/
+长保留的可选项（启用后 rollup worker 自动让位）。
+
 ## 架构
 
 ```

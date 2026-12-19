@@ -56,3 +56,47 @@ type MetricCatalog struct {
 }
 
 func (MetricCatalog) TableName() string { return "metric_catalog" }
+
+// MetricRollup 轻量分层的指标汇总行（简易监控去 ClickHouse）：
+// relation 路径在原始样本短保留（METRIC_RAW_RETENTION_HOURS，缺省 48h）后，
+// 长窗口查询/聚合读本表的 5m/300s 与 1h/3600s 两个粒度；由 rollup worker
+// 从原始样本增量聚合（游标推进 + 幂等 upsert，同桶跨轮合并）。
+type MetricRollup struct {
+	ID      uint64 `gorm:"primaryKey" json:"id"`
+	AgentID uint64 `gorm:"not null;uniqueIndex:uk_metric_rollup,priority:1" json:"agent_id"`
+	Metric  string `gorm:"size:64;not null;uniqueIndex:uk_metric_rollup,priority:2" json:"metric"`
+	StepSec int    `gorm:"not null;uniqueIndex:uk_metric_rollup,priority:3" json:"step_sec"`
+	// Bucket 桶起始 epoch 秒（对齐 step 秒）。
+	Bucket    int64     `gorm:"not null;uniqueIndex:uk_metric_rollup,priority:4" json:"bucket"`
+	Avg       float64   `gorm:"not null" json:"avg"`
+	Min       float64   `gorm:"not null" json:"min"`
+	Max       float64   `gorm:"not null" re:"max" json:"max"`
+	Sum       float64   `gorm:"not null" json:"sum"`
+	Cnt       int64     `gorm:"not null" json:"cnt"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (MetricRollup) TableName() string { return "metric_rollups" }
+
+// MetricRollupState rollup worker 的游标状态（每 step 一行）：
+// LastBucket 为已完成的最后一个桶起始；下一轮从 LastBucket+step 开始。
+type MetricRollupState struct {
+	StepSec    int       `gorm:"primaryKey" json:"step_sec"`
+	LastBucket int64     `gorm:"not null;default:0" json:"last_bucket"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+func (MetricRollupState) TableName() string { return "metric_rollup_states" }
+
+// MetricLatest 每节点×指标的最新值缓存（简易监控 KPI/最新值卡专用）：
+// 写入随 Ingest 顺手 upsert，读取 O(series) 点查，替代 MAX(ts) 聚合扫描。
+type MetricLatest struct {
+	ID        uint64    `gorm:"primaryKey" json:"id"`
+	AgentID   uint64    `gorm:"not null;uniqueIndex:uk_metric_latest,priority:1" json:"agent_id"`
+	Metric    string    `gorm:"size:64;not null;uniqueIndex:uk_metric_latest,priority:2" json:"metric"`
+	Value     float64   `gorm:"not null" json:"value"`
+	TS        int64     `gorm:"not null" json:"ts"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (MetricLatest) TableName() string { return "metric_latest" }
