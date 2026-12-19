@@ -160,6 +160,7 @@ func schemaModels() []any {
 		&model.BPFKernelEvent{},
 		&model.AlertRule{},
 		&model.AlertInstance{},
+		&model.AlertChannel{},
 		&model.OpsTask{},
 		&model.OpsTaskTarget{},
 		&model.DiagnosisTask{},

@@ -173,3 +173,37 @@ func (r *AlertRepository) DeleteInstancesBefore(ctx context.Context, cutoff time
 		Delete(&model.AlertInstance{})
 	return res.RowsAffected, res.Error
 }
+
+// ---- 通知渠道 ----
+
+func (r *AlertRepository) CreateChannel(ctx context.Context, row *model.AlertChannel) error {
+	return r.db.WithContext(ctx).Create(row).Error
+}
+
+func (r *AlertRepository) GetChannel(ctx context.Context, id uint64) (*model.AlertChannel, error) {
+	var row model.AlertChannel
+	if err := r.db.WithContext(ctx).First(&row, id).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (r *AlertRepository) ListChannels(ctx context.Context) ([]*model.AlertChannel, error) {
+	var rows []*model.AlertChannel
+	err := r.db.WithContext(ctx).Order("id ASC").Find(&rows).Error
+	return rows, err
+}
+
+func (r *AlertRepository) ListEnabledChannels(ctx context.Context) ([]*model.AlertChannel, error) {
+	var rows []*model.AlertChannel
+	err := r.db.WithContext(ctx).Where("enabled = ?", true).Order("id ASC").Find(&rows).Error
+	return rows, err
+}
+
+func (r *AlertRepository) UpdateChannel(ctx context.Context, id uint64, fields map[string]any) error {
+	return r.db.WithContext(ctx).Model(&model.AlertChannel{}).Where("id = ?", id).Updates(fields).Error
+}
+
+func (r *AlertRepository) DeleteChannel(ctx context.Context, id uint64) error {
+	return r.db.WithContext(ctx).Delete(&model.AlertChannel{}, id).Error
+}
