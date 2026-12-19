@@ -347,8 +347,8 @@ github.com/oekit/nns-endpoint v0.5.8 h1:/CtKAZpoxN5DRJqnyxulp+qGvBJ5N77uxkaxm9Ke
 github.com/oekit/nns-endpoint v0.5.8/go.mod h1:oEIxGpGiFLeeOb589HH2xdacClNM/v9mhKR/BB+dSX4=
 github.com/oekit/nns/nacos v0.2.1 h1:DLN1+PTv2EzPeBfp+QuGAp32t//XQKlFul/33ghkrlc=
 github.com/oekit/nns/nacos v0.2.1/go.mod h1:h4ZDekt4MtuRyh+tGo9z7yi+IIUJHRHMXNOeH9DD7nw=
-github.com/oekit/pkg v0.82.0 h1:9RKfC0nCadF9Ltvfjn+f+6LuSnF87HzOJiJlNtfjOnk=
-github.com/oekit/pkg v0.82.0/go.mod h1:Cr6sJpBX2a0gAIgLa32+NY69h/UZtuN6L1ZdXtP9upo=
+github.com/oekit/pkg v0.83.0 h1:Up3VoQeYoGwPW7ql3jGoyyV0MDKBT2aYqXvCQcj0KKk=
+github.com/oekit/pkg v0.83.0/go.mod h1:Cr6sJpBX2a0gAIgLa32+NY69h/UZtuN6L1ZdXtP9upo=
 github.com/oekit/redisx v0.20.2 h1:4rm6GMyXyeTHieOseDVhYC3plswAOcOConndzZ2rTyU=
 github.com/oekit/redisx v0.20.2/go.mod h1:KealkN8SjmjTFMtz93DLcgvDr5Yxn7pmL0M1tPKrKU4=
 github.com/oekit/registry v0.11.5 h1:xGXbKk7lcITzQagn3rOI7+2i2eaaQpS8rRya8LGBLA8=
@@ -779,5 +779,3 @@ modernc.org/token v1.1.0/go.mod h1:UGzOrNV1mAFSEB63lOFHIpNRUVMvYTc6yu1SMY/XTDM=
 rsc.io/pdf v0.1.1/go.mod h1:n8OzWcQ6Sp37PL01nO98y4iUCRdTGarVfzxY20ICaU4=
 trpc.group/trpc/trpc-protocol/pb/go/trpc v1.0.1 h1:xSqncQDYiUeNQSCz8RMdF7pVJWZImJ/RK+FgtSMFjss=
 trpc.group/trpc/trpc-protocol/pb/go/trpc v1.0.1/go.mod h1:BasNP/F0p0Y/fcbQMMw4TJzhYKv+dVPlnxiQaWZUpWs=
-github.com/oekit/pkg v0.83.0 h1:Up3VoQeYoGwPW7ql3jGoyyV0MDKBT2aYqXvCQcj0KKk=
-github.com/oekit/pkg v0.83.0/go.mod h1:Cr6sJpBX2a0gAIgLa32+NY69h/UZtuN6L1ZdXtP9upo=

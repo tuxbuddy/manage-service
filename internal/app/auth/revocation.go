@@ -108,8 +108,8 @@ func (st *revocationStore) register(ctx context.Context, jti string, uid uint64,
 			key := userJtisKey(uid)
 			// SADD + 刷新集合 TTL（取该令牌剩余有效期；集合比单枚 token 活得
 			// 久无害——批量吊销枚举到已过期 jti 也只是空操作）。
-			_ = redis.GetClient().SAdd(rctx, key, jti).Err()
-			_ = redis.GetClient().Expire(rctx, key, remaining).Err()
+			_ = redis.SAdd(rctx, key, jti)
+			_ = redis.Expire(rctx, key, remaining)
 		})
 	}
 }
@@ -136,7 +136,7 @@ func (st *revocationStore) revoke(ctx context.Context, jti string, uid uint64, e
 
 	st.redisWrite(ctx, func(rctx context.Context) {
 		// SETNX EX：先到的吊销生效，不被后来的（剩余有效期只会更短）覆盖。
-		_ = redis.GetClient().SetNX(rctx, revokedKey(jti), "1", time.Until(expiresAt)).Err()
+		_, _ = redis.SetNX(rctx, revokedKey(jti), "1", time.Until(expiresAt))
 	})
 }
 
@@ -165,7 +165,7 @@ func (st *revocationStore) revokeUser(ctx context.Context, uid uint64, maxTTL ti
 
 	st.redisWrite(ctx, func(rctx context.Context) {
 		key := userJtisKey(uid)
-		members, err := redis.GetClient().SMembers(rctx, key).Result()
+		members, err := redis.SMembers(rctx, key)
 		if err != nil {
 			st.warnRedis("load user token index", err)
 			return
@@ -174,10 +174,10 @@ func (st *revocationStore) revokeUser(ctx context.Context, uid uint64, maxTTL ti
 			if _, done := revoked[jti]; done {
 				continue
 			}
-			_ = redis.GetClient().SetNX(rctx, revokedKey(jti), "1", maxTTL).Err()
+			_, _ = redis.SetNX(rctx, revokedKey(jti), "1", maxTTL)
 			revoked[jti] = struct{}{}
 		}
-		_ = redis.GetClient().Del(rctx, key).Err()
+		_ = redis.Del(rctx, key)
 	})
 	return len(revoked)
 }
@@ -206,7 +206,7 @@ func (st *revocationStore) isRevoked(ctx context.Context, jti string) bool {
 	}
 	rctx, cancel := context.WithTimeout(ctx, redisCheckTimeout)
 	defer cancel()
-	n, err := redis.GetClient().Exists(rctx, revokedKey(jti)).Result()
+	n, err := redis.Exists(rctx, revokedKey(jti))
 	if err != nil {
 		st.warnRedis("check revoked token", err)
 		return false // fail-open

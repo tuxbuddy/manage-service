@@ -1,33 +1,63 @@
-// Package redis 封装 oekit/redisx 客户端（Close(ctx) 由 bootstrap 托管）。
+// Package redis 封装 oekit/redisx 客户端与降级熔断（Close(ctx) 由 bootstrap 托管）。
+//
+// 降级策略（Redis 是加速/共享层，不是强依赖）：
+//   - 启动期 Redis 不可达不阻断服务：保留 client（go-redis 会自动重连），记 Warn，
+//     业务走 DB 回落；
+//   - 所有便捷操作经 oekit/concurrency/breaker 熔断：连续失败（默认 1 次）即开闸，
+//     冷却期（5s）内直接快速失败，调用方回落 DB / 本地内存，不再每个请求等超时；
+//   - 冷却后半开探活，Redis 恢复自动重新启用缓存。
 package redis
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/oekit/concurrency/breaker"
 	"github.com/oekit/logx"
 	"github.com/oekit/redisx"
+	goredis "github.com/redis/go-redis/v9"
+
 	"github.com/tuxbuddy/manage-service/internal/conf"
 )
 
-var client *redisx.Client
+var (
+	client     *redisx.Client
+	opBreaker  = newRedisBreaker()
+	errNoRedis = errors.New("redis client not initialized")
+)
 
-// Init 连接并 Ping；失败返回 error（fail-fast）。
+func newRedisBreaker() breaker.Breaker {
+	return breaker.NewBreaker("manage-redis",
+		breaker.WithCooldown(5*time.Second),
+		breaker.WithProbeTimeout(2*time.Second),
+		breaker.WithConsecutiveFailures(1))
+}
+
+// Init 创建客户端并 Ping：Ping 失败不返回 error（降级运行，业务回落 DB），
+// 仅保留 client 让 go-redis 自动重连 + breaker 冷却后半开探活。
 func Init(cfg *conf.RedisConfig) error {
 	c, err := redisx.NewClientFromAddr(cfg.Addr(), cfg.Password, cfg.DB)
 	if err != nil {
 		return fmt.Errorf("failed to connect redis: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	client = c
+	opBreaker = newRedisBreaker()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := c.Ping(ctx).Err(); err != nil {
-		_ = c.Close(context.Background())
-		return fmt.Errorf("failed to ping redis: %w", err)
+		logx.Warn("redis unavailable; running degraded (DB fallback)",
+			"addr", cfg.Addr(), logx.ErrKey, err)
+		return nil
 	}
-	client = c
 	logx.Info("redis connected", "addr", cfg.Addr())
 	return nil
+}
+
+// ResetBreakerForTest 重置熔断器（测试隔离：降级用例开闸后恢复 closed）。
+func ResetBreakerForTest() {
+	opBreaker = newRedisBreaker()
 }
 
 // GetClient 返回 *redisx.Client；未初始化时为 nil。
@@ -40,49 +70,167 @@ func Close(ctx context.Context) error {
 	if client != nil {
 		err := client.Close(ctx)
 		client = nil
+		opBreaker = newRedisBreaker()
 		return err
 	}
 	return nil
 }
 
-// --- 常用便捷方法（委托 redisx；原生 go-redis 走 GetClient().Client()）---
+// run 统一走熔断器执行一次 Redis 操作：nil 客户端/熔断开闸快速失败；
+// redis.Nil（key miss）视为成功不触发熔断。
+func run(ctx context.Context, fn func(*redisx.Client) error) error {
+	c := client
+	if c == nil {
+		return errNoRedis
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	promise, err := opBreaker.Allow(ctx)
+	if err != nil {
+		return err
+	}
+	err = fn(c)
+	if err != nil && !errors.Is(err, goredis.Nil) {
+		promise.Fail()
+		return err
+	}
+	promise.Pass()
+	return err
+}
+
+// --- 常用便捷方法（委托 redisx；统一经熔断器）---
 
 func Set(ctx context.Context, key string, value interface{}, expiration time.Duration) error {
-	return client.Set(ctx, key, value, expiration).Err()
+	return run(ctx, func(c *redisx.Client) error {
+		return c.Set(ctx, key, value, expiration).Err()
+	})
 }
 
 func Get(ctx context.Context, key string) (string, error) {
-	return client.Get(ctx, key).Result()
+	var out string
+	err := run(ctx, func(c *redisx.Client) error {
+		v, err := c.Get(ctx, key).Result()
+		if err != nil {
+			return err
+		}
+		out = v
+		return nil
+	})
+	return out, err
 }
 
 func Del(ctx context.Context, keys ...string) error {
-	return client.Del(ctx, keys...).Err()
+	return run(ctx, func(c *redisx.Client) error {
+		return c.Del(ctx, keys...).Err()
+	})
 }
 
 func Exists(ctx context.Context, keys ...string) (int64, error) {
-	return client.Exists(ctx, keys...).Result()
+	var n int64
+	err := run(ctx, func(c *redisx.Client) error {
+		v, err := c.Exists(ctx, keys...).Result()
+		if err != nil {
+			return err
+		}
+		n = v
+		return nil
+	})
+	return n, err
 }
 
 func Expire(ctx context.Context, key string, expiration time.Duration) error {
-	return client.Expire(ctx, key, expiration).Err()
+	return run(ctx, func(c *redisx.Client) error {
+		return c.Expire(ctx, key, expiration).Err()
+	})
+}
+
+func SetNX(ctx context.Context, key, value string, expiration time.Duration) (bool, error) {
+	var ok bool
+	err := run(ctx, func(c *redisx.Client) error {
+		v, err := c.SetNX(ctx, key, value, expiration).Result()
+		if err != nil {
+			return err
+		}
+		ok = v
+		return nil
+	})
+	return ok, err
 }
 
 func TTL(ctx context.Context, key string) (time.Duration, error) {
-	return client.Client().TTL(ctx, key).Result()
+	var d time.Duration
+	err := run(ctx, func(c *redisx.Client) error {
+		v, err := c.Client().TTL(ctx, key).Result()
+		if err != nil {
+			return err
+		}
+		d = v
+		return nil
+	})
+	return d, err
 }
 
 func Incr(ctx context.Context, key string) (int64, error) {
-	return client.Incr(ctx, key).Result()
+	var n int64
+	err := run(ctx, func(c *redisx.Client) error {
+		v, err := c.Incr(ctx, key).Result()
+		if err != nil {
+			return err
+		}
+		n = v
+		return nil
+	})
+	return n, err
 }
 
 func Decr(ctx context.Context, key string) (int64, error) {
-	return client.Decr(ctx, key).Result()
+	var n int64
+	err := run(ctx, func(c *redisx.Client) error {
+		v, err := c.Decr(ctx, key).Result()
+		if err != nil {
+			return err
+		}
+		n = v
+		return nil
+	})
+	return n, err
+}
+
+func SAdd(ctx context.Context, key string, members ...interface{}) error {
+	return run(ctx, func(c *redisx.Client) error {
+		return c.SAdd(ctx, key, members...).Err()
+	})
+}
+
+func SMembers(ctx context.Context, key string) ([]string, error) {
+	var out []string
+	err := run(ctx, func(c *redisx.Client) error {
+		v, err := c.SMembers(ctx, key).Result()
+		if err != nil {
+			return err
+		}
+		out = v
+		return nil
+	})
+	return out, err
 }
 
 func HSet(ctx context.Context, key string, values ...interface{}) error {
-	return client.HSet(ctx, key, values...).Err()
+	return run(ctx, func(c *redisx.Client) error {
+		return c.HSet(ctx, key, values...).Err()
+	})
 }
 
 func HGet(ctx context.Context, key, field string) (string, error) {
-	return client.HGet(ctx, key, field).Result()
+	var out string
+	err := run(ctx, func(c *redisx.Client) error {
+		v, err := c.HGet(ctx, key, field).Result()
+		if err != nil {
+			return err
+		}
+		out = v
+		return nil
+	})
+	return out, err
 }

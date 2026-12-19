@@ -105,8 +105,8 @@ func claimHeartbeatPersist(ctx context.Context, agentID uint64, ttl time.Duratio
 	}
 	cctx, cancel := context.WithTimeout(ctx, agentAuthCacheOpTimeout)
 	defer cancel()
-	ok, err := redis.GetClient().SetNX(cctx,
-		heartbeatPersistKeyPrefix+strconv.FormatUint(agentID, 10), "1", ttl).Result()
+	ok, err := redis.SetNX(cctx,
+		heartbeatPersistKeyPrefix+strconv.FormatUint(agentID, 10), "1", ttl)
 	if err != nil {
 		return true
 	}

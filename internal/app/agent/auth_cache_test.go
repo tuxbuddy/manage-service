@@ -2,14 +2,10 @@ package agent
 
 import (
 	"context"
-	"net"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -17,25 +13,9 @@ import (
 )
 
 // TestAgentAuthCacheRedis 验证 Redis 共享鉴权缓存：首次校验写缓存、命中免 DB、
-// 状态变更主动失效且多端立即可见。未设置 REDIS_TEST_ADDR 时跳过（CI 无 Redis）。
+// 状态变更主动失效、TTL 过期后回落 DB。使用 miniredis，无外部依赖。
 func TestAgentAuthCacheRedis(t *testing.T) {
-	addr := os.Getenv("REDIS_TEST_ADDR")
-	if addr == "" {
-		t.Skip("REDIS_TEST_ADDR is not set")
-	}
-	host, portStr, err := net.SplitHostPort(addr)
-	if err != nil {
-		t.Fatalf("parse REDIS_TEST_ADDR: %v", err)
-	}
-	port, _ := strconv.Atoi(portStr)
-	if err := redis.Init(&conf.RedisConfig{Host: host, Port: port, DB: 15}); err != nil {
-		t.Fatalf("init redis: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = redis.GetClient().Client().FlushDB(context.Background()).Err()
-		_ = redis.Close(context.Background())
-	})
-
+	mr := startTestRedis(t, 15)
 	svc := newTestService(t, time.Minute)
 	ctx := context.Background()
 	res, err := svc.RegisterWithOptions(ctx, sampleInput(), RegisterOptions{})
@@ -85,5 +65,58 @@ func TestAgentAuthCacheRedis(t *testing.T) {
 	}
 	if v, err := redis.Get(ctx, agentAuthCacheKey(res.Agent.ID)); err != nil || v == "" {
 		t.Fatalf("auth cache not rebuilt after re-register: %q err=%v", v, err)
+	}
+
+	// TTL 过期后 key 自动消失（回落 DB 路径）。
+	mr.FastForward(agentAuthCacheTTL + time.Second)
+	if n, err := redis.Exists(ctx, agentAuthCacheKey(res.Agent.ID)); err != nil || n != 0 {
+		t.Fatalf("auth cache TTL not expired: exists=%d err=%v", n, err)
+	}
+	if _, err := svc.Authenticate(ctx, res.Agent.ID, res2.AgentToken); err != nil {
+		t.Fatalf("authenticate after cache expiry via DB: %v", err)
+	}
+}
+
+// TestAgentAuthCacheFallsBackWhenRedisDown 验证 Redis 故障降级：
+// Redis 报错时熔断打开、认证回落 DB 权威校验，旧令牌不会被陈旧缓存放行，
+// Redis 恢复后可重新建立缓存。
+func TestAgentAuthCacheFallsBackWhenRedisDown(t *testing.T) {
+	mr := startTestRedis(t, 15)
+	svc := newTestService(t, time.Minute)
+	ctx := context.Background()
+	res, err := svc.RegisterWithOptions(ctx, sampleInput(), RegisterOptions{})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if _, err := svc.Authenticate(ctx, res.Agent.ID, res.AgentToken); err != nil {
+		t.Fatalf("first authenticate: %v", err)
+	}
+
+	// 模拟 Redis 故障。
+	mr.SetError("ERR simulated outage")
+	// 故障期间重新注册轮换令牌（invalidate 的 DEL 会失败，熔断打开）。
+	res2, err := svc.RegisterWithOptions(ctx, sampleInput(), RegisterOptions{})
+	if err != nil {
+		t.Fatalf("re-register during outage: %v", err)
+	}
+	// 旧令牌必须被拒绝（不得从陈旧缓存命中，DB 校验见新哈希）。
+	if _, err := svc.Authenticate(ctx, res.Agent.ID, res.AgentToken); err == nil {
+		t.Fatal("old token accepted while Redis down (stale cache bypass)")
+	} else {
+		assertBizError(t, err, apperrors.CodeUnauthorized)
+	}
+	// 新令牌经 DB 回落校验成功，写缓存失败不阻断认证。
+	if _, err := svc.Authenticate(ctx, res.Agent.ID, res2.AgentToken); err != nil {
+		t.Fatalf("new token authenticate via DB fallback: %v", err)
+	}
+
+	// Redis 恢复 + 重置熔断：缓存重新建立。
+	mr.SetError("")
+	redis.ResetBreakerForTest()
+	if _, err := svc.Authenticate(ctx, res.Agent.ID, res2.AgentToken); err != nil {
+		t.Fatalf("authenticate after Redis recovery: %v", err)
+	}
+	if v, err := redis.Get(ctx, agentAuthCacheKey(res.Agent.ID)); err != nil || v == "" {
+		t.Fatalf("cache not rebuilt after Redis recovery: %q err=%v", v, err)
 	}
 }
