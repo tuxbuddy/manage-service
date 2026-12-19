@@ -202,7 +202,7 @@ func TestOpenAlertRefreshSkipsUnchangedValue(t *testing.T) {
 
 	// 观测值变化（新的窗口最大值）：刷新 value。
 	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 101, now.Add(+4*time.Minute+55*time.Second))
-	svc.EvaluateOnce(ctx)
+	_, _ = svc.EvaluateOnce(ctx)
 	after = latestAlert(t, ctx)
 	if after.Value != 101 {
 		t.Fatalf("value = %v, want refreshed 101", after.Value)
@@ -239,7 +239,7 @@ func TestAlertAutoResolve(t *testing.T) {
 
 	// 命中刷新：miss 清零。
 	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 95, now.Add(6*time.Minute))
-	svc.EvaluateOnce(ctx)
+	_, _ = svc.EvaluateOnce(ctx)
 	row = latestAlert(t, ctx)
 	if row.MissRounds != 0 {
 		t.Fatalf("breach must reset miss_rounds, got %d", row.MissRounds)
@@ -247,9 +247,9 @@ func TestAlertAutoResolve(t *testing.T) {
 
 	// 连续 2 轮未命中：resolved + 恢复通知。
 	(*clock)(now.Add(12 * time.Minute))
-	svc.EvaluateOnce(ctx)
+	_, _ = svc.EvaluateOnce(ctx)
 	(*clock)(now.Add(18 * time.Minute))
-	svc.EvaluateOnce(ctx)
+	_, _ = svc.EvaluateOnce(ctx)
 	row = latestAlert(t, ctx)
 	if row.State != model.AlertStateResolved {
 		t.Fatalf("state = %s, want resolved after 2 clean rounds", row.State)
@@ -272,12 +272,12 @@ func TestAlertAutoResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	insertMetricSample(t, ctx2, agent2.ID, "cpu_usage", 99, now2.Add(-30*time.Second))
-	svc2.EvaluateOnce(ctx2)
+	_, _ = svc2.EvaluateOnce(ctx2)
 	svc2.autoResolve = false
 	(*clock2)(now2.Add(6 * time.Minute))
-	svc2.EvaluateOnce(ctx2)
+	_, _ = svc2.EvaluateOnce(ctx2)
 	(*clock2)(now2.Add(12 * time.Minute))
-	svc2.EvaluateOnce(ctx2)
+	_, _ = svc2.EvaluateOnce(ctx2)
 	row2 := latestAlert(t, ctx2)
 	if row2.State != model.AlertStateFiring {
 		t.Fatalf("autoResolve off: state = %s, want firing (legacy)", row2.State)

@@ -426,8 +426,8 @@ func noticeFromPayload(payload []byte) alertNotice {
 	if summary != "" {
 		b.WriteString("摘要: " + summary + "\n")
 	}
-	b.WriteString(fmt.Sprintf("规则: %s | 类型: %s | 级别: %s\n", ruleName, kind, severity))
-	b.WriteString(fmt.Sprintf("观测值: %s | 阈值: %s\n", str("value"), str("threshold")))
+	fmt.Fprintf(&b, "规则: %s | 类型: %s | 级别: %s\n", ruleName, kind, severity)
+	fmt.Fprintf(&b, "观测值: %s | 阈值: %s\n", str("value"), str("threshold"))
 	if s := str("fired_at"); s != "" {
 		b.WriteString("触发时间: " + s + "\n")
 	}

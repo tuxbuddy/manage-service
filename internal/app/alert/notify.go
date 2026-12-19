@@ -9,10 +9,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
-	"time"
-
-	"github.com/tuxbuddy/manage-service/internal/conf"
 )
 
 // Notifier 通知端口（测试注入 fake / httptest 服务端）。
@@ -21,23 +17,8 @@ type Notifier interface {
 	Notify(ctx context.Context, payload []byte) error
 }
 
-// webhookNotifier 通用 Webhook 通知器（POST JSON）。未配置
-// ALERT_WEBHOOK_URL 时返回 nil，notifyAlert 直接跳过。
-func webhookNotifier() Notifier {
-	url := ""
-	timeout := 10 * time.Second
-	if conf.GlobalConfig != nil {
-		url = strings.TrimSpace(conf.GlobalConfig.Alert.WebhookURL)
-		if sec := conf.GlobalConfig.Alert.WebhookTimeoutSec; sec > 0 {
-			timeout = time.Duration(sec) * time.Second
-		}
-	}
-	if url == "" {
-		return nil
-	}
-	return &webhook{url: url, client: &http.Client{Timeout: timeout}}
-}
-
+// webhook 测试与外部注入用的通用 Webhook 通知器（POST JSON；生产装配走
+// channelNotifier 多渠道面，见 channels.go）。
 type webhook struct {
 	url    string
 	client *http.Client

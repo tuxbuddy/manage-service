@@ -35,7 +35,7 @@ func startFakeSMTP(t *testing.T, advertiseSTARTTLS bool) *fakeSMTPServer {
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		br := bufio.NewReader(conn)
 		_, _ = conn.Write([]byte("220 test ESMTP\r\n"))
