@@ -581,6 +581,11 @@ func (s *Service) closeAlert(ctx context.Context, row *model.AlertInstance,
 		return
 	}
 	row.State = state
+	row.ResolvedAt = &now
+	if summary != "" {
+		row.Summary = summary
+	}
+	s.notifyAlert(ctx, row)
 }
 
 // notifyAlert Webhook 通知（可配置；失败不吞告警，错误留痕）。
@@ -595,6 +600,7 @@ func (s *Service) notifyAlert(ctx context.Context, row *model.AlertInstance) {
 		"severity": row.Severity, "value": row.Value, "threshold": row.Threshold,
 		"state": row.State, "diagnosis_task_id": row.DiagnosisTaskID,
 		"suppressed_reason": row.SuppressedReason, "fired_at": row.FiredAt,
+		"resolved_at": row.ResolvedAt, "summary": row.Summary,
 	})
 	if err != nil {
 		return

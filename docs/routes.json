@@ -1,24 +1,25 @@
 {
   "summary": {
-    "total": 418,
+    "total": 424,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 314
+      "parity": 320
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 46,
-      "manual": 314
+      "manual": 320
     },
     "by_domain": {
       "agent": 11,
       "agentca": 6,
       "ai": 20,
       "ai_proxy": 9,
+      "alert_channels": 6,
       "alert_inbound": 2,
       "alerts": 9,
       "artifact": 12,
@@ -67,12 +68,12 @@
       "node-token": 6,
       "public": 24,
       "trpc-token": 42,
-      "user": 322
+      "user": 328
     },
     "by_risk": {
       "admin": 32,
-      "read": 179,
-      "write": 207
+      "read": 181,
+      "write": 211
     }
   },
   "routes": [
@@ -1018,6 +1019,84 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/alert-channels",
+      "domain": "alert_channels",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlertChannels"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/alert-channels",
+      "domain": "alert_channels",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createAlertChannel"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/alert-channels/:channel_id",
+      "domain": "alert_channels",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteAlertChannel"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/alert-channels/:channel_id",
+      "domain": "alert_channels",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateAlertChannel"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/alert-channels/:channel_id/test",
+      "domain": "alert_channels",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.testAlertChannel"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/alert-rule-presets",
+      "domain": "alert_channels",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlertRulePresets"
     },
     {
       "method": "DELETE",

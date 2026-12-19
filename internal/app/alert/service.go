@@ -71,7 +71,7 @@ type Service struct {
 // NewService 构造真实依赖集合（后台评估与 HTTP 面共用一个实例集合，
 // 经 app/services 装载）。
 func NewService() *Service {
-	return newService(diagnosisLink{svc: diagnosisapp.NewService()}, webhookNotifier())
+	return newService(diagnosisLink{svc: diagnosisapp.NewService()}, channelNotifier{})
 }
 
 func newService(link DiagnosisLinker, notify Notifier) *Service {
@@ -418,6 +418,9 @@ func (s *Service) ResolveAlert(ctx context.Context, operator *model.User, alertI
 	}); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "resolve alert failed", err)
 	}
+	row.State = model.AlertStateResolved
+	row.ResolvedAt = &now
+	s.notifyAlert(ctx, row)
 	s.auditAlert(ctx, operator, "resolve", row, 200)
 	return s.GetAlert(ctx, operator, alertID)
 }

@@ -150,3 +150,20 @@ type AlertInstance struct {
 }
 
 func (AlertInstance) TableName() string { return "alert_instances" }
+
+// AlertChannel 告警通知渠道（全局配置，仅超级管理员管理）：
+// Type 取 webhook / email / dingtalk / wecom / feishu；ConfigJSON 存渠道
+// 配置（含密钥/密码等敏感字段，API 输出一律脱敏）。
+type AlertChannel struct {
+	ID            uint64    `gorm:"primaryKey" json:"id"`
+	Name          string    `gorm:"size:128;not null" json:"name"`
+	Type          string    `gorm:"size:16;not null" json:"type"`
+	Enabled       bool      `gorm:"not null;default:true" json:"enabled"`
+	ConfigJSON    string    `gorm:"type:text" json:"-"`
+	CreatedByID   uint64    `gorm:"not null;default:0" json:"created_by_id"`
+	CreatedByName string    `gorm:"size:64" json:"created_by_name,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+func (AlertChannel) TableName() string { return "alert_channels" }

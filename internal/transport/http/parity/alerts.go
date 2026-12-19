@@ -30,6 +30,8 @@ func RegisterAlerts(h *server.Hertz) {
 	g.POST("/alerts/:alert_id/resolve", resolveAlert)
 	// 外部告警入站面（issue #38：共享令牌鉴权，见 alert_inbound.go）
 	RegisterAlertInbound(h)
+	// 告警中心补充面：通知渠道 CRUD/测试 + 规则模板
+	RegisterAlertCenter(h)
 }
 
 func listAlertTemplateMappings(ctx context.Context, c *app.RequestContext) {
