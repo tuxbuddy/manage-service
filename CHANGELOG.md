@@ -3,6 +3,20 @@
 > 本文件由 `scripts/gen-changelog.sh` 从 git tag + 提交信息自动生成，请勿手工编辑。
 > 发版流程见 docs/RELEASE.md：`--new vX.Y.Z` 生成待发版段 → 提交 → 立刻打 tag。
 
+## [v0.1.1] - 2026-12-19
+
+### 修复
+
+- oekit/pkg 升 v0.83.0 同步版本矩阵，修复 deps-drift 门禁 (7768bfe)
+- 保留 ai-service 4xx 业务状态语义 (#87) (20897b6)
+- 兼容 PostgreSQL 标识符引用与并发建表锁 (fe16481)
+- 修复 SQLite 多副本并发启动建连 SQLITE_BUSY (c732cd4)
+- 修复事件多副本在线状态竞态与投递租约边界 (a77a594)
+
+### 文档
+
+- 同步 OIDC 回调描述（SSO 中转页路径） (ddc5546)
+
 ## [v0.1.0] - 2026-12-18
 
 ### 新增
