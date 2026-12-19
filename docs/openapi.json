@@ -5763,6 +5763,9 @@
           "domain": {
             "type": "string"
           },
+          "failed": {
+            "type": "integer"
+          },
           "fencing_token": {
             "format": "int64",
             "type": "integer"
@@ -5791,6 +5794,13 @@
           "raw_status": {
             "type": "string"
           },
+          "repository_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "repository_name": {
+            "type": "string"
+          },
           "resource_id": {
             "type": "string"
           },
@@ -5800,12 +5810,24 @@
           "state": {
             "type": "string"
           },
+          "storage_node_name": {
+            "type": "string"
+          },
+          "succeeded": {
+            "type": "integer"
+          },
           "summary": {
             "type": "string"
           },
           "task_id": {
             "format": "int64",
             "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "trigger": {
+            "type": "string"
           }
         },
         "required": [
