@@ -39,6 +39,8 @@ type Config struct {
 	Command    CommandConfig    `yaml:"command"`
 	PluginData PluginDataConfig `yaml:"plugin_data"`
 	Metric     MetricConfig     `yaml:"metric"`
+	// Terminal 远程终端控制面行为（issue #95/#96）。
+	Terminal TerminalConfig `yaml:"terminal"`
 	// Metrics /metrics 抓取面鉴权（issue #66）：Token 空 = 端点关闭。
 	Metrics      MetricsConfig      `yaml:"metrics"`
 	BPFTelemetry BPFTelemetryConfig `yaml:"bpf_telemetry"`
@@ -389,6 +391,21 @@ type AgentConfig struct {
 	// 到期后心跳等接入请求 401，节点需重新注册轮换——agent 侧自动轮换
 	// 未上线前缺省关闭，避免存量节点在 TTL 到点集体断连（issue #34）。
 	TokenTTLHours int `yaml:"token_ttl_hours"`
+	// TokenCacheTTLSec per-agent 令牌鉴权缓存的条目 TTL（秒，issue #95）；
+	// 缺省 0 = 关闭（行为与不缓存逐字节一致）。开启后 token hash →
+	// (agent_id, status, 过期时间) 进程内缓存，终端轮询等高频接入面命中
+	// 免查库；吊销 / 禁用 / 注册轮换令牌经代际计数器立即失效（本进程）。
+	// 多副本部署下其他副本的失效最多滞后一个 TTL（建议 30~60）。
+	TokenCacheTTLSec int `yaml:"token_cache_ttl_sec"`
+}
+
+// TerminalConfig 远程终端控制面行为（issue #95/#96）。
+type TerminalConfig struct {
+	// LongPollEnabled 开启 agent 拉取端点的长轮询（TERMINAL_LONG_POLL_ENABLED）；
+	// 缺省 false = 行为与现状一致（拉空即返回）。开启后 GET
+	// /agents/:id/terminal-work 接受 wait_ms（上限 25s）：拉空时挂起等待
+	// 本进程内「新会话 / 新输入」唤醒事件（每秒兜底查库，兼容多副本）。
+	LongPollEnabled bool `yaml:"long_poll_enabled"`
 }
 
 // RelayConfig 中继证书签发能力开关（manage-service#81）。
@@ -865,6 +882,7 @@ func Load() (*Config, error) {
 			MTLSCAKeyFile:       config.GetStringWithDefault("AGENT_MTLS_CA_KEY_FILE", fileDefaults.agentMTLSCAKeyFile),
 			MTLSCertTTLHours:    config.GetIntWithDefault("AGENT_MTLS_CERT_TTL_HOURS", fileDefaults.agentMTLSCertTTLHours),
 			TokenTTLHours:       config.GetIntWithDefault("AGENT_TOKEN_TTL_HOURS", fileDefaults.agentTokenTTLHours),
+			TokenCacheTTLSec:    config.GetIntWithDefault("AGENT_TOKEN_CACHE_TTL_SEC", 0),
 		},
 		Relay: RelayConfig{
 			CertIssuanceEnabled: parseBoolDefault("RELAY_CA_ISSUE_ENABLED", fileDefaults.relayCertIssuanceEnabled),
@@ -943,6 +961,11 @@ func Load() (*Config, error) {
 			RetentionHours:    config.GetIntWithDefault("METRIC_RETENTION_HOURS", fileDefaults.metricRetentionHours),
 			RawRetentionHours: config.GetIntWithDefault("METRIC_RAW_RETENTION_HOURS", fileDefaults.metricRawRetentionHours),
 			RollupIntervalSec: config.GetIntWithDefault("METRIC_ROLLUP_INTERVAL_SEC", fileDefaults.metricRollupIntervalSec),
+		},
+		// 远程终端（issue #95/#96）：长轮询缺省关闭；保留期/空闲窗口缺省与
+		// 原常量一致（7 天 / 30 分钟），只是把常量做成配置。
+		Terminal: TerminalConfig{
+			LongPollEnabled: parseBoolDefault("TERMINAL_LONG_POLL_ENABLED", false),
 		},
 		// issue #66：/metrics 抓取令牌，缺省空 = 端点关闭。
 		Metrics: MetricsConfig{

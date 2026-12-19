@@ -58,6 +58,9 @@ type Service struct {
 	// tokenTTL per-agent 接入令牌有效期（issue #34）；0 = 不过期（缺省）。
 	// NewService 时从 conf 固化，注册/轮换签发令牌时写入过期时间。
 	tokenTTL time.Duration
+	// tokenCacheTTL 令牌鉴权缓存 TTL（issue #95）；0 = 关闭（缺省，
+	// 行为与现状逐字节一致）。NewService 时从 conf 固化。
+	tokenCacheTTL time.Duration
 	// certGen 证书吊销代际（issue #30）：任何「活跃证书变吊销」动作 +1，
 	// CRLVerifier 据此失效 30 秒缓存——blocked/吊销后下一次 TLS 握手即用
 	// 新 CRL 拒绝该证书，不等缓存自然过期。
@@ -66,6 +69,9 @@ type Service struct {
 
 // bumpCertGeneration 证书吊销代际 +1（见 certGen 注释）。
 func (s *Service) bumpCertGeneration() { s.certGen.Add(1) }
+
+// tokenGeneration 当前令牌鉴权代际（tokenAuthCache 条目比对用，见 token_cache.go）。
+func (s *Service) tokenGeneration() uint64 { return tokenAuthGeneration.Load() }
 
 // certGeneration 返回当前证书吊销代际（CRLVerifier 缓存比对用）。
 func (s *Service) certGeneration() uint64 { return s.certGen.Load() }
@@ -81,6 +87,11 @@ func NewService() *Service {
 	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.TokenTTLHours > 0 {
 		tokenTTL = time.Duration(conf.GlobalConfig.Agent.TokenTTLHours) * time.Hour
 	}
+	// 令牌鉴权缓存（issue #95）：AGENT_TOKEN_CACHE_TTL_SEC 缺省 0 = 关闭。
+	var tokenCacheTTL time.Duration
+	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.TokenCacheTTLSec > 0 {
+		tokenCacheTTL = time.Duration(conf.GlobalConfig.Agent.TokenCacheTTLSec) * time.Second
+	}
 	svc := &Service{
 		repo:             dao.NewAgentRepository(),
 		tokens:           dao.NewRegisterTokenRepository(),
@@ -90,6 +101,7 @@ func NewService() *Service {
 		projects:         projectsvc.NewService(),
 		offlineThreshold: threshold,
 		tokenTTL:         tokenTTL,
+		tokenCacheTTL:    tokenCacheTTL,
 	}
 	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.MTLSCAFile != "" {
 		ttl := time.Duration(conf.GlobalConfig.Agent.MTLSCertTTLHours) * time.Hour

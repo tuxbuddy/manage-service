@@ -133,8 +133,10 @@ func rememberAgentAuth(ctx context.Context, agent *model.Agent) {
 }
 
 // invalidateAgentAuthCache 删除鉴权缓存：Redis 模式所有副本经共享 DEL 立即
-// 失效；本地模式删除当前进程条目（单副本即全部生效）。
+// 失效；本地模式删除当前进程条目（单副本即全部生效）。同时 bump 令牌鉴权
+// 代际（issue #95）：token hash 维度的缓存条目读到新代际即失效（本进程）。
 func invalidateAgentAuthCache(ctx context.Context, agentID uint64) {
+	bumpTokenGeneration()
 	if agentID == 0 {
 		return
 	}

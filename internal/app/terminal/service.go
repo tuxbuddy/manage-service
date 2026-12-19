@@ -21,6 +21,7 @@ import (
 
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -38,6 +39,20 @@ const (
 	terminalIdleTimeout = 30 * time.Minute
 	// terminalRetentionDays 终端输入/输出与会话记录保留天数（保留期清理）。
 	terminalRetentionDays = 7
+	// idleSweepInterval 空闲兜底关闭的后台巡检间隔（issue #95：清理移出
+	// 请求路径——此前每次 AgentWork 都先发一条全局 UPDATE，零命中也抢
+	// SQLite 单写锁，N 节点 = 3.3N 次/秒的写事务）。
+	idleSweepInterval = 30 * time.Second
+	// touchThrottleWindow 同一会话连续 TouchSession 的最小间隔（issue #95）：
+	// 每片输出回传/浏览器轮询各一次 UPDATE，5s 节流把活跃会话的写频率压到
+	// ~0.2 QPS，无活动会话零写入。
+	touchThrottleWindow = 5 * time.Second
+	// longPollMaxWait 长轮询 wait_ms 上限（issue #95 决策点 D2）：留在
+	// nginx /api/ 300s 读超时与 agent 30s 客户端超时之内。
+	longPollMaxWait = 25 * time.Second
+	// longPollRecheckInterval 长轮询挂起期间的兜底查库间隔：多副本部署下
+	// 其他副本创建的会话/输入收不到本进程唤醒，靠周期重查兜底。
+	longPollRecheckInterval = time.Second
 )
 
 // Service 远程终端领域服务。
@@ -47,15 +62,27 @@ type Service struct {
 	projects *projectsvc.Service
 	audit    *auditsvc.Service
 	now      func() time.Time
+	// longPollEnabled 长轮询开关（TERMINAL_LONG_POLL_ENABLED，缺省 false）。
+	longPollEnabled bool
+	// wakes 按 agent_id 的「有新工作」唤醒器（长轮询开启时使用）。
+	wakes *agentWakePool
+	// touches TouchSession 进程内节流（issue #95）。
+	touches touchThrottle
 }
 
 func NewService() *Service {
+	var longPoll bool
+	if conf.GlobalConfig != nil {
+		longPoll = conf.GlobalConfig.Terminal.LongPollEnabled
+	}
 	return &Service{
-		repo:     dao.NewTerminalRepository(),
-		agents:   dao.NewAgentRepository(),
-		projects: projectsvc.NewService(),
-		audit:    auditsvc.NewService(),
-		now:      func() time.Time { return time.Now().UTC() },
+		repo:            dao.NewTerminalRepository(),
+		agents:          dao.NewAgentRepository(),
+		projects:        projectsvc.NewService(),
+		audit:           auditsvc.NewService(),
+		now:             func() time.Time { return time.Now().UTC() },
+		longPollEnabled: longPoll,
+		wakes:           newAgentWakePool(),
 	}
 }
 
@@ -190,6 +217,8 @@ func (s *Service) CreateSession(ctx context.Context, operator *model.User, agent
 	if err := s.repo.CreateSession(ctx, row); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create terminal session failed", err)
 	}
+	// 长轮询唤醒（issue #95）：新会话让该节点挂起的 terminal-work 立即返回。
+	s.wakes.wake(agent.ID)
 	s.recordAudit(ctx, operator, "create", row, 200)
 	return toView(row), nil
 }
@@ -226,9 +255,9 @@ func (s *Service) Input(ctx context.Context, operator *model.User, sessionID uin
 	if err := s.repo.CreateInput(ctx, in); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "create terminal input failed", err)
 	}
-	if err := s.repo.TouchSession(ctx, row.ID, s.now()); err != nil {
-		_ = err
-	}
+	// 长轮询唤醒（issue #95）：新输入让该节点挂起的 terminal-work 立即返回。
+	s.wakes.wake(row.AgentID)
+	s.touch(ctx, row.ID, s.now())
 	return nil
 }
 
@@ -275,13 +304,65 @@ func (s *Service) Close(ctx context.Context, operator *model.User, sessionID uin
 // ---- agent 面 ----
 
 // AgentWork 拉取本节点活跃会话与未投递输入（输入领取即标记已投递）。
-// 拉取前先做空闲兜底关闭：超窗口无活动的活跃会话会被关闭并让 agent 回收 shell。
-func (s *Service) AgentWork(ctx context.Context, agentID uint64, limit int) (*AgentWork, error) {
-	now := s.now()
-	if _, err := s.repo.CloseIdleSessions(ctx, now.Add(-terminalIdleTimeout), now); err != nil {
-		// 空闲兜底失败不阻断本轮拉取（下一轮重试）。
-		_ = err
+//
+// 空闲兜底关闭已移入 RunRetention 的后台巡检（issue #95）：请求路径不再
+// 发全局 UPDATE。waitMs 仅在长轮询开启（TERMINAL_LONG_POLL_ENABLED）时
+// 生效：拉空时挂起至多 min(waitMs, 25s)，等待「新会话/新输入」唤醒或
+// 1s 兜底重查；开关关闭或 waitMs=0 时行为与现状一致（拉空即返回）。
+func (s *Service) AgentWork(ctx context.Context, agentID uint64, limit, waitMs int) (*AgentWork, error) {
+	work, err := s.pullAgentWork(ctx, agentID, limit)
+	if err != nil || !s.longPollEnabled || waitMs <= 0 {
+		return work, err
 	}
+	if len(work.Sessions) > 0 || len(work.Inputs) > 0 {
+		return work, nil
+	}
+	deadline := s.now().Add(longPollWaitDuration(waitMs))
+	ch := s.wakes.register(agentID)
+	defer s.wakes.deregister(agentID, ch)
+	for {
+		remain := deadline.Sub(s.now())
+		if remain <= 0 {
+			return work, nil
+		}
+		step := longPollRecheckInterval
+		if remain < step {
+			step = remain
+		}
+		select {
+		case <-ctx.Done():
+			// 客户端已断开：直接返回当前（空）结果，由传输层收尾。
+			return work, nil
+		case <-ch:
+			// 本进程内有新工作，立即重查。
+		case <-time.After(step):
+			// 兜底重查（多副本 / 唤醒事件丢失）。
+		}
+		work, err = s.pullAgentWork(ctx, agentID, limit)
+		if err != nil {
+			return nil, err
+		}
+		if len(work.Sessions) > 0 || len(work.Inputs) > 0 {
+			return work, nil
+		}
+	}
+}
+
+// longPollWaitDuration 把客户端 wait_ms 归一化为等待时长：非正数 = 0（不
+// 等待），上限钳到 longPollMaxWait（25s）。
+func longPollWaitDuration(waitMs int) time.Duration {
+	if waitMs <= 0 {
+		return 0
+	}
+	wait := time.Duration(waitMs) * time.Millisecond
+	if wait > longPollMaxWait {
+		wait = longPollMaxWait
+	}
+	return wait
+}
+
+// pullAgentWork 一轮拉取：活跃会话 + 未投递输入（纯读路径，无写事务）。
+func (s *Service) pullAgentWork(ctx context.Context, agentID uint64, limit int) (*AgentWork, error) {
 	sessions, err := s.repo.ListActiveSessionsByAgent(ctx, agentID)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list active terminal sessions failed", err)
@@ -303,6 +384,17 @@ func (s *Service) AgentWork(ctx context.Context, agentID uint64, limit int) (*Ag
 		out.Inputs = append(out.Inputs, &AgentInput{ID: in.ID, SessionID: in.SessionID, Data: in.Data})
 	}
 	return out, nil
+}
+
+// touch 会话活动时间的节流写入（issue #95）：同一会话 touchThrottleWindow
+// 内只落一次 UPDATE，避免每片输出回传/每次输入都抢写锁。
+func (s *Service) touch(ctx context.Context, sessionID uint64, now time.Time) {
+	if !s.touches.allow(sessionID, now, touchThrottleWindow) {
+		return
+	}
+	if err := s.repo.TouchSession(ctx, sessionID, now); err != nil {
+		_ = err
+	}
 }
 
 // AgentOutput 回传输出片段；Exited=true 表示 shell 已退出，会话随之关闭。
@@ -333,9 +425,7 @@ func (s *Service) AgentOutput(ctx context.Context, agentID uint64, in AgentOutpu
 		}
 		return nil
 	}
-	if err := s.repo.TouchSession(ctx, row.ID, s.now()); err != nil {
-		_ = err
-	}
+	s.touch(ctx, row.ID, s.now())
 	return nil
 }
 
@@ -345,9 +435,13 @@ type Logger interface {
 	Warn(msg string, args ...any)
 }
 
-// RunRetention 保留期清理循环（bootstrap 拉起，随 ctx 退出）：每小时清理一次
-// 过期的终端输入/输出与会话行；活跃会话永不清理。
+// RunRetention 保留期清理循环（bootstrap 拉起，随 ctx 退出）：
+//   - 每 30s 一轮空闲兜底关闭（issue #95：从 AgentWork 请求路径移出——
+//     超窗口无活动的活跃会话被关闭并让 agent 回收 shell）；
+//   - 每小时清理一次过期的终端输入/输出与会话行；活跃会话永不清理。
 func (s *Service) RunRetention(ctx context.Context, logger Logger) {
+	sweep := time.NewTicker(idleSweepInterval)
+	defer sweep.Stop()
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	purge := func() {
@@ -361,11 +455,20 @@ func (s *Service) RunRetention(ctx context.Context, logger Logger) {
 			logger.Info("terminal retention purged", "rows", removed)
 		}
 	}
+	idle := func() {
+		if _, err := s.repo.CloseIdleSessions(ctx, s.now().Add(-terminalIdleTimeout), s.now()); err != nil {
+			// 空闲兜底失败不致命（下一轮重试）。
+			logger.Warn("terminal idle sweep failed", "error", err.Error())
+		}
+	}
 	purge()
+	idle()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-sweep.C:
+			idle()
 		case <-ticker.C:
 			purge()
 		}

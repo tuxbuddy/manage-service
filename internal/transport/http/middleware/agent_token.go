@@ -72,8 +72,35 @@ const (
 	agentEndpointBurst    = 20
 )
 
+// 终端拉取/回传端点的限流参数（issue #95）：与通用接入面同口径
+// （interval/burst 相同、计量键相同），但独立成桶——终端打开后节点每
+// 300ms 拉一次 terminal-work，共享桶会把同节点的心跳/指标/任务拉取挤成
+// 429。注意：独立桶意味着「终端活跃时」该节点的接入预算变宽为两桶之和
+// （每桶 10 rps·突发 20），这是把终端流量从心跳/指标里隔离出来的代价。
+const (
+	terminalEndpointInterval = 100 * time.Millisecond
+	terminalEndpointBurst    = 20
+)
+
 // agentEndpointLimiters 按 "agent:<id>" / "ip:<addr>" 保存接入端点限流器。
 var agentEndpointLimiters = newKeyedTokenBucket(agentEndpointInterval, agentEndpointBurst)
+
+// terminalEndpointLimiters 终端端点独立桶（与 agentEndpointLimiters 同构）。
+var terminalEndpointLimiters = newKeyedTokenBucket(terminalEndpointInterval, terminalEndpointBurst)
+
+// isTerminalEndpointPath 判断是否终端拉取/回传端点（两面同路径模板）。
+func isTerminalEndpointPath(path string) bool {
+	return strings.HasSuffix(path, "/terminal-work") || strings.HasSuffix(path, "/terminal-output")
+}
+
+// allowAgentEndpointRate 按路径选择桶族后判断该计量键是否允许继续
+// （超出速率返回 false）：终端端点走独立桶，其余走通用接入桶。
+func allowAgentEndpointRate(path, key string) bool {
+	if isTerminalEndpointPath(path) {
+		return terminalEndpointLimiters.Allow(key)
+	}
+	return agentEndpointLimiters.Allow(key)
+}
 
 // allowAgentEndpoint 判断该计量键是否允许继续（超出速率返回 false）。
 func allowAgentEndpoint(key string) bool {
@@ -84,6 +111,12 @@ func allowAgentEndpoint(key string) bool {
 func resetAgentEndpointLimitersForTest() {
 	_ = agentEndpointLimiters.Close(context.Background())
 	agentEndpointLimiters = newKeyedTokenBucket(agentEndpointInterval, agentEndpointBurst)
+}
+
+// resetTerminalEndpointLimitersForTest 重置终端端点限流器（测试隔离）。
+func resetTerminalEndpointLimitersForTest() {
+	_ = terminalEndpointLimiters.Close(context.Background())
+	terminalEndpointLimiters = newKeyedTokenBucket(terminalEndpointInterval, terminalEndpointBurst)
 }
 
 // agentRateKey 返回接入端点的限流计量键：路径带 agent_id 时按 agent 维度，
@@ -153,8 +186,8 @@ func RequireAgentAuth(svc *agentapp.Service, sharedToken string, onetimeOnly boo
 		}
 		if sharedToken != "" && validAgentToken(sharedToken, provided) {
 			// 共享令牌接入面同样限流（issue #34）：同节点按 agent_id、无节点
-			// 维度时按来源 IP。
-			if !allowAgentEndpoint(agentRateKey(c)) {
+			// 维度时按来源 IP；终端端点走独立桶（issue #95）。
+			if !allowAgentEndpointRate(path, agentRateKey(c)) {
 				rejectAgentRateLimit(ctx, c)
 				return
 			}
@@ -165,8 +198,9 @@ func RequireAgentAuth(svc *agentapp.Service, sharedToken string, onetimeOnly boo
 			if agentID, ok := AgentIDFromPath(path); ok {
 				if _, err := svc.Authenticate(ctx, agentID, provided); err == nil {
 					// per-agent 令牌按 agent 维度限流（认证成功才消耗配额——
-					// 伪造令牌挤不掉真实节点的额度）。
-					if !allowAgentEndpoint("agent:" + strconv.FormatUint(agentID, 10)) {
+					// 伪造令牌挤不掉真实节点的额度）；终端端点走独立桶
+					//（issue #95：终端轮询不挤占心跳/指标的额度）。
+					if !allowAgentEndpointRate(path, "agent:"+strconv.FormatUint(agentID, 10)) {
 						rejectAgentRateLimit(ctx, c)
 						return
 					}
@@ -177,7 +211,7 @@ func RequireAgentAuth(svc *agentapp.Service, sharedToken string, onetimeOnly boo
 		}
 		if sharedToken == "" && provided == "" {
 			// 开放模式（无任何凭据）：按来源 IP 限流兜底。
-			if !allowAgentEndpoint("ip:" + c.ClientIP()) {
+			if !allowAgentEndpointRate(path, "ip:"+c.ClientIP()) {
 				rejectAgentRateLimit(ctx, c)
 				return
 			}

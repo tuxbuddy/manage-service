@@ -128,8 +128,14 @@ func (s *Service) Authenticate(ctx context.Context, agentID uint64, provided str
 	if provided == "" {
 		return nil, apperrors.Unauthorized("agent token required")
 	}
-	// 鉴权缓存命中（Redis 共享 / 单机进程内 map）：校验状态/过期/令牌哈希后直接返回，免 DB 点查。
 	actualHash := hashToken(provided)
+	// 令牌哈希维度的缓存（issue #95，AGENT_TOKEN_CACHE_TTL_SEC 开启时生效）：
+	// 命中时以缓存条目应答，免 DB 点查；未命中回落到 agent:auth:<id> 快照
+	// 缓存与数据库校验（口径逐条一致）。
+	if cached := s.cachedTokenAuth(ctx, agentID, actualHash); cached != nil {
+		return cached, nil
+	}
+	// 鉴权缓存命中（Redis 共享 / 单机进程内 map）：校验状态/过期/令牌哈希后直接返回，免 DB 点查。
 	if cached := cachedAgentAuth(ctx, agentID); cached != nil &&
 		cached.Status == model.AgentStatusAllowed && cached.AuthTokenHash != "" &&
 		(cached.AuthTokenExpiresAt == nil || !time.Now().UTC().After(*cached.AuthTokenExpiresAt)) &&
@@ -165,6 +171,7 @@ func (s *Service) Authenticate(ctx context.Context, agentID uint64, provided str
 		return nil, apperrors.Unauthorized("invalid agent token")
 	}
 	rememberAgentAuth(ctx, agent)
+	s.rememberTokenAuth(ctx, agent)
 	return agent, nil
 }
 

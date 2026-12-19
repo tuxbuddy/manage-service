@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,7 +14,15 @@ import (
 
 func setup(t *testing.T) (*Service, *model.User, *model.Agent) {
 	t.Helper()
-	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
+	return setupNamed(t, ":memory:")
+}
+
+// setupNamed 指定库名建测试环境：长轮询用例有并发读写（挂起中的拉取 goroutine
+// 与主 goroutine 的会话/输入写入），内存库是共享缓存形态、同表并发会报
+// SQLITE_LOCKED，须用文件库（WAL：读写可并发、写由 busy_timeout 排队）。
+func setupNamed(t *testing.T, dbName string) (*Service, *model.User, *model.Agent) {
+	t.Helper()
+	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: dbName}); err != nil {
 		t.Fatalf("db init: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
@@ -59,14 +68,14 @@ func TestTerminalSessionLifecycle(t *testing.T) {
 	}
 
 	// agent 拉取：活跃会话 + 未投递输入（只投递一次）。
-	work, err := svc.AgentWork(ctx, agent.ID, 50)
+	work, err := svc.AgentWork(ctx, agent.ID, 50, 0)
 	if err != nil {
 		t.Fatalf("agent work: %v", err)
 	}
 	if len(work.Sessions) != 1 || work.Sessions[0] != view.ID || len(work.Inputs) != 1 || work.Inputs[0].Data != "echo hi\n" {
 		t.Fatalf("unexpected work: %+v", work)
 	}
-	work2, err := svc.AgentWork(ctx, agent.ID, 50)
+	work2, err := svc.AgentWork(ctx, agent.ID, 50, 0)
 	if err != nil {
 		t.Fatalf("agent work 2: %v", err)
 	}
@@ -141,7 +150,9 @@ func TestTerminalSessionLifecycle(t *testing.T) {
 	}
 }
 
-// TestTerminalIdleCloseAndRetention 空闲兜底关闭与保留期清理。
+// TestTerminalIdleCloseAndRetention 空闲兜底关闭与保留期清理（issue #95：
+// 空闲兜底从 AgentWork 请求路径移入 RunRetention 的后台巡检——AgentWork
+// 拉取本身不再产生写事务）。
 func TestTerminalIdleCloseAndRetention(t *testing.T) {
 	svc, admin, agent := setup(t)
 	ctx := context.Background()
@@ -150,18 +161,23 @@ func TestTerminalIdleCloseAndRetention(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
-	// 会话 updated_at 回填到空闲窗口之外 → 下一次 AgentWork 拉取应关闭它。
+	// 会话 updated_at 回填到空闲窗口之外：AgentWork 拉取不关闭它（纯读），
+	// 后台 sweep（RunRetention 巡检同路径）关闭它。
 	if err := db.GetDB().WithContext(ctx).Model(&model.TerminalSession{}).
 		Where("id = ?", view.ID).
 		Update("updated_at", time.Now().UTC().Add(-terminalIdleTimeout-time.Minute)).Error; err != nil {
 		t.Fatalf("backdate session: %v", err)
 	}
-	work, err := svc.AgentWork(ctx, agent.ID, 50)
+	work, err := svc.AgentWork(ctx, agent.ID, 50, 0)
 	if err != nil {
 		t.Fatalf("agent work: %v", err)
 	}
-	if len(work.Sessions) != 0 {
-		t.Fatalf("idle session should be closed, got %+v", work.Sessions)
+	if len(work.Sessions) != 1 {
+		t.Fatalf("agent work must not close idle sessions (no write path), got %+v", work.Sessions)
+	}
+	if closed, err := svc.repo.CloseIdleSessions(ctx,
+		time.Now().UTC().Add(-terminalIdleTimeout), time.Now().UTC()); err != nil || closed != 1 {
+		t.Fatalf("idle sweep: closed=%d err=%v", closed, err)
 	}
 	row, err := svc.GetSession(ctx, admin, view.ID)
 	if err != nil || row.State != model.TerminalStateClosed {
@@ -197,4 +213,195 @@ func TestTerminalIdleCloseAndRetention(t *testing.T) {
 		Where("id = ?", fresh.ID).Count(&remain).Error; err != nil || remain != 1 {
 		t.Fatalf("fresh output should survive purge: remain=%d err=%v", remain, err)
 	}
+}
+
+// TestTouchThrottle issue #95：同一会话的 TouchSession 在窗口内只落一次
+// UPDATE（活跃会话的输出回传不再每片抢写锁）；窗口外恢复写入。
+func TestTouchThrottle(t *testing.T) {
+	svc, admin, agent := setup(t)
+	ctx := context.Background()
+
+	view, err := svc.CreateSession(ctx, admin, agent.ID)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	base := time.Now().UTC().Truncate(time.Second)
+	svc.now = func() time.Time { return base }
+
+	svc.touch(ctx, view.ID, base)
+	row, err := svc.repo.GetSession(ctx, view.ID)
+	if err != nil || !row.UpdatedAt.Equal(base) {
+		t.Fatalf("first touch must write: %+v err=%v", row, err)
+	}
+	// 窗口内第二次 touch：不写（updated_at 不变）。
+	svc.touch(ctx, view.ID, base.Add(3*time.Second))
+	row, _ = svc.repo.GetSession(ctx, view.ID)
+	if !row.UpdatedAt.Equal(base) {
+		t.Fatalf("throttled touch must not write: updated_at=%v", row.UpdatedAt)
+	}
+	// 窗口外：恢复写入。
+	later := base.Add(touchThrottleWindow + time.Second)
+	svc.now = func() time.Time { return later }
+	svc.touch(ctx, view.ID, later)
+	row, _ = svc.repo.GetSession(ctx, view.ID)
+	if !row.UpdatedAt.Equal(later) {
+		t.Fatalf("touch after window must write: updated_at=%v want=%v", row.UpdatedAt, later)
+	}
+}
+
+// TestTouchThrottleSweep 机会式回收：超阈值时清理窗口外的旧条目，
+// map 不随打开过的会话数无界增长。
+func TestTouchThrottleSweep(t *testing.T) {
+	var th touchThrottle
+	now := time.Now()
+	// 塞满过期条目（旧时间戳）。
+	old := now.Add(-time.Hour)
+	for i := 0; i < touchThrottleMaxEntries; i++ {
+		if !th.allow(uint64(i+1), old, touchThrottleWindow) {
+			t.Fatalf("entry %d must pass (stale map)", i+1)
+		}
+	}
+	// 新会话放行并触发回收。
+	if !th.allow(uint64(touchThrottleMaxEntries+1), now, touchThrottleWindow) {
+		t.Fatal("new session must pass after opportunistic sweep")
+	}
+	th.mu.Lock()
+	size := len(th.last)
+	th.mu.Unlock()
+	if size != 1 {
+		t.Fatalf("map size after sweep = %d, want 1", size)
+	}
+}
+
+// TestAgentWorkLongPollDisabled issue #95：TERMINAL_LONG_POLL_ENABLED 缺省
+// 关闭——wait_ms 参数被忽略，拉空立即返回（行为与现状一致）。
+func TestAgentWorkLongPollDisabled(t *testing.T) {
+	svc, _, agent := setup(t)
+	ctx := context.Background()
+
+	start := time.Now()
+	work, err := svc.AgentWork(ctx, agent.ID, 50, 20000)
+	if err != nil {
+		t.Fatalf("agent work: %v", err)
+	}
+	if len(work.Sessions) != 0 || len(work.Inputs) != 0 {
+		t.Fatalf("expected empty work: %+v", work)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("disabled long poll must return immediately, took %v", elapsed)
+	}
+	// 开关关闭时即便服务开着 wait 也不生效（开关在服务层判定）。
+	svc.longPollEnabled = true
+	_ = svc
+}
+
+// TestAgentWorkLongPollWakes issue #95：长轮询开启时拉空挂起，新会话唤醒
+// 立即返回；Input 写路径同样触发唤醒；无唤醒时到限返回空。
+func TestAgentWorkLongPollWakes(t *testing.T) {
+	svc, admin, agent := setupNamed(t, filepath.Join(t.TempDir(), "terminal-longpoll.db"))
+	svc.longPollEnabled = true
+	ctx := context.Background()
+
+	// 1) 会话创建唤醒：拉空挂起，100ms 后创建会话 → AgentWork 提前返回且非空。
+	done := make(chan *AgentWork, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		work, err := svc.AgentWork(ctx, agent.ID, 50, 10000)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		done <- work
+	}()
+	time.Sleep(100 * time.Millisecond)
+	view, err := svc.CreateSession(ctx, admin, agent.ID)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	select {
+	case work := <-done:
+		if len(work.Sessions) != 1 || work.Sessions[0] != view.ID {
+			t.Fatalf("woken work missing session: %+v", work)
+		}
+	case err := <-errCh:
+		t.Fatalf("agent work: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("long poll did not return after session wake")
+	}
+
+	// 2) Input 写路径触发唤醒：直接登记等待者验证接线（有活跃会话时拉取
+	// 恒非空、立即返回，长轮询不会挂起，只能这样观察 Input 的唤醒）。
+	ch := svc.wakes.register(agent.ID)
+	if err := svc.Input(ctx, admin, view.ID, "echo long\n"); err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("input must wake the agent waiter (issue #95)")
+	}
+
+	// 3) 无唤醒：到限返回空（不悬挂）。用没有活跃会话的第二只节点——
+	// 有活跃会话时拉取恒非空、立即返回（正是第一部分的行为）。
+	agent2 := &model.Agent{AgentUUID: "uuid-t2", Hostname: "node-b", IP: "10.0.0.6",
+		ProjectID: agent.ProjectID, Status: model.AgentStatusAllowed, AgentInstalled: true}
+	if err := dao.NewAgentRepository().Create(ctx, agent2); err != nil {
+		t.Fatalf("create agent2: %v", err)
+	}
+	start := time.Now()
+	work, err := svc.AgentWork(ctx, agent2.ID, 50, 150)
+	if err != nil {
+		t.Fatalf("agent work timeout: %v", err)
+	}
+	if len(work.Sessions) != 0 || len(work.Inputs) != 0 {
+		t.Fatalf("expected empty work after wait: %+v", work)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("long poll waited too long: %v", elapsed)
+	}
+}
+
+// TestLongPollWaitDurationCap wait_ms 归一化：非正数 = 0，上限钳到 25s
+// （issue #95 决策点 D2）。
+func TestLongPollWaitDurationCap(t *testing.T) {
+	cases := map[int]time.Duration{
+		0:     0,
+		-5:    0,
+		150:   150 * time.Millisecond,
+		25000: 25 * time.Second,
+		60000: 25 * time.Second,
+	}
+	for in, want := range cases {
+		if got := longPollWaitDuration(in); got != want {
+			t.Fatalf("longPollWaitDuration(%dms) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// TestAgentWakePoolWakeAll 唤醒器：多等待者全部收到唤醒；无人等待时空操作。
+func TestAgentWakePoolWakeAll(t *testing.T) {
+	pool := newAgentWakePool()
+	ch1 := pool.register(7)
+	ch2 := pool.register(7)
+	ch3 := pool.register(8)
+	pool.wake(7)
+	select {
+	case <-ch1:
+	default:
+		t.Fatal("waiter 1 not woken")
+	}
+	select {
+	case <-ch2:
+	default:
+		t.Fatal("waiter 2 not woken")
+	}
+	select {
+	case <-ch3:
+		t.Fatal("waiter 3 (other agent) must not be woken")
+	default:
+	}
+	pool.deregister(7, ch1)
+	pool.deregister(7, ch2)
+	pool.deregister(8, ch3)
+	pool.wake(7) // 无人等待：不得 panic
 }

@@ -163,7 +163,11 @@ func pullAgentTerminalWork(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	work, err := terminalapp.NewService().AgentWork(ctx, agentID, queryInt(c, "limit", 50))
+	// wait_ms（issue #95）：长轮询开关开启（TERMINAL_LONG_POLL_ENABLED）时
+	// 生效，拉空挂起等待新工作；上限 25s 由服务层钳制。开关关闭或参数缺席
+	// （0）时行为与现状一致——拉空即返回。
+	work, err := terminalapp.NewService().AgentWork(ctx, agentID,
+		queryInt(c, "limit", 50), queryInt(c, "wait_ms", 0))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

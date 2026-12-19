@@ -14,6 +14,7 @@ import (
 // 表在整个测试进程内存活，与 resetSharedRegisterLimiters 同因）。
 func resetAgentEndpointLimiters() {
 	resetAgentEndpointLimitersForTest()
+	resetTerminalEndpointLimitersForTest()
 }
 
 // TestAllowAgentEndpointBurstAndIsolation 突发额度内放行、超出拒绝，
@@ -78,5 +79,39 @@ func TestRequireAgentAuthEndpointRateLimited(t *testing.T) {
 	handler(context.Background(), rctx)
 	if code := rctx.Response.StatusCode(); code != 200 {
 		t.Fatalf("other agent heartbeat: status = %d, want 200", code)
+	}
+}
+
+// TestTerminalEndpointRateLimitSplit issue #95：终端端点走独立桶——同一
+// agent 把通用桶刷满后，terminal-work 仍放行（反之亦然），终端轮询不再
+// 挤占心跳/指标的额度。
+func TestTerminalEndpointRateLimitSplit(t *testing.T) {
+	resetAgentEndpointLimiters()
+	key := "agent:990105"
+	for i := 0; i < agentEndpointBurst; i++ {
+		if !allowAgentEndpointRate("/api/v1/agents/990105/heartbeat", key) {
+			t.Fatalf("heartbeat %d within burst must pass", i+1)
+		}
+	}
+	if allowAgentEndpointRate("/api/v1/agents/990105/heartbeat", key) {
+		t.Fatal("over-burst heartbeat must be rejected")
+	}
+	// 通用桶已空：终端独立桶不受影响。
+	if !allowAgentEndpointRate("/api/v1/agents/990105/terminal-work", key) {
+		t.Fatal("terminal-work must have its own bucket (issue #95)")
+	}
+	// 反向：把终端桶刷满，心跳额度同样不受影响。
+	resetAgentEndpointLimiters()
+	tkey := "agent:990106"
+	for i := 0; i < terminalEndpointBurst; i++ {
+		if !allowAgentEndpointRate("/api/v1/agents/990106/terminal-output", tkey) {
+			t.Fatalf("terminal-output %d within burst must pass", i+1)
+		}
+	}
+	if allowAgentEndpointRate("/api/v1/agents/990106/terminal-output", tkey) {
+		t.Fatal("over-burst terminal-output must be rejected")
+	}
+	if !allowAgentEndpointRate("/api/v1/agents/990106/heartbeat", tkey) {
+		t.Fatal("heartbeat quota must be unaffected by terminal bucket")
 	}
 }
