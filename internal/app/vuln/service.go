@@ -204,10 +204,7 @@ func (s *Service) FixPlan(ctx context.Context, operator *model.User, agentID uin
 		// rpm/dnf 系按族判定；deb 系与未识别 family 保守回落 apt-get。
 		manager = "dnf"
 	}
-	names := make([]string, 0, len(items))
-	for _, name := range order {
-		names = append(names, name)
-	}
+	names := append([]string(nil), order...)
 	command := ""
 	if len(names) > 0 {
 		command = fmt.Sprintf("%s install -y -- %s", manager, strings.Join(names, " "))
