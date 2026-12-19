@@ -52,7 +52,7 @@ type OpsTask struct {
 	ID          uint64 `gorm:"primaryKey" json:"id"`
 	ProjectID   uint64 `gorm:"not null;index" json:"project_id"`
 	Action      string `gorm:"size:32;not null;index" json:"action"`
-	Status      string `gorm:"size:24;not null;index" json:"status"`
+	Status      string `gorm:"size:24;not null;index;index:idx_ops_task_status_finished,priority:1" json:"status"`
 	PayloadJSON string `gorm:"type:text" json:"-"`
 	Summary     string `gorm:"size:255" json:"summary"`
 	CreatorID   uint64 `gorm:"not null;default:0" json:"creator_id"`
@@ -61,7 +61,7 @@ type OpsTask struct {
 	// 供节点侧按 (task_id, attempt_id) 幂等去重（issue #3 / manage-agent#3）。
 	AttemptID  int        `gorm:"not null;default:1" json:"attempt_id"`
 	CreatedAt  time.Time  `json:"created_at"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	FinishedAt *time.Time `gorm:"index:idx_ops_task_status_finished,priority:2" json:"finished_at,omitempty"`
 }
 
 func (OpsTask) TableName() string { return "ops_tasks" }

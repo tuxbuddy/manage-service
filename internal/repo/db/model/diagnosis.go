@@ -70,7 +70,7 @@ type DiagnosisTask struct {
 	// agent_uuid，IP 变更不影响历史任务/证据的引用。
 	ResourceID string `gorm:"size:64;index" json:"resource_id"`
 	Template   string `gorm:"size:32;not null;index" json:"template"`
-	Status     string `gorm:"size:16;not null;index:idx_diagnosis_agent_status;index:idx_diagnosis_status_leased,priority:1" json:"status"`
+	Status     string `gorm:"size:16;not null;index:idx_diagnosis_agent_status;index:idx_diagnosis_status_leased,priority:1;index:idx_diagnosis_status_updated,priority:1" json:"status"`
 	// ParamsJSON 目标过滤条件（pid/cgroup/container/iface）与采样频率等；
 	// 只承载参数值，不承载任何可执行内容。
 	ParamsJSON string `gorm:"type:text" json:"-"`
@@ -110,7 +110,7 @@ type DiagnosisTask struct {
 	StartedAt       *time.Time `json:"started_at,omitempty"`
 	FinishedAt      *time.Time `json:"finished_at,omitempty"`
 	CreatedAt       time.Time  `gorm:"index" json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	UpdatedAt       time.Time  `gorm:"index:idx_diagnosis_status_updated,priority:2" json:"updated_at"`
 }
 
 func (DiagnosisTask) TableName() string { return "diagnosis_tasks" }

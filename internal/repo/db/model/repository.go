@@ -94,7 +94,7 @@ type RepositoryTask struct {
 	ProjectID     uint64 `gorm:"not null;default:0;index" json:"project_id"`
 	StorageNodeID uint64 `gorm:"not null;default:0;index" json:"storage_node_id"`
 	Type          string `gorm:"size:32;not null;index" json:"type"`
-	Status        string `gorm:"size:16;not null;index" json:"status"`
+	Status        string `gorm:"size:16;not null;index;index:idx_repo_task_status_finished,priority:1" json:"status"`
 	Summary       string `gorm:"size:255" json:"summary"`
 	Detail        string `gorm:"type:text" json:"detail"`
 	Total         int32  `gorm:"not null;default:0" json:"total"`
@@ -109,7 +109,7 @@ type RepositoryTask struct {
 	// 旧持有者租约被接管后，凭 token 可识别并拒绝其迟到写入。
 	FencingToken uint64    `gorm:"not null;default:0" json:"fencing_token,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
-	FinishedAt   time.Time `json:"finished_at"`
+	FinishedAt   time.Time `gorm:"index:idx_repo_task_status_finished,priority:2" json:"finished_at"`
 }
 
 func (RepositoryTask) TableName() string {

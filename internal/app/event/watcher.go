@@ -12,6 +12,8 @@ package event
 
 import (
 	"context"
+	"math/rand"
+	"sync"
 	"time"
 
 	"github.com/oekit/logx"
@@ -52,9 +54,48 @@ type Watcher struct {
 	agentSeq  map[uint64]uint64
 	// watermarks 各任务表的增量水位（time.Time 零值 = 未播种）。
 	taskWatermark time.Time
-	// emitted 任务终态去重（进程内）：(event_id) 已发过不再发。
-	// event_id 本身是内容哈希——跨重启由投递表唯一索引兜底。
-	emitted map[string]bool
+	// emitted 任务终态去重（进程内有界集合，issue #101）：(event_id)
+	// 已发过不再发；超过 emittedMaxEntries 后按 FIFO 淘汰最旧条目。
+	// event_id 本身是内容哈希——跨重启由投递表唯一索引兜底，本集合只
+	// 服务「15 秒水位窗口内的重复扫描」这一短期去重，FIFO 淘汰不会造成
+	// 重复事件（窗口内的条目远小于上限）。
+	emitted emittedSet
+}
+
+// emittedMaxEntries 去重集合上限（issue #101：此前只增不减，随进程寿命
+// 无界增长）。10000 ≫ 单轮扫描上限 500×4 表，去重语义不受影响。
+const emittedMaxEntries = 10000
+
+// emittedSet 有上界的去重集合：map 判重 + FIFO 顺序淘汰最旧条目。
+// 巡检器单 goroutine 运行，加锁只为测试并发安全。
+type emittedSet struct {
+	mu    sync.Mutex
+	set   map[string]struct{}
+	order []string
+}
+
+func (e *emittedSet) add(id string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.set == nil {
+		e.set = map[string]struct{}{}
+	}
+	if _, ok := e.set[id]; ok {
+		return false
+	}
+	e.set[id] = struct{}{}
+	e.order = append(e.order, id)
+	for len(e.order) > emittedMaxEntries {
+		delete(e.set, e.order[0])
+		e.order = e.order[1:]
+	}
+	return true
+}
+
+func (e *emittedSet) size() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.set)
 }
 
 // NewWatcher 构造巡检器。
@@ -73,7 +114,6 @@ func NewWatcher(bus *Bus, cfg WatcherConfig) *Watcher {
 		cfg:       cfg,
 		agentPrev: map[uint64]bool{},
 		agentSeq:  map[uint64]uint64{},
-		emitted:   map[string]bool{},
 	}
 }
 
@@ -94,14 +134,24 @@ func (w *Watcher) RunAgentWatch(ctx context.Context) {
 }
 
 // RunTaskWatch 常驻任务终态巡检。
+//
+// 间隔加抖动（issue #101）：固定间隔会让各副本/各巡检器在同一时刻一起
+// 打出四条「水位增量」查询（对齐成突发的对照组实测会把写锁排队放大），
+// ±20% 抖动把多副本的扫描在时间轴上摊开。
 func (w *Watcher) RunTaskWatch(ctx context.Context) {
-	ticker := time.NewTicker(w.cfg.TaskInterval)
-	defer ticker.Stop()
+	interval := w.cfg.TaskInterval
+	jitter := interval / 5
 	for {
+		delay := interval - jitter/2
+		if jitter > 0 {
+			delay += time.Duration(rand.Int63n(int64(jitter)))
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			if err := w.RunTaskOnce(ctx); err != nil && ctx.Err() == nil {
 				logx.Warn("event task watch failed", logx.ErrKey, err)
 			}
@@ -224,10 +274,9 @@ func (w *Watcher) RunTaskOnce(ctx context.Context) error {
 
 	emit := func(eventType string, key string, row dao.TerminalRow, extra map[string]any) {
 		id := ContentEventID(eventType, key, row.Status)
-		if w.emitted[id] {
+		if !w.emitted.add(id) {
 			return
 		}
-		w.emitted[id] = true
 		data := map[string]any{
 			"status":     row.Status,
 			"project_id": row.ProjectID,

@@ -456,3 +456,28 @@ func (c *eventCollector) snapshot() []Event {
 	copy(out, c.events)
 	return out
 }
+
+// TestEmittedSetBounded issue #101：任务终态去重集合有上界——超过上限后
+// FIFO 淘汰最旧条目，size 不随写入次数无界增长；重复 id 仍判重。
+func TestEmittedSetBounded(t *testing.T) {
+	var s emittedSet
+	for i := 0; i < emittedMaxEntries+500; i++ {
+		if !s.add("event-" + strconv.Itoa(i)) {
+			t.Fatalf("new id %d must be added", i)
+		}
+	}
+	if got := s.size(); got != emittedMaxEntries {
+		t.Fatalf("size after overflow = %d, want bounded at %d", got, emittedMaxEntries)
+	}
+	// 淘汰的是最旧条目：event-0 应已不在集合内。
+	if s.add("event-0") != true {
+		t.Fatal("evicted oldest id must be addable again")
+	}
+	// 未淘汰的近期条目仍去重。
+	if s.add("event-" + strconv.Itoa(emittedMaxEntries+400)) {
+		t.Fatal("recent id must be deduplicated")
+	}
+	if s.add("event-0") {
+		t.Fatal("just re-added id must be deduplicated")
+	}
+}
