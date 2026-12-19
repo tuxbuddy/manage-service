@@ -145,6 +145,66 @@ func (r *AgentRepository) ListByProject(ctx context.Context, projectID uint64) (
 	return agents, nil
 }
 
+// AgentOverviewCounts 是项目概览聚合结果（口径与 instance.Overview 一致）。
+type AgentOverviewCounts struct {
+	MachineCount      int64 `gorm:"column:machine_count"`
+	PhysicalCount     int64 `gorm:"column:physical_count"`
+	VirtualCount      int64 `gorm:"column:virtual_count"`
+	AgentInstalled    int64 `gorm:"column:agent_installed_count"`
+	PhysicalInstalled int64 `gorm:"column:physical_installed_count"`
+	VirtualInstalled  int64 `gorm:"column:virtual_installed_count"`
+	AgentMissing      int64 `gorm:"column:agent_missing_count"`
+	BlockedCount      int64 `gorm:"column:blocked_count"`
+	OnlineCount       int64 `gorm:"column:online_count"`
+	OfflineCount      int64 `gorm:"column:offline_count"`
+}
+
+// overviewOnlineWindowExpr 返回「最近心跳在窗口内」的 SQL 条件与参数。
+// SQLite 的时间列格式不统一，沿用 onlineCondition 的 epoch 秒比较；其余方言
+// 直接比较时间列（驱动统一会话时区）。
+func (r *AgentRepository) overviewOnlineWindowExpr(cutoff time.Time) (string, []any) {
+	if r.db != nil && r.db.Dialector != nil && r.db.Dialector.Name() == "sqlite" {
+		return "COALESCE(CAST(strftime('%s', last_seen_at) AS INTEGER), 0) >= ?", []any{cutoff.Unix()}
+	}
+	return "last_seen_at >= ?", []any{cutoff}
+}
+
+// OverviewCounts 用单条聚合 SQL 计算项目概览计数，替代「全量 SELECT * agents
+// 后在 Go 侧循环」。口径与旧实现一致：
+//   - blocked 节点计入 offline_count，不计 online；
+//   - 其余节点：已安装 agent 且 last_seen_at 在离线阈值内为 online，否则 offline；
+//   - init_count 即未安装 agent 的资产数（agent_missing_count）。
+func (r *AgentRepository) OverviewCounts(ctx context.Context, projectID uint64, offlineThreshold time.Duration) (*AgentOverviewCounts, error) {
+	cutoff := time.Now().UTC().Add(-offlineThreshold)
+	windowExpr, windowArgs := r.overviewOnlineWindowExpr(cutoff)
+	aggregateSQL := `COUNT(*) AS machine_count,
+		COALESCE(SUM(CASE WHEN server_sub_type = 'physical' THEN 1 ELSE 0 END), 0) AS physical_count,
+		COALESCE(SUM(CASE WHEN server_sub_type = 'virtual' THEN 1 ELSE 0 END), 0) AS virtual_count,
+		COALESCE(SUM(CASE WHEN agent_installed = ? THEN 1 ELSE 0 END), 0) AS agent_installed_count,
+		COALESCE(SUM(CASE WHEN agent_installed = ? AND server_sub_type = 'physical' THEN 1 ELSE 0 END), 0) AS physical_installed_count,
+		COALESCE(SUM(CASE WHEN agent_installed = ? AND server_sub_type = 'virtual' THEN 1 ELSE 0 END), 0) AS virtual_installed_count,
+		COALESCE(SUM(CASE WHEN agent_installed = ? THEN 0 ELSE 1 END), 0) AS agent_missing_count,
+		COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS blocked_count,
+		COALESCE(SUM(CASE WHEN status = ? THEN 0 WHEN agent_installed = ? AND ` + windowExpr + ` THEN 1 ELSE 0 END), 0) AS online_count,
+		COALESCE(SUM(CASE WHEN status = ? THEN 1 WHEN agent_installed = ? AND ` + windowExpr + ` THEN 0 ELSE 1 END), 0) AS offline_count`
+	args := []any{
+		true, true, true, true,
+		model.AgentStatusBlocked,
+		model.AgentStatusBlocked, true,
+	}
+	args = append(args, windowArgs...)
+	args = append(args, model.AgentStatusBlocked, true)
+	args = append(args, windowArgs...)
+	var out AgentOverviewCounts
+	if err := r.db.WithContext(ctx).Model(&model.Agent{}).
+		Select(aggregateSQL, args...).
+		Where("project_id = ?", projectID).
+		Scan(&out).Error; err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // CountByProject 统计项目下节点数（含未分配时 projectID=0）。
 func (r *AgentRepository) CountByProject(ctx context.Context, projectID uint64) (int64, error) {
 	var total int64

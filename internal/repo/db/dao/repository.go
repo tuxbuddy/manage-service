@@ -67,6 +67,16 @@ func (r *RepositoryRepository) ListByProject(ctx context.Context, projectID uint
 	return repos, total, nil
 }
 
+// CountByProject 统计项目下仓库数（概览用，避免 page_size=1 的列表查询）。
+func (r *RepositoryRepository) CountByProject(ctx context.Context, projectID uint64) (int64, error) {
+	var total int64
+	if err := r.db.WithContext(ctx).Model(&model.Repository{}).
+		Where("project_id = ?", projectID).Count(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
 func (r *RepositoryRepository) Update(ctx context.Context, id uint64, fields map[string]any) error {
 	return r.db.WithContext(ctx).Model(&model.Repository{}).Where("id = ?", id).Updates(fields).Error
 }

@@ -31,6 +31,9 @@ fi
 export AUTH_JWT_SECRET="${AUTH_JWT_SECRET:-perf1000-only-secret}"
 export ADMIN_INITIAL_PASSWORD="${ADMIN_INITIAL_PASSWORD:-$PASSWORD}"
 export AGENT_REGISTER_TOKEN="${AGENT_REGISTER_TOKEN:-perf1000-agent-token}"
+# issue #66 后 /metrics 需 Bearer token，未配置则关闭；压测默认开启，保证
+# goroutine/RSS/审计队列水位/BPF 计数可观测（issue #91）。
+export METRICS_TOKEN="${METRICS_TOKEN:-perf1000-metrics-token}"
 export LOG_LEVEL=warn
 
 echo "workdir: $WORKDIR (server log: $WORKDIR/server.log)"

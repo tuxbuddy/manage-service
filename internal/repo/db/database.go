@@ -1,8 +1,11 @@
 package db
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormLogger "gorm.io/gorm/logger"
+	gormutils "gorm.io/gorm/utils"
 )
 
 var DB *gorm.DB
@@ -65,17 +69,105 @@ func sqliteDSN(path string) string {
 
 // gormLoggerOption 控制 GORM 日志：生产（info 及以上）只记录慢 SQL/错误，
 // 避免 INFO 级逐条完整 SQL（尤其大 batch INSERT）把日志/IO 放大；debug 模式保留全量 SQL。
+// maxLoggedSQLLen 是慢 SQL/错误 SQL 日志中单条语句的最大字节数。批量 INSERT
+// 失败时原文可达数 KB~数十 KB（issue #89 实测 4.58MB/2000 条），截断可避免
+// 日志写放大反过来拖慢服务。
+const maxLoggedSQLLen = 1024
+
+// truncateSQLForLog 截断过长 SQL 并标注原始字节数；不超过上限原样返回。
+func truncateSQLForLog(sql string, max int) string {
+	if max <= 0 || len(sql) <= max {
+		return sql
+	}
+	return fmt.Sprintf("%s... (truncated, total %d bytes)", sql[:max], len(sql))
+}
+
+// truncatingGormLogger 直接实现 gorm logger.Interface（语义对齐 gormx.Logger）：
+// 在 Trace 中截断过长 SQL，避免错误/慢查询日志输出完整多行批处理语句，同时
+// 保持 caller 为真实 DAO 调用点（多包一层 wrapper 会让 caller 指向本文件）。
+type truncatingGormLogger struct {
+	log    logx.Logger
+	config gormLogger.Config
+	maxSQL int
+}
+
+func newTruncatingGormLogger(cfg gormLogger.Config, maxSQL int) *truncatingGormLogger {
+	return &truncatingGormLogger{log: logx.Delegating("gormx"), config: cfg, maxSQL: maxSQL}
+}
+
+func (l *truncatingGormLogger) LogMode(level gormLogger.LogLevel) gormLogger.Interface {
+	cp := *l
+	cp.config.LogLevel = level
+	return &cp
+}
+
+func (l *truncatingGormLogger) Info(ctx context.Context, msg string, data ...any) {
+	l.log.CtxInfof(ctx, msg, data...)
+}
+
+func (l *truncatingGormLogger) Warn(ctx context.Context, msg string, data ...any) {
+	l.log.CtxWarnf(ctx, msg, data...)
+}
+
+func (l *truncatingGormLogger) Error(ctx context.Context, msg string, data ...any) {
+	l.log.CtxErrorf(ctx, msg, data...)
+}
+
+func (l *truncatingGormLogger) Trace(ctx context.Context, begin time.Time, fc func() (string, int64), err error) {
+	if l.config.LogLevel <= gormLogger.Silent {
+		return
+	}
+	elapsed := time.Since(begin)
+	caller := gormutils.FileWithLineNum()
+	elapsedMs := float64(elapsed.Nanoseconds()) / 1e6
+	emit := func(level gormLogger.LogLevel, msg string, extra ...any) {
+		sql, rows := fc()
+		fields := make([]any, 0, 8+len(extra))
+		fields = append(fields,
+			"caller", caller,
+			"elapsed_ms", elapsedMs,
+			"rows", formatGormRows(rows),
+			"sql", truncateSQLForLog(sql, l.maxSQL),
+		)
+		fields = append(fields, extra...)
+		switch level {
+		case gormLogger.Error:
+			l.log.CtxError(ctx, msg, fields...)
+		case gormLogger.Warn:
+			l.log.CtxWarn(ctx, msg, fields...)
+		default:
+			l.log.CtxInfo(ctx, msg, fields...)
+		}
+	}
+	switch {
+	case err != nil && l.config.LogLevel >= gormLogger.Error &&
+		(!errors.Is(err, gormLogger.ErrRecordNotFound) || !l.config.IgnoreRecordNotFoundError):
+		emit(gormLogger.Error, "SQL error", logx.ErrKey, err)
+	case elapsed > l.config.SlowThreshold && l.config.SlowThreshold != 0 && l.config.LogLevel >= gormLogger.Warn:
+		emit(gormLogger.Warn, "slow SQL", "threshold", l.config.SlowThreshold.String())
+	case l.config.LogLevel == gormLogger.Info:
+		emit(gormLogger.Info, "SQL")
+	}
+}
+
+func formatGormRows(rows int64) string {
+	if rows == -1 {
+		return "-"
+	}
+	return strconv.FormatInt(rows, 10)
+}
+
 func gormLoggerOption() gormx.OpenOption {
 	level := gormLogger.Warn
 	if conf.GlobalConfig != nil && strings.EqualFold(strings.TrimSpace(conf.GlobalConfig.Log.Level), "debug") {
 		level = gormLogger.Info
 	}
-	return gormx.WithLogger(gormx.NewLogger(gormLogger.Config{
+	return gormx.WithLogger(newTruncatingGormLogger(gormLogger.Config{
 		SlowThreshold:             200 * time.Millisecond,
 		LogLevel:                  level,
 		IgnoreRecordNotFoundError: true,
 		Colorful:                  false,
-	}))
+	}, maxLoggedSQLLen))
 }
 
 // isSQLiteBusy 判断建连失败是否属于 SQLite 写锁竞争（可重试）。

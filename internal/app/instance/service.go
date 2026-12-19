@@ -214,51 +214,30 @@ func (s *Service) Overview(ctx context.Context, operator *model.User, projectID 
 	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
 		return nil, err
 	}
-	agents, err := s.agents.ListByProject(ctx, projectID)
-	if err != nil {
-		return nil, apperrors.Wrap(apperrors.CodeDBError, "list agents failed", err)
-	}
-	// 在线状态直接由已加载的行推导（与 agent.onlineOf 同一规则），
-	// 此前每个 agent 再走一次 Get 的 N+1 查询已去除。
 	offlineThreshold := agentsvc.DefaultOfflineThreshold
 	if conf.GlobalConfig != nil && conf.GlobalConfig.Agent.OfflineThresholdSec > 0 {
 		offlineThreshold = time.Duration(conf.GlobalConfig.Agent.OfflineThresholdSec) * time.Second
 	}
-	out := &Overview{ProjectID: projectID, StatusCount: map[string]int64{}}
-	for _, agent := range agents {
-		out.MachineCount++
-		switch agent.ServerSubType {
-		case "physical":
-			out.PhysicalCount++
-		case "virtual":
-			out.VirtualCount++
-		}
-		if agent.AgentInstalled {
-			out.AgentInstalled++
-			switch agent.ServerSubType {
-			case "physical":
-				out.PhysicalInstalled++
-			case "virtual":
-				out.VirtualInstalled++
-			}
-		} else {
-			out.AgentMissing++
-		}
-		if agent.Status == model.AgentStatusBlocked {
-			out.BlockedCount++
-			out.OfflineCount++
-			continue
-		}
-		if agent.AgentInstalled && time.Since(agent.LastSeenAt) <= offlineThreshold {
-			out.OnlineCount++
-		} else {
-			out.OfflineCount++
-		}
+	// 单条聚合 SQL 计算全部计数，避免每次 overview 全量 SELECT * agents
+	// （含大 JSON 列）再在 Go 侧循环；节点数到万级时 O(N) 读取会线性放大（issue #90）。
+	counts, err := s.agents.OverviewCounts(ctx, projectID, offlineThreshold)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "aggregate agents failed", err)
+	}
+	out := &Overview{
+		ProjectID:         projectID,
+		MachineCount:      counts.MachineCount,
+		PhysicalCount:     counts.PhysicalCount,
+		VirtualCount:      counts.VirtualCount,
+		PhysicalInstalled: counts.PhysicalInstalled,
+		VirtualInstalled:  counts.VirtualInstalled,
+		AgentInstalled:    counts.AgentInstalled,
+		AgentMissing:      counts.AgentMissing,
+		BlockedCount:      counts.BlockedCount,
+		OnlineCount:       counts.OnlineCount,
+		OfflineCount:      counts.OfflineCount,
 	}
 	// status_count 的契约是「在线维度」：{init, online, offline}。
-	// 此前这里填的是 CountByStatus 的准入状态聚合（{allowed, blocked}），
-	// 而控制台 HostList.vue 读的是 status_count.online / .offline / .init，
-	// key 对不上 ⇒ 统计卡片恒显示 0（后端 online_count 本身是对的）。
 	// init = 已录入但未安装 agent 的资产，与 AgentMissing 同义。
 	out.InitCount = out.AgentMissing
 	out.StatusCount = map[string]int64{
@@ -267,7 +246,7 @@ func (s *Service) Overview(ctx context.Context, operator *model.User, projectID 
 		"offline": out.OfflineCount,
 	}
 	out.ClusterCount, _ = s.clusters.CountByProject(ctx, projectID)
-	if _, total, err := s.repos.ListByProject(ctx, projectID, 1, 1, "", ""); err == nil {
+	if total, err := s.repos.CountByProject(ctx, projectID); err == nil {
 		out.RepositoryCount = total
 	}
 	return out, nil

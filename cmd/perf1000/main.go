@@ -366,6 +366,9 @@ func (a *api) scrapeMetrics() (queueSample, error) {
 		return sample, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return sample, fmt.Errorf("metrics HTTP %d (METRICS_TOKEN 未配置时 /metrics 默认关闭)", resp.StatusCode)
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
 		return sample, err
@@ -596,6 +599,10 @@ func main() {
 
 	a := newAPI(*base)
 	a.agentToken = *agentToken
+	if strings.TrimSpace(os.Getenv("METRICS_TOKEN")) == "" {
+		fmt.Fprintln(os.Stderr, "warn: METRICS_TOKEN is not set; /metrics is disabled by default (set it to collect queue/resource metrics)")
+	}
+	var metricsErrors atomic.Int64
 
 	// ---- 阶段 1：登录与项目 ----
 	if err := a.login(*username, *password); err != nil {
@@ -614,6 +621,7 @@ func main() {
 	// 装配前水位：把「注册突发期」的审计丢弃与稳态窗口分开归因。
 	preSetup, err := a.scrapeMetrics()
 	if err != nil {
+		metricsErrors.Add(1)
 		fmt.Printf("warn: pre-setup metrics scrape failed: %v\n", err)
 	}
 
@@ -637,6 +645,7 @@ func main() {
 	rec.windowStart = time.Now()
 	baseline, err := a.scrapeMetrics()
 	if err != nil {
+		metricsErrors.Add(1)
 		fmt.Printf("warn: baseline metrics scrape failed: %v\n", err)
 	}
 	samples := []queueSample{baseline}
@@ -661,6 +670,8 @@ func main() {
 					sampleMu.Lock()
 					samples = append(samples, s)
 					sampleMu.Unlock()
+				} else {
+					metricsErrors.Add(1)
 				}
 			}
 		}
@@ -850,6 +861,8 @@ func main() {
 		sampleMu.Lock()
 		samples = append(samples, s)
 		sampleMu.Unlock()
+	} else {
+		metricsErrors.Add(1)
 	}
 
 	// ---- 阶段 4：心跳新鲜度与报告 ----
@@ -859,7 +872,7 @@ func main() {
 	queue.AuditDroppedBeforeWindow = setupDrops
 
 	printReport(setup, wall, rows, queue, fresh, len(ids),
-		rec.curve(*bucket), bucket.String())
+		rec.curve(*bucket), bucket.String(), metricsErrors.Load())
 	if *jsonOut != "" {
 		report := map[string]any{
 			"env": map[string]any{
@@ -867,7 +880,8 @@ func main() {
 				"heartbeat_every": heartbeatEvery.String(), "metrics_every": metricsEvery.String(),
 				"telemetry_every": telemetryEvery.String(),
 				"console_workers": *consoleWorkers, "task_every": taskEvery.String(),
-				"console_every": consoleEvery.String(),
+				"console_every":         consoleEvery.String(),
+				"metrics_scrape_errors": metricsErrors.Load(),
 			},
 			"setup_ns":  setup.Elapsed.Nanoseconds(),
 			"wall_ns":   wall.Nanoseconds(),
@@ -1049,7 +1063,7 @@ func shortClass(name string) string {
 // printReport 人读报告（docs/PERF_1000.md 的数据来源）。
 func printReport(setup setupResult, wall time.Duration, rows []classRow,
 	queue queueSummary, fresh freshnessReport, agents int,
-	curve []curveRow, bucketStr string,
+	curve []curveRow, bucketStr string, metricsErrors int64,
 ) {
 	fmt.Println()
 	fmt.Println("=== perf1000 report ===")
@@ -1101,6 +1115,9 @@ func printReport(setup setupResult, wall time.Duration, rows []classRow,
 		queue.AuditDepthMax, queue.AuditDroppedDelta, queue.AuditDroppedBeforeWindow,
 		queue.AuditDroppedTotal, queue.GoroutinesMax,
 		float64(queue.ResidentBytesMax)/(1<<20), queue.BPFTelemetryDelta, queue.Samples)
+	if metricsErrors > 0 {
+		fmt.Printf("WARN: /metrics scrape failed %d time(s); queue/resource metrics may be zero (set METRICS_TOKEN)\n", metricsErrors)
+	}
 	fmt.Printf("心跳新鲜度: agents=%d age p50=%s p99=%s max=%s (≥180s: %d)\n",
 		fresh.Agents, fresh.P50Age.Round(time.Second), fresh.P99Age.Round(time.Second),
 		fresh.MaxAge.Round(time.Second), fresh.OfflineLike)

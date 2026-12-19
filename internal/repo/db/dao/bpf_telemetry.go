@@ -99,20 +99,30 @@ func (r *BPFTelemetryRepository) InsertRollups(ctx context.Context,
 // rollupTerminatedAddExpr 返回「terminated_total + 新值」的 SQL 表达式
 // （按方言拼装，语义同 rollupCountAddExpr）。
 func rollupTerminatedAddExpr(dialect string) string {
-	if dialect == "mysql" {
+	switch dialect {
+	case "mysql":
 		return "terminated_total + VALUES(terminated_total)"
+	case "postgres":
+		// PostgreSQL 的 ON CONFLICT DO UPDATE 中未限定目标表列名会与 excluded
+		// 同名列产生歧义（SQLSTATE 42702），必须用目标表名限定引用。
+		return `bpf_histogram_rollups."terminated_total" + excluded."terminated_total"`
+	default:
+		return "terminated_total + excluded.terminated_total"
 	}
-	return "terminated_total + excluded.terminated_total"
 }
 
 // rollupCountAddExpr 返回「count + 新值」的 SQL 表达式（按方言拼装）：
 // MySQL 的 ON DUPLICATE KEY UPDATE 用 VALUES(col)，其余方言用 excluded.col。
 // 表达式内不绑参数（bind 参数无法承载 excluded/VALUES 引用）。
 func rollupCountAddExpr(dialect string) string {
-	if dialect == "mysql" {
+	switch dialect {
+	case "mysql":
 		return "count + VALUES(count)"
+	case "postgres":
+		return `bpf_histogram_rollups."count" + excluded."count"`
+	default:
+		return "count + excluded.count"
 	}
-	return "count + excluded.count"
 }
 
 // ListRollupBuckets 查询 rollup 分布行与总量行（按 observed_at 升序）。
