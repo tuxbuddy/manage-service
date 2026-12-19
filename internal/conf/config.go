@@ -160,6 +160,10 @@ type VulnConfig struct {
 	MaxPackagesPerAgent int `yaml:"max_packages_per_agent"`
 	// QueryBatchSize 每次 querybatch 携带的查询数（缺省 500，OSV 上限 1000）。
 	QueryBatchSize int `yaml:"query_batch_size"`
+	// RemediationEnabled 修复下发总开关（VULN_REMEDIATION_ENABLED，缺省
+	// false）：门控漏洞修复计划执行（TuxBuddy#32 分期 2，issue #114）。
+	// 开启后仍需控制台对每次下发显式确认（双门控，照 ALERT_AUTODIAG 模式）。
+	RemediationEnabled bool `yaml:"remediation_enabled"`
 }
 
 // AIConfig 是会话附件的本地兼容存储配置（LLM/会话字段已随 #4 移除，

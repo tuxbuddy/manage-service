@@ -350,18 +350,18 @@
 ## 全量路由清单统计（issue #13）
 
 <!-- route-inventory:begin 以下内容由 go test ./internal/transport/http/routeinv -update 生成，勿手改 -->
-清单文件：[`routes.json`](routes.json)（机器可读，共 436 条；每条含 method/path/domain/source/contract/auth/risk/listeners/handler）。
+清单文件：[`routes.json`](routes.json)（机器可读，共 438 条；每条含 method/path/domain/source/contract/auth/risk/listeners/handler）。
 采集方式：构造不监听端口的 Hertz 实例，调用与生产相同的 `cmd/server/bootstrap.RegisterMainRoutes/RegisterAgentRoutes` 遍历路由树；
 校验：`go test ./internal/transport/http/routeinv -run TestRoutesInventory`（CI 全量 `go test ./...` 覆盖），清单与实际注册不一致即判红；重新生成加 `-update`。
 
 | 来源 source | 路由数 | 契约 contract | 说明 |
 |---|---:|---|---|
 | idl | 52 | idl | `idl/*.proto` 定义 + hz 生成（gen/http） |
-| parity | 332 | manual | parity 层手写，契约只在代码里——IDL 迁移缺口 |
+| parity | 334 | manual | parity 层手写，契约只在代码里——IDL 迁移缺口 |
 | legacy-mirror | 4 | legacy-mirror | `/repo/*` 仓库文件镜像（mirror 包） |
 | legacy-trpc | 42 | legacy-mirror | `/trpc.*` 旧契约兼容入口（legacytrpc 包） |
 | infra | 6 | infra | 探活 / 构建版本 / Prometheus 指标 |
-| **合计** | **436** | | |
+| **合计** | **438** | | |
 
 按域（domain = handler 所在源文件/包，未命中规则即判红）：
 
@@ -413,11 +413,11 @@
 | terminal | 7 | manual=7 |
 | user | 2 | legacy-mirror=2 |
 | verification | 5 | manual=5 |
-| vuln | 5 | manual=5 |
+| vuln | 7 | manual=7 |
 
-鉴权分布：agent-token=23 inbound-token=2 metrics-token=1 node-token=6 public=24 trpc-token=42 user=338
+鉴权分布：agent-token=23 inbound-token=2 metrics-token=1 node-token=6 public=24 trpc-token=42 user=340
 
-风险分布：admin=32 read=188 write=216
+风险分布：admin=32 read=189 write=217
 
 <!-- route-inventory:end -->
 
@@ -439,3 +439,20 @@
 清单永远由扫描生成、不手改：`go test ./internal/transport/http/routeinv`（CI 全量
 `go test ./...` 覆盖）对「实际注册路由 vs `docs/routes.json`」逐字节比对，
 另检 parity 包存在但未接线的 `Register*`（死代码/漏注册）。
+
+## CVE 发现与修复面（TuxBuddy#32 分期 1/2，2026-12-19）
+
+`parity/vuln.go`（domain=vuln，7 条路由）：项目维度发现列表/概览/扫描历史、
+手动触发扫描、节点维度发现列表、修复计划预览、修复下发。
+
+- **匹配模型**：节点包清单（`instance_packages`）在控制面集中匹配 OSV
+  `querybatch`，漏洞库不下发节点；按节点对账（新增/续在/解决），
+  无清单节点跳过对账（防上报失败误报 resolved）。
+- **开关（全部缺省关）**：`VULN_SCAN_ENABLED`（关 = 零外呼零 goroutine）、
+  `VULN_SCAN_INTERVAL_HOURS`（定时周期，领导门多副本安全）、
+  `VULN_REMEDIATION_ENABLED`（修复下发总开关，开启后仍需控制台显式确认）。
+- **修复通道**：复用 ops `package_install`（`vuln.Service.Remediate` 只做
+  门控/聚合/校验，项目管理员权限由 ops 域再校验一次）。
+- **已知口径**：rpm 版本匹配 epoch 丢弃；严重度取 OSV database_specific，
+  缺失落 UNKNOWN 不本地算分；centos/opencloudos/kylin 显式 unsupported
+  （OCSA 接入 = #113）。用户指南见 manage 仓 `website/docs/user-guide/vulns.md`。

@@ -70,11 +70,12 @@ var loaded *Services
 // Init 构造并装载领域服务集合（进程内一次；读 conf.GlobalConfig）。
 func Init() {
 	agentSvc := agent.NewService()
+	opsSvc := opssvc.NewService()
 	loaded = &Services{
 		Instance:     instancesvc.NewService(),
 		Agent:        agentSvc,
 		Artifact:     artifactsvc.NewService(),
-		Ops:          opssvc.NewService(),
+		Ops:          opsSvc,
 		Diagnosis:    diagnosisapp.NewService(),
 		Metric:       metricsvc.NewService(),
 		Org:          orgsvc.NewService(),
@@ -92,7 +93,7 @@ func Init() {
 		K8s:          k8ssvc.NewService(),
 		TopK:         toptelemetry.NewService(),
 		Relay:        relaysvc.NewService(agentSvc),
-		Vuln:         vulnsvc.NewService(),
+		Vuln:         vulnsvc.NewService(opsSvc),
 	}
 	// 内置资源 Provider 装配（#7 / #40）：agents（inventory → linux.host）
 	// 与 k8s（节点侧只读采集 → k8s.node / container.instance）。幂等：

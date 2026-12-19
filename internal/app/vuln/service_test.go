@@ -59,7 +59,8 @@ func newVulnTestEnv(t *testing.T, handler http.HandlerFunc) (*Service, *model.Us
 	if err != nil {
 		t.Fatalf("create project: %v", err)
 	}
-	svc := NewService()
+	// ops 传 nil：NewService 回退自建实例（测试形态），复用本用例内存库。
+	svc := NewService(nil)
 	return svc, admin, proj.ID, &requests
 }
 
@@ -285,4 +286,115 @@ func contains(haystack, needle string) bool {
 		}
 	}
 	return false
+}
+
+// 修复面（#114）：计划按包聚合 + OS family 推导包管理器；下发双门控
+// （remediation_enabled 总开关 + finding 归属校验）。
+func TestFixPlanAndRemediate(t *testing.T) {
+	svc, admin, projectID, _ := newVulnTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Queries []osvQuery `json:"queries"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		results := make([][]*osvVuln, 0, len(body.Queries))
+		for _, q := range body.Queries {
+			if q.Package.Name == "curl" {
+				results = append(results, []*osvVuln{{
+					ID: "GHSA-test-1", Aliases: []string{"CVE-2026-9999"},
+					DatabaseSpecific: map[string]any{"severity": "high"},
+					Affected: []osvAffected{{
+						Package: osvPackage{Name: "curl", Ecosystem: q.Package.Ecosystem},
+						Ranges:  []osvRange{{Events: []map[string]any{{"fixed": "9.9.9"}}}},
+					}},
+				}})
+			} else {
+				results = append(results, nil)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
+	})
+	ctx := context.Background()
+
+	debAgent := seedAgent(t, svc, projectID, "ubuntu", "24.04", []model.InstancePackage{
+		{Name: "curl", Version: "8.5.0", Release: "2ubuntu10.1", Arch: "amd64", Source: "deb"},
+	})
+	if _, err := svc.TriggerScan(ctx, admin, projectID); err != nil {
+		t.Fatalf("trigger: %v", err)
+	}
+	waitRunFinished(t, svc, projectID)
+
+	plan, err := svc.FixPlan(ctx, admin, debAgent)
+	if err != nil {
+		t.Fatalf("fix plan: %v", err)
+	}
+	if plan.PackageManager != "apt-get" || len(plan.Items) != 1 || plan.Items[0].PackageName != "curl" {
+		t.Fatalf("plan = %+v", plan)
+	}
+	if plan.Items[0].CVEIDs[0] != "CVE-2026-9999" || plan.Items[0].FixedVersions[0] != "9.9.9" {
+		t.Fatalf("plan item = %+v", plan.Items[0])
+	}
+	if plan.Command != "apt-get install -y -- curl" {
+		t.Fatalf("command = %q", plan.Command)
+	}
+	// 总开关缺省关。
+	if plan.RemediationEnabled {
+		t.Fatal("remediation must default to disabled")
+	}
+	if _, _, err := svc.Remediate(ctx, admin, debAgent, plan.Items[0].FindingIDs); err == nil {
+		t.Fatal("remediate must be rejected while disabled")
+	}
+
+	// 开启总开关后：下发成功，ops 任务载荷为去重包名。
+	conf.GlobalConfig.Vuln.RemediationEnabled = true
+	plan, err = svc.FixPlan(ctx, admin, debAgent)
+	if err != nil || !plan.RemediationEnabled {
+		t.Fatalf("plan after enable = %+v (err %v)", plan, err)
+	}
+	task, packages, err := svc.Remediate(ctx, admin, debAgent, plan.Items[0].FindingIDs)
+	if err != nil {
+		t.Fatalf("remediate: %v", err)
+	}
+	if task == nil || task.Action != model.OpsActionPackageInstall {
+		t.Fatalf("task = %+v", task)
+	}
+	if len(packages) != 1 || packages[0] != "curl" {
+		t.Fatalf("packages = %v", packages)
+	}
+
+	// rpm 系节点的计划走 dnf（直接种一条 finding，不依赖扫描）。
+	rpmAgent := seedAgent(t, svc, projectID, "rocky", "9.3", []model.InstancePackage{
+		{Name: "curl", Version: "8.5.0", Release: "1.el9", Arch: "x86_64", Source: "rpm"},
+	})
+	now := time.Now().UTC()
+	if err := svc.vulns.CreateFindings(ctx, []*model.VulnerabilityFinding{{
+		ProjectID: projectID, AgentID: rpmAgent, VulnerabilityID: "ROCKY-TEST-1",
+		CVEID: "CVE-2026-8888", Severity: "HIGH", PackageName: "curl",
+		InstalledVersion: "8.5.0-1.el9", FixedVersion: "9.9.9", Ecosystem: "Rocky Linux:9",
+		Source: "osv", Status: model.VulnStatusOpen,
+		FirstSeenAt: now, LastSeenAt: now, CreatedAt: now, UpdatedAt: now,
+	}}); err != nil {
+		t.Fatalf("seed rpm finding: %v", err)
+	}
+	plan, err = svc.FixPlan(ctx, admin, rpmAgent)
+	if err != nil {
+		t.Fatalf("rpm fix plan: %v", err)
+	}
+	if plan.PackageManager != "dnf" || plan.Command != "dnf install -y -- curl" {
+		t.Fatalf("rpm plan = %+v", plan)
+	}
+
+	// 归属校验：把 deb 节点的 finding ID 发给 rpm 节点必须被拒。
+	_, _, err = svc.Remediate(ctx, admin, rpmAgent, plan.Items[0].FindingIDs)
+	if err != nil {
+		t.Fatalf("own findings should pass: %v", err)
+	}
+	debPlan, _ := svc.FixPlan(ctx, admin, debAgent)
+	_, _, err = svc.Remediate(ctx, admin, rpmAgent, debPlan.Items[0].FindingIDs)
+	if err == nil {
+		t.Fatal("cross-agent finding must be rejected")
+	}
+	// 空选择拒绝。
+	if _, _, err := svc.Remediate(ctx, admin, rpmAgent, nil); err == nil {
+		t.Fatal("empty selection must be rejected")
+	}
 }

@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 436,
+    "total": 438,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 332
+      "parity": 334
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 46,
-      "manual": 332
+      "manual": 334
     },
     "by_domain": {
       "agent": 11,
@@ -61,7 +61,7 @@
       "terminal": 7,
       "user": 2,
       "verification": 5,
-      "vuln": 5
+      "vuln": 7
     },
     "by_auth": {
       "agent-token": 23,
@@ -70,12 +70,12 @@
       "node-token": 6,
       "public": 24,
       "trpc-token": 42,
-      "user": 338
+      "user": 340
     },
     "by_risk": {
       "admin": 32,
-      "read": 188,
-      "write": 216
+      "read": 189,
+      "write": 217
     }
   },
   "routes": [
@@ -827,6 +827,32 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAgentVulnerabilities"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/vulnerabilities/fix-plan",
+      "domain": "vuln",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.agentVulnFixPlan"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/vulnerabilities/remediate",
+      "domain": "vuln",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.remediateAgentVulns"
     },
     {
       "method": "GET",

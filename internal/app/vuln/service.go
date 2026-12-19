@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/oekit/pkg/stringx"
 	"gorm.io/gorm"
 
+	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -44,14 +46,17 @@ type Service struct {
 	inventory *dao.InventoryRepository
 	vulns     *dao.VulnRepository
 	projects  *projectsvc.Service
+	ops       *opssvc.Service
 	client    *osvClient
 	nowFn     func() time.Time
 }
 
 // NewService 构造服务（OSV 客户端按进程启动时的配置固化；改地址需重启）。
-// 容忍 conf 未装载（services.Init 在部分测试装配序里先于 conf 置位）：
-// 取零值 = 关闭 + 官方 OSV 地址兜底，ScanEnabled 走调用时读取。
-func NewService() *Service {
+// ops 为修复下发的执行通道（package_install），nil 时回退自建实例
+// （standalone 测试形态）。容忍 conf 未装载（services.Init 在部分测试装配序
+// 里先于 conf 置位）：取零值 = 关闭 + 官方 OSV 地址兜底，ScanEnabled 走
+// 调用时读取。
+func NewService(ops *opssvc.Service) *Service {
 	cfg := conf.VulnConfig{}
 	if conf.GlobalConfig != nil {
 		cfg = conf.GlobalConfig.Vuln
@@ -60,11 +65,15 @@ func NewService() *Service {
 	if cfg.RequestTimeoutSec > 0 {
 		timeout = time.Duration(cfg.RequestTimeoutSec) * time.Second
 	}
+	if ops == nil {
+		ops = opssvc.NewService()
+	}
 	return &Service{
 		agents:    dao.NewAgentRepository(),
 		inventory: dao.NewInventoryRepository(),
 		vulns:     dao.NewVulnRepository(),
 		projects:  projectsvc.NewService(),
+		ops:       ops,
 		client:    newOSVClient(cfg.OSVAPIURL, timeout),
 		nowFn:     time.Now,
 	}
@@ -73,6 +82,11 @@ func NewService() *Service {
 // ScanEnabled 返回扫描总开关当前值（每次读配置，热改重启后生效）。
 func (s *Service) ScanEnabled() bool {
 	return conf.GlobalConfig != nil && conf.GlobalConfig.Vuln.ScanEnabled
+}
+
+// RemediationEnabled 返回修复下发总开关当前值（VULN_REMEDIATION_ENABLED）。
+func (s *Service) RemediationEnabled() bool {
+	return conf.GlobalConfig != nil && conf.GlobalConfig.Vuln.RemediationEnabled
 }
 
 // ListFindings 项目维度发现列表。
@@ -113,12 +127,186 @@ func (s *Service) ListAgentFindings(ctx context.Context, operator *model.User, a
 	return rows, nil
 }
 
+// ---- 修复面（TuxBuddy#32 分期 2，issue #114）----
+
+// vulnPackageNamePattern 与仓库域同名模式一致：修复下发的包名最终落到
+// package_install 的 agent 端 shell 渲染，必须同口径校验。
+var vulnPackageNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+@/-]*$`)
+
+// FixPlanItem 修复计划条目：一个待升级包聚合它关联的全部发现。
+type FixPlanItem struct {
+	PackageName      string   `json:"package_name"`
+	InstalledVersion string   `json:"installed_version"`
+	FixedVersions    []string `json:"fixed_versions"`
+	CVEIDs           []string `json:"cve_ids"`
+	FindingIDs       []uint64 `json:"finding_ids"`
+}
+
+// FixPlanView 节点修复计划预览（只读，不受 remediation 开关门控）。
+type FixPlanView struct {
+	AgentID uint64 `json:"agent_id"`
+	// PackageManager 按节点 OS family 推导（dnf / apt-get），仅用于命令
+	// 展示；实际下发走 ops package_install，包管理器由 agent 侧自检。
+	PackageManager string         `json:"package_manager"`
+	Items          []*FixPlanItem `json:"items"`
+	// Command 是等价的预览命令（install 语义 = 取仓库内最新可用版本；
+	// 固定版本依赖软件仓已同步到含修复的上游，见 docs/vuln.md）。
+	Command string `json:"command"`
+	// RemediationEnabled 修复下发总开关当前值。
+	RemediationEnabled bool `json:"remediation_enabled"`
+}
+
+// FixPlan 生成节点修复计划：open 发现按包聚合、按 OS family 给出预览命令。
+func (s *Service) FixPlan(ctx context.Context, operator *model.User, agentID uint64) (*FixPlanView, error) {
+	agent, err := s.agents.GetByID(ctx, agentID)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, apperrors.NotFound("agent not found")
+		}
+		return nil, wrapDB(err)
+	}
+	if _, err := s.projects.Get(ctx, operator, agent.ProjectID); err != nil {
+		return nil, err
+	}
+	rows, err := s.vulns.ListForAgent(ctx, agentID, true, 0)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	byPackage := map[string]*FixPlanItem{}
+	order := make([]string, 0, len(rows))
+	for _, row := range rows {
+		item, exists := byPackage[row.PackageName]
+		if !exists {
+			item = &FixPlanItem{
+				PackageName:      row.PackageName,
+				InstalledVersion: row.InstalledVersion,
+				FixedVersions:    []string{},
+				CVEIDs:           []string{},
+				FindingIDs:       []uint64{},
+			}
+			byPackage[row.PackageName] = item
+			order = append(order, row.PackageName)
+		}
+		if row.FixedVersion != "" && !containsStr(item.FixedVersions, row.FixedVersion) {
+			item.FixedVersions = append(item.FixedVersions, row.FixedVersion)
+		}
+		if row.CVEID != "" && !containsStr(item.CVEIDs, row.CVEID) {
+			item.CVEIDs = append(item.CVEIDs, row.CVEID)
+		}
+		item.FindingIDs = append(item.FindingIDs, row.ID)
+	}
+	items := make([]*FixPlanItem, 0, len(order))
+	for _, name := range order {
+		items = append(items, byPackage[name])
+	}
+	manager := "apt-get"
+	if rpmOSFamily(agent.OSFamily) {
+		// rpm/dnf 系按族判定；deb 系与未识别 family 保守回落 apt-get。
+		manager = "dnf"
+	}
+	names := make([]string, 0, len(items))
+	for _, name := range order {
+		names = append(names, name)
+	}
+	command := ""
+	if len(names) > 0 {
+		command = fmt.Sprintf("%s install -y -- %s", manager, strings.Join(names, " "))
+	}
+	return &FixPlanView{
+		AgentID:            agentID,
+		PackageManager:     manager,
+		Items:              items,
+		Command:            command,
+		RemediationEnabled: s.RemediationEnabled(),
+	}, nil
+}
+
+// Remediate 对节点执行修复：把 finding 对应的包（去重）交给 ops
+// package_install 下发。双门控：vuln.remediation_enabled 总开关 +
+// 项目管理员权限（ops.Create 内再校验一次）；findingIDs 必须全部属于
+// 该节点且为 open，防止跨节点/已解决发现混入下发清单。
+func (s *Service) Remediate(ctx context.Context, operator *model.User, agentID uint64,
+	findingIDs []uint64,
+) (*opssvc.View, []string, error) {
+	if !s.RemediationEnabled() {
+		return nil, nil, apperrors.BadRequest(
+			"vulnerability remediation is disabled; set vuln.remediation_enabled " +
+				"(VULN_REMEDIATION_ENABLED=true) to enable")
+	}
+	agent, err := s.agents.GetByID(ctx, agentID)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, nil, apperrors.NotFound("agent not found")
+		}
+		return nil, nil, wrapDB(err)
+	}
+	if err := s.projects.RequireAdmin(ctx, operator, agent.ProjectID); err != nil {
+		return nil, nil, err
+	}
+	rows, err := s.vulns.ListForAgent(ctx, agentID, true, 0)
+	if err != nil {
+		return nil, nil, wrapDB(err)
+	}
+	allowed := make(map[uint64]*model.VulnerabilityFinding, len(rows))
+	for _, row := range rows {
+		allowed[row.ID] = row
+	}
+	// 去重保序：同一包多发现只下发一次。
+	packageNames := make([]string, 0, len(findingIDs))
+	seen := map[string]bool{}
+	for _, id := range findingIDs {
+		row, ok := allowed[id]
+		if !ok {
+			return nil, nil, apperrors.BadRequest(fmt.Sprintf("finding %d is not an open finding of agent %d", id, agentID))
+		}
+		if seen[row.PackageName] {
+			continue
+		}
+		if !vulnPackageNamePattern.MatchString(row.PackageName) {
+			return nil, nil, apperrors.BadRequest("invalid package name: " + row.PackageName)
+		}
+		seen[row.PackageName] = true
+		packageNames = append(packageNames, row.PackageName)
+	}
+	if len(packageNames) == 0 {
+		return nil, nil, apperrors.BadRequest("no findings selected for remediation")
+	}
+	payload, _ := json.Marshal(map[string]any{"packages": packageNames, "action": "install"})
+	task, err := s.ops.Create(ctx, operator, agent.ProjectID, model.OpsActionPackageInstall,
+		[]uint64{agentID}, payload)
+	if err != nil {
+		return nil, nil, err
+	}
+	return task, packageNames, nil
+}
+
+// rpmOSFamily 判定节点是否 rpm/dnf 系（与仓库域预检族同一覆盖面）。
+func rpmOSFamily(family string) bool {
+	switch strings.ToLower(strings.TrimSpace(family)) {
+	case "rhel", "centos", "opencloudos", "rocky", "almalinux", "alma", "kylin", "fedora":
+		return true
+	}
+	return false
+}
+
+// containsStr 字符串切片包含判定（计划聚合去重用，量级 <200）。
+func containsStr(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
 // SummaryView 项目漏洞概览：严重度分布 + 最近扫描状态。
 type SummaryView struct {
-	SeverityCounts map[string]int64   `json:"severity_counts"`
-	OpenTotal      int64              `json:"open_total"`
-	ScanEnabled    bool               `json:"scan_enabled"`
-	LastRun        *model.VulnScanRun `json:"last_run,omitempty"`
+	SeverityCounts map[string]int64 `json:"severity_counts"`
+	OpenTotal      int64            `json:"open_total"`
+	ScanEnabled    bool             `json:"scan_enabled"`
+	// RemediationEnabled 修复下发总开关当前值（前端控制修复入口可用性）。
+	RemediationEnabled bool               `json:"remediation_enabled"`
+	LastRun            *model.VulnScanRun `json:"last_run,omitempty"`
 }
 
 // Summary 项目概览（页面统计卡 + 扫描横幅）。
@@ -143,6 +331,8 @@ func (s *Service) Summary(ctx context.Context, operator *model.User, projectID u
 		OpenTotal:      open,
 		ScanEnabled:    s.ScanEnabled(),
 		LastRun:        last,
+
+		RemediationEnabled: s.RemediationEnabled(),
 	}, nil
 }
 

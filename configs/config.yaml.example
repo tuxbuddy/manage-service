@@ -175,6 +175,9 @@ vuln:
   max_packages_per_agent: 2000
   # 每次 querybatch 携带的查询数（OSV 上限 1000）。
   query_batch_size: 500
+  # 修复下发总开关（TuxBuddy#32 分期 2，issue #114）：缺省关；开启后
+  # 仍需控制台对每次下发显式确认（双门控）。
+  remediation_enabled: false
 
 agent_tcp:
   # 旧 TCP 帧协议兼容监听（存量旧版 agent）；留空关闭。需要 AGENT_TLS_* 与 AGENT_MTLS_CA_* 才能签发证书。

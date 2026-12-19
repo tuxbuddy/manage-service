@@ -21,6 +21,10 @@ func RegisterVuln(h *server.Hertz) {
 	g.GET("/projects/:project_id/vulnerabilities/scans", listVulnScans)
 	g.POST("/projects/:project_id/vulnerabilities/scan", triggerVulnScan)
 	g.GET("/agents/:agent_id/vulnerabilities", listAgentVulnerabilities)
+	// 修复面（TuxBuddy#32 分期 2，issue #114）：计划预览只读；
+	// 执行受 vuln.remediation_enabled 门控。
+	g.GET("/agents/:agent_id/vulnerabilities/fix-plan", agentVulnFixPlan)
+	g.POST("/agents/:agent_id/vulnerabilities/remediate", remediateAgentVulns)
 }
 
 func listVulnerabilities(ctx context.Context, c *app.RequestContext) {
@@ -123,4 +127,47 @@ func listAgentVulnerabilities(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, map[string]any{"list": rows})
+}
+
+func agentVulnFixPlan(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	agentID, err := pathID(c, "agent_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	plan, err := S().Vuln.FixPlan(ctx, user, agentID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, plan)
+}
+
+func remediateAgentVulns(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	agentID, err := pathID(c, "agent_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		FindingIDs []uint64 `json:"finding_ids"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	task, packages, err := S().Vuln.Remediate(ctx, user, agentID, req.FindingIDs)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"task": task, "packages": packages})
 }
