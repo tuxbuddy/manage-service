@@ -20,7 +20,7 @@ type InstancePluginData struct {
 	NumValue   *float64  `json:"num_value,omitempty"`
 	StrValue   string    `gorm:"type:text" json:"str_value,omitempty"`
 	TagsJSON   string    `gorm:"type:text" json:"tags"`
-	TS         time.Time `gorm:"not null;index:idx_plugin_data_agent_plugin_ts,priority:4" json:"ts"`
+	TS         time.Time `gorm:"not null;index:idx_plugin_data_agent_plugin_ts,priority:4;index" json:"ts"`
 	CreatedAt  time.Time `json:"created_at"`
 }
 

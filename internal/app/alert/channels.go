@@ -485,7 +485,11 @@ func (channelNotifier) Notify(ctx context.Context, payload []byte) error {
 func sendChannel(ctx context.Context, typ string, cfg ChannelConfig, n alertNotice, payload map[string]any) error {
 	switch typ {
 	case ChannelTypeWebhook:
-		return postJSON(ctx, cfg.URL, payload)
+		// 通用 webhook 只看 HTTP 状态码（#93）：很多内部网关/运维平台以
+		// {"code":200,"message":"ok"} 表示成功，业务码判定误判为失败会让
+		// 告警挂上 notify_error 且多渠道分发整体报错。业务码只对已知形态
+		// 的 IM 渠道生效。
+		return postJSON(ctx, cfg.URL, payload, nil)
 	case ChannelTypeDingTalk:
 		target := cfg.WebhookURL
 		if cfg.Secret != "" {
@@ -500,17 +504,19 @@ func sendChannel(ctx context.Context, typ string, cfg ChannelConfig, n alertNoti
 		return postJSON(ctx, target, map[string]any{
 			"msgtype":  "markdown",
 			"markdown": map[string]any{"title": n.Title, "text": n.markdown()},
-		})
+		}, []string{"errcode"})
 	case ChannelTypeWeCom:
 		return postJSON(ctx, cfg.WebhookURL, map[string]any{
 			"msgtype":  "markdown",
 			"markdown": map[string]any{"content": n.markdown()},
-		})
+		}, []string{"errcode"})
 	case ChannelTypeFeishu:
+		// 新版群机器人返回 {"code":0}，旧版返回 {"StatusCode":0}：两个键都看
+		//（缺失的键不算失败）。
 		return postJSON(ctx, cfg.WebhookURL, map[string]any{
 			"msg_type": "text",
 			"content":  map[string]any{"text": n.Text},
-		})
+		}, []string{"code", "StatusCode"})
 	case ChannelTypeEmail:
 		return sendEmail(ctx, cfg, n)
 	default:
@@ -526,7 +532,10 @@ func dingTalkSign(timestamp, secret string) string {
 
 var channelHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
-func postJSON(ctx context.Context, target string, body any) error {
+// postJSON 发送一条 JSON 通知；bizCodeKeys 非空时对响应体里的这些键做
+// 「非 0 即失败」判定（IM 群机器人常以 HTTP 200 + 业务码返回失败），缺失
+// 的键不算失败；通用 webhook 传 nil = 只看 HTTP 状态码（#93）。
+func postJSON(ctx context.Context, target string, body any, bizCodeKeys []string) error {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("marshal payload: %w", err)
@@ -545,10 +554,12 @@ func postJSON(ctx context.Context, target string, body any) error {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return fmt.Errorf("http %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
-	// IM 群机器人常以 HTTP 200 + 业务码返回失败：errcode/code/StatusCode 非 0 视作发送失败。
+	if len(bizCodeKeys) == 0 {
+		return nil
+	}
 	var result map[string]any
 	if json.Unmarshal(respBody, &result) == nil {
-		for _, key := range []string{"errcode", "code", "StatusCode"} {
+		for _, key := range bizCodeKeys {
 			if v, ok := result[key]; ok {
 				if num, ok := v.(float64); ok && num != 0 {
 					return fmt.Errorf("webhook rejected: %s=%v (%v)", key, v, result["errmsg"])
@@ -558,6 +569,10 @@ func postJSON(ctx context.Context, target string, body any) error {
 	}
 	return nil
 }
+
+// emailSendTimeout 单封邮件的整体预算：连接、TLS 握手与整个 SMTP 会话共用
+// 一条连接 deadline（#92：net/smtp 无超时，SMTP 黑洞曾可把评估器永久卡死）。
+const emailSendTimeout = 15 * time.Second
 
 func sendEmail(ctx context.Context, cfg ChannelConfig, n alertNotice) error {
 	if err := ctx.Err(); err != nil {
@@ -580,50 +595,68 @@ func sendEmail(ctx context.Context, cfg ChannelConfig, n alertNotice) error {
 		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
 		n.Text + "\r\n")
 	addr := net.JoinHostPort(cfg.SMTPHost, strconv.Itoa(cfg.SMTPPort))
+	// ctx 已带更近的 deadline 时沿用；否则给整体预算。
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, emailSendTimeout)
+		defer cancel()
+	}
+	dialer := &net.Dialer{}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("smtp dial: %w", err)
+	}
+	if d, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(d)
+	}
+	// UseTLS = 隐式 TLS（通常 465）；否则与旧 smtp.SendMail 同语义：服务器
+	// 广告 STARTTLS 时升级（通常 587/25）。
+	if cfg.UseTLS {
+		conn = tls.Client(conn, &tls.Config{ServerName: cfg.SMTPHost, MinVersion: tls.VersionTLS12})
+	}
+	client, err := smtp.NewClient(conn, cfg.SMTPHost)
+	if err != nil {
+		_ = conn.Close()
+		return fmt.Errorf("smtp client: %w", err)
+	}
+	defer func() { _ = client.Close() }()
+	if !cfg.UseTLS {
+		if ok, _ := client.Extension("STARTTLS"); ok {
+			if err := client.StartTLS(&tls.Config{ServerName: cfg.SMTPHost, MinVersion: tls.VersionTLS12}); err != nil {
+				return fmt.Errorf("smtp starttls: %w", err)
+			}
+		}
+	}
 	var auth smtp.Auth
 	if cfg.Username != "" {
 		auth = smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.SMTPHost)
 	}
-	if cfg.UseTLS {
-		conn, err := tls.Dial("tcp", addr, &tls.Config{ServerName: cfg.SMTPHost, MinVersion: tls.VersionTLS12})
-		if err != nil {
-			return fmt.Errorf("smtp tls dial: %w", err)
-		}
-		client, err := smtp.NewClient(conn, cfg.SMTPHost)
-		if err != nil {
-			_ = conn.Close()
-			return fmt.Errorf("smtp client: %w", err)
-		}
-		defer func() { _ = client.Close() }()
-		if auth != nil {
+	if auth != nil {
+		if ok, _ := client.Extension("AUTH"); ok {
 			if err := client.Auth(auth); err != nil {
 				return fmt.Errorf("smtp auth: %w", err)
 			}
 		}
-		if err := client.Mail(cfg.From); err != nil {
-			return fmt.Errorf("smtp mail from: %w", err)
-		}
-		for _, rcpt := range to {
-			if err := client.Rcpt(rcpt); err != nil {
-				return fmt.Errorf("smtp rcpt: %w", err)
-			}
-		}
-		w, err := client.Data()
-		if err != nil {
-			return fmt.Errorf("smtp data: %w", err)
-		}
-		if _, err := w.Write(msg); err != nil {
-			return fmt.Errorf("smtp write: %w", err)
-		}
-		if err := w.Close(); err != nil {
-			return fmt.Errorf("smtp close data: %w", err)
-		}
-		return client.Quit()
 	}
-	if err := smtp.SendMail(addr, auth, cfg.From, to, msg); err != nil {
-		return fmt.Errorf("smtp send: %w", err)
+	if err := client.Mail(cfg.From); err != nil {
+		return fmt.Errorf("smtp mail from: %w", err)
 	}
-	return nil
+	for _, rcpt := range to {
+		if err := client.Rcpt(rcpt); err != nil {
+			return fmt.Errorf("smtp rcpt: %w", err)
+		}
+	}
+	w, err := client.Data()
+	if err != nil {
+		return fmt.Errorf("smtp data: %w", err)
+	}
+	if _, err := w.Write(msg); err != nil {
+		return fmt.Errorf("smtp write: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("smtp close data: %w", err)
+	}
+	return client.Quit()
 }
 
 // RulePresets 常用基础监控告警规则模板（前端「从模板创建」一键填充）：

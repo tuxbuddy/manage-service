@@ -428,3 +428,54 @@ func TestRevokeAllForUserPathsRevokesSessions(t *testing.T) {
 	}
 	assertSessionDead(sid, "delete user")
 }
+
+// TestSessionTouchThrottle 滑动续期节流（#100）：窗口内的重复校验不再每个
+// 请求写库；负值配置 = 旧行为（每请求续期）。会话吊销不受节流影响——
+// 会话行已删时下一次 Get 即 NotFound 拒绝。
+func TestSessionTouchThrottle(t *testing.T) {
+	ctx := context.Background()
+	readLastSeen := func(t *testing.T, svc *Service, sid string) time.Time {
+		t.Helper()
+		rec, err := svc.sessionRepo.Get(ctx, sid)
+		if err != nil {
+			t.Fatalf("load session row: %v", err)
+		}
+		return rec.LastSeenAt
+	}
+	run := func(t *testing.T, touchIntervalSec int) (first, second time.Time) {
+		svc := newTestCookieAuthService(t, func(c *conf.AuthCookieConfig) {
+			c.TouchIntervalSec = touchIntervalSec
+		})
+		if _, err := svc.EnsureAdmin(ctx); err != nil {
+			t.Fatalf("ensure admin: %v", err)
+		}
+		sess, err := svc.CreateSession(1)
+		if err != nil {
+			t.Fatalf("create session: %v", err)
+		}
+		if _, _, err := svc.ValidateSession(ctx, sess.ID); err != nil {
+			t.Fatalf("first validate: %v", err)
+		}
+		first = readLastSeen(t, svc, sess.ID)
+		time.Sleep(30 * time.Millisecond)
+		if _, _, err := svc.ValidateSession(ctx, sess.ID); err != nil {
+			t.Fatalf("second validate: %v", err)
+		}
+		return first, readLastSeen(t, svc, sess.ID)
+	}
+
+	// 节流窗口内：第二次校验不写库。
+	{
+		first, second := run(t, 3600)
+		if !second.Equal(first) {
+			t.Fatalf("touch throttling expected: last_seen moved %s -> %s within the window", first, second)
+		}
+	}
+	// 旧行为（touch_interval < 0）：每请求续期。
+	{
+		first, second := run(t, -1)
+		if !second.After(first) {
+			t.Fatalf("legacy per-request touch expected: last_seen stayed %s", first)
+		}
+	}
+}

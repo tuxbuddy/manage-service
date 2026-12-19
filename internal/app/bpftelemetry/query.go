@@ -630,6 +630,10 @@ func (s *Service) RunRetention(ctx context.Context, logger interface {
 	if hours <= 0 {
 		return
 	}
+	// 孤儿桶清扫只在历史版本遗留未清干净时周期执行（#98）：当前
+	// DeleteHistogramsBefore 已随摘要同批删桶，孤儿只减不增——启动首轮
+	// 清完为零后不再做 NOT IN 扫描。
+	orphanSweepNeeded := true
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
@@ -648,9 +652,14 @@ func (s *Service) RunRetention(ctx context.Context, logger interface {
 				logger.Warn("bpf event retention failed", "error", err.Error())
 				continue
 			}
-			// 摘要行先过期，孤儿桶随后清一次（幂等）。
-			if err := s.repo.DeleteOrphanHistogramBuckets(ctx); err != nil {
-				logger.Warn("bpf bucket retention failed", "error", err.Error())
+			if orphanSweepNeeded {
+				orphans, err := s.repo.DeleteOrphanHistogramBuckets(ctx)
+				if err != nil {
+					logger.Warn("bpf bucket retention failed", "error", err.Error())
+				} else if orphans == 0 {
+					orphanSweepNeeded = false
+					logger.Info("bpf orphan bucket sweep clean; disabling periodic sweep")
+				}
 			}
 			// ClickHouse 侧由表级 TTL 在后台 merge 时增量过期，不再每小时
 			// 发 ALTER TABLE DELETE（百万行表的重复 mutation 代价远高于 TTL）。

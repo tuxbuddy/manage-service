@@ -245,3 +245,55 @@ func TestRulePresets(t *testing.T) {
 		}
 	}
 }
+
+// TestBizCodeOnlyAppliesToKnownChannelShapes 业务码判定只对 IM 渠道生效（#93）：
+// 通用 webhook 返回 {"code":200}（HTTP 200）必须判成功；wecom errcode!=0、
+// 飞书 code!=0 与旧版 StatusCode!=0 仍判失败；飞书旧版 StatusCode=0 判成功。
+func TestBizCodeOnlyAppliesToKnownChannelShapes(t *testing.T) {
+	ctx := context.Background()
+	msg := noticeFromPayload([]byte(`{"rule_name":"cpu-high","state":"firing","value":95}`))
+
+	serving := func(t *testing.T, body string) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+
+	// 通用 webhook：HTTP 200 + 业务码 200 = 成功（此前被误判为失败）。
+	if err := sendChannel(ctx, ChannelTypeWebhook, ChannelConfig{URL: serving(t, `{"code":200,"message":"ok"}`)},
+		msg, msg.payloadMap()); err != nil {
+		t.Fatalf("generic webhook code:200 must succeed: %v", err)
+	}
+	// 通用 webhook：HTTP 200 + StatusCode 200 = 成功。
+	if err := sendChannel(ctx, ChannelTypeWebhook, ChannelConfig{URL: serving(t, `{"StatusCode":200}`)},
+		msg, msg.payloadMap()); err != nil {
+		t.Fatalf("generic webhook StatusCode:200 must succeed: %v", err)
+	}
+	// wecom：errcode != 0 = 失败。
+	if err := sendChannel(ctx, ChannelTypeWeCom, ChannelConfig{WebhookURL: serving(t, `{"errcode":94000,"errmsg":"api unauthorized"}`)},
+		msg, msg.payloadMap()); err == nil {
+		t.Fatal("wecom errcode!=0 must fail")
+	}
+	// 飞书新版：code != 0 = 失败。
+	if err := sendChannel(ctx, ChannelTypeFeishu, ChannelConfig{WebhookURL: serving(t, `{"code":19021,"msg":"sign match fail"}`)},
+		msg, msg.payloadMap()); err == nil {
+		t.Fatal("feishu code!=0 must fail")
+	}
+	// 飞书旧版：StatusCode != 0 = 失败。
+	if err := sendChannel(ctx, ChannelTypeFeishu, ChannelConfig{WebhookURL: serving(t, `{"StatusCode":500}`)},
+		msg, msg.payloadMap()); err == nil {
+		t.Fatal("feishu legacy StatusCode!=0 must fail")
+	}
+	// 飞书旧版：StatusCode = 0 = 成功。
+	if err := sendChannel(ctx, ChannelTypeFeishu, ChannelConfig{WebhookURL: serving(t, `{"StatusCode":0}`)},
+		msg, msg.payloadMap()); err != nil {
+		t.Fatalf("feishu legacy StatusCode:0 must succeed: %v", err)
+	}
+	// dingtalk：errcode != 0 = 失败（既有语义保持）。
+	if err := sendChannel(ctx, ChannelTypeDingTalk, ChannelConfig{WebhookURL: serving(t, `{"errcode":310000,"errmsg":"keywords"}`)},
+		msg, msg.payloadMap()); err == nil {
+		t.Fatal("dingtalk errcode!=0 must fail")
+	}
+}

@@ -70,8 +70,8 @@ func (r *PluginDataRepository) Groups(ctx context.Context, agentID uint64) ([]*P
 	return rows, err
 }
 
-// DeleteBefore 清理过期插件数据。
+// DeleteBefore 分批清理过期插件数据（#98）：插件数据是追加型大表，单语句
+// DELETE 会长时间持写锁阻塞全部写路径；id IN 子查询写法兼容 SQLite/MySQL。
 func (r *PluginDataRepository) DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error) {
-	result := r.db.WithContext(ctx).Where("ts < ?", cutoff).Delete(&model.InstancePluginData{})
-	return result.RowsAffected, result.Error
+	return deleteBatched(ctx, r.db, "instance_plugin_data", "id", "ts < ?", cutoff)
 }

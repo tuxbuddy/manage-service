@@ -30,7 +30,7 @@ type BPFHistogramSample struct {
 	Reason       string    `gorm:"size:255" json:"reason,omitempty"`
 	Plugin       string    `gorm:"size:128" json:"plugin,omitempty"`
 	AgentVersion string    `gorm:"size:64" json:"version,omitempty"`
-	ObservedAt   time.Time `gorm:"not null;index:idx_bpf_hist_query,priority:4" json:"observed_at"`
+	ObservedAt   time.Time `gorm:"not null;index:idx_bpf_hist_query,priority:4;index; json:"observed_at"`
 	IngestedAt   time.Time `gorm:"not null" json:"ingested_at"`
 }
 
@@ -109,7 +109,7 @@ type BPFKernelEvent struct {
 	Reason       string    `gorm:"size:255" json:"reason,omitempty"`
 	Plugin       string    `gorm:"size:128" json:"plugin,omitempty"`
 	AgentVersion string    `gorm:"size:64" json:"version,omitempty"`
-	ObservedAt   time.Time `gorm:"not null;index:idx_bpf_event_query,priority:5" json:"observed_at"`
+	ObservedAt   time.Time `gorm:"not null;index:idx_bpf_event_query,priority:5;index; json:"observed_at"`
 	IngestedAt   time.Time `gorm:"not null" json:"ingested_at"`
 }
 

@@ -374,28 +374,75 @@ func (r *BPFTelemetryRepository) HistogramKinds(ctx context.Context, agentIDs []
 	return rows, err
 }
 
-// DeleteHistogramsBefore / DeleteEventsBefore 保留期清理。
+// DeleteHistogramsBefore 分批清理过期直方图摘要（#98）：每批先取 id，同一
+// 事务里按 sample_id 删桶、按 id 删摘要——桶随摘要同批回收，不再依赖每小时
+// 一次的 NOT IN 全表扫描。
 func (r *BPFTelemetryRepository) DeleteHistogramsBefore(ctx context.Context, cutoff time.Time,
 ) (int64, error) {
-	res := r.db.WithContext(ctx).
-		Where("observed_at < ?", cutoff).
-		Delete(&model.BPFHistogramSample{})
-	return res.RowsAffected, res.Error
+	batch, _ := purgeBatchSettings()
+	var total int64
+	for {
+		var ids []uint64
+		if err := r.db.WithContext(ctx).Model(&model.BPFHistogramSample{}).
+			Where("observed_at < ?", cutoff).Limit(batch).Pluck("id", &ids).Error; err != nil {
+			return total, err
+		}
+		if len(ids) == 0 {
+			return total, nil
+		}
+		if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Where("sample_id IN ?", ids).Delete(&model.BPFHistogramBucket{}).Error; err != nil {
+				return err
+			}
+			return tx.Where("id IN ?", ids).Delete(&model.BPFHistogramSample{}).Error
+		}); err != nil {
+			return total, err
+		}
+		total += int64(len(ids))
+		if len(ids) < batch {
+			return total, nil
+		}
+		if err := pauseBetween(ctx); err != nil {
+			return total, err
+		}
+	}
 }
 
+// DeleteEventsBefore 分批清理过期内核事件（#98，单语句无界 DELETE 会长时间
+// 持写锁）。
 func (r *BPFTelemetryRepository) DeleteEventsBefore(ctx context.Context, cutoff time.Time,
 ) (int64, error) {
-	res := r.db.WithContext(ctx).
-		Where("observed_at < ?", cutoff).
-		Delete(&model.BPFKernelEvent{})
-	return res.RowsAffected, res.Error
+	return deleteBatched(ctx, r.db, "bpf_kernel_events", "id", "observed_at < ?", cutoff)
 }
 
-// DeleteOrphanHistogramBuckets 清理没有摘要行的桶（摘要按窗口先过期）。
-func (r *BPFTelemetryRepository) DeleteOrphanHistogramBuckets(ctx context.Context) error {
-	return r.db.WithContext(ctx).Exec(
-		"DELETE FROM bpf_histogram_buckets WHERE sample_id NOT IN " +
-			"(SELECT id FROM bpf_histogram_samples)").Error
+// DeleteOrphanHistogramBuckets 分批清理没有摘要行的孤儿桶（历史版本遗留：
+// 当前 DeleteHistogramsBefore 已随摘要同批删桶，孤儿只减不增）。返回清理的
+// 桶行数；调用方可用返回值判断是否还需要继续周期性清扫。
+func (r *BPFTelemetryRepository) DeleteOrphanHistogramBuckets(ctx context.Context) (int64, error) {
+	batch, _ := purgeBatchSettings()
+	var total int64
+	for {
+		var ids []uint64
+		if err := r.db.WithContext(ctx).Raw(
+			"SELECT DISTINCT sample_id FROM bpf_histogram_buckets "+
+				"WHERE sample_id NOT IN (SELECT id FROM bpf_histogram_samples) LIMIT ?",
+			batch).Scan(&ids).Error; err != nil {
+			return total, err
+		}
+		if len(ids) == 0 {
+			return total, nil
+		}
+		res := r.db.WithContext(ctx).
+			Where("sample_id IN ?", ids).
+			Delete(&model.BPFHistogramBucket{})
+		if res.Error != nil {
+			return total, res.Error
+		}
+		total += res.RowsAffected
+		if err := pauseBetween(ctx); err != nil {
+			return total, err
+		}
+	}
 }
 
 // MaxKernelEventID 返回内核事件表的最大自增 id（无行时为 0）；OTel 导出

@@ -71,6 +71,8 @@ type cookieSettings struct {
 	maxAbs     time.Duration
 	csrfOn     bool
 	csrfExempt map[string]bool
+	// touchInterval 滑动续期的最小写入间隔（#100）：<=0 = 每请求续期（旧行为）。
+	touchInterval time.Duration
 }
 
 // resolveCookieSettings 从全局配置解析 Cookie 会话参数（缺省对齐前端迁移文档：
@@ -84,6 +86,8 @@ func resolveCookieSettings(cfg conf.AuthCookieConfig) cookieSettings {
 		maxAbs:     12 * time.Hour,
 		csrfOn:     cfg.CSRFEnabled,
 		csrfExempt: map[string]bool{},
+		// 缺省 60s：空闲超时是分钟级，续期精度足够；<=0 = 每请求续期。
+		touchInterval: 60 * time.Second,
 	}
 	switch settings.secureMode {
 	case "auto", "always", "never":
@@ -100,6 +104,12 @@ func resolveCookieSettings(cfg conf.AuthCookieConfig) cookieSettings {
 	}
 	if cfg.MaxHours > 0 {
 		settings.maxAbs = time.Duration(cfg.MaxHours) * time.Hour
+	}
+	// conf 层缺省回填 60；显式 <=0（env/yaml）= 每请求续期（旧行为逃生口）。
+	if cfg.TouchIntervalSec > 0 {
+		settings.touchInterval = time.Duration(cfg.TouchIntervalSec) * time.Second
+	} else if cfg.TouchIntervalSec < 0 {
+		settings.touchInterval = 0
 	}
 	exempt := cfg.CSRFExemptPaths
 	if len(exempt) == 0 {
@@ -239,12 +249,18 @@ func (s *Service) ValidateSession(ctx context.Context, sid string) (*Session, *m
 		_ = s.sessionRepo.Delete(ctx, sid) // 过期：到点即回收
 		return unauthorized()
 	}
-	touched, err := s.sessionRepo.Touch(ctx, sid, now) // 滑动续期
-	if err != nil {
-		return nil, nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
-	}
-	if !touched { // 校验与并发吊销竞态：记录已不在
-		return unauthorized()
+	// 滑动续期节流（#100）：窗口内的请求跳过 UPDATE——Cookie 模式此前每个
+	// 控制台请求都写一次库，与 agent 写路径抢 SQLite 写锁。会话行一旦被并发
+	// 吊销，下一次请求的 Get 即 NotFound 拒绝，吊销语义不受节流影响。
+	// touchInterval <= 0 = 每请求续期（旧行为）。
+	if s.cookie.touchInterval <= 0 || now.Sub(rec.LastSeenAt) >= s.cookie.touchInterval {
+		touched, err := s.sessionRepo.Touch(ctx, sid, now) // 滑动续期
+		if err != nil {
+			return nil, nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+		}
+		if !touched { // 校验与并发吊销竞态：记录已不在
+			return unauthorized()
+		}
 	}
 	user, err := s.userCache.GetOrLoad(ctx, strconv.FormatUint(rec.UserID, 10))
 	if err != nil {

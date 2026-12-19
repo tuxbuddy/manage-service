@@ -124,25 +124,25 @@ func (r *TerminalRepository) ListOutputs(ctx context.Context, sessionID, afterID
 	return rows, err
 }
 
-// PurgeBefore 保留期清理：删除过期的输出/输入行与已关闭会话；活跃会话永不清理。
+// PurgeBefore 保留期清理：分批删除过期的输出/输入行与已关闭会话；活跃会话
+// 永不清理（#98：单语句 DELETE 会长时间持写锁，见 dao/purge.go）。
 func (r *TerminalRepository) PurgeBefore(ctx context.Context, cutoff time.Time) (int64, error) {
 	var total int64
-	res := r.db.WithContext(ctx).Where("created_at < ?", cutoff).Delete(&model.TerminalOutput{})
-	if err := res.Error; err != nil {
+	removed, err := deleteBatched(ctx, r.db, "terminal_outputs", "id", "created_at < ?", cutoff)
+	if err != nil {
 		return total, err
 	}
-	total += res.RowsAffected
-	res = r.db.WithContext(ctx).Where("created_at < ?", cutoff).Delete(&model.TerminalInput{})
-	if err := res.Error; err != nil {
+	total += removed
+	removed, err = deleteBatched(ctx, r.db, "terminal_inputs", "id", "created_at < ?", cutoff)
+	if err != nil {
 		return total, err
 	}
-	total += res.RowsAffected
-	res = r.db.WithContext(ctx).
-		Where("state = ? AND updated_at < ?", model.TerminalStateClosed, cutoff).
-		Delete(&model.TerminalSession{})
-	if err := res.Error; err != nil {
+	total += removed
+	removed, err = deleteBatched(ctx, r.db, "terminal_sessions", "id",
+		"state = 'closed' AND updated_at < ?", cutoff)
+	if err != nil {
 		return total, err
 	}
-	total += res.RowsAffected
+	total += removed
 	return total, nil
 }

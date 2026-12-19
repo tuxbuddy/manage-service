@@ -498,6 +498,12 @@ type AuthCookieConfig struct {
 	// MaxHours 绝对过期（小时，自登录起算），到点即服务端吊销；缺省 12。
 	// 同时是会话 Cookie 的浏览器侧 Max-Age。对应 AUTH_COOKIE_MAX_HOURS。
 	MaxHours int `yaml:"max_hours"`
+	// TouchIntervalSec 会话滑动续期的最小写入间隔（秒）：窗口内的请求跳过
+	// UPDATE（空闲超时是分钟级，精度足够）。Cookie 模式此前每个控制台请求
+	// 都写一次库，与 agent 写路径抢 SQLite 写锁（issue #100）。缺省 60；
+	// <=0 = 每请求续期（旧行为）。吊销不受影响：会话行已删时 Get 即拒绝。
+	// 对应 AUTH_SESSION_TOUCH_INTERVAL_SEC。
+	TouchIntervalSec int `yaml:"touch_interval_sec"`
 	// CSRFEnabled 双提交校验开关：写方法校验 X-CSRF-Token 与 csrf_token
 	// Cookie、且与会话存储的令牌一致；缺省 true。对应 AUTH_COOKIE_CSRF_ENABLED。
 	CSRFEnabled bool `yaml:"csrf_enabled"`
@@ -881,6 +887,7 @@ func Load() (*Config, error) {
 				SameSite:        config.GetStringWithDefault("AUTH_COOKIE_SAMESITE", fileDefaults.authCookieSameSite),
 				IdleMinutes:     config.GetIntWithDefault("AUTH_COOKIE_IDLE_MINUTES", fileDefaults.authCookieIdleMinutes),
 				MaxHours:        config.GetIntWithDefault("AUTH_COOKIE_MAX_HOURS", fileDefaults.authCookieMaxHours),
+				TouchIntervalSec: config.GetIntWithDefault("AUTH_SESSION_TOUCH_INTERVAL_SEC", 60),
 				CSRFEnabled:     parseBoolDefault("AUTH_COOKIE_CSRF_ENABLED", fileDefaults.authCookieCSRFEnabled),
 				CSRFExemptPaths: splitCSVDefault("AUTH_COOKIE_CSRF_EXEMPT", fileDefaults.authCookieCSRFExempt),
 			},
