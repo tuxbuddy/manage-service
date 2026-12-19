@@ -3,6 +3,7 @@ package terminal
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
@@ -137,5 +138,63 @@ func TestTerminalSessionLifecycle(t *testing.T) {
 	}
 	if _, err := svc.GetSession(ctx, other, view.ID); err == nil {
 		t.Fatal("non-member should not read session")
+	}
+}
+
+// TestTerminalIdleCloseAndRetention 空闲兜底关闭与保留期清理。
+func TestTerminalIdleCloseAndRetention(t *testing.T) {
+	svc, admin, agent := setup(t)
+	ctx := context.Background()
+
+	view, err := svc.CreateSession(ctx, admin, agent.ID)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	// 会话 updated_at 回填到空闲窗口之外 → 下一次 AgentWork 拉取应关闭它。
+	if err := db.GetDB().WithContext(ctx).Model(&model.TerminalSession{}).
+		Where("id = ?", view.ID).
+		Update("updated_at", time.Now().UTC().Add(-terminalIdleTimeout-time.Minute)).Error; err != nil {
+		t.Fatalf("backdate session: %v", err)
+	}
+	work, err := svc.AgentWork(ctx, agent.ID, 50)
+	if err != nil {
+		t.Fatalf("agent work: %v", err)
+	}
+	if len(work.Sessions) != 0 {
+		t.Fatalf("idle session should be closed, got %+v", work.Sessions)
+	}
+	row, err := svc.GetSession(ctx, admin, view.ID)
+	if err != nil || row.State != model.TerminalStateClosed {
+		t.Fatalf("idle session not closed: %+v err=%v", row, err)
+	}
+
+	// 保留期：新鲜行不被清理；回填到保留期外的输出与会话被清理（活跃会话永不清理）。
+	fresh := &model.TerminalOutput{SessionID: view.ID, Data: "fresh", CreatedAt: time.Now().UTC()}
+	if err := db.GetDB().WithContext(ctx).Create(fresh).Error; err != nil {
+		t.Fatalf("create fresh output: %v", err)
+	}
+	stale := &model.TerminalOutput{SessionID: view.ID, Data: "stale", CreatedAt: time.Now().UTC().AddDate(0, 0, -terminalRetentionDays-1)}
+	if err := db.GetDB().WithContext(ctx).Create(stale).Error; err != nil {
+		t.Fatalf("create stale output: %v", err)
+	}
+	if err := db.GetDB().WithContext(ctx).Model(&model.TerminalSession{}).
+		Where("id = ?", view.ID).
+		Update("updated_at", time.Now().UTC().AddDate(0, 0, -terminalRetentionDays-1)).Error; err != nil {
+		t.Fatalf("backdate closed session: %v", err)
+	}
+	removed, err := svc.repo.PurgeBefore(ctx, time.Now().UTC().AddDate(0, 0, -terminalRetentionDays))
+	if err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	if removed < 2 {
+		t.Fatalf("expected at least 2 purged rows (stale output + closed session), got %d", removed)
+	}
+	if _, err := svc.repo.GetSession(ctx, view.ID); err == nil {
+		t.Fatal("stale closed session should be purged")
+	}
+	var remain int64
+	if err := db.GetDB().WithContext(ctx).Model(&model.TerminalOutput{}).
+		Where("id = ?", fresh.ID).Count(&remain).Error; err != nil || remain != 1 {
+		t.Fatalf("fresh output should survive purge: remain=%d err=%v", remain, err)
 	}
 }

@@ -60,6 +60,18 @@ func (r *TerminalRepository) ListActiveSessionsByAgent(ctx context.Context, agen
 	return rows, err
 }
 
+// CloseIdleSessions 关闭窗口内无任何输入/输出活动的活跃会话
+// （浏览器异常退出 / agent 长时间失联的兜底，防止僵尸 shell 常驻）。
+func (r *TerminalRepository) CloseIdleSessions(ctx context.Context, cutoff, now time.Time,
+) (int64, error) {
+	res := r.db.WithContext(ctx).Model(&model.TerminalSession{}).
+		Where("state = ? AND updated_at < ?", model.TerminalStateActive, cutoff).
+		Updates(map[string]any{
+			"state": model.TerminalStateClosed, "closed_at": now, "updated_at": now,
+		})
+	return res.RowsAffected, res.Error
+}
+
 func (r *TerminalRepository) CreateInput(ctx context.Context, row *model.TerminalInput) error {
 	return r.db.WithContext(ctx).Create(row).Error
 }
@@ -110,4 +122,27 @@ func (r *TerminalRepository) ListOutputs(ctx context.Context, sessionID, afterID
 		Where("session_id = ? AND id > ?", sessionID, afterID).
 		Order("id ASC").Limit(limit).Find(&rows).Error
 	return rows, err
+}
+
+// PurgeBefore 保留期清理：删除过期的输出/输入行与已关闭会话；活跃会话永不清理。
+func (r *TerminalRepository) PurgeBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	var total int64
+	res := r.db.WithContext(ctx).Where("created_at < ?", cutoff).Delete(&model.TerminalOutput{})
+	if err := res.Error; err != nil {
+		return total, err
+	}
+	total += res.RowsAffected
+	res = r.db.WithContext(ctx).Where("created_at < ?", cutoff).Delete(&model.TerminalInput{})
+	if err := res.Error; err != nil {
+		return total, err
+	}
+	total += res.RowsAffected
+	res = r.db.WithContext(ctx).
+		Where("state = ? AND updated_at < ?", model.TerminalStateClosed, cutoff).
+		Delete(&model.TerminalSession{})
+	if err := res.Error; err != nil {
+		return total, err
+	}
+	total += res.RowsAffected
+	return total, nil
 }

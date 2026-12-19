@@ -29,10 +29,15 @@ import (
 const (
 	// maxInputBytes 单条浏览器输入上限（一行命令）。
 	maxInputBytes = 4096
-	// maxOutputChunkBytes agent 单次回传输出上限（超出截断）。
+	// maxOutputChunkBytes agent 单次回传输出 tail 输出上限（超出截断）。
 	maxOutputChunkBytes = 256 << 10
 	// maxWorkInputs 单次 agent 拉取输入条数。
 	maxWorkInputs = 50
+	// terminalIdleTimeout 会话空闲自动关闭窗口：窗口内既无输入也无输出/退出回报，
+	// 视为浏览器异常退出（或主机长时间失联），控制面主动关闭并让 agent 回收 shell。
+	terminalIdleTimeout = 30 * time.Minute
+	// terminalRetentionDays 终端输入/输出与会话记录保留天数（保留期清理）。
+	terminalRetentionDays = 7
 )
 
 // Service 远程终端领域服务。
@@ -270,7 +275,13 @@ func (s *Service) Close(ctx context.Context, operator *model.User, sessionID uin
 // ---- agent 面 ----
 
 // AgentWork 拉取本节点活跃会话与未投递输入（输入领取即标记已投递）。
+// 拉取前先做空闲兜底关闭：超窗口无活动的活跃会话会被关闭并让 agent 回收 shell。
 func (s *Service) AgentWork(ctx context.Context, agentID uint64, limit int) (*AgentWork, error) {
+	now := s.now()
+	if _, err := s.repo.CloseIdleSessions(ctx, now.Add(-terminalIdleTimeout), now); err != nil {
+		// 空闲兜底失败不阻断本轮拉取（下一轮重试）。
+		_ = err
+	}
 	sessions, err := s.repo.ListActiveSessionsByAgent(ctx, agentID)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list active terminal sessions failed", err)
@@ -326,4 +337,37 @@ func (s *Service) AgentOutput(ctx context.Context, agentID uint64, in AgentOutpu
 		_ = err
 	}
 	return nil
+}
+
+// Logger 保留期清理循环的最小日志依赖（对齐 bpftelemetry.RunRetention 形态）。
+type Logger interface {
+	Info(msg string, args ...any)
+	Warn(msg string, args ...any)
+}
+
+// RunRetention 保留期清理循环（bootstrap 拉起，随 ctx 退出）：每小时清理一次
+// 过期的终端输入/输出与会话行；活跃会话永不清理。
+func (s *Service) RunRetention(ctx context.Context, logger Logger) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	purge := func() {
+		cutoff := s.now().AddDate(0, 0, -terminalRetentionDays)
+		removed, err := s.repo.PurgeBefore(ctx, cutoff)
+		if err != nil {
+			logger.Warn("terminal retention purged failed", "error", err.Error())
+			return
+		}
+		if removed > 0 {
+			logger.Info("terminal retention purged", "rows", removed)
+		}
+	}
+	purge()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			purge()
+		}
+	}
 }

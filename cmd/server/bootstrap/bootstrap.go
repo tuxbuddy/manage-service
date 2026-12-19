@@ -47,6 +47,7 @@ import (
 	otelexport "github.com/tuxbuddy/manage-service/internal/app/otelexport"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
+	terminalapp "github.com/tuxbuddy/manage-service/internal/app/terminal"
 	appservices "github.com/tuxbuddy/manage-service/internal/app/services"
 	verifyapp "github.com/tuxbuddy/manage-service/internal/app/verify"
 	"github.com/tuxbuddy/manage-service/internal/conf"
@@ -486,6 +487,9 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	async.GoSafeLabeled("ai-attachment-sweeper", func() { aiapp.Default().RunAttachmentSweeper(app.Context()) })
 	async.GoSafeLabeled("plugindata-retention", func() { plugindata.NewService().RunRetention(app.Context(), logger) })
 	async.GoSafeLabeled("metric-retention", func() { metricsvc.NewService().RunRetention(app.Context(), cfg.Metric.RetentionHours, logger) })
+	// 远程终端保留期（输入/输出与会话行 7 天清理）；空闲兜底关闭（30 分钟无
+	// 活动）由 AgentWork 拉取路径自愈，不需要独立循环。
+	async.GoSafeLabeled("terminal-retention", func() { terminalapp.NewService().RunRetention(app.Context(), logger) })
 	// bpf 遥测保留期（issue #8）：直方图/内核事件过期行清理。
 	async.GoSafeLabeled("bpf-telemetry-retention", func() { bpftelemetry.NewService().RunRetention(app.Context(), logger) })
 	// OTel 语义导出（issue #39）：缺省关闭（OTEL_EXPORT_ENABLED=false →
