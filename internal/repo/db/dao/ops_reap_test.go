@@ -6,9 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
@@ -16,7 +13,7 @@ import (
 func newOpsTestRepo(t *testing.T) *OpsTaskRepository {
 	t.Helper()
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())
-	gormDB, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	gormDB, err := openTestSQLite(dsn)
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

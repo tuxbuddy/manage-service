@@ -7,9 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
@@ -19,7 +16,7 @@ func newLeasePair(t *testing.T) (replicaA, replicaB *RepositoryControlLeaseRepos
 	t.Helper()
 	dsn := "file:" + t.TempDir() + "/lease.db"
 	open := func() *RepositoryControlLeaseRepository {
-		gormDB, err := gorm.Open(sqlite.Open(dsn+"?_pragma=busy_timeout(5000)"), &gorm.Config{})
+		gormDB, err := openTestSQLite(dsn + "?_pragma=busy_timeout(5000)")
 		if err != nil {
 			t.Fatalf("open sqlite: %v", err)
 		}

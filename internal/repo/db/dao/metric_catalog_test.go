@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -16,8 +15,7 @@ import (
 // newMetricTestDB 打开独立内存 sqlite 并建齐指标域表（采样 + 维度 + 节点）。
 func newMetricTestDB(t testing.TB) (*gorm.DB, *MetricRepository) {
 	t.Helper()
-	gormDB, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())),
-		&gorm.Config{})
+	gormDB, err := openTestSQLite(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()))
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

@@ -82,3 +82,19 @@ func TestBreakerFastFailAndRecover(t *testing.T) {
 		t.Fatalf("get after recovery = %q err=%v", v, err)
 	}
 }
+
+// TestGetMissDoesNotTripBreaker 验证 key miss（redis.Nil）被视为合法负回复：
+// Get 返回 ("", nil) 且不触发熔断，后续命令仍正常执行（经 redisx Pipeline.ExecChecked）。
+func TestGetMissDoesNotTripBreaker(t *testing.T) {
+	_ = initMiniRedis(t)
+	ctx := context.Background()
+	if v, err := Get(ctx, "missing"); err != nil || v != "" {
+		t.Fatalf("Get(missing) = %q, err=%v; want empty, nil", v, err)
+	}
+	if err := Set(ctx, "k", "v", time.Minute); err != nil {
+		t.Fatalf("breaker tripped by key miss: %v", err)
+	}
+	if v, err := Get(ctx, "k"); err != nil || v != "v" {
+		t.Fatalf("Get(k) = %q, err=%v; want v, nil", v, err)
+	}
+}

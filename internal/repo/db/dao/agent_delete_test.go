@@ -5,16 +5,13 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // 删除节点必须级联清理 IP 映射与资产清单，否则会留下指向已删节点的孤儿记录，
 // 主键复用时新节点还会凭空继承这些数据。
 func TestDeleteAgentCascadesAssetRows(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
+	gormDB, err := openTestSQLite(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()))
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

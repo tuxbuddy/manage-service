@@ -17,7 +17,6 @@ import (
 	"github.com/oekit/concurrency/breaker"
 	"github.com/oekit/logx"
 	"github.com/oekit/redisx"
-	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 )
@@ -77,7 +76,8 @@ func Close(ctx context.Context) error {
 }
 
 // run 统一走熔断器执行一次 Redis 操作：nil 客户端/熔断开闸快速失败；
-// redis.Nil（key miss）视为成功不触发熔断。
+// 读命令的 key miss 在调用侧用 redisx.Pipeline.ExecChecked 归一为合法负回复
+// （execChecked 忽略 redis.Nil），不触发熔断——无需直接依赖 go-redis 的 Nil 哨兵。
 func run(ctx context.Context, fn func(*redisx.Client) error) error {
 	c := client
 	if c == nil {
@@ -91,12 +91,12 @@ func run(ctx context.Context, fn func(*redisx.Client) error) error {
 		return err
 	}
 	err = fn(c)
-	if err != nil && !errors.Is(err, goredis.Nil) {
+	if err != nil {
 		promise.Fail()
 		return err
 	}
 	promise.Pass()
-	return err
+	return nil
 }
 
 // --- 常用便捷方法（委托 redisx；统一经熔断器）---
@@ -107,14 +107,18 @@ func Set(ctx context.Context, key string, value interface{}, expiration time.Dur
 	})
 }
 
+// Get 读取字符串 key：key miss 返回 ("", nil) 且不触发熔断。
+// 用单命令 Pipeline.ExecChecked 的 Nil 归一语义（与 redisx 同一口径），
+// 避免业务层直接 import go-redis 判 redis.Nil。
 func Get(ctx context.Context, key string) (string, error) {
 	var out string
 	err := run(ctx, func(c *redisx.Client) error {
-		v, err := c.Get(ctx, key).Result()
-		if err != nil {
+		p := c.Pipeline()
+		cmd := p.Get(ctx, key)
+		if err := p.ExecChecked(ctx); err != nil {
 			return err
 		}
-		out = v
+		out = cmd.Val()
 		return nil
 	})
 	return out, err
@@ -222,14 +226,16 @@ func HSet(ctx context.Context, key string, values ...interface{}) error {
 	})
 }
 
+// HGet 读取 hash 字段：字段不存在返回 ("", nil)，语义同 Get。
 func HGet(ctx context.Context, key, field string) (string, error) {
 	var out string
 	err := run(ctx, func(c *redisx.Client) error {
-		v, err := c.HGet(ctx, key, field).Result()
-		if err != nil {
+		p := c.Pipeline()
+		cmd := p.HGet(ctx, key, field)
+		if err := p.ExecChecked(ctx); err != nil {
 			return err
 		}
-		out = v
+		out = cmd.Val()
 		return nil
 	})
 	return out, err

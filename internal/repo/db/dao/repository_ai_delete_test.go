@@ -5,15 +5,12 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // 仓库删除时必须级联清理 AI 分析历史，否则问答全文会永久留成孤儿数据。
 func TestDeleteRepositoryAIAnalysesByRepository(t *testing.T) {
-	gormDB, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
+	gormDB, err := openTestSQLite(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()))
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

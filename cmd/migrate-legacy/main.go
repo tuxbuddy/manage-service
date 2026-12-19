@@ -34,7 +34,6 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/glebarez/sqlite"
 	_ "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm/clause"
 
@@ -1115,7 +1114,7 @@ type legacyTaskTarget struct {
 }
 
 func readLegacyTasks(path string) ([]legacyTask, []legacyTaskTarget, map[string]string, error) {
-	taskSrc, err := sql.Open("sqlite", path)
+	taskSrc, err := openSQLite(path)
 	if err != nil {
 		return nil, nil, nil, err
 	}

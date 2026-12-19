@@ -71,7 +71,7 @@ func TestMigrateRepositoryContent(t *testing.T) {
 	}
 
 	srcPath := filepath.Join(root, "legacy.db")
-	src, err := sql.Open("sqlite", srcPath)
+	src, err := openSQLite(srcPath)
 	if err != nil {
 		t.Fatalf("open legacy db: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestMigrateLegacyTasks(t *testing.T) {
 	}
 
 	taskPath := filepath.Join(root, "tasks.db")
-	taskDB, err := sql.Open("sqlite", taskPath)
+	taskDB, err := openSQLite(taskPath)
 	if err != nil {
 		t.Fatalf("open task db: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestMigrateLegacyExtras(t *testing.T) {
 	}
 
 	srcPath := filepath.Join(root, "extras.db")
-	src, err := sql.Open("sqlite", srcPath)
+	src, err := openSQLite(srcPath)
 	if err != nil {
 		t.Fatalf("open source: %v", err)
 	}
