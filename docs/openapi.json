@@ -16202,7 +16202,7 @@
     },
     "/api/v1/auth/oidc/logout/callback": {
       "get": {
-        "description": "OIDCLogoutCallback 处理 GET /api/v1/auth/oidc/logout/callback：校验 logout\nstate → 302 控制台登录页。发起时已清会话，迟到的回调不能清掉后续新登录。",
+        "description": "OIDCLogoutCallback 处理 GET /api/v1/auth/oidc/logout/callback：校验 logout\nstate → 再次清理本地会话 Cookie → 302 控制台登录页（无 fragment 回跳中转）。",
         "operationId": "get_api_v1_auth_oidc_logout_callback",
         "responses": {
           "200": {
