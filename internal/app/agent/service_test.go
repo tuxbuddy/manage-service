@@ -24,6 +24,7 @@ func newTestService(t *testing.T, threshold time.Duration) *Service {
 	if err := db.AutoMigrate(); err != nil {
 		t.Fatalf("auto migrate: %v", err)
 	}
+	ResetLocalCachesForTest()
 	svc := NewService()
 	svc.offlineThreshold = threshold
 	return svc

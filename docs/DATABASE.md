@@ -1,5 +1,23 @@
 # 数据库配置说明
 
+## 单机部署（SQLite + 无 Redis）
+
+单副本单机部署可以把组件收敛为 manage-service + 一个 SQLite 文件，
+**不需要 Redis、不需要外部数据库**：
+
+```bash
+DB_DRIVER=sqlite
+DB_NAME=/var/lib/manage-service/app.db
+# 不设置 REDIS_ADDR / ENABLE_REDIS：agent 鉴权快照与心跳节流自动使用进程内 map 缓存
+```
+
+- 未配置 Redis 时，鉴权缓存与心跳落库节流走进程内 `oekit/pkg/cache`
+  LocalCache（单机失效即时生效）；JWT 吊销以进程内存储为权威底座。
+- **多副本部署**：请改用 PostgreSQL/MySQL 并配置 Redis（否则令牌吊销/blocked
+  变更在其他副本最多滞后 5 分钟，心跳节流也按副本各自生效）。
+- SQLite 单写者模型适合单机/小规模节点；1000+ 节点高频写入建议 PostgreSQL。
+  已默认启用 WAL + `busy_timeout(5000)` + `_txlock=immediate`。
+
 ## SQLite（默认）
 
 **优点：**

@@ -458,8 +458,9 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 		persistenceJSON = string(blocks.PersistenceStats)
 		edgeJSON = string(blocks.Edge)
 	}
-	// Redis 节流：同一节点在窗口内的心跳不重复写库（默认 offlineThreshold/2，
-	// 180s 阈值 → 90s）；未配置 Redis/Redis 异常时回落每次写库。
+	// 节流：同一节点在窗口内的心跳不重复写库（默认 offlineThreshold/2，
+	// 180s 阈值 → 90s）；Redis 模式共享 SETNX，单机无 Redis 时用进程内 map；
+	// Redis 异常时回落每次写库。
 	persistTTL := s.offlineThreshold / 2
 	if persistTTL < 15*time.Second {
 		persistTTL = 15 * time.Second

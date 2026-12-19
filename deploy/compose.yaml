@@ -1,4 +1,4 @@
-# manage-service + 远程仓库节点最小部署。
+# manage-service + 远程仓库节点最小部署（单副本：SQLite + 进程内缓存，无需 Redis）。
 # 用法：
 #   REPOSITORY_NODE_TOKEN=... docker compose -f deploy/compose.yaml up -d --build
 services:

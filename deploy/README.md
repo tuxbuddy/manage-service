@@ -2,6 +2,11 @@
 
 ## 1. 单机二进制（推荐）
 
+单机（单副本）部署不需要 Redis，也不需要外部数据库：未配置 `REDIS_ADDR` /
+`ENABLE_REDIS` 时，agent 鉴权快照与心跳落库节流自动使用进程内 map 缓存
+（`oekit/pkg/cache` LocalCache）；存储默认 `DB_DRIVER=sqlite` 落单文件即可。
+多副本部署请配置 Redis（跨副本即时失效）与 PostgreSQL/MySQL。
+
 ```bash
 make build
 install -m 0755 bin/manage-service /usr/local/bin/manage-service
@@ -80,7 +85,9 @@ curl -sI http://127.0.0.1:18080/ping \
 
 ## 2. 数据库
 
-- **SQLite**：默认，零依赖；单实例部署。备份直接复制 `DB_NAME`（先停服务或使用 `sqlite3 .backup`）。
+- **SQLite**：默认，零依赖；单实例部署（可同时在未配置 Redis 时使用进程内缓存）。
+  已启用 WAL + `busy_timeout(5000)` + `_txlock=immediate`；高并发写入（如 1000+ 节点
+  高频心跳/指标海量写入）仍建议 PostgreSQL/MySQL。备份直接复制 `DB_NAME`（先停服务或使用 `sqlite3 .backup`）。
 - **MySQL/PostgreSQL**：多副本或已有 DBA 体系时使用。升级前先做数据库快照。
 - **迁移**（issue #26）：dev（`SERVER_MODE` 非 release）启动期自动迁移；
   生产（`SERVER_MODE=release`）默认**不**跑启动期迁移，启动时只读校验 schema

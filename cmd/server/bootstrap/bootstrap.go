@@ -152,6 +152,8 @@ func Run() error {
 			app.AddResourceTimeout("redis", 5*time.Second, func(ctx context.Context) error {
 				return rdb.Close(ctx)
 			})
+		} else {
+			logger.Info("redis not configured; using process-local in-memory cache (single replica)")
 		}
 
 		// --- HTTP ---

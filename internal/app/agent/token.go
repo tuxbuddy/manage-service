@@ -128,7 +128,7 @@ func (s *Service) Authenticate(ctx context.Context, agentID uint64, provided str
 	if provided == "" {
 		return nil, apperrors.Unauthorized("agent token required")
 	}
-	// Redis 共享鉴权缓存命中：校验状态/过期/令牌哈希后直接返回，免 DB 点查。
+	// 鉴权缓存命中（Redis 共享 / 单机进程内 map）：校验状态/过期/令牌哈希后直接返回，免 DB 点查。
 	actualHash := hashToken(provided)
 	if cached := cachedAgentAuth(ctx, agentID); cached != nil &&
 		cached.Status == model.AgentStatusAllowed && cached.AuthTokenHash != "" &&

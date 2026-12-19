@@ -222,6 +222,7 @@ curl -s -X PATCH http://127.0.0.1:18080/api/v1/agents/1/status -H 'Content-Type:
 | 旧 tRPC 强制 mTLS | `LEGACY_TRPC_REQUIRE_CLIENT_CERT` | `false` | `true` 时强制客户端证书 |
 | `database.driver` | `DB_DRIVER` | `sqlite` | `sqlite` / `mysql` / `postgres` |
 | `database.db_name` | `DB_NAME` | `./data/app.db` | SQLite 文件路径 |
+| `redis` | `REDIS_ADDR` | 空（不启用） | Redis 共享缓存地址（`host:port`）。多副本部署配置；单机未配置时 agent 鉴权快照与心跳节流自动使用进程内 map 缓存，无需 Redis 组件 |
 | `agent.offline_threshold_sec` | `AGENT_OFFLINE_THRESHOLD_SEC` | `180` | 超过该秒数无心跳判定离线 |
 | `agent.register_token` | `AGENT_REGISTER_TOKEN` | 空（放行 + 告警） | 共享 agent 令牌；非空时注册/心跳必须携带 `X-Agent-Token` 或一次性 `X-Register-Token` |
 | `agent.http_listen_addr` | `AGENT_HTTP_LISTEN_ADDR` | 空（不启用） | agent 专用监听地址，如 `:18081`；只暴露注册/心跳/仓库配置端点 |

@@ -12,7 +12,15 @@ redis:
   db: 0
 ```
 
-## 禁用 Redis（默认）
+## 禁用 Redis（默认，单机推荐）
+
+未配置 Redis 时服务仍完整运行，且无需部署 Redis 组件：
+
+- agent 鉴权缓存（`agent:auth:<id>`）与心跳落库节流（`agent:hb:persist:<id>`）
+  自动改用进程内 map（`oekit/pkg/cache` LocalCache），失效点本地 `Del` 即时生效；
+- JWT 吊销以进程内内存为权威底座，Redis 仅用于多副本共享；
+- **多副本部署**不配置 Redis 时，令牌吊销/blocked 变更在其他副本最多滞后
+  `agentAuthCacheTTL`（5 分钟），心跳节流也按副本各自生效——多副本请启用 Redis。
 
 **方式1：删除 Redis 配置**
 

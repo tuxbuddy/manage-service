@@ -154,6 +154,7 @@ func TestHeartbeatPersistsRuntimeBlocks(t *testing.T) {
 // 且按「最新快照里没有它」语义清空旧值（不残留上一次的块）。
 func TestHeartbeatWithoutBlocksClearsSnapshot(t *testing.T) {
 	svc := newTestService(t, time.Minute)
+	now := useFakeLocalCacheClock(t)
 	ctx := context.Background()
 
 	view, err := svc.Register(ctx, sampleInput())
@@ -164,6 +165,10 @@ func TestHeartbeatWithoutBlocksClearsSnapshot(t *testing.T) {
 	if _, err := svc.Heartbeat(ctx, view.ID, "1.0.0", full); err != nil {
 		t.Fatalf("heartbeat with blocks: %v", err)
 	}
+
+	// 心跳落库按 offlineThreshold/2 节流（默认 30s 窗口）：窗口到期后再发
+	// 缺块心跳，验证落库清空旧快照。
+	*now = now.Add(31 * time.Second)
 
 	// 老 agent 心跳：Parse 返回 nil。
 	if blocks := ParseHeartbeatBlocks([]byte(`{"agent_version":"0.9.0"}`)); blocks != nil {

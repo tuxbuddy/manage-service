@@ -58,6 +58,9 @@ func TestAgentTokenTTLExpiry(t *testing.T) {
 		Update("auth_token_expires_at", past).Error; err != nil {
 		t.Fatalf("force expire: %v", err)
 	}
+	// 直接改库绕过了注册轮换的缓存失效点：清掉鉴权缓存模拟下一次回源校验
+	// （单机本地 map / Redis 模式都有 5min 快照，真实过期场景由注册时写入并经回源命中）。
+	invalidateAgentAuthCache(ctx, result.Agent.ID)
 	_, err = svc.Authenticate(ctx, result.Agent.ID, result.AgentToken)
 	assertBizError(t, err, apperrors.CodeUnauthorized)
 	if !strings.Contains(err.Error(), "expired") {
