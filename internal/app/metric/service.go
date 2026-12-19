@@ -108,14 +108,14 @@ type Sample struct {
 
 // Ingest 由 agent 上报；ts 缺省为服务端当前时间。
 func (s *Service) Ingest(ctx context.Context, agentID uint64, samples []Sample) error {
-	agent, err := s.agents.GetByID(ctx, agentID)
+	state, err := metricCache.loadAgentState(ctx, s.agents, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return apperrors.NotFound("agent not found")
 		}
 		return apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
-	if agent.Status != model.AgentStatusAllowed || !agent.AgentInstalled {
+	if state.status != model.AgentStatusAllowed || !state.installed {
 		return apperrors.Forbidden("agent is blocked or not installed")
 	}
 	if len(samples) == 0 {
@@ -190,17 +190,24 @@ func (s *Service) registerCatalog(ctx context.Context, rows []*model.MetricSampl
 	}
 	var firstErr error
 	for agentID, metrics := range metricsByAgent {
-		agent, err := s.agents.GetByID(ctx, agentID)
+		projectID, err := metricCache.agentProjectID(ctx, s.agents, agentID)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		if err := s.metrics.EnsureCatalog(ctx, agent.ProjectID, metrics); err != nil &&
-			firstErr == nil {
-			firstErr = err
+		missing := metricCache.missingCatalogMetrics(projectID, metrics)
+		if len(missing) == 0 {
+			continue
 		}
+		if err := s.metrics.EnsureCatalog(ctx, projectID, missing); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		metricCache.markCatalogRegistered(projectID, missing)
 	}
 	return firstErr
 }

@@ -1109,7 +1109,7 @@ func printReport(setup setupResult, wall time.Duration, rows []classRow,
 		fmt.Println()
 	}
 	fmt.Println()
-	fmt.Printf("queue/资源: audit_depth_max=%.0f/1024 audit_dropped(window)=%.0f "+
+	fmt.Printf("queue/资源: audit_depth_max=%.0f audit_dropped(window)=%.0f "+
 		"audit_dropped(setup)=%.0f audit_dropped(total)=%.0f "+
 		"goroutines_max=%.0f rss_max=%.1fMiB bpf_items_delta=%.0f samples=%d\n",
 		queue.AuditDepthMax, queue.AuditDroppedDelta, queue.AuditDroppedBeforeWindow,

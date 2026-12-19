@@ -117,12 +117,13 @@ func resolveActorID(entry Entry, actorType string) string {
 	return model.ActorTypeSystem
 }
 
-func (s *Service) Record(ctx context.Context, entry Entry) {
+// buildLog 把 Entry 归一为待落库模型（Record 与 RecordBatch 共用口径）。
+func (s *Service) buildLog(ctx context.Context, entry Entry) *model.AuditLog {
 	if entry.Action == "" {
 		entry.Action = model.AuditActionWrite
 	}
 	actorType := resolveActorType(entry)
-	_ = s.repo.Create(ctx, &model.AuditLog{
+	return &model.AuditLog{
 		UserID: entry.UserID, Username: entry.Username, Action: entry.Action,
 		Method: entry.Method, Path: truncate(entry.Path, 500), ModuleID: entry.ModuleID,
 		ResourceType: entry.ResourceType, ResourceID: entry.ResourceID, Status: entry.Status,
@@ -134,7 +135,24 @@ func (s *Service) Record(ctx context.Context, entry Entry) {
 		ActorID:        resolveActorID(entry, actorType),
 		SemanticAction: model.NormalizeSemanticAction(entry.SemanticAction),
 		CreatedAt:      time.Now().UTC(),
-	})
+	}
+}
+
+func (s *Service) Record(ctx context.Context, entry Entry) {
+	_ = s.repo.Create(ctx, s.buildLog(ctx, entry))
+}
+
+// RecordBatch 批量落库（中间件异步队列 worker 使用）：一次 INSERT 多行，
+// 把高并发写审计的每行一次往返降为每批一次，避免供给突发时队列丢弃。
+func (s *Service) RecordBatch(ctx context.Context, entries []Entry) {
+	if len(entries) == 0 {
+		return
+	}
+	logs := make([]*model.AuditLog, 0, len(entries))
+	for _, entry := range entries {
+		logs = append(logs, s.buildLog(ctx, entry))
+	}
+	_ = s.repo.CreateBatch(ctx, logs)
 }
 
 // RunRetention 每小时分批清理超过保留窗口的审计日志。审计表只增不减，

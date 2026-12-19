@@ -23,6 +23,15 @@ func (r *AuditRepository) Create(ctx context.Context, log *model.AuditLog) error
 	return r.db.WithContext(ctx).Create(log).Error
 }
 
+// CreateBatch 批量插入审计行；50 行/批（19 列≈950 参数）兼容 SQLite 999
+// 参数上限，同时把数据库往返次数降到 1/50。
+func (r *AuditRepository) CreateBatch(ctx context.Context, logs []*model.AuditLog) error {
+	if len(logs) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).CreateInBatches(logs, 50).Error
+}
+
 type AuditFilter struct {
 	UserID   uint64
 	Action   string

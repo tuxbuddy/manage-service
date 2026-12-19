@@ -29,8 +29,12 @@ import (
 // 一个 goroutine 且无超时——DB 变慢（如 SQLite 写锁）时 goroutine 与挂起插入
 // 会无界堆积。队列满时丢弃并计数（审计尽力而为，不反压业务请求）。
 const (
-	auditQueueDepth  = 1024
+	// auditQueueDepth 放大到 8192：1000 节点快速供给（<3s 内 ~3000 条审计）
+	// 不再丢弃；队列满仍按原语义丢弃并计数，不反压业务请求。
+	auditQueueDepth  = 8192
 	auditWorkers     = 2
+	auditBatchSize   = 64
+	auditBatchFlush  = 100 * time.Millisecond
 	auditWriteBudget = 5 * time.Second
 )
 
@@ -54,15 +58,37 @@ func startAuditWorkers(svc *auditsvc.Service) {
 		for i := 0; i < auditWorkers; i++ {
 			async.GoSafeLabeled("audit-writer", func() {
 				for entry := range auditQueue {
+					batch := drainAuditBatch(entry)
 					ctx, cancel := context.WithTimeout(context.Background(), auditWriteBudget)
 					if current := auditService.Load(); current != nil {
-						current.Record(ctx, entry)
+						current.RecordBatch(ctx, batch)
 					}
 					cancel()
 				}
 			})
 		}
 	})
+}
+
+// drainAuditBatch 从队列取出首批后继续攒批：达到 auditBatchSize 或等待
+// auditBatchFlush 后返回，用一次批量 INSERT 落库。
+func drainAuditBatch(first auditsvc.Entry) []auditsvc.Entry {
+	batch := make([]auditsvc.Entry, 0, auditBatchSize)
+	batch = append(batch, first)
+	if len(batch) >= auditBatchSize {
+		return batch
+	}
+	timer := time.NewTimer(auditBatchFlush)
+	defer timer.Stop()
+	for len(batch) < auditBatchSize {
+		select {
+		case next := <-auditQueue:
+			batch = append(batch, next)
+		case <-timer.C:
+			return batch
+		}
+	}
+	return batch
 }
 
 // registerAuditQueueMetrics 暴露审计异步队列水位（manage-service#15：
@@ -72,7 +98,7 @@ func registerAuditQueueMetrics() {
 	auditQueueMetricsOnce.Do(func() {
 		ekitmetrics.Registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Name: "app_audit_queue_depth",
-			Help: "Current depth of the bounded async audit write queue (capacity 1024).",
+			Help: "Current depth of the bounded async audit write queue.",
 		}, func() float64 {
 			if auditQueue == nil {
 				return 0
