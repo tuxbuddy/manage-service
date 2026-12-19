@@ -24,15 +24,15 @@ import (
 // 调用没有第二个实参（TxOptions），判红。读写混合的事务不在此列（它们
 // 本来就该拿写锁）。
 //
-// 范围说明：metric.go / alert.go 由另一开发者并行改造（文件边界约定），
 // 暂不在本检查范围内；其分支合入后应移出排除名单。
 func TestDAOReadOnlyTransactionsDeclareReadOnly(t *testing.T) {
 	mutating := map[string]bool{
 		"Create": true, "CreateInBatches": true, "Save": true,
+		// 链式收尾的写形态（Where(...).Assign(...).FirstOrCreate / Upsert）。
+		"FirstOrCreate": true, "Upsert": true,
 		"Update": true, "Updates": true, "UpdateColumn": true, "UpdateColumns": true,
 		"Delete": true, "Exec": true,
 	}
-	excluded := map[string]bool{"metric.go": true, "alert.go": true}
 
 	// chainRoot 沿 Selector/Call 链找根标识符（tx.Model(...).Where(...).X
 	// 的根是 tx）。
@@ -63,7 +63,7 @@ func TestDAOReadOnlyTransactionsDeclareReadOnly(t *testing.T) {
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") ||
-			strings.HasSuffix(name, "_test.go") || excluded[name] {
+			strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 		fset := token.NewFileSet()
