@@ -102,18 +102,29 @@ func (r *OpsTaskRepository) UpdateTask(ctx context.Context, taskID uint64, field
 	return r.db.WithContext(ctx).Model(&model.OpsTask{}).Where("id = ?", taskID).Updates(fields).Error
 }
 
-// LeaseTargets 原子领取某 agent 的 pending 目标。
+// LeaseTargets 原子领取某 agent 的 pending 目标（issue #99 重构）：
+//
+// SELECT 放在事务外——节点没有待办任务时（空闲拉取的绝大多数）只发一条
+// 纯读查询，零写锁获取。此前整个流程包在 _txlock=immediate 事务里，每个
+// 空闲节点每 10 秒抢一次全局写锁（1000 节点 = 100 次/秒的无谓写锁）。查到
+// 待办才开事务，事务里只保留逐条 CAS UPDATE（WHERE id = ? AND
+// status = 'pending'）——领取的正确性依赖条件更新本身，不依赖事务内的读，
+// 与 agent 并发领取的竞态由 CAS 的 RowsAffected 判定，语义与原实现一致。
 func (r *OpsTaskRepository) LeaseTargets(ctx context.Context, agentID uint64, limit int,
 	now time.Time,
 ) ([]*model.OpsTaskTarget, error) {
+	var candidates []*model.OpsTaskTarget
+	if err := r.db.WithContext(ctx).
+		Where("agent_id = ? AND status = ?", agentID, model.OpsTargetPending).
+		Order("id ASC").Limit(limit).Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
 	var leased []*model.OpsTaskTarget
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var targets []*model.OpsTaskTarget
-		if err := tx.Where("agent_id = ? AND status = ?", agentID, model.OpsTargetPending).
-			Order("id ASC").Limit(limit).Find(&targets).Error; err != nil {
-			return err
-		}
-		for _, target := range targets {
+		for _, target := range candidates {
 			result := tx.Model(&model.OpsTaskTarget{}).
 				Where("id = ? AND status = ?", target.ID, model.OpsTargetPending).
 				Updates(map[string]any{"status": model.OpsTargetSent, "leased_at": now, "updated_at": now})
@@ -128,7 +139,10 @@ func (r *OpsTaskRepository) LeaseTargets(ctx context.Context, agentID uint64, li
 		}
 		return nil
 	})
-	return leased, err
+	if err != nil {
+		return nil, err
+	}
+	return leased, nil
 }
 
 func (r *OpsTaskRepository) MarkTarget(ctx context.Context, targetID uint64, fields map[string]any) error {
