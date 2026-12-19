@@ -28,7 +28,7 @@ github.com/oekit/middleware v0.31.0
 github.com/oekit/nns v0.14.2
 github.com/oekit/nns-endpoint v0.5.8
 github.com/oekit/nns/nacos v0.2.1
-github.com/oekit/pkg v0.82.0
+github.com/oekit/pkg v0.83.0
 github.com/oekit/redisx v0.20.2
 github.com/oekit/registry v0.11.5
 github.com/oekit/registry/nacos v0.4.2
