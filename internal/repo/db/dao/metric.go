@@ -106,6 +106,95 @@ func (r *MetricRepository) QueryByAgents(ctx context.Context, agentIDs []uint64,
 	return rows, nil
 }
 
+// MetricAgentAggregate 单节点在窗口内对单指标的聚合结果（manage-service#94：
+// 告警指标规则的判定下推——旧行数上限 10000 会静默缩短评估窗口、超限节点
+// 整轮漏评；GROUP BY 后行数 = 节点数，与采样密度无关）。
+type MetricAgentAggregate struct {
+	AgentID  uint64  `gorm:"column:agent_id"`
+	MaxValue float64 `gorm:"column:max_v"`
+	MinValue float64 `gorm:"column:min_v"`
+	Count    int64   `gorm:"column:cnt"`
+	// FirstUnix / LastUnix 窗口内首末样本的 epoch 秒（growth 比较符取边界值用）。
+	FirstUnix int64 `gorm:"column:first_tu"`
+	LastUnix  int64 `gorm:"column:last_tu"`
+}
+
+// AggregateByAgentsMetric 按节点集合聚合窗口内单指标样本。
+// 走覆盖索引 idx_metric_epoch_cover(agent_id, metric, ts_unix, value)——
+// 过滤、分组与 MAX/MIN(value) 全在索引内完成，返回行数 = 有数据的节点数，
+// 无原始行数上限。时间过滤用 ts_unix 整数（免 TEXT 时间逐行解析）。
+func (r *MetricRepository) AggregateByAgentsMetric(ctx context.Context, agentIDs []uint64,
+	metric string, from, to time.Time,
+) ([]*MetricAgentAggregate, error) {
+	if len(agentIDs) == 0 {
+		return []*MetricAgentAggregate{}, nil
+	}
+	var rows []*MetricAgentAggregate
+	err := r.db.WithContext(ctx).Table("metric_samples").
+		Select("agent_id, MAX(value) AS max_v, MIN(value) AS min_v, COUNT(*) AS cnt, "+
+			"MIN(ts_unix) AS first_tu, MAX(ts_unix) AS last_tu").
+		Where("agent_id IN ?", agentIDs).
+		Where("metric = ?", metric).
+		Where("ts_unix >= ? AND ts_unix <= ?", from.Unix(), to.Unix()).
+		Group("agent_id").
+		Scan(&rows).Error
+	return rows, err
+}
+
+// MetricBoundaryValues 取窗口内各节点首/末样本的值（growth 比较符专用：
+// 末样本 − 首样本）。JOIN 子查询锁定每个节点的 MIN/MAX ts_unix，再回表取
+// 这两个时刻的 value——每节点至多 2 行，与采样密度无关。返回
+// map[agentID]{首样本值, 末样本值}；首末 ts 相同（单样本）时两者相等。
+func (r *MetricRepository) MetricBoundaryValues(ctx context.Context, agentIDs []uint64,
+	metric string, from, to time.Time,
+) (map[uint64][2]float64, error) {
+	if len(agentIDs) == 0 {
+		return map[uint64][2]float64{}, nil
+	}
+	var rows []struct {
+		AgentID uint64  `gorm:"column:agent_id"`
+		TSUnix  int64   `gorm:"column:ts_unix"`
+		Value   float64 `gorm:"column:value"`
+	}
+	err := r.db.WithContext(ctx).Raw(
+		"SELECT s.agent_id AS agent_id, s.ts_unix AS ts_unix, s.value AS value "+
+			"FROM metric_samples s "+
+			"JOIN (SELECT agent_id, MIN(ts_unix) AS f, MAX(ts_unix) AS l "+
+			"  FROM metric_samples WHERE agent_id IN ? AND metric = ? AND ts_unix >= ? AND ts_unix <= ? "+
+			"  GROUP BY agent_id) b "+
+			"  ON s.agent_id = b.agent_id AND (s.ts_unix = b.f OR s.ts_unix = b.l) "+
+			"WHERE s.metric = ? AND s.ts_unix >= ? AND s.ts_unix <= ?",
+		agentIDs, metric, from.Unix(), to.Unix(), metric, from.Unix(), to.Unix(),
+	).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	type candidate struct {
+		firstTS, lastTS int64
+		first, last     float64
+	}
+	cands := make(map[uint64]*candidate, len(rows))
+	for _, row := range rows {
+		c, ok := cands[row.AgentID]
+		if !ok {
+			cands[row.AgentID] = &candidate{firstTS: row.TSUnix, lastTS: row.TSUnix,
+				first: row.Value, last: row.Value}
+			continue
+		}
+		if row.TSUnix < c.firstTS {
+			c.firstTS, c.first = row.TSUnix, row.Value
+		}
+		if row.TSUnix > c.lastTS {
+			c.lastTS, c.last = row.TSUnix, row.Value
+		}
+	}
+	out := make(map[uint64][2]float64, len(cands))
+	for id, c := range cands {
+		out[id] = [2]float64{c.first, c.last}
+	}
+	return out, nil
+}
+
 // Names 返回项目内出现过的指标名。
 //
 // 已知慢路径（issue #68）：JOIN agents 全表扫 metric_samples 取 DISTINCT，

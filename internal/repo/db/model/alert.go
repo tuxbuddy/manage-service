@@ -125,7 +125,7 @@ type AlertInstance struct {
 	// node_concurrency_limit / global_concurrency_limit /
 	// agent_not_dispatchable / diagnosis_create_failed 等）。
 	SuppressedReason string `gorm:"size:128" json:"suppressed_reason,omitempty"`
-	Summary          string `gorm:"size:255" json:"summary"`
+	Summary          string `gorm:"type:text" json:"summary"`
 	// DetailJSON 触发证据快照（分位数时间片 / 事件样本 id），有界存储。
 	DetailJSON string `gorm:"type:text" json:"-"`
 	// EvidenceJSON 结构化证据回溯引用（issue #37 判据 1）：命中时关联的
@@ -142,6 +142,9 @@ type AlertInstance struct {
 	AckedByID   uint64     `gorm:"not null;default:0" json:"acked_by_id"`
 	AckedByName string     `gorm:"size:64" json:"acked_by_name,omitempty"`
 	AckedAt     *time.Time `json:"acked_at,omitempty"`
+	// MissRounds 自动恢复判定（#97，ALERT_AUTO_RESOLVE 开启时使用）：连续
+	// N 轮评估未再命中即自动 resolved；命中刷新时清零。json:"-"（内部状态）。
+	MissRounds int `gorm:"not null;default:0" json:"-"`
 	// FiredAt 触发时间（冷却窗口与去重的时间基准）。
 	FiredAt    time.Time  `gorm:"not null;index" json:"fired_at"`
 	ResolvedAt *time.Time `json:"resolved_at,omitempty"`

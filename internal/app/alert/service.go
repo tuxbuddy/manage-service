@@ -66,6 +66,18 @@ type Service struct {
 	notify   Notifier
 	// now 时钟注入点（测试固定时间；缺省 UTC 真实时钟）。
 	now func() time.Time
+	// metricSustained 指标规则「持续成立」语义（#94，ALERT_METRIC_RULE_SUSTAINED，
+	// 缺省关 = 任一样本命中即触发）。
+	metricSustained bool
+	// autoResolve 规则型告警自动恢复（#97，ALERT_AUTO_RESOLVE，缺省关）。
+	autoResolve bool
+	// notifyAsync / notifyAggregate 通知异步化与风暴聚合（#92，缺省关）。
+	notifyAsync     bool
+	notifyAggregate bool
+	// queue 异步通知队列（notifyAsync 时非 nil；见 notify_queue.go）。
+	queue *notifyQueue
+	// aggregateRound 聚合轮标记：评估轮内 fire 的单条通知由轮末聚合发送。
+	aggregateRound bool
 }
 
 // NewService 构造真实依赖集合（后台评估与 HTTP 面共用一个实例集合，
@@ -75,18 +87,33 @@ func NewService() *Service {
 }
 
 func newService(link DiagnosisLinker, notify Notifier) *Service {
-	return &Service{
+	svc := &Service{
 		rules:    dao.NewAlertRepository(),
 		diag:     dao.NewDiagnosisRepository(),
 		agents:   dao.NewAgentRepository(),
 		projects: projectsvc.NewService(),
 		audit:    auditsvc.NewService(),
 		bpf:      &bpfQuerier{svc: bpftelemetry.NewService()},
-		metrics:  &metricQuerier{svc: metricsvc.NewService()},
+		metrics:  &metricQuerier{svc: metricsvc.NewService(), repo: dao.NewMetricRepository()},
 		link:     link,
 		notify:   notify,
 		now:      func() time.Time { return time.Now().UTC() },
+		// 行为开关（#94/#97/#92）：缺省关 = 与旧行为逐字节一致。
+		metricSustained: envBool("ALERT_METRIC_RULE_SUSTAINED"),
+		autoResolve:     envBool("ALERT_AUTO_RESOLVE"),
+		notifyAsync:     envBool("ALERT_NOTIFY_ASYNC"),
+		notifyAggregate: envBool("ALERT_NOTIFY_AGGREGATE"),
 	}
+	if svc.notifyAsync {
+		opts := resolveNotifyQueueOptions()
+		svc.queue = newNotifyQueue(svc.notifyWrap, svc.queueRecord, opts.Workers, opts.Attempts)
+	}
+	return svc
+}
+
+// notifyWrap 供异步队列调用的发送入口（复用 Notifier 端口）。
+func (s *Service) notifyWrap(payload []byte) error {
+	return s.notify.Notify(context.Background(), payload)
 }
 
 // ---- 规则 CRUD ----

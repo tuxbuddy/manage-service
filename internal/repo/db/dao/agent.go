@@ -232,6 +232,22 @@ func (r *AgentRepository) ListBriefByProject(ctx context.Context, projectID uint
 	return agents, nil
 }
 
+// ListBriefByProjects 同 ListBriefByProject，跨项目集合一次装载（告警评估
+// 引擎每轮按项目去重后单次读取、R 条规则共享，manage-service#94——此前每条
+// 规则各全行加载一次项目节点）。
+func (r *AgentRepository) ListBriefByProjects(ctx context.Context, projectIDs []uint64) ([]*model.Agent, error) {
+	if len(projectIDs) == 0 {
+		return nil, nil
+	}
+	var agents []*model.Agent
+	if err := r.db.WithContext(ctx).
+		Select("id", "agent_uuid", "project_id", "status", "agent_installed", "hostname", "ip").
+		Where("project_id IN ?", projectIDs).Order("id ASC").Find(&agents).Error; err != nil {
+		return nil, err
+	}
+	return agents, nil
+}
+
 // ListByProject 返回项目下全部节点（导出用）。
 func (r *AgentRepository) ListByProject(ctx context.Context, projectID uint64) ([]*model.Agent, error) {
 	var agents []*model.Agent
