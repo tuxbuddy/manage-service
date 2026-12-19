@@ -77,6 +77,8 @@ type Config struct {
 	Diagnosis DiagnosisConfig `yaml:"diagnosis"`
 	// Alert 内核异常告警规则与 L1→L2 自动诊断联动（issue #10）。
 	Alert AlertConfig `yaml:"alert"`
+	// Vuln CVE 发现面（TuxBuddy#32 分期 1）：扫描默认关，见 VulnConfig。
+	Vuln VulnConfig `yaml:"vuln"`
 	// AgentRelease agent 自助升级清单发布面（manage-agent#38 M4）。
 	AgentRelease AgentReleaseConfig `yaml:"agent_release"`
 	// Nacos Nacos 配置面接入（issue #21 远程 dataId + 热更）。缺省零值 =
@@ -134,6 +136,30 @@ type AlertConfig struct {
 	// 0 = 未配置）：推送未携带 project_id 标签时回落到该项目；两者都缺
 	// 时该条告警被拒绝（拒绝原因回显在入站响应里）。
 	InboundProjectID uint64 `yaml:"inbound_project_id"`
+}
+
+// VulnConfig 控制 CVE 发现面的扫描与外呼（TuxBuddy#32 分期 1，issue #112）。
+//
+// 全部缺省关闭：ScanEnabled=false 时进程不产生任何漏洞扫描行为、不外呼
+// OSV、零后台 goroutine；漏洞列表 API 无害常开（无数据即空列表）。
+type VulnConfig struct {
+	// ScanEnabled 扫描总开关（VULN_SCAN_ENABLED，缺省 false）：门控
+	// 定时调度与手动触发接口。列表/详情/统计不受此开关影响。
+	ScanEnabled bool `yaml:"scan_enabled"`
+	// ScanIntervalHours 定时扫描周期（小时，VULN_SCAN_INTERVAL_HOURS，
+	// 缺省 0 = 不定时，只能手动触发）；仅 ScanEnabled=true 时生效。
+	// 热启用需重启进程（调度器随进程生命周期拉起，与 relay 插件同语义）。
+	ScanIntervalHours int `yaml:"scan_interval_hours"`
+	// OSVAPIURL OSV.dev API 基址（VULN_OSV_API_URL，缺省官方
+	// https://api.osv.dev/v1）；离线/代理部署可指向自建镜像。
+	OSVAPIURL string `yaml:"osv_api_url"`
+	// RequestTimeoutSec 单次 OSV HTTP 请求超时（秒）；缺省 30。
+	RequestTimeoutSec int `yaml:"request_timeout_sec"`
+	// MaxPackagesPerAgent 单节点参与匹配的包数上限（缺省 2000）：
+	// 包清单可能有几千行，超限截断并在扫描记录里注明，防失控。
+	MaxPackagesPerAgent int `yaml:"max_packages_per_agent"`
+	// QueryBatchSize 每次 querybatch 携带的查询数（缺省 500，OSV 上限 1000）。
+	QueryBatchSize int `yaml:"query_batch_size"`
 }
 
 // AIConfig 是会话附件的本地兼容存储配置（LLM/会话字段已随 #4 移除，
@@ -1086,6 +1112,14 @@ func Load() (*Config, error) {
 			InboundToken:      strings.TrimSpace(config.Get("ALERT_INBOUND_TOKEN")),
 			InboundAutoDiag:   parseBoolDefault("ALERT_INBOUND_AUTODIAG", false),
 			InboundProjectID:  uint64(config.GetIntWithDefault("ALERT_INBOUND_PROJECT_ID", 0)),
+		},
+		Vuln: VulnConfig{
+			ScanEnabled:         parseBoolDefault("VULN_SCAN_ENABLED", false),
+			ScanIntervalHours:   config.GetIntWithDefault("VULN_SCAN_INTERVAL_HOURS", 0),
+			OSVAPIURL:           strings.TrimRight(config.Get("VULN_OSV_API_URL"), "/"),
+			RequestTimeoutSec:   config.GetIntWithDefault("VULN_REQUEST_TIMEOUT_SEC", 30),
+			MaxPackagesPerAgent: config.GetIntWithDefault("VULN_MAX_PACKAGES_PER_AGENT", 2000),
+			QueryBatchSize:      config.GetIntWithDefault("VULN_QUERY_BATCH_SIZE", 500),
 		},
 		ClickHouse: ClickHouseConfig{
 			URL:      strings.TrimRight(config.Get("CLICKHOUSE_URL"), "/"),

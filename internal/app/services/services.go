@@ -26,6 +26,7 @@ import (
 	tasksvc "github.com/tuxbuddy/manage-service/internal/app/task"
 	toptelemetry "github.com/tuxbuddy/manage-service/internal/app/toptelemetry"
 	verifyapp "github.com/tuxbuddy/manage-service/internal/app/verify"
+	vulnsvc "github.com/tuxbuddy/manage-service/internal/app/vuln"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 )
 
@@ -60,6 +61,8 @@ type Services struct {
 	TopK *toptelemetry.Service
 	// Relay 中继节点配置（r31）：CRUD + 插件清单渲染/下发。
 	Relay *relaysvc.Service
+	// Vuln CVE 发现面（TuxBuddy#32 分期 1）：OSV 匹配 + 扫描调度（默认关）。
+	Vuln *vulnsvc.Service
 }
 
 var loaded *Services
@@ -89,6 +92,7 @@ func Init() {
 		K8s:          k8ssvc.NewService(),
 		TopK:         toptelemetry.NewService(),
 		Relay:        relaysvc.NewService(agentSvc),
+		Vuln:         vulnsvc.NewService(),
 	}
 	// 内置资源 Provider 装配（#7 / #40）：agents（inventory → linux.host）
 	// 与 k8s（节点侧只读采集 → k8s.node / container.instance）。幂等：

@@ -1,18 +1,18 @@
 {
   "summary": {
-    "total": 431,
+    "total": 436,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
       "legacy-trpc": 42,
-      "parity": 327
+      "parity": 332
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 46,
-      "manual": 327
+      "manual": 332
     },
     "by_domain": {
       "agent": 11,
@@ -60,7 +60,8 @@
       "task_query": 3,
       "terminal": 7,
       "user": 2,
-      "verification": 5
+      "verification": 5,
+      "vuln": 5
     },
     "by_auth": {
       "agent-token": 23,
@@ -69,12 +70,12 @@
       "node-token": 6,
       "public": 24,
       "trpc-token": 42,
-      "user": 333
+      "user": 338
     },
     "by_risk": {
       "admin": 32,
-      "read": 184,
-      "write": 215
+      "read": 188,
+      "write": 216
     }
   },
   "routes": [
@@ -813,6 +814,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ingestTopK"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/vulnerabilities",
+      "domain": "vuln",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAgentVulnerabilities"
     },
     {
       "method": "GET",
@@ -3128,6 +3142,58 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createVerificationTask"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/vulnerabilities",
+      "domain": "vuln",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listVulnerabilities"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/vulnerabilities/scan",
+      "domain": "vuln",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.triggerVulnScan"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/vulnerabilities/scans",
+      "domain": "vuln",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listVulnScans"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/vulnerabilities/summary",
+      "domain": "vuln",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.vulnerabilitySummary"
     },
     {
       "method": "DELETE",

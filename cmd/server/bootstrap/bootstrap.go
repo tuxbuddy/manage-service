@@ -468,6 +468,13 @@ func initDataLayer(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
 	} else if created > 0 {
 		logger.Info("builtin commands seeded", "count", created)
 	}
+	// 内置上游模板（OpenCloudOS/CentOS/Rocky/Alma/Ubuntu/Debian 等）同样按名称幂等种子。
+	if created, err := apprepo.SeedBuiltinUpstreamProfiles(context.Background()); err != nil {
+		logger.Error("seed builtin upstream profiles failed", logx.ErrKey, err)
+		return nil, svcDeps{}, err
+	} else if created > 0 {
+		logger.Info("builtin upstream profiles seeded", "count", created)
+	}
 	if authSvc.UsingDevSecret() {
 		logger.Warn("AUTH_JWT_SECRET is not set; using the development JWT secret")
 	}
@@ -537,6 +544,17 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 			alertEvalInterval(cfg),
 			func(ctx context.Context) { alertapp.NewService().RunEvaluator(ctx, logger) })
 	})
+	// CVE 定时扫描（TuxBuddy#32 分期 1）：vuln.scan_enabled 且 interval>0
+	// 才留调度 goroutine，缺省关=零后台任务零外呼；热启用需重启。
+	// 多副本下走领导门，与告警评估同语义（扫描会外呼 OSV + 写 findings）。
+	if cfg.Vuln.ScanEnabled && cfg.Vuln.ScanIntervalHours > 0 {
+		interval := time.Duration(cfg.Vuln.ScanIntervalHours) * time.Hour
+		async.GoSafeLabeled("vuln-scan-scheduler", func() {
+			coord.Supervise(app.Context(),
+				coord.New("vuln-scan-scheduler", coord.LeaderTTL(interval)), interval,
+				func(ctx context.Context) { appservices.Get().Vuln.RunScheduler(ctx, logger) })
+		})
+	}
 	// issue #22：节点任务 requeue 有「读-改」竞态（双副本并发会把刚被
 	// 领取的任务打回 pending）⇒ 领导门。
 	async.GoSafeLabeled("node-task-reaper", func() {

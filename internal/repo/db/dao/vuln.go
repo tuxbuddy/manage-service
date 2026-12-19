@@ -1,0 +1,172 @@
+package dao
+
+import (
+	"context"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+)
+
+// VulnRepository 漏洞发现与扫描记录。
+type VulnRepository struct{ db *gorm.DB }
+
+func NewVulnRepository() *VulnRepository { return &VulnRepository{db: db.GetDB()} }
+
+// OpenFindingsByAgent 返回节点当前 open 的发现行（对账基线）。
+func (r *VulnRepository) OpenFindingsByAgent(ctx context.Context, agentID uint64) ([]*model.VulnerabilityFinding, error) {
+	var rows []*model.VulnerabilityFinding
+	err := r.db.WithContext(ctx).
+		Where("agent_id = ? AND status = ?", agentID, model.VulnStatusOpen).Find(&rows).Error
+	return rows, err
+}
+
+// CreateFindings 批量插入新发现。
+func (r *VulnRepository) CreateFindings(ctx context.Context, rows []*model.VulnerabilityFinding) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).CreateInBatches(rows, 500).Error
+}
+
+// TouchFindings 刷新仍在节点的发现的 last_seen_at。
+func (r *VulnRepository) TouchFindings(ctx context.Context, ids []uint64, seenAt time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Model(&model.VulnerabilityFinding{}).
+		Where("id IN ?", ids).
+		Updates(map[string]any{"last_seen_at": seenAt, "updated_at": time.Now().UTC()}).Error
+}
+
+// ResolveFindings 把不再出现在节点清单里的发现标记 resolved。
+func (r *VulnRepository) ResolveFindings(ctx context.Context, ids []uint64, at time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Model(&model.VulnerabilityFinding{}).
+		Where("id IN ?", ids).
+		Updates(map[string]any{"status": model.VulnStatusResolved, "resolved_at": at,
+			"updated_at": time.Now().UTC()}).Error
+}
+
+// VulnFilter 项目维度发现列表过滤条件。
+type VulnFilter struct {
+	Severity string
+	Status   string
+	AgentID  uint64
+	Keyword  string
+	Page     int
+	PageSize int
+}
+
+// ListForProject 返回项目内发现（分页 + 过滤），按严重度、包名稳定排序。
+func (r *VulnRepository) ListForProject(ctx context.Context, projectID uint64, f VulnFilter) (
+	[]*model.VulnerabilityFinding, int64, error,
+) {
+	query := r.db.WithContext(ctx).Model(&model.VulnerabilityFinding{}).Where("project_id = ?", projectID)
+	if f.Severity != "" {
+		query = query.Where("severity = ?", f.Severity)
+	}
+	if f.Status != "" {
+		query = query.Where("status = ?", f.Status)
+	}
+	if f.AgentID != 0 {
+		query = query.Where("agent_id = ?", f.AgentID)
+	}
+	if f.Keyword != "" {
+		like := "%" + f.Keyword + "%"
+		// LIKE 三方言通用（sqlite 默认 ASCII 不区分大小写）；不做 ILIKE/LOWER，
+		// 与 inventory 关键字过滤同口径。
+		query = query.Where("cve_id LIKE ? OR vulnerability_id LIKE ? OR package_name LIKE ?", like, like, like)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if f.Page <= 0 {
+		f.Page = 1
+	}
+	if f.PageSize <= 0 || f.PageSize > 200 {
+		f.PageSize = 50
+	}
+	var rows []*model.VulnerabilityFinding
+	err := query.Order("status ASC, severity DESC, package_name ASC, id ASC").
+		Offset((f.Page - 1) * f.PageSize).Limit(f.PageSize).Find(&rows).Error
+	return rows, total, err
+}
+
+// ListForAgent 返回节点维度发现（实例详情页复用）。
+func (r *VulnRepository) ListForAgent(ctx context.Context, agentID uint64, onlyOpen bool, limit int) (
+	[]*model.VulnerabilityFinding, error,
+) {
+	query := r.db.WithContext(ctx).Where("agent_id = ?", agentID)
+	if onlyOpen {
+		query = query.Where("status = ?", model.VulnStatusOpen)
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	var rows []*model.VulnerabilityFinding
+	err := query.Order("status ASC, severity DESC, package_name ASC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
+// SummaryBySeverity 返回项目内 open 发现按严重度计数。
+func (r *VulnRepository) SummaryBySeverity(ctx context.Context, projectID uint64) (map[string]int64, error) {
+	var raw []struct {
+		Severity string
+		Count    int64
+	}
+	err := r.db.WithContext(ctx).Model(&model.VulnerabilityFinding{}).
+		Select("severity, COUNT(*) AS count").
+		Where("project_id = ? AND status = ?", projectID, model.VulnStatusOpen).
+		Group("severity").Scan(&raw).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int64, len(raw))
+	for _, item := range raw {
+		out[item.Severity] = item.Count
+	}
+	return out, nil
+}
+
+// CreateRun 落一条扫描记录。
+func (r *VulnRepository) CreateRun(ctx context.Context, run *model.VulnScanRun) error {
+	return r.db.WithContext(ctx).Create(run).Error
+}
+
+// FinishRun 回填扫描终态与差量计数。
+func (r *VulnRepository) FinishRun(ctx context.Context, id uint64, fields map[string]any) error {
+	return r.db.WithContext(ctx).Model(&model.VulnScanRun{}).Where("id = ?", id).Updates(fields).Error
+}
+
+// ListRuns 返回项目扫描历史（新→旧）。
+func (r *VulnRepository) ListRuns(ctx context.Context, projectID uint64, limit int) ([]*model.VulnScanRun, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	var rows []*model.VulnScanRun
+	err := r.db.WithContext(ctx).
+		Where("project_id = ?", projectID).
+		Order("id DESC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
+// LastRun 返回项目最近一次扫描（无则 nil）。
+func (r *VulnRepository) LastRun(ctx context.Context, projectID uint64) (*model.VulnScanRun, error) {
+	var row model.VulnScanRun
+	err := r.db.WithContext(ctx).
+		Where("project_id = ?", projectID).
+		Order("id DESC").First(&row).Error
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &row, nil
+}

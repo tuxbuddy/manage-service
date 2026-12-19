@@ -131,6 +131,7 @@ func (r *AgentRepository) Delete(ctx context.Context, id uint64) error {
 			&model.InstanceDisk{},
 			&model.InstancePCIDevice{},
 			&model.InstancePluginData{},
+			&model.VulnerabilityFinding{},
 			&model.AgentCertificate{},
 		} {
 			if err := tx.Where("agent_id = ?", id).Delete(row).Error; err != nil {
@@ -227,6 +228,15 @@ func (r *AgentRepository) AgentUUIDByID(ctx context.Context, id uint64) (string,
 
 // ListBriefByProject 返回项目下告警评估/入站匹配所需的窄字段节点列表
 // （id/uuid/project/status/installed/hostname/ip），避免每条规则重复全行加载。
+// DistinctProjectIDs 返回当前有节点归属的全部项目 ID（漏洞定时调度按项目
+// 逐个扫描用；无节点项目无扫描对象，跳过）。
+func (r *AgentRepository) DistinctProjectIDs(ctx context.Context) ([]uint64, error) {
+	var ids []uint64
+	err := r.db.WithContext(ctx).Model(&model.Agent{}).
+		Distinct("project_id").Order("project_id ASC").Pluck("project_id", &ids).Error
+	return ids, err
+}
+
 func (r *AgentRepository) ListBriefByProject(ctx context.Context, projectID uint64) ([]*model.Agent, error) {
 	var agents []*model.Agent
 	if err := r.db.WithContext(ctx).

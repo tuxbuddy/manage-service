@@ -1,0 +1,476 @@
+package vuln
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	async "github.com/oekit/concurrency/async"
+	"github.com/oekit/logx"
+	"github.com/oekit/pkg/stringx"
+	"gorm.io/gorm"
+
+	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
+	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+)
+
+// service.go — CVE 扫描编排（TuxBuddy#32 分期 1，issue #112）。
+//
+// 数据流：项目节点 → 各自 instance_packages 包清单 → (ecosystem, name,
+// version) 批量匹配 OSV → 与存量 findings 对账（新增/续在/解决）。
+// 全程 agent 零参与；开关（VULN_SCAN_ENABLED）关闭时不外呼、不产生任务，
+// 列表/统计 API 不受开关影响。
+
+// findingKey 是 finding 幂等键的字符串形态（与 uk_vuln_finding 对应）。
+type findingKey struct {
+	AgentID          uint64
+	VulnerabilityID  string
+	PackageName      string
+	InstalledVersion string
+}
+
+func (k findingKey) String() string {
+	return fmt.Sprintf("%d|%s|%s|%s", k.AgentID, k.VulnerabilityID, k.PackageName, k.InstalledVersion)
+}
+
+// Service 漏洞扫描领域服务。
+type Service struct {
+	agents    *dao.AgentRepository
+	inventory *dao.InventoryRepository
+	vulns     *dao.VulnRepository
+	projects  *projectsvc.Service
+	client    *osvClient
+	nowFn     func() time.Time
+}
+
+// NewService 构造服务（OSV 客户端按进程启动时的配置固化；改地址需重启）。
+// 容忍 conf 未装载（services.Init 在部分测试装配序里先于 conf 置位）：
+// 取零值 = 关闭 + 官方 OSV 地址兜底，ScanEnabled 走调用时读取。
+func NewService() *Service {
+	cfg := conf.VulnConfig{}
+	if conf.GlobalConfig != nil {
+		cfg = conf.GlobalConfig.Vuln
+	}
+	timeout := 30 * time.Second
+	if cfg.RequestTimeoutSec > 0 {
+		timeout = time.Duration(cfg.RequestTimeoutSec) * time.Second
+	}
+	return &Service{
+		agents:    dao.NewAgentRepository(),
+		inventory: dao.NewInventoryRepository(),
+		vulns:     dao.NewVulnRepository(),
+		projects:  projectsvc.NewService(),
+		client:    newOSVClient(cfg.OSVAPIURL, timeout),
+		nowFn:     time.Now,
+	}
+}
+
+// ScanEnabled 返回扫描总开关当前值（每次读配置，热改重启后生效）。
+func (s *Service) ScanEnabled() bool {
+	return conf.GlobalConfig != nil && conf.GlobalConfig.Vuln.ScanEnabled
+}
+
+// ListFindings 项目维度发现列表。
+func (s *Service) ListFindings(ctx context.Context, operator *model.User, projectID uint64,
+	severity, status string, agentID uint64, keyword string, page, pageSize int,
+) ([]*model.VulnerabilityFinding, int64, int, int, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, 0, 0, 0, err
+	}
+	rows, total, err := s.vulns.ListForProject(ctx, projectID, dao.VulnFilter{
+		Severity: severity, Status: status, AgentID: agentID, Keyword: keyword,
+		Page: page, PageSize: pageSize,
+	})
+	if err != nil {
+		return nil, 0, 0, 0, wrapDB(err)
+	}
+	return rows, total, page, pageSize, nil
+}
+
+// ListAgentFindings 节点维度发现列表（实例详情复用；项目可见性按 operator）。
+func (s *Service) ListAgentFindings(ctx context.Context, operator *model.User, agentID uint64,
+	onlyOpen bool,
+) ([]*model.VulnerabilityFinding, error) {
+	agent, err := s.agents.GetByID(ctx, agentID)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, apperrors.NotFound("agent not found")
+		}
+		return nil, wrapDB(err)
+	}
+	if _, err := s.projects.Get(ctx, operator, agent.ProjectID); err != nil {
+		return nil, err
+	}
+	rows, err := s.vulns.ListForAgent(ctx, agentID, onlyOpen, 200)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	return rows, nil
+}
+
+// SummaryView 项目漏洞概览：严重度分布 + 最近扫描状态。
+type SummaryView struct {
+	SeverityCounts map[string]int64   `json:"severity_counts"`
+	OpenTotal      int64              `json:"open_total"`
+	ScanEnabled    bool               `json:"scan_enabled"`
+	LastRun        *model.VulnScanRun `json:"last_run,omitempty"`
+}
+
+// Summary 项目概览（页面统计卡 + 扫描横幅）。
+func (s *Service) Summary(ctx context.Context, operator *model.User, projectID uint64) (*SummaryView, error) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	counts, err := s.vulns.SummaryBySeverity(ctx, projectID)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	last, err := s.vulns.LastRun(ctx, projectID)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	open := int64(0)
+	for _, count := range counts {
+		open += count
+	}
+	return &SummaryView{
+		SeverityCounts: counts,
+		OpenTotal:      open,
+		ScanEnabled:    s.ScanEnabled(),
+		LastRun:        last,
+	}, nil
+}
+
+// ListScans 扫描历史。
+func (s *Service) ListScans(ctx context.Context, operator *model.User, projectID uint64, limit int) (
+	[]*model.VulnScanRun, error,
+) {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	rows, err := s.vulns.ListRuns(ctx, projectID, limit)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	return rows, nil
+}
+
+// TriggerScan 手动触发一次项目扫描；同项目已有 running 任务时拒绝。
+// 扫描异步执行（HTTP 请求只创建任务记录），返回任务记录供前端轮询。
+func (s *Service) TriggerScan(ctx context.Context, operator *model.User, projectID uint64) (
+	*model.VulnScanRun, error,
+) {
+	if !s.ScanEnabled() {
+		return nil, apperrors.BadRequest(
+			"vulnerability scanning is disabled; set vuln.scan_enabled (VULN_SCAN_ENABLED=true) to enable")
+	}
+	if err := s.projects.RequireAdmin(ctx, operator, projectID); err != nil {
+		return nil, err
+	}
+	if last, err := s.vulns.LastRun(ctx, projectID); err != nil {
+		return nil, wrapDB(err)
+	} else if last != nil && last.Status == model.VulnScanRunning {
+		return nil, apperrors.Conflict("a vulnerability scan is already running for this project")
+	}
+	run := &model.VulnScanRun{
+		ProjectID: projectID, Trigger: "manual", Status: model.VulnScanRunning,
+		StartedAt: s.nowFn().UTC(), CreatedAt: s.nowFn().UTC(),
+	}
+	if err := s.vulns.CreateRun(ctx, run); err != nil {
+		return nil, wrapDB(err)
+	}
+	// 独立 context：HTTP 请求结束后扫描继续跑（结果落库，前端轮询任务记录）。
+	scanCtx := context.Background()
+	async.GoSafeLabeled(fmt.Sprintf("vuln-scan-%d", run.ID), func() { s.executeScan(scanCtx, run, "manual") })
+	return run, nil
+}
+
+// RunScheduler 定时调度入口（bootstrap 拉起；enabled=false 或 interval<=0
+// 时直接返回、不留 ticker）。热启用需重启进程。
+func (s *Service) RunScheduler(ctx context.Context, logger logx.Logger) {
+	var cfg conf.VulnConfig
+	if conf.GlobalConfig != nil {
+		cfg = conf.GlobalConfig.Vuln
+	}
+	if !cfg.ScanEnabled || cfg.ScanIntervalHours <= 0 {
+		logger.Info("vuln scan scheduler disabled",
+			"scan_enabled", cfg.ScanEnabled, "interval_hours", cfg.ScanIntervalHours)
+		return
+	}
+	interval := time.Duration(cfg.ScanIntervalHours) * time.Hour
+	logger.Info("vuln scan scheduler started", "interval", interval.String())
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	// 系统操作者（与仓库定时同步的 scheduler 用户同语义）。
+	system := &model.User{ID: 0, Username: "scheduler", IsSuperAdmin: true}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			projectIDs, err := s.agents.DistinctProjectIDs(ctx)
+			if err != nil {
+				logger.Error("vuln scheduler list projects failed", logx.ErrKey, err)
+				continue
+			}
+			for _, projectID := range projectIDs {
+				run, err := s.ScheduleScan(ctx, system, projectID)
+				if err != nil {
+					logger.Warn("vuln scheduled scan skipped", "project_id", projectID, logx.ErrKey, err)
+					continue
+				}
+				// ScheduleScan 已同步执行完（定时路径不同步跑异步 goroutine，
+				// 便于逐项目顺序执行、避免 N 个项目同时打 OSV）。
+				logger.Info("vuln scheduled scan finished",
+					"project_id", projectID, "run_id", run.ID, "status", run.Status)
+			}
+		}
+	}
+}
+
+// ScheduleScan 定时触发的同步执行形态：同项目扫描中则跳过（调度器下一
+// 周期再试），执行完返回终态记录。
+func (s *Service) ScheduleScan(ctx context.Context, system *model.User, projectID uint64) (
+	*model.VulnScanRun, error,
+) {
+	if !s.ScanEnabled() {
+		return nil, apperrors.BadRequest("vulnerability scanning is disabled")
+	}
+	if last, err := s.vulns.LastRun(ctx, projectID); err != nil {
+		return nil, wrapDB(err)
+	} else if last != nil && last.Status == model.VulnScanRunning {
+		return nil, apperrors.Conflict("a vulnerability scan is already running for this project")
+	}
+	run := &model.VulnScanRun{
+		ProjectID: projectID, Trigger: "schedule", Status: model.VulnScanRunning,
+		StartedAt: s.nowFn().UTC(), CreatedAt: s.nowFn().UTC(),
+	}
+	if err := s.vulns.CreateRun(ctx, run); err != nil {
+		return nil, wrapDB(err)
+	}
+	s.executeScan(ctx, run, "schedule")
+	return run, nil
+}
+
+// executeScan 扫描主流程：枚举节点 → 读清单 → OSV 匹配 → 对账 → 回填任务。
+// 单节点失败不中断整轮（任务终态 partial/failed）。
+func (s *Service) executeScan(ctx context.Context, run *model.VulnScanRun, trigger string) {
+	logger := logx.Default()
+	finish := func(status string, message string) {
+		now := s.nowFn().UTC()
+		truncated, _ := stringx.TruncBytes(message, 512)
+		// 计数与终态一起落库：内存 struct 的增量只在扫描 goroutine 里可见，
+		// 前端/测试读的是任务行（只写 status/message 会把计数丢在内存里）。
+		fields := map[string]any{
+			"status": status, "message": truncated, "finished_at": now,
+			"agents_total": run.AgentsTotal, "agents_scanned": run.AgentsScanned,
+			"agents_failed": run.AgentsFailed, "findings_new": run.FindingsNew,
+			"findings_updated": run.FindingsUpdated, "findings_resolved": run.FindingsResolved,
+		}
+		if err := s.vulns.FinishRun(ctx, run.ID, fields); err != nil {
+			logger.Error("vuln scan finish failed", "run_id", run.ID, logx.ErrKey, err)
+		}
+	}
+
+	agents, err := s.agents.ListByProject(ctx, run.ProjectID)
+	if err != nil {
+		finish(model.VulnScanFailed, "list agents: "+err.Error())
+		return
+	}
+	run.AgentsTotal = int32(len(agents))
+
+	var cfg conf.VulnConfig
+	if conf.GlobalConfig != nil {
+		cfg = conf.GlobalConfig.Vuln
+	}
+	maxPackages := cfg.MaxPackagesPerAgent
+	if maxPackages <= 0 {
+		maxPackages = 2000
+	}
+	batchSize := cfg.QueryBatchSize
+	if batchSize <= 0 || batchSize > 1000 {
+		batchSize = 500
+	}
+
+	var (
+		scanned, failed          int32
+		newN, updatedN, resolved int32
+		skipNotes                []string
+	)
+	for _, agent := range agents {
+		if err := ctx.Err(); err != nil {
+			finish(model.VulnScanFailed, "scan canceled: "+err.Error())
+			return
+		}
+		ecosystem, ok := ecosystemFor(agent.OSFamily, agent.OSVersionID)
+		if !ok {
+			skipNotes = append(skipNotes,
+				fmt.Sprintf("%s(#%d): no source for %s/%s", agent.Hostname, agent.ID, agent.OSFamily, agent.OSVersionID))
+			continue
+		}
+		packages, err := s.inventory.ListPackages(ctx, agent.ID, "")
+		if err != nil {
+			failed++
+			skipNotes = append(skipNotes, fmt.Sprintf("%s(#%d): list packages failed", agent.Hostname, agent.ID))
+			continue
+		}
+		if len(packages) == 0 {
+			// 无清单不做对账：清单上报失败时把已有发现全部判 resolved 是误报。
+			skipNotes = append(skipNotes, fmt.Sprintf("%s(#%d): empty inventory", agent.Hostname, agent.ID))
+			continue
+		}
+		truncated := false
+		if len(packages) > maxPackages {
+			packages = packages[:maxPackages]
+			truncated = true
+		}
+		stats, err := s.scanAgent(ctx, run, agent, ecosystem, packages, batchSize)
+		if err != nil {
+			failed++
+			skipNotes = append(skipNotes, fmt.Sprintf("%s(#%d): %v", agent.Hostname, agent.ID, err))
+			continue
+		}
+		if truncated {
+			stats.note = fmt.Sprintf("%d packages truncated", maxPackages)
+		}
+		scanned++
+		newN += stats.found
+		updatedN += stats.updated
+		resolved += stats.resolved
+		if stats.note != "" {
+			skipNotes = append(skipNotes, fmt.Sprintf("%s(#%d): %s", agent.Hostname, agent.ID, stats.note))
+		}
+	}
+
+	run.AgentsScanned = scanned
+	run.AgentsFailed = failed
+	run.FindingsNew = newN
+	run.FindingsUpdated = updatedN
+	run.FindingsResolved = resolved
+	message := strings.Join(skipNotes, "; ")
+	switch {
+	case failed > 0 && scanned == 0:
+		finish(model.VulnScanFailed, message)
+	case failed > 0:
+		finish(model.VulnScanPartial, message)
+	default:
+		finish(model.VulnScanSuccess, message)
+	}
+}
+
+// agentScanStats 单节点扫描差量。
+type agentScanStats struct {
+	found    int32
+	updated  int32
+	resolved int32
+	note     string
+}
+
+// scanAgent 匹配单节点并完成对账；err 只在 OSV 调用/落库失败时返回。
+func (s *Service) scanAgent(ctx context.Context, run *model.VulnScanRun, agent *model.Agent,
+	ecosystem string, packages []*model.InstancePackage, batchSize int,
+) (*agentScanStats, error) {
+	// 只匹配 rpm/deb 两类清单（source 由采集侧标注），避免混入无法判生态的行。
+	queries := make([]osvQuery, 0, len(packages))
+	pkgByIndex := make([]*model.InstancePackage, 0, len(packages))
+	for _, pkg := range packages {
+		if pkg.Source != model.PackageFormatRPM && pkg.Source != model.PackageFormatDEB {
+			continue
+		}
+		queries = append(queries, osvQuery{
+			Package: osvPackage{Name: pkg.Name, Ecosystem: ecosystem},
+			Version: packageVersion(pkg.Version, pkg.Release),
+		})
+		pkgByIndex = append(pkgByIndex, pkg)
+	}
+	now := s.nowFn().UTC()
+	candidates := make(map[findingKey]*model.VulnerabilityFinding)
+	for start := 0; start < len(queries); start += batchSize {
+		end := start + batchSize
+		if end > len(queries) {
+			end = len(queries)
+		}
+		results, err := s.client.QueryBatch(ctx, queries[start:end])
+		if err != nil {
+			return nil, err
+		}
+		for i, vulns := range results {
+			pkg := pkgByIndex[start+i]
+			for _, vuln := range vulns {
+				key := findingKey{agent.ID, vuln.ID, pkg.Name, packageVersion(pkg.Version, pkg.Release)}
+				if _, exists := candidates[key]; exists {
+					continue
+				}
+				aliases, _ := json.Marshal(vuln.Aliases)
+				candidates[key] = &model.VulnerabilityFinding{
+					ProjectID: run.ProjectID, AgentID: agent.ID,
+					VulnerabilityID: vuln.ID, CVEID: cveAlias(vuln),
+					AliasesJSON:      string(aliases),
+					Summary:          strings.TrimSpace(vuln.Summary),
+					Severity:         normalizeSeverity(vuln),
+					PackageName:      pkg.Name,
+					InstalledVersion: key.InstalledVersion,
+					FixedVersion:     fixedVersionFor(vuln, ecosystem, pkg.Name),
+					Arch:             pkg.Arch,
+					Ecosystem:        ecosystem, Source: "osv",
+					Status:      model.VulnStatusOpen,
+					FirstSeenAt: now, LastSeenAt: now, CreatedAt: now, UpdatedAt: now,
+				}
+			}
+		}
+	}
+
+	existing, err := s.vulns.OpenFindingsByAgent(ctx, agent.ID)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	existingByKey := make(map[findingKey]*model.VulnerabilityFinding, len(existing))
+	for _, row := range existing {
+		existingByKey[findingKey{row.AgentID, row.VulnerabilityID, row.PackageName, row.InstalledVersion}] = row
+	}
+
+	stats := &agentScanStats{}
+	var insertRows []*model.VulnerabilityFinding
+	var touchIDs, resolveIDs []uint64
+	for key, candidate := range candidates {
+		if row, exists := existingByKey[key]; exists {
+			touchIDs = append(touchIDs, row.ID)
+			stats.updated++
+			continue
+		}
+		insertRows = append(insertRows, candidate)
+		stats.found++
+	}
+	for key, row := range existingByKey {
+		if _, still := candidates[key]; !still {
+			resolveIDs = append(resolveIDs, row.ID)
+			stats.resolved++
+		}
+	}
+	if err := s.vulns.CreateFindings(ctx, insertRows); err != nil {
+		return nil, wrapDB(err)
+	}
+	if err := s.vulns.TouchFindings(ctx, touchIDs, now); err != nil {
+		return nil, wrapDB(err)
+	}
+	if err := s.vulns.ResolveFindings(ctx, resolveIDs, now); err != nil {
+		return nil, wrapDB(err)
+	}
+	return stats, nil
+}
+
+// wrapDB 统一把 DAO 错误转业务错误（与其它域一致，走 apperrors.WrapDB）。
+func wrapDB(err error) error {
+	if err == nil {
+		return nil
+	}
+	if err == gorm.ErrRecordNotFound {
+		return apperrors.NotFound("record not found")
+	}
+	return apperrors.WrapDB(err)
+}

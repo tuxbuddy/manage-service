@@ -18,7 +18,7 @@ func TestDeleteAgentCascadesAssetRows(t *testing.T) {
 	if err := gormDB.AutoMigrate(&model.Agent{}, &model.InstanceIPMapping{}, &model.InstancePackage{},
 		&model.InstancePatch{}, &model.InstancePlugin{}, &model.InstanceSystemArg{},
 		&model.InstanceUser{}, &model.InstanceNIC{}, &model.InstanceDisk{}, &model.InstancePCIDevice{},
-		&model.InstancePluginData{}, &model.AgentCertificate{}); err != nil {
+		&model.InstancePluginData{}, &model.VulnerabilityFinding{}, &model.AgentCertificate{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	repo := &AgentRepository{db: gormDB}

@@ -162,6 +162,20 @@ clickhouse:
   user: "default"
   password: ""
 
+vuln:
+  # CVE 发现面（TuxBuddy#32 分期 1）：扫描默认关——关闭时不外呼 OSV、
+  # 零后台任务；漏洞列表/统计 API 不受开关影响。
+  scan_enabled: false
+  # 定时扫描周期（小时）；0 = 不定时，仅手动触发。热启用需重启。
+  scan_interval_hours: 0
+  # OSV.dev API 基址；离线/代理部署可指向自建镜像。
+  osv_api_url: "https://api.osv.dev/v1"
+  request_timeout_sec: 30
+  # 单节点参与匹配的包数上限（超出截断并记录在扫描任务里）。
+  max_packages_per_agent: 2000
+  # 每次 querybatch 携带的查询数（OSV 上限 1000）。
+  query_batch_size: 500
+
 agent_tcp:
   # 旧 TCP 帧协议兼容监听（存量旧版 agent）；留空关闭。需要 AGENT_TLS_* 与 AGENT_MTLS_CA_* 才能签发证书。
   listen_addr: ""

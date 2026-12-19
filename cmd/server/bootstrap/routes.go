@@ -96,6 +96,9 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	parityhttp.RegisterResources(h)
 	// 内核异常告警面（issue #10）：规则 CRUD + 告警实例列表/确认/关闭。
 	parityhttp.RegisterAlerts(h)
+	// CVE 发现面（TuxBuddy#32 分期 1，issue #112）：列表/概览/扫描历史 +
+	// 手动触发（vuln.scan_enabled 门控）。
+	parityhttp.RegisterVuln(h)
 	// 远程终端（会话式 shell）：浏览器会话接口 + 主监听器上的 agent 拉取/回传面。
 	parityhttp.RegisterTerminal(h)
 	parityhttp.RegisterTerminalAgentMain(h)
