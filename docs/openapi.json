@@ -1585,6 +1585,78 @@
         ],
         "type": "object"
       },
+      "internal.app.alert.ChannelInput": {
+        "properties": {
+          "config": {
+            "format": "byte",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "enabled",
+          "config"
+        ],
+        "type": "object"
+      },
+      "internal.app.alert.ChannelView": {
+        "properties": {
+          "config": {
+            "additionalProperties": true,
+            "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+            "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_by_name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "type",
+          "enabled",
+          "config",
+          "created_by_id",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "internal.app.audit.Menu": {
         "properties": {
           "children": {
@@ -5161,6 +5233,139 @@
         ],
         "type": "object"
       },
+      "internal.app.terminal.AgentInput": {
+        "properties": {
+          "data": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "data"
+        ],
+        "type": "object"
+      },
+      "internal.app.terminal.AgentOutput": {
+        "properties": {
+          "data": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "exited": {
+            "type": "boolean"
+          },
+          "session_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "data",
+          "exited",
+          "exit_code"
+        ],
+        "type": "object"
+      },
+      "internal.app.terminal.AgentWork": {
+        "properties": {
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.terminal.AgentInput"
+            },
+            "type": "array"
+          },
+          "sessions": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sessions",
+          "inputs"
+        ],
+        "type": "object"
+      },
+      "internal.app.terminal.OutputView": {
+        "properties": {
+          "list": {
+            "items": {
+              "$ref": "#/components/schemas/internal.repo.db.model.TerminalOutput"
+            },
+            "type": "array"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "list",
+          "state"
+        ],
+        "type": "object"
+      },
+      "internal.app.terminal.SessionView": {
+        "properties": {
+          "agent_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "closed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "operator_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "operator_name": {
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "agent_id",
+          "operator_id",
+          "state",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "internal.app.toptelemetry.Entry": {
         "properties": {
           "comm": {
@@ -8025,6 +8230,32 @@
         ],
         "type": "object"
       },
+      "internal.repo.db.model.TerminalOutput": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "data",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "internal.repo.db.model.UserPermission": {
         "properties": {
           "actions": {
@@ -8578,6 +8809,29 @@
           "enabled"
         ],
         "type": "object"
+      },
+      "internal.transport.http.parity.terminalInputReq": {
+        "properties": {
+          "data": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "internal.transport.http.parity.terminalSessionReq": {
+        "properties": {
+          "agent_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent_id"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -8619,7 +8873,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 418 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 100/233；GET query 参数 21/179；响应 data 逐字段声明 302/418。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 431 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 105/241；GET query 参数 21/184；响应 data 逐字段声明 315/431。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -8629,18 +8883,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         21,
-        179
+        184
       ],
-      "operations_total": 418,
+      "operations_total": 431,
       "request_body_typed": [
-        100,
-        233
+        105,
+        241
       ],
       "response_data_typed": [
-        302,
-        418
+        315,
+        431
       ],
-      "routes_total": 418,
+      "routes_total": 431,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -12645,6 +12899,149 @@
         "x-source": "idl"
       }
     },
+    "/api/v1/agents/{agent_id}/terminal-output": {
+      "post": {
+        "operationId": "post_api_v1_agents__agent_id_terminal_output",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.app.terminal.AgentOutput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "agentTokenAuth": []
+          }
+        ],
+        "tags": [
+          "terminal"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.reportAgentTerminalOutput",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/agents/{agent_id}/terminal-work": {
+      "get": {
+        "operationId": "get_api_v1_agents__agent_id_terminal_work",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/internal.app.terminal.AgentWork"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "agentTokenAuth": []
+          }
+        ],
+        "tags": [
+          "terminal"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.pullAgentTerminalWork",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
     "/api/v1/agents/{agent_id}/topk": {
       "post": {
         "description": "ingestTopK 进程级 Top-K 快照上报（agent 面；契约见 internal/app/toptelemetry\n包注释：metric 带 topk. 前缀 + pid/comm/container 维度，控制面负责\nK 截断与序列基数闸门）。",
@@ -13742,6 +14139,414 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.legacyAIMetrics.func1",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/alert-channels": {
+      "get": {
+        "operationId": "get_api_v1_alert_channels",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "list": {
+                          "items": {
+                            "$ref": "#/components/schemas/internal.app.alert.ChannelView"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "alert_channels"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlertChannels",
+        "x-risk": "read",
+        "x-source": "parity"
+      },
+      "post": {
+        "operationId": "post_api_v1_alert_channels",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.app.alert.ChannelInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "channel": {
+                          "$ref": "#/components/schemas/internal.app.alert.ChannelView"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "alert_channels"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createAlertChannel",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/alert-channels/{channel_id}": {
+      "delete": {
+        "operationId": "delete_api_v1_alert_channels__channel_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channel_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "alert_channels"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteAlertChannel",
+        "x-risk": "write",
+        "x-source": "parity"
+      },
+      "put": {
+        "operationId": "put_api_v1_alert_channels__channel_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channel_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.app.alert.ChannelInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "channel": {
+                          "$ref": "#/components/schemas/internal.app.alert.ChannelView"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "alert_channels"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateAlertChannel",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/alert-channels/{channel_id}/test": {
+      "post": {
+        "operationId": "post_api_v1_alert_channels__channel_id_test",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channel_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "alert_channels"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.testAlertChannel",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/alert-rule-presets": {
+      "get": {
+        "operationId": "get_api_v1_alert_rule_presets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "list": {
+                          "items": {
+                            "additionalProperties": true,
+                            "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "alert_channels"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlertRulePresets",
         "x-risk": "read",
         "x-source": "parity"
       }
@@ -15397,7 +16202,7 @@
     },
     "/api/v1/auth/oidc/logout/callback": {
       "get": {
-        "description": "OIDCLogoutCallback 处理 GET /api/v1/auth/oidc/logout/callback：校验 logout\nstate → 再次清理本地会话 Cookie → 302 控制台登录页（无 fragment 回跳中转）。",
+        "description": "OIDCLogoutCallback 处理 GET /api/v1/auth/oidc/logout/callback：校验 logout\nstate → 302 控制台登录页。发起时已清会话，迟到的回调不能清掉后续新登录。",
         "operationId": "get_api_v1_auth_oidc_logout_callback",
         "responses": {
           "200": {
@@ -34047,6 +34852,356 @@
         "x-source": "parity"
       }
     },
+    "/api/v1/terminal/sessions": {
+      "post": {
+        "operationId": "post_api_v1_terminal_sessions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.transport.http.parity.terminalSessionReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "session": {
+                          "$ref": "#/components/schemas/internal.app.terminal.SessionView"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "terminal"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createTerminalSession",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/terminal/sessions/{session_id}": {
+      "get": {
+        "operationId": "get_api_v1_terminal_sessions__session_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "session": {
+                          "$ref": "#/components/schemas/internal.app.terminal.SessionView"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "terminal"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getTerminalSession",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/terminal/sessions/{session_id}/close": {
+      "post": {
+        "operationId": "post_api_v1_terminal_sessions__session_id_close",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "terminal"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.closeTerminalSession",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/terminal/sessions/{session_id}/input": {
+      "post": {
+        "operationId": "post_api_v1_terminal_sessions__session_id_input",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.transport.http.parity.terminalInputReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "terminal"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.inputTerminalSession",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/terminal/sessions/{session_id}/output": {
+      "get": {
+        "operationId": "get_api_v1_terminal_sessions__session_id_output",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/internal.app.terminal.OutputView"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "terminal"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.outputTerminalSession",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
     "/api/v1/upstream-profiles/{profile_id}": {
       "delete": {
         "operationId": "delete_api_v1_upstream_profiles__profile_id",
@@ -38192,6 +39347,9 @@
       "name": "ai_proxy"
     },
     {
+      "name": "alert_channels"
+    },
+    {
       "description": "外部告警入站：Alertmanager webhook / Prometheus 推送（共享令牌鉴权）",
       "name": "alert_inbound"
     },
@@ -38337,6 +39495,9 @@
     {
       "description": "统一任务查询/对账面（命令/运维/仓库三类）",
       "name": "task_query"
+    },
+    {
+      "name": "terminal"
     },
     {
       "description": "用户与权限（旧 tRPC 兼容面）",
