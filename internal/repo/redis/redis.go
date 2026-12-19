@@ -38,7 +38,9 @@ func GetClient() *redisx.Client {
 // Close 关闭连接（bootstrap 已托管；保留给测试）。
 func Close(ctx context.Context) error {
 	if client != nil {
-		return client.Close(ctx)
+		err := client.Close(ctx)
+		client = nil
+		return err
 	}
 	return nil
 }

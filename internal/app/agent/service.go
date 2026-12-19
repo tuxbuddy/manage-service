@@ -358,6 +358,8 @@ func (s *Service) RegisterWithOptions(ctx context.Context, in RegisterInput, opt
 
 // finishRegister 为已落库的 agent 签发客户端证书（若配置了 CA）。
 func (s *Service) finishRegister(ctx context.Context, agentID uint64, view *View, agentToken string) (*RegisterResult, error) {
+	// 注册/重注册会轮换接入令牌，立即失效多副本共享的鉴权缓存。
+	invalidateAgentAuthCache(ctx, agentID)
 	if s.certErr != nil {
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "agent certificate authority is misconfigured", s.certErr)
 	}
@@ -513,6 +515,7 @@ func (s *Service) UpdateStatus(ctx context.Context, agentID uint64, status strin
 	if err := s.repo.UpdateStatus(ctx, agentID, status); err != nil {
 		return nil, wrapDBError(err)
 	}
+	invalidateAgentAuthCache(ctx, agentID)
 	if status == model.AgentStatusBlocked {
 		_ = s.certRepo.RevokeByAgent(ctx, agentID)
 		// 代际 +1：CRLVerifier 失效缓存，blocked 节点下一次 TLS 握手即被拒（issue #30）。
@@ -592,6 +595,7 @@ func (s *Service) UpdateStatusFor(ctx context.Context, operator *model.User, age
 	if err := s.repo.UpdateStatus(ctx, agentID, status); err != nil {
 		return nil, wrapDBError(err)
 	}
+	invalidateAgentAuthCache(ctx, agentID)
 	if status == model.AgentStatusBlocked {
 		_ = s.certRepo.RevokeByAgent(ctx, agentID)
 		// 代际 +1：CRLVerifier 失效缓存，blocked 节点下一次 TLS 握手即被拒（issue #30）。
@@ -645,6 +649,7 @@ func (s *Service) Assign(ctx context.Context, operator *model.User, agentID, pro
 	}); err != nil {
 		return nil, wrapDBError(err)
 	}
+	invalidateAgentAuthCache(ctx, agentID)
 	return s.Get(ctx, agentID)
 }
 
@@ -1193,6 +1198,7 @@ func (s *Service) DeleteFor(ctx context.Context, operator *model.User, agentID u
 	if err := s.repo.Delete(ctx, agentID); err != nil {
 		return wrapDBError(err)
 	}
+	invalidateAgentAuthCache(ctx, agentID)
 	s.finalizeInFlightWork(ctx, agentID)
 	return nil
 }
@@ -1226,6 +1232,7 @@ func (s *Service) BatchDeleteFor(ctx context.Context, operator *model.User, agen
 		if err := s.repo.Delete(ctx, id); err != nil {
 			return 0, wrapDBError(err)
 		}
+		invalidateAgentAuthCache(ctx, id)
 		s.finalizeInFlightWork(ctx, id)
 	}
 	return len(agentIDs), nil

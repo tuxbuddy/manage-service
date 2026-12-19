@@ -128,6 +128,14 @@ func (s *Service) Authenticate(ctx context.Context, agentID uint64, provided str
 	if provided == "" {
 		return nil, apperrors.Unauthorized("agent token required")
 	}
+	// Redis 共享鉴权缓存命中：校验状态/过期/令牌哈希后直接返回，免 DB 点查。
+	actualHash := hashToken(provided)
+	if cached := cachedAgentAuth(ctx, agentID); cached != nil &&
+		cached.Status == model.AgentStatusAllowed && cached.AuthTokenHash != "" &&
+		(cached.AuthTokenExpiresAt == nil || !time.Now().UTC().After(*cached.AuthTokenExpiresAt)) &&
+		subtle.ConstantTimeCompare([]byte(cached.AuthTokenHash), []byte(actualHash)) == 1 {
+		return cached, nil
+	}
 	row, err := s.repo.AuthStateByID(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -152,10 +160,11 @@ func (s *Service) Authenticate(ctx context.Context, agentID uint64, provided str
 		return nil, apperrors.Unauthorized("agent token expired; re-register to rotate it")
 	}
 	expected := []byte(agent.AuthTokenHash)
-	actual := []byte(hashToken(provided))
+	actual := []byte(actualHash)
 	if subtle.ConstantTimeCompare(expected, actual) != 1 {
 		return nil, apperrors.Unauthorized("invalid agent token")
 	}
+	rememberAgentAuth(ctx, agent)
 	return agent, nil
 }
 
@@ -191,6 +200,7 @@ func (s *Service) RevokeAgentToken(ctx context.Context, operator *model.User, ag
 	if err := s.repo.UpdateRegistration(ctx, agentID, fields); err != nil {
 		return wrapDBError(err)
 	}
+	invalidateAgentAuthCache(ctx, agentID)
 	return nil
 }
 
