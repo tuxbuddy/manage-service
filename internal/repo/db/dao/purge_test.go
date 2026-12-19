@@ -87,7 +87,7 @@ func TestBPFHistogramPurgeRemovesBuckets(t *testing.T) {
 		}
 		return row.ID
 	}
-	oldID := insert("old-sample", now.Add(-800 * time.Hour))
+	oldID := insert("old-sample", now.Add(-800*time.Hour))
 	freshID := insert("fresh-sample", now)
 
 	removed, err := repo.DeleteHistogramsBefore(ctx, now.Add(-720*time.Hour))
@@ -126,7 +126,7 @@ func TestBPFEventsBeforeBatched(t *testing.T) {
 			t.Fatalf("insert event %s: %v", eventID, err)
 		}
 	}
-	insert("old-event", now.Add(-800 * time.Hour))
+	insert("old-event", now.Add(-800*time.Hour))
 	insert("fresh-event", now)
 	removed, err := repo.DeleteEventsBefore(ctx, now.Add(-720*time.Hour))
 	if err != nil {
