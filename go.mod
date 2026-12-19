@@ -15,15 +15,15 @@ require (
 	github.com/hashicorp/yamux v0.1.2
 	github.com/hertz-contrib/cors v0.1.0
 	github.com/klauspost/compress v1.21.0
-	github.com/oekit/authx v0.19.2-0.20261219123954-189059b2be08
+	github.com/oekit/authx v0.20.0
 	github.com/oekit/bootstrap v0.9.2
 	github.com/oekit/concurrency v0.51.0
 	github.com/oekit/core v0.23.1
-	github.com/oekit/gormx v0.17.2-0.20261219130027-ad257f18b10b
+	github.com/oekit/gormx v0.18.0
 	github.com/oekit/hertz v0.19.3
 	github.com/oekit/hertz/hertzotel v0.1.3
 	github.com/oekit/httpx v0.16.3
-	github.com/oekit/kitex v0.11.4-0.20261219124020-44d1a6038ffa
+	github.com/oekit/kitex v0.12.0
 	github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel v0.7.19
 	github.com/oekit/logx v0.15.1
 	github.com/oekit/metrics v0.4.4
@@ -32,7 +32,7 @@ require (
 	github.com/oekit/nns-endpoint v0.5.8
 	github.com/oekit/nns/nacos v0.2.1
 	github.com/oekit/pkg v0.83.0
-	github.com/oekit/redisx v0.20.3-0.20261219123523-0efe3300c908
+	github.com/oekit/redisx v0.21.0
 	github.com/oekit/registry v0.11.5
 	github.com/oekit/registry/nacos v0.4.2
 	github.com/oekit/tracing v0.7.0
