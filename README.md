@@ -78,6 +78,22 @@ GET /repo/<repository_id>/revisions/<revision_key>/<path>   # 不可变版本
 
 状态语义与 TMS 保持一致：只有 `allowed` 的节点可以注册与心跳；`blocked` 节点在控制面恒为离线；在线状态由 `last_seen_at` 与离线阈值（默认 180 秒）推导，不落库。
 
+第五阶段已交付 **告警中心**（规则/实例引擎在 issue #10/#37/#38 已有，本阶段补通知渠道与规则模板）：
+
+| 能力 | 说明 |
+|---|---|
+| 通知渠道 | `GET/POST /api/v1/alert-channels`、`PUT/DELETE /api/v1/alert-channels/:id`、`POST .../test`（仅超管）：webhook / email(SMTP) / dingtalk / wecom / feishu；配置含密钥类字段落库 `alert_channels`，API 输出脱敏 `******`，更新时提交脱敏占位或空值表示保留原密钥 |
+| 多渠道分发 | 告警触发/恢复/失败均向全部启用渠道发送（旧 `ALERT_WEBHOOK_URL` 仍作为额外 Webhook 通道兼容）；失败写回告警实例 `notify_error`，不吞告警 |
+| 规则模板 | `GET /api/v1/alert-rule-presets`：CPU/内存/磁盘使用率与 1 分钟负载阈值模板（前端「从模板创建」） |
+
+第六阶段已交付 **远程终端（会话式 shell）**：
+
+| 能力 | 说明 |
+|---|---|
+| 浏览器面 | `POST /api/v1/terminal/sessions`（按节点所属项目鉴权）、`GET .../output?after_id=`（游标增量）、`POST .../input`（1–4 KiB 行输入）、`POST .../close`；全部落库可审计 |
+| agent 面 | `GET /api/v1/agents/:id/terminal-work`（活跃会话 + 未投递输入，领取即标记）与 `POST .../terminal-output`（输出片段 / shell 退出），双监听器注册；节点侧门控 `execute_commands && enable_terminal`（默认关） |
+| 会话治理 | 同一操作者 + 节点新会话顶替旧会话；30 分钟无活动自动关闭（防僵尸 shell）；输入/输出/会话记录保留 7 天（`terminal-retention` 后台清理）；会话式 shell 不支持 vim/top 等全屏交互程序 |
+
 ## 架构
 
 ```
