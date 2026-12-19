@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/bytedance/gopkg/cloud/metainfo"
+	"github.com/oekit/kitex/kitexmeta"
 	"github.com/oekit/tracing/traceid"
 )
 
@@ -15,7 +15,7 @@ func TestClientTraceWritesPersistentMeta(t *testing.T) {
 	var got string
 	var ok bool
 	next := func(ctx context.Context, _, _ any) error {
-		got, ok = metainfo.GetPersistentValue(ctx, TraceIDMetaKey)
+		got, ok = kitexmeta.PersistentMeta(ctx, TraceIDMetaKey)
 		return nil
 	}
 
@@ -34,7 +34,7 @@ func TestClientTraceDoesNotFabricate(t *testing.T) {
 	mw := ClientTraceMiddleware()
 	var sawKey bool
 	next := func(ctx context.Context, _, _ any) error {
-		_, sawKey = metainfo.GetPersistentValue(ctx, TraceIDMetaKey)
+		_, sawKey = kitexmeta.PersistentMeta(ctx, TraceIDMetaKey)
 		return nil
 	}
 	if err := mw(next)(context.Background(), nil, nil); err != nil {
@@ -55,7 +55,7 @@ func TestServerTraceRestoresFromMeta(t *testing.T) {
 		return nil
 	}
 
-	ctx := metainfo.WithPersistentValue(context.Background(), TraceIDMetaKey, "trace-xyz-789")
+	ctx := kitexmeta.WithPersistentMeta(context.Background(), TraceIDMetaKey, "trace-xyz-789")
 	if err := mw(next)(ctx, nil, nil); err != nil {
 		t.Fatalf("middleware: %v", err)
 	}

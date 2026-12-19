@@ -3,8 +3,8 @@ package rpcx
 import (
 	"context"
 
-	"github.com/bytedance/gopkg/cloud/metainfo"
 	"github.com/cloudwego/kitex/pkg/endpoint"
+	"github.com/oekit/kitex/kitexmeta"
 	"github.com/oekit/tracing/traceid"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -42,7 +42,7 @@ func ClientTraceMiddleware() endpoint.Middleware {
 	return func(next endpoint.Endpoint) endpoint.Endpoint {
 		return func(ctx context.Context, req, resp interface{}) error {
 			if id := resolveTraceID(ctx); id != "" {
-				ctx = metainfo.WithPersistentValue(ctx, TraceIDMetaKey, id)
+				ctx = kitexmeta.WithPersistentMeta(ctx, TraceIDMetaKey, id)
 			}
 			return next(ctx, req, resp)
 		}
@@ -61,7 +61,7 @@ func ServerTraceMiddleware() endpoint.Middleware {
 			}
 			if id != "" {
 				ctx = traceid.ContextWith(ctx, id)
-				ctx = metainfo.WithValue(ctx, TraceIDMetaKey, id)
+				ctx = kitexmeta.WithTransientMeta(ctx, TraceIDMetaKey, id)
 			}
 			return next(ctx, req, resp)
 		}
@@ -70,6 +70,6 @@ func ServerTraceMiddleware() endpoint.Middleware {
 
 // TraceIDHeaderFromMeta 读 TTHeader 持久 metainfo 里的 trace_id（空 = 未传）。
 func TraceIDHeaderFromMeta(ctx context.Context) string {
-	v, _ := metainfo.GetPersistentValue(ctx, TraceIDMetaKey)
+	v, _ := kitexmeta.PersistentMeta(ctx, TraceIDMetaKey)
 	return v
 }

@@ -78,13 +78,7 @@ func (s *Service) OIDCLogoutStart(ctx context.Context) (redirectURL, state strin
 	if err != nil {
 		return "", "", err
 	}
-	var meta struct {
-		EndSessionEndpoint string `json:"end_session_endpoint"`
-	}
-	if err := provider.Claims(&meta); err != nil {
-		return "", "", apperrors.Wrap(apperrors.CodeInternalError, "read oidc discovery failed", err)
-	}
-	endSession := strings.TrimSpace(meta.EndSessionEndpoint)
+	endSession := strings.TrimSpace(provider.discovery.EndSessionEndpoint)
 	if endSession == "" {
 		return "", "", apperrors.New(apperrors.CodeInternalError, "oidc end_session_endpoint missing")
 	}

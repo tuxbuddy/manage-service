@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bytedance/gopkg/cloud/metainfo"
+	"github.com/oekit/kitex/kitexmeta"
 
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	"github.com/tuxbuddy/manage-service/internal/conf"
@@ -60,7 +60,7 @@ func newAuthEnv(t *testing.T, scopes ...string) (
 
 // withKey 把服务账号密钥写进持久 metainfo（复刻 rpcx 客户端注入口径）。
 func withKey(ctx context.Context, key string) context.Context {
-	return metainfo.WithPersistentValue(ctx, rpcx.APIKeyMetaKey, key)
+	return kitexmeta.WithPersistentMeta(ctx, rpcx.APIKeyMetaKey, key)
 }
 
 // assertAuthError 断言是 401/403 BizError 且文案含 want。
@@ -107,10 +107,10 @@ func TestAuthHumanJWTDenied(t *testing.T) {
 	auth, _, _ := newAuthEnv(t)
 	for _, put := range []func(context.Context) context.Context{
 		func(ctx context.Context) context.Context {
-			return metainfo.WithPersistentValue(ctx, AuthorizationMetaKey, "Bearer eyJhbGciOiJIUzI1NiJ9")
+			return kitexmeta.WithPersistentMeta(ctx, AuthorizationMetaKey, "Bearer eyJhbGciOiJIUzI1NiJ9")
 		},
 		func(ctx context.Context) context.Context {
-			return metainfo.WithValue(ctx, AuthorizationMetaKey, "Bearer eyJhbGciOiJIUzI1NiJ9")
+			return kitexmeta.WithTransientMeta(ctx, AuthorizationMetaKey, "Bearer eyJhbGciOiJIUzI1NiJ9")
 		},
 	} {
 		_, err := authenticateRPC(auth, put(context.Background()), "ListAgents")
@@ -150,7 +150,7 @@ func TestAuthValidKeyInjectsPrincipal(t *testing.T) {
 // 同样认（持久头优先的读取口径不排它）。
 func TestAuthTransidentKeyAccepted(t *testing.T) {
 	auth, key, _ := newAuthEnv(t)
-	ctx := metainfo.WithValue(context.Background(), rpcx.APIKeyMetaKey, key)
+	ctx := kitexmeta.WithTransientMeta(context.Background(), rpcx.APIKeyMetaKey, key)
 	if _, err := authenticateRPC(auth, ctx, "ListAgents"); err != nil {
 		t.Fatalf("transient metadata key must be accepted: %v", err)
 	}

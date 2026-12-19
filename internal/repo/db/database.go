@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/oekit/gormx"
+	"github.com/oekit/gormx/postgresdrv"
 	"github.com/oekit/gormx/sqlitedrv"
 	"github.com/oekit/logx"
 	"github.com/tuxbuddy/manage-service/internal/conf"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormLogger "gorm.io/gorm/logger"
 	gormutils "gorm.io/gorm/utils"
@@ -183,7 +183,7 @@ func isSQLiteBusy(err error) bool {
 // Init 按驱动打开数据库。
 // sqlite 走 oekit/gormx/sqlitedrv（纯 Go opt-in，避免与 modernc 双注册 panic）。
 // mysql 走 gormx.OpenMySQL（Host/Port fail-fast + 构造期 Ping）。
-// postgres 走 gormx.Open + postgres dialector。
+// postgres 走 oekit/gormx/postgresdrv（DSN 构造期护栏 + 构造期 Ping + 池默认值）。
 func Init(cfg *conf.DatabaseConfig) error {
 	var (
 		db  *gorm.DB
@@ -203,7 +203,7 @@ func Init(cfg *conf.DatabaseConfig) error {
 			ConnMaxLifeMin: 60,
 		}, gormLoggerOption())
 	case "postgres":
-		db, err = gormx.Open(postgres.Open(cfg.DSN()),
+		db, err = postgresdrv.Open(cfg.DSN(),
 			gormx.WithConnectionPool(100, 10, time.Hour), gormLoggerOption())
 	case "sqlite":
 		// 多副本并发启动：另一副本可能正持写锁初始化/迁移，建连阶段即使

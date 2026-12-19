@@ -19,3 +19,15 @@ func openSQLite(path string) (*sql.DB, error) {
 	}
 	return gormDB.DB()
 }
+
+// openMySQL 走 oekit/gormx.OpenMySQLDSN 打开旧库（DSN 直传），避免迁移工具
+// 直接 import go-sql-driver/mysql；返回底层 *sql.DB 以复用既有查询代码。
+func openMySQL(dsn string) (*sql.DB, error) {
+	gormDB, err := gormx.OpenMySQLDSN(dsn,
+		gormx.WithConnectionPool(4, 2, 0),
+		gormx.WithLogger(gormlogger.Discard))
+	if err != nil {
+		return nil, err
+	}
+	return gormDB.DB()
+}

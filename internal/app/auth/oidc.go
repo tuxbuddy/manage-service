@@ -39,7 +39,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/oekit/logx"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/oauth2"
@@ -261,7 +260,7 @@ func (s *Service) OIDCStatus() map[string]any {
 
 // oidcStack 惰性构造 discovery provider + oauth2 配置（成功才缓存——
 // IdP 暂时不可用时不把失败固化，下次请求重试发现）。
-func (s *Service) oidcStack(ctx context.Context) (*oidc.Provider, *oauth2.Config, error) {
+func (s *Service) oidcStack(ctx context.Context) (*oidcRPProvider, *oauth2.Config, error) {
 	if !s.OIDCEnabled() {
 		return nil, nil, oidcError(OIDCErrSSODisabled, apperrors.Forbidden("OIDC login is disabled"))
 	}
@@ -271,7 +270,7 @@ func (s *Service) oidcStack(ctx context.Context) (*oidc.Provider, *oauth2.Config
 	if provider != nil {
 		return provider, cfg, nil
 	}
-	provider, err := oidc.NewProvider(ctx, strings.TrimRight(s.oidc.IssuerURL, "/"))
+	provider, err := newOIDCProvider(ctx, s.oidc.IssuerURL)
 	if err != nil {
 		return nil, nil, oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError,
 			"oidc discovery failed", err))
@@ -336,7 +335,7 @@ func (s *Service) OIDCAuthorizeURL(ctx context.Context, opts ...OIDCAuthorizeOpt
 	authCfg := *cfg
 	authCfg.RedirectURL = redirectURI
 	return authCfg.AuthCodeURL(state,
-		oidc.Nonce(nonce),
+		oauth2.SetAuthURLParam("nonce", nonce),
 		oauth2.SetAuthURLParam("code_challenge", challenge),
 		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
 	), sealed, state, nil
@@ -406,25 +405,21 @@ func (s *Service) OIDCCallbackResult(ctx context.Context, code, state, sealedSta
 	if !ok || rawIDToken == "" {
 		return res, oidcError(OIDCErrIDTokenInvalid, apperrors.Unauthorized("id_token missing"))
 	}
-	verifier := provider.Verifier(&oidc.Config{ClientID: s.oidc.ClientID})
-	idToken, err := verifier.Verify(ctx, rawIDToken)
+	verified, err := provider.verifyToken(ctx, rawIDToken, s.oidc.ClientID)
 	if err != nil {
 		return res, oidcError(OIDCErrIDTokenInvalid, apperrors.Unauthorized("invalid id_token: "+err.Error()))
 	}
-	var claims map[string]any
-	if err := idToken.Claims(&claims); err != nil {
-		return res, oidcError(OIDCErrIDTokenInvalid, apperrors.Unauthorized("read id_token claims failed"))
-	}
+	claims := verified.Claims
 	// nonce 必须与授权请求一致（防 IdP/中间人重放旧 id_token）。
 	if got, _ := claims["nonce"].(string); got == "" || got != rec.Nonce {
 		return res, oidcError(OIDCErrIDTokenInvalid, apperrors.Unauthorized("nonce mismatch"))
 	}
-	issuer := idToken.Issuer
+	issuer := verified.Issuer
 	if issuer == "" {
 		issuer, _ = claims["iss"].(string)
 	}
 	sid, _ := claims["sid"].(string)
-	user, err := s.upsertOIDCUser(ctx, issuer, idToken.Subject, claims)
+	user, err := s.upsertOIDCUser(ctx, issuer, verified.Subject, claims)
 	if err != nil {
 		return res, err
 	}
@@ -433,7 +428,7 @@ func (s *Service) OIDCCallbackResult(ctx context.Context, code, state, sealedSta
 	if err != nil {
 		return res, oidcError(OIDCErrInternal, apperrors.New(apperrors.CodeInternalError, "issue token failed"))
 	}
-	meta.OIDCIssuer, meta.OIDCSub, meta.OIDCSID = issuer, idToken.Subject, sid
+	meta.OIDCIssuer, meta.OIDCSub, meta.OIDCSID = issuer, verified.Subject, sid
 	res.View, res.Token, res.Meta = toView(user), tokenStr, meta
 	return res, nil
 }
@@ -649,18 +644,14 @@ func (s *Service) OIDCBackChannelLogout(ctx context.Context, rawToken string) er
 	}
 	// aud 必须指向本 client（OIDC Back-Channel Logout §2.6）；iss/exp/签名
 	// 仍由 Verifier 强制。
-	verifier := provider.Verifier(&oidc.Config{ClientID: s.oidc.ClientID})
-	idToken, err := verifier.Verify(ctx, rawToken)
+	verified, err := provider.verifyToken(ctx, rawToken, s.oidc.ClientID)
 	if err != nil {
 		return apperrors.Unauthorized("invalid logout token: " + err.Error())
 	}
-	if idToken.IssuedAt.IsZero() {
+	if verified.IssuedAt.IsZero() {
 		return apperrors.Unauthorized("logout token missing iat")
 	}
-	var claims map[string]any
-	if err := idToken.Claims(&claims); err != nil {
-		return apperrors.Unauthorized("read logout token claims failed")
-	}
+	claims := verified.Claims
 	// Back-Channel Logout §2.4：logout token 绝不得包含 nonce。
 	if _, hasNonce := claims["nonce"]; hasNonce {
 		return apperrors.Unauthorized("logout token must not contain nonce")
@@ -674,8 +665,8 @@ func (s *Service) OIDCBackChannelLogout(ctx context.Context, rawToken string) er
 		return apperrors.Unauthorized("logout token missing jti")
 	}
 	expiresAt := time.Now().Add(5 * time.Minute)
-	if !idToken.Expiry.IsZero() {
-		expiresAt = idToken.Expiry
+	if !verified.ExpiresAt.IsZero() {
+		expiresAt = verified.ExpiresAt
 	}
 	recorded, err := s.oidcRepo.RecordLogoutJTI(ctx, jti, expiresAt)
 	if err != nil {
@@ -686,7 +677,7 @@ func (s *Service) OIDCBackChannelLogout(ctx context.Context, rawToken string) er
 	}
 	_ = s.oidcRepo.CleanupLogoutJTI(ctx, time.Now())
 
-	issuer := idToken.Issuer
+	issuer := verified.Issuer
 	if issuer == "" {
 		issuer, _ = claims["iss"].(string)
 	}
@@ -695,7 +686,7 @@ func (s *Service) OIDCBackChannelLogout(ctx context.Context, rawToken string) er
 		s.RevokeSessionsByOIDCSID(ctx, issuer, sid)
 		return nil
 	}
-	sub := idToken.Subject
+	sub := verified.Subject
 	if sub == "" {
 		sub, _ = claims["sub"].(string)
 	}

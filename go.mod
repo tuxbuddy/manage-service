@@ -7,26 +7,23 @@ toolchain go1.27.5
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/alicebob/miniredis/v2 v2.41.0
-	github.com/bytedance/gopkg v0.1.4
 	github.com/cavaliergopher/rpm v1.3.0
 	github.com/cloudwego/gopkg v0.2.1
 	github.com/cloudwego/hertz v0.10.6
 	github.com/cloudwego/kitex v0.16.4
-	github.com/coreos/go-oidc/v3 v3.22.0
-	github.com/go-sql-driver/mysql v1.11.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/hashicorp/yamux v0.1.2
 	github.com/hertz-contrib/cors v0.1.0
 	github.com/klauspost/compress v1.21.0
-	github.com/oekit/authx v0.19.1
+	github.com/oekit/authx v0.19.2-0.20261219123954-189059b2be08
 	github.com/oekit/bootstrap v0.9.2
 	github.com/oekit/concurrency v0.51.0
 	github.com/oekit/core v0.23.1
-	github.com/oekit/gormx v0.17.1
+	github.com/oekit/gormx v0.17.2-0.20261219130027-ad257f18b10b
 	github.com/oekit/hertz v0.19.3
 	github.com/oekit/hertz/hertzotel v0.1.3
 	github.com/oekit/httpx v0.16.3
-	github.com/oekit/kitex v0.11.3
+	github.com/oekit/kitex v0.11.4-0.20261219124020-44d1a6038ffa
 	github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel v0.7.19
 	github.com/oekit/logx v0.15.1
 	github.com/oekit/metrics v0.4.4
@@ -35,7 +32,7 @@ require (
 	github.com/oekit/nns-endpoint v0.5.8
 	github.com/oekit/nns/nacos v0.2.1
 	github.com/oekit/pkg v0.83.0
-	github.com/oekit/redisx v0.20.2
+	github.com/oekit/redisx v0.20.3-0.20261219123523-0efe3300c908
 	github.com/oekit/registry v0.11.5
 	github.com/oekit/registry/nacos v0.4.2
 	github.com/oekit/tracing v0.7.0
@@ -48,7 +45,6 @@ require (
 	golang.org/x/tools v0.54.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
-	gorm.io/driver/postgres v1.6.3
 	gorm.io/gorm v1.31.2
 	trpc.group/trpc/trpc-protocol/pb/go/trpc v1.0.1
 )
@@ -74,6 +70,7 @@ require (
 	github.com/aliyun/credentials-go v1.4.14 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/buger/jsonparser v1.7.0 // indirect
+	github.com/bytedance/gopkg v0.1.4 // indirect
 	github.com/bytedance/sonic v1.16.0 // indirect
 	github.com/bytedance/sonic/loader v0.5.3 // indirect
 	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
@@ -95,9 +92,9 @@ require (
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/glebarez/go-sqlite v1.23.0 // indirect
 	github.com/glebarez/sqlite v1.11.0 // indirect
-	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
+	github.com/go-sql-driver/mysql v1.11.0 // indirect
 	github.com/golang/mock v1.6.0 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b // indirect
@@ -181,6 +178,7 @@ require (
 	gopkg.in/ini.v1 v1.68.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	gorm.io/driver/mysql v1.6.0 // indirect
+	gorm.io/driver/postgres v1.6.3 // indirect
 	modernc.org/libc v1.83.2 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.13.2 // indirect

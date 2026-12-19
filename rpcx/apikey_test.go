@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bytedance/gopkg/cloud/metainfo"
+	"github.com/oekit/kitex/kitexmeta"
 )
 
 // TestWithAPIKeyOption 选项装配：密钥进 Options；缺省为空（不注入）。
@@ -33,7 +33,7 @@ func TestAPIKeyMiddlewareWritesPersistentMeta(t *testing.T) {
 	var got string
 	var ok bool
 	next := func(ctx context.Context, _, _ any) error {
-		got, ok = metainfo.GetPersistentValue(ctx, APIKeyMetaKey)
+		got, ok = kitexmeta.PersistentMeta(ctx, APIKeyMetaKey)
 		return nil
 	}
 	if err := mw(next)(context.Background(), nil, nil); err != nil {
@@ -50,7 +50,7 @@ func TestAPIKeyMiddlewareEmptyKeyNoop(t *testing.T) {
 	mw := apiKeyMiddleware("")
 	var saw bool
 	next := func(ctx context.Context, _, _ any) error {
-		_, saw = metainfo.GetPersistentValue(ctx, APIKeyMetaKey)
+		_, saw = kitexmeta.PersistentMeta(ctx, APIKeyMetaKey)
 		return nil
 	}
 	if err := mw(next)(context.Background(), nil, nil); err != nil {

@@ -34,7 +34,6 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm/clause"
 
 	repositorysvc "github.com/tuxbuddy/manage-service/internal/app/repository"
@@ -77,7 +76,7 @@ func main() {
 	if strings.TrimSpace(*dsn) == "" {
 		log.Fatal("missing -source or MYSQL_DSN")
 	}
-	src, err := sql.Open("mysql", *dsn)
+	src, err := openMySQL(*dsn)
 	if err != nil {
 		log.Fatalf("open source: %v", err)
 	}

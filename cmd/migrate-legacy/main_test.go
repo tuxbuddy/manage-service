@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -406,7 +405,7 @@ func TestMySQLLegacySourceReads(t *testing.T) {
 	}
 	database := "manage_migrate_e2e"
 	rootDSN := fmt.Sprintf("%s:%s@tcp(%s:%s)/", user, password, host, port)
-	admin, err := sql.Open("mysql", rootDSN)
+	admin, err := openMySQL(rootDSN)
 	if err != nil {
 		t.Fatalf("open mysql: %v", err)
 	}
@@ -418,7 +417,7 @@ func TestMySQLLegacySourceReads(t *testing.T) {
 		t.Fatalf("create database: %v", err)
 	}
 	t.Cleanup(func() { _, _ = admin.Exec("DROP DATABASE IF EXISTS " + database) })
-	src, err := sql.Open("mysql", rootDSN+database+"?parseTime=true&charset=utf8mb4")
+	src, err := openMySQL(rootDSN + database + "?parseTime=true&charset=utf8mb4")
 	if err != nil {
 		t.Fatalf("open source: %v", err)
 	}

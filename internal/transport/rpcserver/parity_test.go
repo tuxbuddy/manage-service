@@ -22,10 +22,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bytedance/gopkg/cloud/metainfo"
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/common/ut"
+	"github.com/oekit/kitex/kitexmeta"
 
 	agenthandler "github.com/tuxbuddy/manage-service/gen/http/handler/agent"
 	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
@@ -224,7 +224,7 @@ func TestRPCHTTPParity(t *testing.T) {
 
 	// --- 3. 人类 JWT 显式拒绝（判据 4：不复用人类 JWT）---
 	t.Run("HumanJWTDenied", func(t *testing.T) {
-		jctx := metainfo.WithPersistentValue(ctx, "authorization", "Bearer eyJhbGciOiJIUzI1NiJ9")
+		jctx := kitexmeta.WithPersistentMeta(ctx, "authorization", "Bearer eyJhbGciOiJIUzI1NiJ9")
 		_, err := rpcCli(t, env.port, "").ListAgents(jctx, &manageapi.ListAgentsReq{Page: 1})
 		if err == nil || !strings.Contains(err.Error(), "human JWT") {
 			t.Fatalf("human JWT metadata must be rejected explicitly, got %v", err)

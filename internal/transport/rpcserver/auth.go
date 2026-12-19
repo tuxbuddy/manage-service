@@ -29,9 +29,9 @@ import (
 	"context"
 	"strings"
 
-	"github.com/bytedance/gopkg/cloud/metainfo"
 	"github.com/cloudwego/kitex/pkg/endpoint"
 	"github.com/cloudwego/kitex/pkg/rpcinfo"
+	"github.com/oekit/kitex/kitexmeta"
 
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -88,7 +88,7 @@ func authenticateRPC(auth *authsvc.Service, ctx context.Context, method string) 
 	if !ok || strings.TrimSpace(key) == "" {
 		// 人类 JWT 显式拒绝（判据 4：不复用人类 JWT）——先于「缺密钥」判定，
 		// 让误把 HTTP 头习惯带到 RPC 的调用方拿到指路的文案。
-		if authz, _ := metainfo.GetPersistentValue(ctx, AuthorizationMetaKey); strings.TrimSpace(authz) != "" {
+		if authz, _ := kitexmeta.PersistentMeta(ctx, AuthorizationMetaKey); strings.TrimSpace(authz) != "" {
 			return nil, apperrors.Unauthorized(
 				"human JWT (authorization metadata) is not accepted on the RPC face; " +
 					"use a service account api key (metadata x-api-key)")
@@ -118,10 +118,7 @@ func authenticateRPC(auth *authsvc.Service, ctx context.Context, method string) 
 // apiKeyFromMeta 读 x-api-key metadata：持久头优先（本包客户端的注入口径），
 // 瞬时头兜底（手写客户端/其它 SDK 可能走瞬时段）。
 func apiKeyFromMeta(ctx context.Context) (string, bool) {
-	if v, ok := metainfo.GetPersistentValue(ctx, rpcx.APIKeyMetaKey); ok {
-		return v, true
-	}
-	return metainfo.GetValue(ctx, rpcx.APIKeyMetaKey)
+	return kitexmeta.Meta(ctx, rpcx.APIKeyMetaKey)
 }
 
 // methodRisk 方法 → 风险级别（与 HTTP 端点风险同口径）。

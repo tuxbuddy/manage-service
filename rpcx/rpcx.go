@@ -21,11 +21,11 @@ import (
 	"errors"
 	"time"
 
-	"github.com/bytedance/gopkg/cloud/metainfo"
 	"github.com/cloudwego/kitex/client"
 	"github.com/cloudwego/kitex/pkg/discovery"
 	"github.com/cloudwego/kitex/pkg/endpoint"
 	"github.com/cloudwego/kitex/pkg/rpcinfo"
+	"github.com/oekit/kitex/kitexmeta"
 	nnskitex "github.com/oekit/kitex/nns/kitex"
 	kitexotel "github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel"
 	nnsclient "github.com/oekit/nns/client"
@@ -99,7 +99,7 @@ func apiKeyMiddleware(key string) endpoint.Middleware {
 	return func(next endpoint.Endpoint) endpoint.Endpoint {
 		return func(ctx context.Context, req, resp interface{}) error {
 			if key != "" {
-				ctx = metainfo.WithPersistentValue(ctx, APIKeyMetaKey, key)
+				ctx = kitexmeta.WithPersistentMeta(ctx, APIKeyMetaKey, key)
 			}
 			return next(ctx, req, resp)
 		}

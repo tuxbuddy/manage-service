@@ -76,8 +76,8 @@ func Close(ctx context.Context) error {
 }
 
 // run 统一走熔断器执行一次 Redis 操作：nil 客户端/熔断开闸快速失败；
-// 读命令的 key miss 在调用侧用 redisx.Pipeline.ExecChecked 归一为合法负回复
-// （execChecked 忽略 redis.Nil），不触发熔断——无需直接依赖 go-redis 的 Nil 哨兵。
+// 读命令的 key miss 由 redisx.GetString/HGetString 归一为合法负回复
+// （found=false, err=nil），不触发熔断——无需直接依赖 go-redis 的 Nil 哨兵。
 func run(ctx context.Context, fn func(*redisx.Client) error) error {
 	c := client
 	if c == nil {
@@ -108,17 +108,16 @@ func Set(ctx context.Context, key string, value interface{}, expiration time.Dur
 }
 
 // Get 读取字符串 key：key miss 返回 ("", nil) 且不触发熔断。
-// 用单命令 Pipeline.ExecChecked 的 Nil 归一语义（与 redisx 同一口径），
-// 避免业务层直接 import go-redis 判 redis.Nil。
+// 走 redisx.GetString 的 key miss 归一语义（found=false, err=nil），
+// 业务层无需直接依赖 go-redis 判 redis.Nil。
 func Get(ctx context.Context, key string) (string, error) {
 	var out string
 	err := run(ctx, func(c *redisx.Client) error {
-		p := c.Pipeline()
-		cmd := p.Get(ctx, key)
-		if err := p.ExecChecked(ctx); err != nil {
+		v, _, err := c.GetString(ctx, key)
+		if err != nil {
 			return err
 		}
-		out = cmd.Val()
+		out = v
 		return nil
 	})
 	return out, err
@@ -230,12 +229,11 @@ func HSet(ctx context.Context, key string, values ...interface{}) error {
 func HGet(ctx context.Context, key, field string) (string, error) {
 	var out string
 	err := run(ctx, func(c *redisx.Client) error {
-		p := c.Pipeline()
-		cmd := p.HGet(ctx, key, field)
-		if err := p.ExecChecked(ctx); err != nil {
+		v, _, err := c.HGetString(ctx, key, field)
+		if err != nil {
 			return err
 		}
-		out = cmd.Val()
+		out = v
 		return nil
 	})
 	return out, err

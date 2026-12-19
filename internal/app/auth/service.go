@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/oekit/logx"
 	"github.com/oekit/pkg/cache"
@@ -74,8 +73,8 @@ type Service struct {
 	// oidc OIDC RP 登录配置与 discovery 缓存（issue #23，见 oidc.go）。
 	oidc         conf.AuthOIDCConfig
 	oidcMu       sync.Mutex
-	oidcProvider *oidc.Provider // 惰性 discovery 缓存（见 oidcStack）
-	oidcOAuth    *oauth2.Config // provider.Endpoint 推导的交换配置
+	oidcProvider *oidcRPProvider // 惰性 discovery 缓存（见 oidcStack）
+	oidcOAuth    *oauth2.Config  // provider.Endpoint 推导的交换配置
 }
 
 // NewService 构造服务；密钥与有效期来自 conf.GlobalConfig.Auth。
