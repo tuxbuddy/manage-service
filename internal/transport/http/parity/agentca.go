@@ -24,7 +24,9 @@ func RegisterAgentCA(h *server.Hertz) {
 	})
 	g.POST("/agents/:agent_id/cert-renew", RenewAgentCertificate)
 	g.GET("/crl", func(ctx context.Context, c *app.RequestContext) {
-		pemData, err := S().Agent.CRL(ctx)
+		// 缓存读（issue #102）：该端点在鉴权豁免名单里、relay 每 30s 拉一次，
+		// 每次直查都是无界 ListRevoked + 全量签名；30s 缓存 + 吊销代际比对。
+		pemData, err := S().Agent.CachedCRL(ctx)
 		if err != nil {
 			resp.Fail(ctx, c, err)
 			return

@@ -397,6 +397,11 @@ type AgentConfig struct {
 	// 免查库；吊销 / 禁用 / 注册轮换令牌经代际计数器立即失效（本进程）。
 	// 多副本部署下其他副本的失效最多滞后一个 TTL（建议 30~60）。
 	TokenCacheTTLSec int `yaml:"token_cache_ttl_sec"`
+	// HTTPMaxBodyBytes agent 专用监听器的请求体上限（字节，issue #102）；
+	// 缺省 0 = 沿用全局上限（物料单文件上限）。agent 面最大合法载荷是
+	// plugin-data（20 MiB 量级），部署显式配置（建议 32 MiB）可把节点直连
+	// 面的内存暴露收口到该值。
+	HTTPMaxBodyBytes int64 `yaml:"http_max_body_bytes"`
 }
 
 // TerminalConfig 远程终端控制面行为（issue #95/#96）。
@@ -894,6 +899,7 @@ func Load() (*Config, error) {
 			MTLSCertTTLHours:    config.GetIntWithDefault("AGENT_MTLS_CERT_TTL_HOURS", fileDefaults.agentMTLSCertTTLHours),
 			TokenTTLHours:       config.GetIntWithDefault("AGENT_TOKEN_TTL_HOURS", fileDefaults.agentTokenTTLHours),
 			TokenCacheTTLSec:    config.GetIntWithDefault("AGENT_TOKEN_CACHE_TTL_SEC", 0),
+			HTTPMaxBodyBytes:    parseInt64Default("AGENT_HTTP_MAX_BODY_BYTES", 0),
 		},
 		Relay: RelayConfig{
 			CertIssuanceEnabled: parseBoolDefault("RELAY_CA_ISSUE_ENABLED", fileDefaults.relayCertIssuanceEnabled),

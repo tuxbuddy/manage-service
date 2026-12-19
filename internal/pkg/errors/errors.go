@@ -27,6 +27,9 @@ const (
 	// CodeMethodNotAllowed 路由存在但方法不匹配（issue #77）：405 专用业务码，
 	// 让前端能把「方法写错」与「路径不存在」（CodeNotFound/404）区分开。
 	CodeMethodNotAllowed = 1010
+	// CodePayloadTooLarge 请求体超上限（issue #102）：413 专用业务码——
+	// 客户端要能区分「体太大」（换分片上传/裁剪）与「请求格式错」（400）。
+	CodePayloadTooLarge = 1011
 
 	CodeTemplateNotFound    = 2001
 	CodeTemplateCloneFailed = 2002
@@ -46,6 +49,7 @@ var codeMessages = map[int]string{
 	CodeTooManyRequests:     "too many requests",
 	CodeDBError:             "database error",
 	CodeMethodNotAllowed:    "method not allowed",
+	CodePayloadTooLarge:     "payload too large",
 	CodeTemplateNotFound:    "template not found",
 	CodeTemplateCloneFailed: "template clone failed",
 	CodeGenerateFailed:      "generate failed",
@@ -69,6 +73,8 @@ func HTTPStatusOf(code int) int {
 		return 409
 	case CodeMethodNotAllowed:
 		return 405
+	case CodePayloadTooLarge:
+		return 413
 	case CodeTooManyRequests:
 		return 429
 	case CodeServiceUnavailable:
@@ -157,6 +163,15 @@ func TooManyRequests(message string) *ektErrors.BizError {
 		message = GetMessage(CodeTooManyRequests)
 	}
 	return ektErrors.NewBizErrorWithStatus(CodeTooManyRequests, 429, message)
+}
+
+// PayloadTooLarge 请求体超过上限（issue #102）：提前拒绝（Content-Length
+// 超限不入 handler，避免整包缓冲后的内存代价）。
+func PayloadTooLarge(message string) *ektErrors.BizError {
+	if message == "" {
+		message = GetMessage(CodePayloadTooLarge)
+	}
+	return ektErrors.NewBizErrorWithStatus(CodePayloadTooLarge, 413, message)
 }
 
 func InternalError(message string) *ektErrors.BizError {

@@ -75,6 +75,8 @@ type Service struct {
 	// CRLVerifier 据此失效 30 秒缓存——blocked/吊销后下一次 TLS 握手即用
 	// 新 CRL 拒绝该证书，不等缓存自然过期。
 	certGen atomic.Uint64
+	// crlHTTP /api/v1/agent-ca/crl HTTP 面的响应缓存（issue #102，见 crl.go）。
+	crlHTTP crlResponseCache
 }
 
 // bumpCertGeneration 证书吊销代际 +1（见 certGen 注释）。

@@ -237,6 +237,13 @@ func Run() error {
 		}
 		h.Use(authmw.MetricsAuth(cfg.Metrics.Token))
 
+		// 请求体早拒（issue #102）：传输层在进入 handler/中间件链之前就把
+		// 整个请求体缓冲进内存，全局上限（物料单文件上限，缺省 2 GiB）覆盖
+		// 每条路由——免鉴权端点也吃得起一次 2 GiB 缓冲。本中间件只看
+		// Content-Length，对无需大体的路由提前 413；大体积上传面豁免
+		//（上限由业务层与传输层各自把关）。挂载位置尽量靠前（越早越省）。
+		h.Use(authmw.BodySizeGuard(earlyBodyLimit(cfg), bigBodyExempt))
+
 		// 认证：登录 / 健康检查 / agent 接入端点之外的请求都要求 Bearer token
 		// 或 Cookie 会话（AUTH_COOKIE_ENABLED，见 RequireAuth）。
 		// agent 接入端点由 agent 协议鉴权（注册令牌 / 后续 mTLS）。
@@ -706,6 +713,56 @@ func hertzTransportOptions(cfg *conf.Config) []hertzconfig.Option {
 	return opts
 }
 
+// earlyBodyGuardFloor 是非上传路由早拒下限（issue #102）：覆盖分片上传
+// （8 MiB 缺省）、插件数据（20 MiB 缺省）等最大常规载荷并留余量。
+const earlyBodyGuardFloor int64 = 32 << 20
+
+// earlyBodyLimit 返回 Content-Length 早拒阈值：取 floor 与各常规大体载荷
+// 上限的最大者（配置放大载荷时早拒阈值跟随放大，不误伤）。
+func earlyBodyLimit(cfg *conf.Config) int64 {
+	limit := earlyBodyGuardFloor
+	if cfg.Artifact.ChunkBytes > limit {
+		limit = cfg.Artifact.ChunkBytes
+	}
+	if cfg.PluginData.MaxPayloadBytes > limit {
+		limit = cfg.PluginData.MaxPayloadBytes
+	}
+	return limit
+}
+
+// bigBodyExempt 判断是否豁免早拒的大体积上传路由（issue #102）：
+// 物料 multipart（上限 ARTIFACT_MAX_BYTES 缺省 2 GiB）、物料分片
+// PUT（单分片上限）、发布制品（RELEASE_MAX_ARTIFACT_BYTES 缺省 512 MiB）、
+// 节点物料 multipart。其余路由 Content-Length 超过 earlyBodyLimit 即 413。
+func bigBodyExempt(method, path string) bool {
+	if method != "POST" && method != "PUT" {
+		return false
+	}
+	if path == "/api/v1/artifacts" || path == "/api/v1/agent-releases/artifacts" {
+		return true
+	}
+	if method == "PUT" && strings.HasPrefix(path, "/api/v1/artifacts/uploads/") &&
+		strings.Contains(path, "/chunks/") {
+		return true
+	}
+	return agentArtifactUploadPath(path)
+}
+
+// agentArtifactUploadPath 判断是否节点物料上传路由（主/agent 两监听器同模板）：
+// POST /api/v1/agents/:id/artifacts。
+func agentArtifactUploadPath(path string) bool {
+	if !strings.HasPrefix(path, "/api/v1/agents/") || !strings.HasSuffix(path, "/artifacts") {
+		return false
+	}
+	rest := strings.TrimPrefix(path, "/api/v1/agents/")
+	id, _, ok := strings.Cut(rest, "/")
+	if !ok {
+		return false
+	}
+	_, err := strconv.ParseUint(id, 10, 64)
+	return err == nil && id != "0"
+}
+
 // newAgentServer 构造 agent 专用监听器（可选 TLS / mTLS）。
 func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB) (*server.Hertz, error) {
 	tlsConfig, err := buildAgentTLS(cfg.Agent, agentapp.NewCRLVerifier(agentSvc))
@@ -718,6 +775,13 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 		// issue #77：与主监听器同口径——方法不匹配回 405 + Allow。
 		server.WithHandleMethodNotAllowed(true),
 	)
+	// 节点直连面请求体上限（issue #102，AGENT_HTTP_MAX_BODY_BYTES）：缺省
+	// 0 = 沿用全局上限（保持现状）；配置后（建议 32 MiB，覆盖 plugin-data
+	// 最大合法载荷）收紧 agent 监听器——节点面没有 nginx client_max_body_size
+	// 挡板，这是「一个异常客户端能吃掉多少内存」的主闸。
+	if cfg.Agent.HTTPMaxBodyBytes > 0 {
+		base = append(base, server.WithMaxRequestBodySize(int(cfg.Agent.HTTPMaxBodyBytes)))
+	}
 	var ah *server.Hertz
 	if tlsConfig != nil {
 		ah = server.New(append(base, server.WithTLS(tlsConfig))...)
@@ -736,6 +800,9 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 	// parity HTTP 入口按路由模板计数（issue #5）：agent 监听器没有全局
 	// app_http_* 指标中间件，旧契约 parity 面的调用量在这里补齐。
 	ah.Use(legacymetrics.ParityMiddleware())
+	// 请求体早拒（issue #102）：与主监听器同口径，节点直连面同样只对
+	// 非上传路由按 Content-Length 提前 413。
+	ah.Use(authmw.BodySizeGuard(earlyBodyLimit(cfg), bigBodyExempt))
 	ah.Use(authmw.RequireAgentCertMatch(cfg.Agent.RequireClientCert))
 	ah.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken, cfg.Agent.OnetimeTokenOnly))
 
