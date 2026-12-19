@@ -9,13 +9,13 @@ package auth
 
 import (
 	"context"
-	"sync"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/oekit/logx"

@@ -789,7 +789,7 @@ func (s *Service) ResetPassword(ctx context.Context, operator *model.User, userI
 }
 
 // newSessionJWTCache 构造会话级 JWT 复用缓存：AUTH_SESSION_JWT_CACHE_TTL_SEC
-//（缺省 300s；0 = 关闭，每请求现签——旧行为逃生口）。
+// （缺省 300s；0 = 关闭，每请求现签——旧行为逃生口）。
 func newSessionJWTCache() *sessionJWTCache {
 	ttl := sessionJWTCacheTTLDefault
 	if raw := strings.TrimSpace(os.Getenv("AUTH_SESSION_JWT_CACHE_TTL_SEC")); raw != "" {
