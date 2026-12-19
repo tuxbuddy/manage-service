@@ -18,6 +18,13 @@ import (
 
 var packageNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+@/-]*$`)
 
+// rpmOSFamilies 支持包格式为 rpm 的 agent OS family（os-release ID 或其派生值）。
+// 与 agent 侧 inventory 采集覆盖的 rpm 系发行版保持一致。
+var rpmOSFamilies = map[string]bool{
+	"rhel": true, "centos": true, "opencloudos": true,
+	"rocky": true, "almalinux": true, "kylin": true, "fedora": true,
+}
+
 // ---- 上游 Profile / 包过滤 ----
 
 type ProfileInput struct {
@@ -30,8 +37,12 @@ type ProfileInput struct {
 	Arch            string   `json:"arch"`
 	IncludePackages []string `json:"include_packages"`
 	ExcludePackages []string `json:"exclude_packages"`
-	Description     string   `json:"description"`
-	Enabled         bool     `json:"enabled"`
+	// SupportedVersions/SupportedArchitectures：空数组=不限制；deb 模板（dists 目录）
+	// 与架构无关，supported_architectures 给 x86_64/aarch64 即可，引擎内做 deb 架构映射。
+	SupportedVersions      []string `json:"supported_versions"`
+	SupportedArchitectures []string `json:"supported_architectures"`
+	Description            string   `json:"description"`
+	Enabled                bool     `json:"enabled"`
 }
 
 func (s *Service) ListUpstreamProfiles(ctx context.Context, operator *model.User, projectID uint64) ([]*model.RepositoryUpstreamProfile, error) {
@@ -56,7 +67,10 @@ func (s *Service) CreateUpstreamProfile(ctx context.Context, operator *model.Use
 		ProjectID: projectID, Name: strings.TrimSpace(in.Name), SystemProduct: in.SystemProduct,
 		ProductVersion: in.ProductVersion, Channel: in.Channel, URLTemplate: in.URLTemplate,
 		PackageFormat: in.PackageFormat, Arch: in.Arch, IncludePackages: string(include),
-		ExcludePackages: string(exclude), Description: in.Description, Enabled: in.Enabled,
+		ExcludePackages:        string(exclude),
+		SupportedVersions:      marshalJSONStrings(in.SupportedVersions),
+		SupportedArchitectures: marshalJSONStrings(in.SupportedArchitectures),
+		Description:            in.Description, Enabled: in.Enabled,
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}
 	if err := dao.NewUpstreamProfileRepository().Create(ctx, row); err != nil {
@@ -72,10 +86,22 @@ func (s *Service) GetUpstreamProfile(ctx context.Context, operator *model.User, 
 	if err != nil {
 		return nil, apperrors.NotFound("upstream profile not found")
 	}
+	// 内置模板（project 0）是全项目可见的只读参考数据，不做项目归属校验。
+	if row.ProjectID == 0 {
+		return row, nil
+	}
 	if _, err := s.projects.Get(ctx, operator, row.ProjectID); err != nil {
 		return nil, err
 	}
 	return row, nil
+}
+
+// ensureProfileMutable 内置模板只读：更新/删除只能作用于项目自有模板。
+func ensureProfileMutable(row *model.RepositoryUpstreamProfile) error {
+	if row.Builtin || row.ProjectID == 0 {
+		return apperrors.Forbidden("builtin upstream profile is read-only")
+	}
+	return nil
 }
 
 func (s *Service) UpdateUpstreamProfile(ctx context.Context, operator *model.User, profileID uint64,
@@ -86,6 +112,9 @@ func (s *Service) UpdateUpstreamProfile(ctx context.Context, operator *model.Use
 	if err != nil {
 		return nil, apperrors.NotFound("upstream profile not found")
 	}
+	if err := ensureProfileMutable(row); err != nil {
+		return nil, err
+	}
 	if err := s.requireProjectAdmin(ctx, operator, row.ProjectID); err != nil {
 		return nil, err
 	}
@@ -95,7 +124,9 @@ func (s *Service) UpdateUpstreamProfile(ctx context.Context, operator *model.Use
 		"name": in.Name, "system_product": in.SystemProduct, "product_version": in.ProductVersion,
 		"channel": in.Channel, "url_template": in.URLTemplate, "package_format": in.PackageFormat,
 		"arch": in.Arch, "include_packages": string(include), "exclude_packages": string(exclude),
-		"description": in.Description, "enabled": in.Enabled, "updated_at": time.Now().UTC(),
+		"supported_versions":      marshalJSONStrings(in.SupportedVersions),
+		"supported_architectures": marshalJSONStrings(in.SupportedArchitectures),
+		"description":             in.Description, "enabled": in.Enabled, "updated_at": time.Now().UTC(),
 	}
 	if err := repo.Update(ctx, profileID, fields); err != nil {
 		return nil, wrapDBError(err)
@@ -108,6 +139,9 @@ func (s *Service) DeleteUpstreamProfile(ctx context.Context, operator *model.Use
 	row, err := repo.Get(ctx, profileID)
 	if err != nil {
 		return apperrors.NotFound("upstream profile not found")
+	}
+	if err := ensureProfileMutable(row); err != nil {
+		return err
 	}
 	if err := s.requireProjectAdmin(ctx, operator, row.ProjectID); err != nil {
 		return err
@@ -261,8 +295,7 @@ func (s *Service) PreviewPackageInstall(ctx context.Context, operator *model.Use
 			preview.Compatible = false
 		}
 		if repo.PackageFormat == model.PackageFormatRPM &&
-			agent.OSFamily != "" && agent.OSFamily != "rhel" && agent.OSFamily != "centos" &&
-			agent.OSFamily != "opencloudos" {
+			!rpmOSFamilies[agent.OSFamily] {
 			preview.Warnings = append(preview.Warnings,
 				fmt.Sprintf("agent %d OS family %s may not support RPM/dnf", agentID, agent.OSFamily))
 		}

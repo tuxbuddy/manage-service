@@ -150,22 +150,29 @@ func (RepositoryRegistrationAllowlist) TableName() string {
 }
 
 // RepositoryUpstreamProfile 仓库上游模板（product/version/channel/url 模板/过滤）。
+// project_id = 0 表示平台内置模板（builtin），所有项目只读可见；
+// 内置模板由启动种子写入，覆盖 OpenCloudOS/CentOS/Rocky/Alma/Ubuntu/Debian 等发行版。
 type RepositoryUpstreamProfile struct {
-	ID              uint64    `gorm:"primaryKey" json:"id"`
-	ProjectID       uint64    `gorm:"not null;index" json:"project_id"`
-	Name            string    `gorm:"size:128;not null;uniqueIndex:uk_project_profile_name" json:"name"`
-	SystemProduct   string    `gorm:"size:128" json:"system_product"`
-	ProductVersion  string    `gorm:"size:64" json:"product_version"`
-	Channel         string    `gorm:"size:64" json:"channel"`
-	URLTemplate     string    `gorm:"size:2048;not null" json:"url_template"`
-	PackageFormat   string    `gorm:"size:8" json:"package_format"`
-	Arch            string    `gorm:"size:32" json:"arch"`
-	IncludePackages string    `gorm:"type:text" json:"include_packages,omitempty"`
-	ExcludePackages string    `gorm:"type:text" json:"exclude_packages,omitempty"`
-	Description     string    `gorm:"size:1024" json:"description"`
-	Enabled         bool      `gorm:"not null;default:true" json:"enabled"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID              uint64 `gorm:"primaryKey" json:"id"`
+	ProjectID       uint64 `gorm:"not null;index" json:"project_id"`
+	Name            string `gorm:"size:128;not null;uniqueIndex:uk_project_profile_name" json:"name"`
+	SystemProduct   string `gorm:"size:128" json:"system_product"`
+	ProductVersion  string `gorm:"size:64" json:"product_version"`
+	Channel         string `gorm:"size:64" json:"channel"`
+	URLTemplate     string `gorm:"size:2048;not null" json:"url_template"`
+	PackageFormat   string `gorm:"size:8" json:"package_format"`
+	Arch            string `gorm:"size:32" json:"arch"`
+	IncludePackages string `gorm:"type:text" json:"include_packages,omitempty"`
+	ExcludePackages string `gorm:"type:text" json:"exclude_packages,omitempty"`
+	// SupportedVersions/SupportedArchitectures 是 JSON 数组：空数组表示不限制；
+	// deb 模板（apt dists 目录）URL 与架构无关，architecture 留空即可。
+	SupportedVersions      string    `gorm:"type:text" json:"supported_versions,omitempty"`
+	SupportedArchitectures string    `gorm:"type:text" json:"supported_architectures,omitempty"`
+	Description            string    `gorm:"size:1024" json:"description"`
+	Builtin                bool      `gorm:"not null;default:false;index" json:"builtin"`
+	Enabled                bool      `gorm:"not null;default:true" json:"enabled"`
+	CreatedAt              time.Time `json:"created_at"`
+	UpdatedAt              time.Time `json:"updated_at"`
 }
 
 func (RepositoryUpstreamProfile) TableName() string { return "repository_upstream_profiles" }

@@ -847,7 +847,8 @@ func handleProfileCompat(ctx context.Context, c *app.RequestContext, token, spec
 }
 
 func transformProfile(row map[string]any) {
-	for _, key := range []string{"include_packages", "exclude_packages"} {
+	for _, key := range []string{"include_packages", "exclude_packages",
+		"supported_versions", "supported_architectures"} {
 		raw, ok := row[key].(string)
 		if !ok {
 			continue
@@ -860,6 +861,7 @@ func transformProfile(row map[string]any) {
 		}
 	}
 	row["upstream_profile_id"] = stringValue(row["id"])
+	row["builtin"] = row["builtin"] == true
 }
 
 func oldTask(task *model.RepositoryTask) map[string]any {
