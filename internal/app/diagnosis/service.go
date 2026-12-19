@@ -804,14 +804,14 @@ func (s *Service) Cancel(ctx context.Context, operator *model.User, taskID uint6
 // unknown 的任务探针可能还在采样，更要停。节点回传 probe_unload 后
 // 控制面落 UnloadConfirmed（重连对账闭环）。
 func (s *Service) Pull(ctx context.Context, agentID uint64, limit int) (*PullResult, error) {
-	agent, err := s.agents.GetByID(ctx, agentID)
+	state, err := s.agents.AccessStateByID(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, apperrors.NotFound("agent not found")
 		}
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
-	if agent.Status != model.AgentStatusAllowed || !agent.AgentInstalled {
+	if state.Status != model.AgentStatusAllowed || !state.AgentInstalled {
 		return nil, apperrors.Forbidden("agent is blocked or not installed")
 	}
 	if limit <= 0 || limit > maxPullBatch {
@@ -906,14 +906,14 @@ type ReportInput struct {
 //   - probe_unload：canceled/unknown 的卸载确认。unknown + probe_unload
 //     收敛为 failed（探针已停、证据丢失——不臆造成功）。
 func (s *Service) Report(ctx context.Context, agentID, taskID uint64, in ReportInput) error {
-	agent, err := s.agents.GetByID(ctx, agentID)
+	state, err := s.agents.AccessStateByID(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return apperrors.NotFound("agent not found")
 		}
 		return apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
-	if agent.Status != model.AgentStatusAllowed {
+	if state.Status != model.AgentStatusAllowed {
 		return apperrors.Forbidden("agent is blocked")
 	}
 	row, err := s.loadTask(ctx, taskID)

@@ -496,14 +496,14 @@ type AgentTask struct {
 
 // Pull 由 agent 领取待执行目标。
 func (s *Service) Pull(ctx context.Context, agentID uint64, limit int) ([]*AgentTask, error) {
-	agent, err := s.agents.GetByID(ctx, agentID)
+	state, err := s.agents.AccessStateByID(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, apperrors.NotFound("agent not found")
 		}
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
-	if agent.Status != model.AgentStatusAllowed || !agent.AgentInstalled {
+	if state.Status != model.AgentStatusAllowed || !state.AgentInstalled {
 		return nil, apperrors.Forbidden("agent is blocked or not installed")
 	}
 	if limit <= 0 || limit > maxPullBatch {
@@ -580,14 +580,14 @@ func normalizeTargetReportStatus(status, message string) (string, string, error)
 func (s *Service) Report(ctx context.Context, agentID, targetID uint64, status, message string,
 	result json.RawMessage,
 ) error {
-	agent, err := s.agents.GetByID(ctx, agentID)
+	state, err := s.agents.AccessStateByID(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return apperrors.NotFound("agent not found")
 		}
 		return apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
-	if agent.Status != model.AgentStatusAllowed {
+	if state.Status != model.AgentStatusAllowed {
 		return apperrors.Forbidden("agent is blocked")
 	}
 	normalized, normalizedMessage, err := normalizeTargetReportStatus(status, message)

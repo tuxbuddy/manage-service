@@ -136,6 +136,102 @@ func (r *AgentRepository) Delete(ctx context.Context, id uint64) error {
 	})
 }
 
+// AgentAuthState 是 agent token 鉴权所需的最小列（避免 SELECT * 读取大 JSON 列）。
+type AgentAuthState struct {
+	ID                 uint64
+	ProjectID          uint64
+	AgentInstalled     bool
+	Status             string
+	AuthTokenHash      string
+	AuthTokenExpiresAt *time.Time
+}
+
+// AuthStateByID 查询鉴权所需最小列。
+func (r *AgentRepository) AuthStateByID(ctx context.Context, id uint64) (*AgentAuthState, error) {
+	var row AgentAuthState
+	if err := r.db.WithContext(ctx).Model(&model.Agent{}).
+		Select("id", "project_id", "agent_installed", "status", "auth_token_hash", "auth_token_expires_at").
+		Where("id = ?", id).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+// AgentAccessState 是节点接入校验（blocked/installed/项目归属）所需最小列。
+type AgentAccessState struct {
+	ProjectID      uint64 `gorm:"column:project_id"`
+	Status         string `gorm:"column:status"`
+	AgentInstalled bool   `gorm:"column:agent_installed"`
+}
+
+// AccessStateByID 查询节点准入/安装状态（窄列）。
+func (r *AgentRepository) AccessStateByID(ctx context.Context, id uint64) (*AgentAccessState, error) {
+	var row AgentAccessState
+	if err := r.db.WithContext(ctx).Model(&model.Agent{}).
+		Select("project_id", "status", "agent_installed").Where("id = ?", id).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+// GetForHeartbeat 心跳路径读取：省略会被本次心跳覆盖的观测 JSON 列与详情描述，
+// 降低高频心跳读取的行宽（TOAST 列不再加载）。
+func (r *AgentRepository) GetForHeartbeat(ctx context.Context, id uint64) (*model.Agent, error) {
+	var agent model.Agent
+	if err := r.db.WithContext(ctx).
+		Omit("description", "persistence_stats_json", "edge_status_json").
+		Where("id = ?", id).Take(&agent).Error; err != nil {
+		return nil, err
+	}
+	return &agent, nil
+}
+
+// AgentIDsByProject 只取项目下节点 ID（指标/遥测查询构造 IN 列表用，避免加载整行）。
+func (r *AgentRepository) AgentIDsByProject(ctx context.Context, projectID uint64) ([]uint64, error) {
+	var ids []uint64
+	if err := r.db.WithContext(ctx).Model(&model.Agent{}).
+		Where("project_id = ?", projectID).Order("id ASC").Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// ProjectIDByID 只取节点归属项目（指标 Latest 权限校验用）。
+func (r *AgentRepository) ProjectIDByID(ctx context.Context, id uint64) (uint64, error) {
+	var row struct {
+		ProjectID uint64 `gorm:"column:project_id"`
+	}
+	if err := r.db.WithContext(ctx).Model(&model.Agent{}).
+		Select("project_id").Where("id = ?", id).Take(&row).Error; err != nil {
+		return 0, err
+	}
+	return row.ProjectID, nil
+}
+
+// AgentUUIDByID 只取节点 UUID（BPF 遥测 resource_id 回填用）。
+func (r *AgentRepository) AgentUUIDByID(ctx context.Context, id uint64) (string, error) {
+	var row struct {
+		AgentUUID string `gorm:"column:agent_uuid"`
+	}
+	if err := r.db.WithContext(ctx).Model(&model.Agent{}).
+		Select("agent_uuid").Where("id = ?", id).Take(&row).Error; err != nil {
+		return "", err
+	}
+	return row.AgentUUID, nil
+}
+
+// ListBriefByProject 返回项目下告警评估/入站匹配所需的窄字段节点列表
+// （id/uuid/project/status/installed/hostname/ip），避免每条规则重复全行加载。
+func (r *AgentRepository) ListBriefByProject(ctx context.Context, projectID uint64) ([]*model.Agent, error) {
+	var agents []*model.Agent
+	if err := r.db.WithContext(ctx).
+		Select("id", "agent_uuid", "project_id", "status", "agent_installed", "hostname", "ip").
+		Where("project_id = ?", projectID).Order("id ASC").Find(&agents).Error; err != nil {
+		return nil, err
+	}
+	return agents, nil
+}
+
 // ListByProject 返回项目下全部节点（导出用）。
 func (r *AgentRepository) ListByProject(ctx context.Context, projectID uint64) ([]*model.Agent, error) {
 	var agents []*model.Agent

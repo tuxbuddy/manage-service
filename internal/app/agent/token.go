@@ -128,12 +128,17 @@ func (s *Service) Authenticate(ctx context.Context, agentID uint64, provided str
 	if provided == "" {
 		return nil, apperrors.Unauthorized("agent token required")
 	}
-	agent, err := s.repo.GetByID(ctx, agentID)
+	row, err := s.repo.AuthStateByID(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, apperrors.Unauthorized("invalid agent token")
 		}
 		return nil, wrapDBError(err)
+	}
+	agent := &model.Agent{
+		ID: row.ID, ProjectID: row.ProjectID, AgentInstalled: row.AgentInstalled,
+		Status: row.Status, AuthTokenHash: row.AuthTokenHash,
+		AuthTokenExpiresAt: row.AuthTokenExpiresAt,
 	}
 	if agent.Status != model.AgentStatusAllowed {
 		return nil, apperrors.Forbidden("agent is blocked")

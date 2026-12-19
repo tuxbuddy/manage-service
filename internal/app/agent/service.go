@@ -439,7 +439,7 @@ func tokenID(row *model.AgentRegisterToken) uint64 {
 func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion string,
 	blocks *HeartbeatBlocks,
 ) (*View, error) {
-	current, err := s.repo.GetByID(ctx, agentID)
+	current, err := s.repo.GetForHeartbeat(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, apperrors.NotFound("agent not found")

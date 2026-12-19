@@ -255,7 +255,7 @@ func (s *Service) resolveInboundAgent(ctx context.Context, projectID uint64,
 		return nil
 	}
 	host, _, _ := strings.Cut(target, ":") // instance 常带端口（host:port）
-	agents, err := s.agents.ListByProject(ctx, projectID)
+	agents, err := s.agents.ListBriefByProject(ctx, projectID)
 	if err != nil {
 		return nil
 	}

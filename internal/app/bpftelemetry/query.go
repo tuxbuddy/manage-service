@@ -6,11 +6,14 @@ package bpftelemetry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
@@ -175,24 +178,21 @@ func (s *Service) projectAgentIDs(ctx context.Context, operator *model.User,
 		return nil, err
 	}
 	if agentID > 0 {
-		agents, err := s.agents.ListByProject(ctx, projectID)
+		pid, err := s.agents.ProjectIDByID(ctx, agentID)
 		if err != nil {
-			return nil, apperrors.Wrap(apperrors.CodeDBError, "list project agents failed", err)
-		}
-		for _, agent := range agents {
-			if agent.ID == agentID {
-				return []uint64{agentID}, nil
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, apperrors.BadRequest("agent does not belong to the project")
 			}
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "lookup agent project failed", err)
 		}
-		return nil, apperrors.BadRequest("agent does not belong to the project")
+		if pid != projectID {
+			return nil, apperrors.BadRequest("agent does not belong to the project")
+		}
+		return []uint64{agentID}, nil
 	}
-	agents, err := s.agents.ListByProject(ctx, projectID)
+	ids, err := s.agents.AgentIDsByProject(ctx, projectID)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list project agents failed", err)
-	}
-	ids := make([]uint64, 0, len(agents))
-	for _, agent := range agents {
-		ids = append(ids, agent.ID)
 	}
 	return ids, nil
 }

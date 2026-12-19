@@ -357,11 +357,11 @@ func (s *Service) Names(ctx context.Context, operator *model.User, projectID uin
 }
 
 func (s *Service) Latest(ctx context.Context, operator *model.User, agentID uint64) ([]*model.MetricSample, error) {
-	agent, err := s.agents.GetByID(ctx, agentID)
+	projectID, err := s.agents.ProjectIDByID(ctx, agentID)
 	if err != nil {
 		return nil, apperrors.NotFound("agent not found")
 	}
-	if _, err := s.projects.Get(ctx, operator, agent.ProjectID); err != nil {
+	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
 		return nil, err
 	}
 	release, err := acquireMetricRead(ctx)
@@ -409,18 +409,15 @@ func (s *Service) updateLatest(ctx context.Context, rows []*model.MetricSample) 
 	return s.metrics.LatestUpsert(ctx, latest)
 }
 
-// projectAgentIDs 返回项目内节点 ID；agentID>0 时校验归属。
+// projectAgentIDs 返回项目内节点 ID；agentID>0 时直接返回该节点（归属已由
+// authorizeQuery 校验）。只取 id 列，避免为构造 IN 列表加载整行大字段。
 func (s *Service) projectAgentIDs(ctx context.Context, projectID, agentID uint64) ([]uint64, error) {
 	if agentID > 0 {
 		return []uint64{agentID}, nil
 	}
-	agents, err := s.agents.ListByProject(ctx, projectID)
+	ids, err := s.agents.AgentIDsByProject(ctx, projectID)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list project agents failed", err)
-	}
-	ids := make([]uint64, 0, len(agents))
-	for _, agent := range agents {
-		ids = append(ids, agent.ID)
 	}
 	return ids, nil
 }

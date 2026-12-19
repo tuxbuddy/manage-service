@@ -197,11 +197,11 @@ func (s *Service) IngestTyped(ctx context.Context, agentID uint64, payload *plug
 // resolveAgentResourceID 取节点的稳定资源标识（agent uuid，issue #6）；
 // 节点不存在/uuid 缺失时返回空（resource_id 保持节点原值或为空）。
 func (s *Service) resolveAgentResourceID(ctx context.Context, agentID uint64) string {
-	agent, err := s.agents.GetByID(ctx, agentID)
+	uuid, err := s.agents.AgentUUIDByID(ctx, agentID)
 	if err != nil {
 		return ""
 	}
-	return agent.AgentUUID
+	return uuid
 }
 
 func (s *Service) insertHistogram(ctx context.Context, agentID uint64, payload *plugindata.TypedPayload,

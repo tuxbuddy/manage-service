@@ -208,14 +208,14 @@ func (s *Service) ListDistributions(ctx context.Context, operator *model.User, r
 func (s *Service) AgentRepositoryConfigs(ctx context.Context, agentID uint64,
 	requestBase string,
 ) ([]*AgentRepositoryConfigView, error) {
-	agent, err := s.agents.GetByID(ctx, agentID)
+	state, err := s.agents.AccessStateByID(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, apperrors.NotFound("agent not found")
 		}
 		return nil, wrapDBError(err)
 	}
-	if agent.Status == model.AgentStatusBlocked {
+	if state.Status == model.AgentStatusBlocked {
 		return nil, apperrors.Forbidden("agent is blocked")
 	}
 	distributions, err := s.distributions.ListByAgent(ctx, agentID)
@@ -262,14 +262,14 @@ func (s *Service) AckDistribution(ctx context.Context, agentID, distributionID u
 	if status != model.DistributionApplied && status != model.DistributionFailed {
 		return apperrors.BadRequest("status must be applied or failed")
 	}
-	agent, err := s.agents.GetByID(ctx, agentID)
+	state, err := s.agents.AccessStateByID(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return apperrors.NotFound("agent not found")
 		}
 		return wrapDBError(err)
 	}
-	if agent.Status == model.AgentStatusBlocked {
+	if state.Status == model.AgentStatusBlocked {
 		return apperrors.Forbidden("agent is blocked")
 	}
 	distribution, err := s.distributions.GetByID(ctx, distributionID)

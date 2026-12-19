@@ -79,16 +79,18 @@ func (s *Service) listLatestRows(ctx context.Context, agentID uint64, plugin, gr
 // 数值型指标同时写入 metric_samples，保持旧 os_monitor 图表可用；
 // 字符串型指标（BIOS、内核模块、用户、sysctl 等）只写 instance_plugin_data。
 func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, error) {
-	agent, err := s.agents.GetByID(ctx, agentID)
+	state, err := s.agents.AccessStateByID(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return 0, apperrors.NotFound("agent not found")
 		}
 		return 0, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
-	if agent.Status != model.AgentStatusAllowed || !agent.AgentInstalled {
+	if state.Status != model.AgentStatusAllowed || !state.AgentInstalled {
 		return 0, apperrors.Forbidden("agent is blocked or not installed")
 	}
+	// 下游仅需节点身份与项目归属（relay open 事件），不加载整行大字段。
+	agent := &model.Agent{ID: agentID, ProjectID: state.ProjectID}
 	// 类型化分流：白名单外返回 UnsupportedDataTypeError（可诊断 4xx + 计数）。
 	typed, err := DecodeTyped(raw)
 	if err != nil {

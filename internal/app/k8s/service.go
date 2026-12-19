@@ -89,10 +89,11 @@ func NewService() *Service {
 // 记录各自归一化为稳定 resource_id；空快照 = 清空该 agent 的行。
 func (s *Service) Ingest(ctx context.Context, agentID uint64, report Report,
 ) (int, error) {
-	agent, err := s.agents.GetByID(ctx, agentID)
+	uuid, err := s.agents.AgentUUIDByID(ctx, agentID)
 	if err != nil {
 		return 0, err // 调用方按 gorm.ErrRecordNotFound 映射 404
 	}
+	agent := &model.Agent{ID: agentID, AgentUUID: uuid}
 	hostRef := agent.AgentUUID
 	if hostRef == "" {
 		hostRef = fmt.Sprintf("agent-%d", agent.ID)

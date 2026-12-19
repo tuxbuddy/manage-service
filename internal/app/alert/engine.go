@@ -82,12 +82,22 @@ func (s *Service) EvaluateOnce(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("list alert rules: %w", err)
 	}
 	fired := 0
+	// 同一项目的多条规则共用一次窄字段节点查询，避免 O(规则数×N) 全行加载。
+	projectsLoaded := make(map[uint64]bool, 4)
+	agentsByProject := make(map[uint64][]*model.Agent, 4)
 	for _, rule := range rules {
-		agents, err := s.agents.ListByProject(ctx, rule.ProjectID)
-		if err != nil {
-			continue // 单规则失败不拖垮整轮
+		agents, ok := agentsByProject[rule.ProjectID]
+		if !ok && !projectsLoaded[rule.ProjectID] {
+			loaded, err := s.agents.ListBriefByProject(ctx, rule.ProjectID)
+			if err != nil {
+				projectsLoaded[rule.ProjectID] = true
+				continue // 单规则失败不拖垮整轮
+			}
+			agentsByProject[rule.ProjectID] = loaded
+			projectsLoaded[rule.ProjectID] = true
+			agents = loaded
 		}
-		if len(agents) == 0 {
+		if !projectsLoaded[rule.ProjectID] || len(agents) == 0 {
 			continue
 		}
 		ids := make([]uint64, 0, len(agents))
