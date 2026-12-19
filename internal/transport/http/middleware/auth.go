@@ -48,14 +48,10 @@ func RequireAuth(auth *authsvc.Service, skip func(c *app.RequestContext) bool) a
 					c.Abort()
 					return
 				}
-				// Cookie 会话不存 JWT，这里按当前用户现签一枚短命 JWT 放入 ctx，
-				// 让 AI 兼容层（issue #4）的凭据透传在两种模式下行为一致。
-				jwt, meta, issueErr := auth.IssueToken(ctx, user)
-				if issueErr != nil {
-					resp.Fail(ctx, c, issueErr)
-					c.Abort()
-					return
-				}
+				// Cookie 会话不存 JWT，这里放一枚按会话复用的短命 JWT 进 ctx，
+				// 让 AI 兼容层（issue #4）的凭据透传在两种模式下行为一致
+				//（#100 子项 2：TTL 内复用同一枚，不再每请求现签）。
+				jwt, meta := auth.SessionJWT(sid, user)
 				c.Next(authsvc.WithTokenInfo(authsvc.WithToken(authsvc.WithUser(ctx, user), jwt), meta))
 				return
 			}

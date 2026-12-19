@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,6 +65,9 @@ type Service struct {
 	oidcRepo *dao.OIDCRepository
 	// sessionCreates CreateSession 计数（按节奏顺带清扫过期会话）。
 	sessionCreates atomic.Uint64
+	// sessionJWTs 会话级 JWT 复用缓存（#100 子项 2，Cookie 模式专用；
+	// ttl<=0 = 每请求现签）。见 session.go。
+	sessionJWTs *sessionJWTCache
 	// revocations JWT 吊销存储（issue #32）：登出黑名单 + 用户 jti 索引；
 	// 内存权威、Redis 可用时写穿共享（见 revocation.go）。
 	revocations *revocationStore
@@ -117,6 +121,7 @@ func NewService() *Service {
 		usingDevKey:     usingDevKey,
 		cookie:          resolveCookieSettings(cfg.Cookie),
 		sessionRepo:     dao.NewSessionRepository(),
+		sessionJWTs:     newSessionJWTCache(),
 		oidcRepo:        dao.NewOIDCRepository(),
 		revocations:     newRevocationStore(),
 		serviceAccounts: dao.NewServiceAccountRepository(),
@@ -781,4 +786,16 @@ func (s *Service) ResetPassword(ctx context.Context, operator *model.User, userI
 	// 管理员重置密码同样联动吊销（issue #32 判据 4）：被重置账号的旧令牌全部失效。
 	s.revokeAllForUser(ctx, userID)
 	return nil
+}
+
+// newSessionJWTCache 构造会话级 JWT 复用缓存：AUTH_SESSION_JWT_CACHE_TTL_SEC
+//（缺省 300s；0 = 关闭，每请求现签——旧行为逃生口）。
+func newSessionJWTCache() *sessionJWTCache {
+	ttl := sessionJWTCacheTTLDefault
+	if raw := strings.TrimSpace(os.Getenv("AUTH_SESSION_JWT_CACHE_TTL_SEC")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			ttl = time.Duration(n) * time.Second
+		}
+	}
+	return &sessionJWTCache{entries: map[string]cachedSessionJWT{}, ttl: ttl}
 }

@@ -95,7 +95,7 @@ func TestTerminalSessionLifecycle(t *testing.T) {
 	if err := svc.AgentOutput(ctx, agent.ID, AgentOutput{SessionID: view.ID, Data: "hi\n"}); err != nil {
 		t.Fatalf("agent output: %v", err)
 	}
-	out, err := svc.Output(ctx, admin, view.ID, 0, 100)
+	out, err := svc.Output(ctx, admin, view.ID, 0, 100, 0)
 	if err != nil {
 		t.Fatalf("output: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestTerminalSessionLifecycle(t *testing.T) {
 	if err := svc.AgentOutput(ctx, agent.ID, AgentOutput{SessionID: view.ID, Data: "more\n"}); err != nil {
 		t.Fatalf("agent output 2: %v", err)
 	}
-	out2, err := svc.Output(ctx, admin, view.ID, cursor, 100)
+	out2, err := svc.Output(ctx, admin, view.ID, cursor, 100, 0)
 	if err != nil || len(out2.List) != 1 || out2.List[0].Data != "more\n" {
 		t.Fatalf("incremental output mismatch: %+v err=%v", out2, err)
 	}
@@ -523,7 +523,7 @@ func TestTerminalOwnerAuthz(t *testing.T) {
 	if err := svc.Input(ctx, member, view.ID, "nope\n"); err == nil {
 		t.Fatal("non-owner member must not submit input")
 	}
-	if _, err := svc.Output(ctx, member, view.ID, 0, 100); err == nil {
+	if _, err := svc.Output(ctx, member, view.ID, 0, 100, 0); err == nil {
 		t.Fatal("non-owner member must not poll output")
 	}
 	if err := svc.Close(ctx, member, view.ID); err == nil {
@@ -552,7 +552,7 @@ func TestTerminalOwnerAuthz(t *testing.T) {
 	if err := svc.Input(ctx, member, view.ID, "echo legacy\n"); err != nil {
 		t.Fatalf("legacy authz member input: %v", err)
 	}
-	if _, err := svc.Output(ctx, member, view.ID, 0, 100); err != nil {
+	if _, err := svc.Output(ctx, member, view.ID, 0, 100, 0); err != nil {
 		t.Fatalf("legacy authz member output: %v", err)
 	}
 	svc.legacyAuthz = false
@@ -691,5 +691,69 @@ func TestRetentionKnob(t *testing.T) {
 	svc.retentionDays = 2
 	if svc.retentionDays == 7 {
 		t.Fatal("retention knob must be overridable")
+	}
+}
+
+// TestOutputLongPollWakeOnAppend output 长轮询（#95 子项 6）：空轮询挂起后
+// agent 回传输出立即唤醒返回；会话关闭同样唤醒；wait_ms=0 保持立即返回。
+func TestOutputLongPollWakeOnAppend(t *testing.T) {
+	svc, admin, agent := setup(t)
+	ctx := context.Background()
+	svc.longPollEnabled = true
+
+	view, err := svc.CreateSession(ctx, admin, agent.ID)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	sid := view.ID
+
+	start := time.Now()
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		svc.AgentOutput(ctx, agent.ID, AgentOutput{
+			SessionID: sid, Data: "hello from agent",
+		})
+	}()
+	out, err := svc.Output(ctx, admin, sid, 0, 100, 2000)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("output: %v", err)
+	}
+	if len(out.List) != 1 || out.List[0].Data != "hello from agent" {
+		t.Fatalf("output = %+v, want the appended chunk", out.List)
+	}
+	if elapsed >= 1500*time.Millisecond {
+		t.Fatalf("wake did not fire: waited %s", elapsed.Round(time.Millisecond))
+	}
+
+	// 会话关闭唤醒：挂起中的空轮询立即带 closed 返回。
+	svc.AgentOutput(ctx, agent.ID, AgentOutput{SessionID: sid, Exited: true})
+	start = time.Now()
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		svc.AgentOutput(ctx, agent.ID, AgentOutput{SessionID: sid})
+	}()
+	out, err = svc.Output(ctx, admin, sid, 0, 100, 2000)
+	elapsed = time.Since(start)
+	if err != nil {
+		t.Fatalf("output after exit: %v", err)
+	}
+	if out.State != model.TerminalStateClosed {
+		t.Fatalf("state = %s, want closed", out.State)
+	}
+	_ = elapsed
+
+	// wait_ms=0：无输出时立即返回（旧行为）。
+	view2, err := svc.CreateSession(ctx, admin, agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	out, err = svc.Output(ctx, admin, view2.ID, 0, 100, 0)
+	if err != nil || len(out.List) != 0 {
+		t.Fatalf("wait_ms=0 must return immediately empty: %+v err=%v", out.List, err)
+	}
+	if time.Since(start) > 100*time.Millisecond {
+		t.Fatal("wait_ms=0 must not wait")
 	}
 }

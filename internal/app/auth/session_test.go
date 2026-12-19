@@ -8,6 +8,7 @@ import (
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
@@ -478,4 +479,55 @@ func TestSessionTouchThrottle(t *testing.T) {
 			t.Fatalf("legacy per-request touch expected: last_seen stayed %s", first)
 		}
 	}
+}
+
+// TestSessionJWTCache 会话级 JWT 复用（#100 子项 2）：TTL 内同一枚；ttl=0
+// 退化为每请求现签（旧行为）；吊销会话清缓存并拒绝后续请求。
+func TestSessionJWTCache(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestCookieAuthService(t, func(c *conf.AuthCookieConfig) { c.Enabled = true })
+	if _, err := svc.EnsureAdmin(ctx); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	if _, err := svc.EnsureAdmin(ctx); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	sess, err := svc.CreateSession(1)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	// 校验一次建立缓存（SessionJWT 由鉴权路径调用）。
+	if _, _, err := svc.ValidateSession(ctx, sess.ID); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	admin := svc.cacheProbeUser(ctx, t)
+	tok1, _ := svc.SessionJWT(sess.ID, admin)
+	tok2, _ := svc.SessionJWT(sess.ID, admin)
+	if tok1 == "" || tok1 != tok2 {
+		t.Fatalf("JWT not reused within TTL: %q vs %q", tok1, tok2)
+	}
+	// 关闭缓存：每次现签（jti 不同）。
+	svc.sessionJWTs.ttl = 0
+	tok3, _ := svc.SessionJWT(sess.ID, admin)
+	if tok3 == tok1 {
+		t.Fatal("ttl=0 must mint a fresh token")
+	}
+	// 吊销会话：缓存清空，ValidateSession 拒绝。
+	svc.RevokeSession(sess.ID)
+	if _, _, err := svc.ValidateSession(ctx, sess.ID); err == nil {
+		t.Fatal("revoked session must be rejected")
+	}
+	if svc.sessionJWTs.entries[sess.ID].token != "" {
+		t.Fatal("revocation must drop the cached JWT entry")
+	}
+}
+
+// cacheProbeUser 载入测试管理员行（SessionJWT 需要）。
+func (s *Service) cacheProbeUser(ctx context.Context, t *testing.T) *model.User {
+	t.Helper()
+	row, err := dao.NewUserRepository().GetByUsername(ctx, "admin")
+	if err != nil {
+		t.Fatalf("load admin: %v", err)
+	}
+	return row
 }

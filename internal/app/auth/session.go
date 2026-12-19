@@ -9,6 +9,7 @@ package auth
 
 import (
 	"context"
+	"sync"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -61,6 +62,27 @@ type SessionMeta struct {
 	OIDCSID    string
 	TokenJTI   string
 }
+
+// cachedSessionJWT 会话级复用的短命 JWT（#100 子项 2）：Cookie 模式此前
+// 每个请求现签一枚 HS256（签名本身 µs 级，纯浪费）；按会话缓存、TTL 内
+// 复用同一枚。吊销会话即失效（RevokeSession 清缓存；且吊销后下一次请求
+// 的 Get 即拒绝，缓存凭据不会再被发放出去）。
+type cachedSessionJWT struct {
+	token     string
+	meta      TokenMeta
+	expiresAt time.Time
+}
+
+type sessionJWTCache struct {
+	mu      sync.Mutex
+	entries map[string]cachedSessionJWT
+	ttl     time.Duration
+}
+
+const (
+	sessionJWTCacheTTLDefault = 5 * time.Minute
+	sessionJWTCacheMaxEntries = 4096
+)
 
 // cookieSettings 是 NewService 时从 conf 固化的生效配置（测试与运行期一致）。
 type cookieSettings struct {
@@ -278,7 +300,13 @@ func (s *Service) ValidateSession(ctx context.Context, sid string) (*Session, *m
 }
 
 // RevokeSession 吊销会话（登出/服务端踢出）；幂等，未知 ID 静默成功。
+// 同时失效该会话的复用 JWT 缓存（#100 子项 2）。
 func (s *Service) RevokeSession(sid string) {
+	if s.sessionJWTs != nil {
+		s.sessionJWTs.mu.Lock()
+		delete(s.sessionJWTs.entries, sid)
+		s.sessionJWTs.mu.Unlock()
+	}
 	if sid == "" {
 		return
 	}
@@ -372,4 +400,42 @@ func (s *Service) CSRFTokenValid(sess *Session, headerValue, cookieValue string)
 	stored := []byte(sess.CSRFToken)
 	return subtle.ConstantTimeCompare([]byte(headerValue), []byte(cookieValue)) == 1 &&
 		subtle.ConstantTimeCompare([]byte(headerValue), stored) == 1
+}
+
+// SessionJWT 返回该会话当前可用的短命 JWT（#100 子项 2）：TTL 内复用缓存
+// 中的同一枚，过期或缓存关闭（ttl<=0）时现签。仅服务端内部使用——客户端
+// 不持有（Cookie 会话不落 JWT）。
+func (s *Service) SessionJWT(sid string, user *model.User) (string, TokenMeta) {
+	if s.sessionJWTs == nil || s.sessionJWTs.ttl <= 0 {
+		token, meta, err := s.IssueToken(context.Background(), user)
+		if err != nil {
+			return "", TokenMeta{}
+		}
+		return token, meta
+	}
+	now := time.Now()
+	s.sessionJWTs.mu.Lock()
+	defer s.sessionJWTs.mu.Unlock()
+	if c, ok := s.sessionJWTs.entries[sid]; ok && now.Before(c.expiresAt) {
+		return c.token, c.meta
+	}
+	if len(s.sessionJWTs.entries) >= sessionJWTCacheMaxEntries {
+		// 粗 prune：过期项先删；仍满则整体重置（可接受的极端路径）。
+		for k, c := range s.sessionJWTs.entries {
+			if now.After(c.expiresAt) {
+				delete(s.sessionJWTs.entries, k)
+			}
+		}
+		if len(s.sessionJWTs.entries) >= sessionJWTCacheMaxEntries {
+			s.sessionJWTs.entries = map[string]cachedSessionJWT{}
+		}
+	}
+	token, meta, err := s.IssueToken(context.Background(), user)
+	if err != nil {
+		return "", TokenMeta{}
+	}
+	s.sessionJWTs.entries[sid] = cachedSessionJWT{
+		token: token, meta: meta, expiresAt: now.Add(s.sessionJWTs.ttl),
+	}
+	return token, meta
 }

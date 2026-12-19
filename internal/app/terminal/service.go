@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -81,6 +82,9 @@ type Service struct {
 	legacyAuthz bool
 	// wakes 按 agent_id 的「有新工作」唤醒器（长轮询开启时使用）。
 	wakes *agentWakePool
+	// sessionWakes 按 session_id 的「有新输出/会话关闭」唤醒器（浏览器
+	// output 长轮询用，#95 子项 6）。
+	sessionWakes *agentWakePool
 	// touches TouchSession（agent 活动）的进程内节流（issue #95）。
 	touches touchThrottle
 	// polls 浏览器轮询时刻（last_browser_poll_at）的进程内节流；与 touches
@@ -98,6 +102,7 @@ func NewService() *Service {
 		idleTimeout:   defaultIdleTimeout,
 		retentionDays: defaultRetentionDays,
 		wakes:         newAgentWakePool(),
+		sessionWakes:  newAgentWakePool(),
 	}
 	if conf.GlobalConfig != nil {
 		t := conf.GlobalConfig.Terminal
@@ -281,6 +286,22 @@ func (s *Service) CreateSession(ctx context.Context, operator *model.User, agent
 	return toView(row), nil
 }
 
+var (
+	defaultOnce     sync.Once
+	defaultInstance *Service
+)
+
+// Default 进程级共享实例：终端 HTTP 面所有 handler 必须共用同一实例——
+// 长轮询的唤醒事件源（创建会话/提交输入/回传输出）分属不同请求，唤醒池
+// 必须同池才能送达（issue #95；此前每请求 NewService 使长轮询退化成 1s
+// 兜底轮询）。后台保留期 worker 仍可自建实例（只依赖 DB）。
+func Default() *Service {
+	defaultOnce.Do(func() {
+		defaultInstance = NewService()
+	})
+	return defaultInstance
+}
+
 // checkAgentTerminalReady 创建会话前的节点状态 / 能力门禁（issue #96）。
 func (s *Service) checkAgentTerminalReady(agent *model.Agent) error {
 	if agent.Status != model.AgentStatusAllowed {
@@ -349,7 +370,51 @@ func (s *Service) Input(ctx context.Context, operator *model.User, sessionID uin
 // 轮询本身是浏览器活性的证明：节流记录 last_browser_poll_at，空闲兜底
 // （issue #96 空闲口径）据此判定浏览器是否已离开。
 func (s *Service) Output(ctx context.Context, operator *model.User, sessionID, afterID uint64,
-	limit int,
+	limit, waitMs int,
+) (*OutputView, error) {
+	view, err := s.fetchOutput(ctx, operator, sessionID, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	// wait_ms（#95 子项 6）：长轮询开启时，空轮询挂起等待「有新输出/会话
+	// 关闭」唤醒，最多 25s——浏览器 500ms 空转请求归零。多副本兜底每秒重查。
+	if !s.longPollEnabled || waitMs <= 0 || len(view.List) > 0 || view.State != model.TerminalStateActive {
+		return view, nil
+	}
+	deadline := s.now().Add(longPollWaitDuration(waitMs))
+	ch := s.sessionWakes.register(sessionID)
+	defer s.sessionWakes.deregister(sessionID, ch)
+	for {
+		remain := deadline.Sub(s.now())
+		if remain <= 0 {
+			return view, nil
+		}
+		step := longPollRecheckInterval
+		if remain < step {
+			step = remain
+		}
+		select {
+		case <-ctx.Done():
+			return view, nil
+		case <-ch:
+			// 本进程内有新输出 / 会话关闭，立即重查。
+		case <-time.After(step):
+			// 兜底重查（多副本 / 唤醒事件丢失）。
+		}
+		next, err := s.fetchOutput(ctx, operator, sessionID, afterID, limit)
+		if err != nil {
+			return nil, err
+		}
+		if len(next.List) > 0 || next.State != model.TerminalStateActive {
+			return next, nil
+		}
+		view = next
+	}
+}
+
+// fetchOutput 单次输出读取（含浏览器轮询续租）。
+func (s *Service) fetchOutput(ctx context.Context, operator *model.User,
+	sessionID, afterID uint64, limit int,
 ) (*OutputView, error) {
 	row, err := s.loadSession(ctx, sessionID)
 	if err != nil {
@@ -368,8 +433,7 @@ func (s *Service) Output(ctx context.Context, operator *model.User, sessionID, a
 	if row.State == model.TerminalStateActive {
 		s.markBrowserPoll(ctx, row.ID, s.now())
 	}
-	view := &OutputView{List: rows, State: row.State}
-	return view, nil
+	return &OutputView{List: rows, State: row.State}, nil
 }
 
 // markBrowserPoll 节流写浏览器轮询时刻（同一会话 5s 一次足够——空闲判定
@@ -529,6 +593,8 @@ func (s *Service) AgentOutput(ctx context.Context, agentID uint64, in AgentOutpu
 			return apperrors.Wrap(apperrors.CodeDBError, "append terminal output failed", err)
 		}
 	}
+	// 新输出 / 会话关闭都唤醒挂起的浏览器长轮询（#95 子项 6）。
+	s.sessionWakes.wake(row.ID)
 	if in.Exited {
 		if err := s.repo.CloseSession(ctx, row.ID, s.now()); err != nil {
 			return apperrors.Wrap(apperrors.CodeDBError, "close terminal session failed", err)

@@ -60,7 +60,7 @@ func createTerminalSession(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, apperrors.BadRequest("agent_id is required"))
 		return
 	}
-	view, err := terminalapp.NewService().CreateSession(ctx, user, req.AgentID)
+	view, err := terminalapp.Default().CreateSession(ctx, user, req.AgentID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -78,7 +78,7 @@ func getTerminalSession(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := terminalapp.NewService().GetSession(ctx, user, sessionID)
+	view, err := terminalapp.Default().GetSession(ctx, user, sessionID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -105,7 +105,7 @@ func inputTerminalSession(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := terminalapp.NewService().Input(ctx, user, sessionID, req.Data); err != nil {
+	if err := terminalapp.Default().Input(ctx, user, sessionID, req.Data); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -130,7 +130,8 @@ func outputTerminalSession(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 	}
-	view, err := terminalapp.NewService().Output(ctx, user, sessionID, afterID, queryInt(c, "limit", 200))
+	view, err := terminalapp.Default().Output(ctx, user, sessionID, afterID,
+		queryInt(c, "limit", 200), queryInt(c, "wait_ms", 0))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -148,7 +149,7 @@ func closeTerminalSession(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := terminalapp.NewService().Close(ctx, user, sessionID); err != nil {
+	if err := terminalapp.Default().Close(ctx, user, sessionID); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
@@ -166,7 +167,7 @@ func pullAgentTerminalWork(ctx context.Context, c *app.RequestContext) {
 	// wait_ms（issue #95）：长轮询开关开启（TERMINAL_LONG_POLL_ENABLED）时
 	// 生效，拉空挂起等待新工作；上限 25s 由服务层钳制。开关关闭或参数缺席
 	// （0）时行为与现状一致——拉空即返回。
-	work, err := terminalapp.NewService().AgentWork(ctx, agentID,
+	work, err := terminalapp.Default().AgentWork(ctx, agentID,
 		queryInt(c, "limit", 50), queryInt(c, "wait_ms", 0))
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -186,7 +187,7 @@ func reportAgentTerminalOutput(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := terminalapp.NewService().AgentOutput(ctx, agentID, req); err != nil {
+	if err := terminalapp.Default().AgentOutput(ctx, agentID, req); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}

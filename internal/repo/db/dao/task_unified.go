@@ -6,6 +6,7 @@ package dao
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -157,8 +158,78 @@ func (r *OpsTaskRepository) GetUnified(ctx context.Context, taskID uint64,
 
 // ---- repository 域：repository_tasks（同步/发布/迁移等控制面任务）----
 
+// repoNamesFor 批量解析仓库 id → 名称（投影层一次 IN 查询；manage-frontend#21：
+// 工作台/任务总览的仓库列链接与重试/取消入口依赖 repository_id + name）。
+func (r *TaskRepository) repoNamesFor(ctx context.Context, ids []uint64) map[uint64]string {
+	out := map[uint64]string{}
+	if len(ids) == 0 {
+		return out
+	}
+	var rows []struct {
+		ID   uint64 `gorm:"column:id"`
+		Name string `gorm:"column:name"`
+	}
+	if err := r.db.WithContext(ctx).Table("repositories").
+		Select("id, name").Where("id IN ?", ids).Scan(&rows).Error; err != nil {
+		return out
+	}
+	for _, row := range rows {
+		out[row.ID] = row.Name
+	}
+	return out
+}
+
+// storageNodeNamesFor 批量解析存储节点 id → 名称（缺省给 node-<id> 形态）。
+func (r *TaskRepository) storageNodeNamesFor(ctx context.Context, ids []uint64) map[uint64]string {
+	out := map[uint64]string{}
+	if len(ids) == 0 {
+		return out
+	}
+	var rows []struct {
+		ID   uint64 `gorm:"column:id"`
+		Name string `gorm:"column:name"`
+	}
+	if err := r.db.WithContext(ctx).Table("repository_storage_nodes").
+		Select("id, name").Where("id IN ?", ids).Scan(&rows).Error; err != nil {
+		return out
+	}
+	for _, row := range rows {
+		out[row.ID] = row.Name
+	}
+	return out
+}
+
+// repositoryTaskItem 单行投影（名称解析由调用方批量传入）。
+func repositoryTaskItem(row *model.RepositoryTask,
+	repoNames, nodeNames map[uint64]string,
+) *taskstate.TaskItem {
+	item := &taskstate.TaskItem{
+		Domain: taskstate.DomainRepository, TaskID: row.ID,
+		ProjectID: row.ProjectID, Kind: row.Type,
+		RawStatus: row.Status, FencingToken: row.FencingToken,
+		RepositoryID: row.RepositoryID,
+		Trigger:      row.TriggerSource,
+		Total:        row.Total, Succeeded: row.Succeeded, Failed: row.Failed,
+		Summary:    row.Summary,
+		CreatedAt:  formatTime(row.CreatedAt),
+		StartedAt:  formatTimePtr(row.StartedAt),
+		FinishedAt: formatTime(row.FinishedAt),
+	}
+	if row.RepositoryID > 0 {
+		item.RepositoryName = repoNames[row.RepositoryID]
+	}
+	if row.StorageNodeID > 0 {
+		if name := nodeNames[row.StorageNodeID]; name != "" {
+			item.StorageNodeName = name
+		} else {
+			item.StorageNodeName = fmt.Sprintf("node-%d", row.StorageNodeID)
+		}
+	}
+	return item
+}
+
 // ListUnified 仓库域投影；项目可见性覆盖 repository_tasks.project_id 直填
-// 与 repository 归属两条路径。
+// 与 repository 归属两条路径。名称解析每轮各一次 IN 批量查询。
 func (r *TaskRepository) ListUnified(ctx context.Context, projectIDs []uint64,
 	keyword string, limit int,
 ) ([]*taskstate.TaskItem, error) {
@@ -178,17 +249,21 @@ func (r *TaskRepository) ListUnified(ctx context.Context, projectIDs []uint64,
 	if err := query.Order("created_at DESC, id DESC").Limit(limit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
+	repoIDs := make([]uint64, 0, len(rows))
+	nodeIDs := make([]uint64, 0, len(rows))
+	for _, row := range rows {
+		if row.RepositoryID > 0 {
+			repoIDs = append(repoIDs, row.RepositoryID)
+		}
+		if row.StorageNodeID > 0 {
+			nodeIDs = append(nodeIDs, row.StorageNodeID)
+		}
+	}
+	repoNames := r.repoNamesFor(ctx, repoIDs)
+	nodeNames := r.storageNodeNamesFor(ctx, nodeIDs)
 	items := make([]*taskstate.TaskItem, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, &taskstate.TaskItem{
-			Domain: taskstate.DomainRepository, TaskID: row.ID,
-			ProjectID: row.ProjectID, Kind: row.Type,
-			RawStatus: row.Status, FencingToken: row.FencingToken,
-			Summary:    row.Summary,
-			CreatedAt:  formatTime(row.CreatedAt),
-			StartedAt:  formatTimePtr(row.StartedAt),
-			FinishedAt: formatTime(row.FinishedAt),
-		})
+		items = append(items, repositoryTaskItem(row, repoNames, nodeNames))
 	}
 	return items, nil
 }
@@ -203,15 +278,9 @@ func (r *TaskRepository) GetUnified(ctx context.Context, taskID uint64,
 		}
 		return nil, err
 	}
-	return []*taskstate.TaskItem{{
-		Domain: taskstate.DomainRepository, TaskID: row.ID,
-		ProjectID: row.ProjectID, Kind: row.Type,
-		RawStatus: row.Status, FencingToken: row.FencingToken,
-		Summary:    row.Summary,
-		CreatedAt:  formatTime(row.CreatedAt),
-		StartedAt:  formatTimePtr(row.StartedAt),
-		FinishedAt: formatTime(row.FinishedAt),
-	}}, nil
+	repoNames := r.repoNamesFor(ctx, []uint64{row.RepositoryID})
+	nodeNames := r.storageNodeNamesFor(ctx, []uint64{row.StorageNodeID})
+	return []*taskstate.TaskItem{repositoryTaskItem(&row, repoNames, nodeNames)}, nil
 }
 
 // ---- diagnosis 域：diagnosis_tasks（issue #9，一行 = 一次单节点诊断）----

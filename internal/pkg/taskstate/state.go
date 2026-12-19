@@ -115,6 +115,18 @@ type TaskItem struct {
 	// （diagnosis）直接带出，其余域经数字 id 桥接解析。
 	ResourceID string `json:"resource_id,omitempty"`
 	NodeID     uint64 `json:"node_id,omitempty"`
+	// RepositoryID / RepositoryName / StorageNodeName 仓库域专属投影
+	// （manage-frontend#21：工作台/任务总览的操作入口与仓库列链接依赖
+	// repository_id；名称由投影层批量解析）。
+	RepositoryID    uint64 `json:"repository_id,omitempty"`
+	RepositoryName  string `json:"repository_name,omitempty"`
+	StorageNodeName string `json:"storage_node_name,omitempty"`
+	// Trigger 触发方式（manual / schedule / node；仓库域专属）。
+	Trigger string `json:"trigger,omitempty"`
+	// Total/Succeeded/Failed 仓库域多节点进度三值。
+	Total      int32  `json:"total,omitempty"`
+	Succeeded  int32  `json:"succeeded,omitempty"`
+	Failed     int32  `json:"failed,omitempty"`
 	CreatedAt  string `json:"created_at,omitempty"`
 	StartedAt  string `json:"started_at,omitempty"`
 	FinishedAt string `json:"finished_at,omitempty"`

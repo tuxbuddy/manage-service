@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
@@ -179,4 +180,61 @@ func TestUnifiedQueryAggregatesDomains(t *testing.T) {
 	if err != nil || item.RawStatus != model.OpsTaskUnknown || item.AttemptID != 2 {
 		t.Fatalf("get ops = %+v err=%v", item, err)
 	}
+}
+
+// TestListUnifiedRepositoryProjection 仓库域投影带出 repository_id/name、
+// 触发方式与进度三值（manage-frontend#21：工作台/任务总览降级交互恢复）。
+func TestListUnifiedRepositoryProjection(t *testing.T) {
+	_, projectID := newUnifiedEnv(t)
+	ctx := context.Background()
+
+	repo := &model.Repository{ProjectID: projectID, Name: "edges-under-test",
+		PackageFormat: "rpm", Arch: "x86_64"}
+	if err := dao.NewRepositoryRepository().Create(ctx, repo); err != nil {
+		t.Fatalf("create repository: %v", err)
+	}
+	row := &model.RepositoryTask{RepositoryID: repo.ID, ProjectID: 0,
+		Type: "sync", Status: model.TaskStatusRunning, TriggerSource: "schedule",
+		Total: 6, Succeeded: 4, Failed: 1,
+		Summary: "sync edges", CreatedAt: time.Now().UTC().Add(-time.Minute)}
+	if err := dao.NewTaskRepository().Create(ctx, row); err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+
+	svc := NewService()
+	items, err := svc.List(ctx, adminUser(ctx, t), Filter{
+		ProjectID: projectID, Domain: DomainRepository, Limit: 50})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	var item *TaskItem
+	for _, it := range items {
+		if it.TaskID == row.ID {
+			item = it
+			break
+		}
+	}
+	if item == nil {
+		t.Fatalf("task %d not in projection (%d items)", row.ID, len(items))
+	}
+	if item.RepositoryID != repo.ID || item.RepositoryName != "edges-under-test" {
+		t.Fatalf("repository projection = %d/%q, want %d/edges-under-test",
+			item.RepositoryID, item.RepositoryName, repo.ID)
+	}
+	if item.Trigger != "schedule" {
+		t.Fatalf("trigger = %q, want schedule", item.Trigger)
+	}
+	if item.Total != 6 || item.Succeeded != 4 || item.Failed != 1 {
+		t.Fatalf("progress = %d/%d/%d, want 6/4/1", item.Total, item.Succeeded, item.Failed)
+	}
+}
+
+// adminUser 取测试管理员（投影用例用）。
+func adminUser(ctx context.Context, t *testing.T) *model.User {
+	t.Helper()
+	row, err := dao.NewUserRepository().GetByUsername(ctx, "root-tq")
+	if err != nil {
+		t.Fatalf("load admin: %v", err)
+	}
+	return row
 }
