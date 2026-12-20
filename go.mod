@@ -7,7 +7,6 @@ toolchain go1.27.5
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/alicebob/miniredis/v2 v2.41.0
-	github.com/cavaliergopher/rpm v1.3.0
 	github.com/cloudwego/gopkg v0.2.1
 	github.com/cloudwego/hertz v0.10.6
 	github.com/cloudwego/kitex v0.16.4
@@ -31,7 +30,7 @@ require (
 	github.com/oekit/nns v0.14.2
 	github.com/oekit/nns-endpoint v0.5.8
 	github.com/oekit/nns/nacos v0.2.1
-	github.com/oekit/pkg v0.83.0
+	github.com/oekit/pkg v0.84.0
 	github.com/oekit/redisx v0.21.0
 	github.com/oekit/registry v0.11.5
 	github.com/oekit/registry/nacos v0.4.2
@@ -46,7 +45,6 @@ require (
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 	gorm.io/gorm v1.31.2
-	trpc.group/trpc/trpc-protocol/pb/go/trpc v1.0.1
 )
 
 require (
@@ -164,7 +162,6 @@ require (
 	go.uber.org/zap v1.28.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/arch v0.34.0 // indirect
-	golang.org/x/crypto/openpgp v0.1.0-deprecated // indirect
 	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
