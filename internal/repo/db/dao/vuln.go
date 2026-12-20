@@ -170,3 +170,45 @@ func (r *VulnRepository) LastRun(ctx context.Context, projectID uint64) (*model.
 	}
 	return &row, nil
 }
+
+// ReplaceAdvisory 一个事务内刷新单条公告的匹配行（先删后插：公告修订
+// 后行集会变，幂等且自动收敛），issue #113。
+func (r *VulnRepository) ReplaceAdvisory(ctx context.Context, saID string,
+	rows []*model.VulnAdvisory,
+) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("sa_id = ?", saID).Delete(&model.VulnAdvisory{}).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		return tx.CreateInBatches(rows, 500).Error
+	})
+}
+
+// ListAdvisoriesByMajor 加载某主版本产品（OC8/OC9…）的全部匹配行到内存
+// （公告总量小，扫描内一次装载多节点共享）。
+func (r *VulnRepository) ListAdvisoriesByMajor(ctx context.Context, major string) (
+	[]*model.VulnAdvisory, error,
+) {
+	var rows []*model.VulnAdvisory
+	err := r.db.WithContext(ctx).
+		Where("product_id LIKE ?", "OC"+major+"-%").
+		Find(&rows).Error
+	return rows, err
+}
+
+// LastAdvisoryIngestedAt 返回最近一次入库时间（空表返回零值），供
+// 入库新鲜度守卫使用。
+func (r *VulnRepository) LastAdvisoryIngestedAt(ctx context.Context) (time.Time, error) {
+	var row model.VulnAdvisory
+	err := r.db.WithContext(ctx).Order("ingested_at DESC").First(&row).Error
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return time.Time{}, nil
+		}
+		return time.Time{}, err
+	}
+	return row.IngestedAt, nil
+}

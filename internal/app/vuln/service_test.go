@@ -39,6 +39,9 @@ func newVulnTestEnv(t *testing.T, handler http.HandlerFunc) (*Service, *model.Us
 		},
 		Vuln: conf.VulnConfig{
 			ScanEnabled: true, OSVAPIURL: srv.URL + "/v1",
+			// OCSA 源与 OSV 共用同一假服务器（/v1 路径前缀区分路由）；
+			// 客户端按构造时配置固化，必须在 NewService 之前落位。
+			OcsaAPIURL:        srv.URL + "/v1",
 			RequestTimeoutSec: 5, QueryBatchSize: 100,
 		},
 	}

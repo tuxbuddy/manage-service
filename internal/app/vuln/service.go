@@ -48,6 +48,7 @@ type Service struct {
 	projects  *projectsvc.Service
 	ops       *opssvc.Service
 	client    *osvClient
+	ocsa      *ocsaClient
 	nowFn     func() time.Time
 }
 
@@ -68,6 +69,7 @@ func NewService(ops *opssvc.Service) *Service {
 	if ops == nil {
 		ops = opssvc.NewService()
 	}
+	ocsaTimeout := timeout
 	return &Service{
 		agents:    dao.NewAgentRepository(),
 		inventory: dao.NewInventoryRepository(),
@@ -75,6 +77,7 @@ func NewService(ops *opssvc.Service) *Service {
 		projects:  projectsvc.NewService(),
 		ops:       ops,
 		client:    newOSVClient(cfg.OSVAPIURL, timeout),
+		ocsa:      newOcsaClient(cfg.OcsaAPIURL, ocsaTimeout),
 		nowFn:     time.Now,
 	}
 }
@@ -87,6 +90,11 @@ func (s *Service) ScanEnabled() bool {
 // RemediationEnabled 返回修复下发总开关当前值（VULN_REMEDIATION_ENABLED）。
 func (s *Service) RemediationEnabled() bool {
 	return conf.GlobalConfig != nil && conf.GlobalConfig.Vuln.RemediationEnabled
+}
+
+// OcsaEnabled 返回 OCSA 公告源接入开关当前值（VULN_OCSA_ENABLED）。
+func (s *Service) OcsaEnabled() bool {
+	return conf.GlobalConfig != nil && conf.GlobalConfig.Vuln.OcsaEnabled
 }
 
 // ListFindings 项目维度发现列表。
@@ -494,12 +502,6 @@ func (s *Service) executeScan(ctx context.Context, run *model.VulnScanRun, trigg
 			finish(model.VulnScanFailed, "scan canceled: "+err.Error())
 			return
 		}
-		ecosystem, ok := ecosystemFor(agent.OSFamily, agent.OSVersionID)
-		if !ok {
-			skipNotes = append(skipNotes,
-				fmt.Sprintf("%s(#%d): no source for %s/%s", agent.Hostname, agent.ID, agent.OSFamily, agent.OSVersionID))
-			continue
-		}
 		packages, err := s.inventory.ListPackages(ctx, agent.ID, "")
 		if err != nil {
 			failed++
@@ -516,7 +518,28 @@ func (s *Service) executeScan(ctx context.Context, run *model.VulnScanRun, trigg
 			packages = packages[:maxPackages]
 			truncated = true
 		}
-		stats, err := s.scanAgent(ctx, run, agent, ecosystem, packages, batchSize)
+
+		ecosystem, ok := ecosystemFor(agent.OSFamily, agent.OSVersionID)
+		var stats *agentScanStats
+		switch {
+		case ok:
+			// OSV 源：ubuntu/debian/rocky/almalinux。
+			stats, err = s.scanAgent(ctx, run, agent, ecosystem, packages, batchSize)
+		case s.OcsaEnabled() && strings.EqualFold(strings.TrimSpace(agent.OSFamily), "opencloudos"):
+			// OCSA 源（issue #113）：本地公告缓存匹配，不外呼；
+			// 缓存过期先刷新（失败用旧缓存继续）。
+			s.ensureOcsaFresh(ctx, logger)
+			var advisories []*model.VulnAdvisory
+			advisories, err = s.vulns.ListAdvisoriesByMajor(ctx, majorVersion(agent.OSVersionID))
+			if err != nil {
+				break
+			}
+			stats, err = s.scanAgentOCSA(ctx, run, agent, advisories, packages)
+		default:
+			skipNotes = append(skipNotes,
+				fmt.Sprintf("%s(#%d): no source for %s/%s", agent.Hostname, agent.ID, agent.OSFamily, agent.OSVersionID))
+			continue
+		}
 		if err != nil {
 			failed++
 			skipNotes = append(skipNotes, fmt.Sprintf("%s(#%d): %v", agent.Hostname, agent.ID, err))
@@ -612,7 +635,15 @@ func (s *Service) scanAgent(ctx context.Context, run *model.VulnScanRun, agent *
 		}
 	}
 
-	existing, err := s.vulns.OpenFindingsByAgent(ctx, agent.ID)
+	return s.reconcileFindings(ctx, agent.ID, candidates, now)
+}
+
+// reconcileFindings 候选集与存量 open 发现对账（OSV/OCSA 两源共用）：
+// 新增插入、仍在刷 last_seen、消失 resolved。
+func (s *Service) reconcileFindings(ctx context.Context, agentID uint64,
+	candidates map[findingKey]*model.VulnerabilityFinding, now time.Time,
+) (*agentScanStats, error) {
+	existing, err := s.vulns.OpenFindingsByAgent(ctx, agentID)
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -649,6 +680,43 @@ func (s *Service) scanAgent(ctx context.Context, run *model.VulnScanRun, agent *
 		return nil, wrapDB(err)
 	}
 	return stats, nil
+}
+
+// scanAgentOCSA 本地公告匹配（issue #113）：包名/架构/主版本一致且
+// installed < fixed（rpmvercmp）即命中；对账与 OSV 源共用 reconcileFindings。
+func (s *Service) scanAgentOCSA(ctx context.Context, run *model.VulnScanRun, agent *model.Agent,
+	advisories []*model.VulnAdvisory, packages []*model.InstancePackage,
+) (*agentScanStats, error) {
+	now := s.nowFn().UTC()
+	candidates := make(map[findingKey]*model.VulnerabilityFinding)
+	for _, pkg := range packages {
+		// OCSA 公告只覆盖 rpm 系包。
+		if pkg.Source != model.PackageFormatRPM {
+			continue
+		}
+		advisory := matchAdvisories(advisories, agent.OSVersionID, pkg.Name, pkg.Version, pkg.Release, pkg.Arch)
+		if advisory == nil {
+			continue
+		}
+		key := findingKey{agent.ID, advisory.SAID, pkg.Name, packageVersion(pkg.Version, pkg.Release)}
+		if _, exists := candidates[key]; exists {
+			continue
+		}
+		candidates[key] = &model.VulnerabilityFinding{
+			ProjectID: run.ProjectID, AgentID: agent.ID,
+			VulnerabilityID: advisory.SAID, CVEID: advisory.CVEID,
+			Summary:          advisory.Summary,
+			Severity:         advisory.Severity,
+			PackageName:      pkg.Name,
+			InstalledVersion: key.InstalledVersion,
+			FixedVersion:     advisoryVersionString(advisory.Epoch, advisory.FixedVersion, advisory.FixedRelease),
+			Arch:             pkg.Arch,
+			Ecosystem:        advisory.ProductID, Source: "ocsa",
+			Status:      model.VulnStatusOpen,
+			FirstSeenAt: now, LastSeenAt: now, CreatedAt: now, UpdatedAt: now,
+		}
+	}
+	return s.reconcileFindings(ctx, agent.ID, candidates, now)
 }
 
 // wrapDB 统一把 DAO 错误转业务错误（与其它域一致，走 apperrors.WrapDB）。

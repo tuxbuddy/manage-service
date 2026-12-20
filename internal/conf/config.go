@@ -164,6 +164,14 @@ type VulnConfig struct {
 	// false）：门控漏洞修复计划执行（TuxBuddy#32 分期 2，issue #114）。
 	// 开启后仍需控制台对每次下发显式确认（双门控，照 ALERT_AUTODIAG 模式）。
 	RemediationEnabled bool `yaml:"remediation_enabled"`
+	// OcsaEnabled OCSA 公告源接入开关（VULN_OCSA_ENABLED，缺省 false，
+	// issue #113）：开启后扫描流程会增量拉取 OpenCloudOS 安全中心 CSAF
+	// 公告到本地 vuln_advisories 并对 opencloudos 节点本地匹配（rpmvercmp）；
+	// 关闭时 opencloudos 节点保持显式 unsupported。
+	OcsaEnabled bool `yaml:"ocsa_enabled"`
+	// OcsaAPIURL OCSA 安全中心 API 基址（VULN_OCSA_API_URL，缺省官方
+	// https://security.opencloudos.tech/api/v1/vms/public-info）。
+	OcsaAPIURL string `yaml:"ocsa_api_url"`
 }
 
 // AIConfig 是会话附件的本地兼容存储配置（LLM/会话字段已随 #4 移除，
@@ -1124,6 +1132,8 @@ func Load() (*Config, error) {
 			RequestTimeoutSec:   config.GetIntWithDefault("VULN_REQUEST_TIMEOUT_SEC", 30),
 			MaxPackagesPerAgent: config.GetIntWithDefault("VULN_MAX_PACKAGES_PER_AGENT", 2000),
 			QueryBatchSize:      config.GetIntWithDefault("VULN_QUERY_BATCH_SIZE", 500),
+			OcsaEnabled:         parseBoolDefault("VULN_OCSA_ENABLED", false),
+			OcsaAPIURL:          strings.TrimRight(config.Get("VULN_OCSA_API_URL"), "/"),
 		},
 		ClickHouse: ClickHouseConfig{
 			URL:      strings.TrimRight(config.Get("CLICKHOUSE_URL"), "/"),

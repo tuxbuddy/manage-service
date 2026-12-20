@@ -84,3 +84,30 @@ type VulnScanRun struct {
 }
 
 func (VulnScanRun) TableName() string { return "vuln_scan_runs" }
+
+// VulnAdvisory 是 OCSA 公告解析后的本地匹配行（issue #113）。
+//
+// 来源 = OpenCloudOS 安全中心 CSAF v2 API；一条 CSAF 公告按
+// (产品, 包, 架构, 修复版本) 展开成多行，扫描时对 opencloudos 节点做
+// 本地匹配（rpmvercmp），匹配阶段不外呼。
+// 唯一键 (sa_id, product_id, package_name, arch, fixed_version, fixed_release)
+// 幂等；同一 sa_id 重复入库按「先删后插」刷新，公告修订自动收敛。
+type VulnAdvisory struct {
+	ID uint64 `gorm:"primaryKey" json:"id"`
+	// SAID 是公告编号（OCSA-2024:1112），作为 finding 的漏洞主键。
+	SAID     string `gorm:"size:32;not null;uniqueIndex:uk_vuln_advisory;index" json:"sa_id"`
+	CVEID    string `gorm:"size:64;not null;index" json:"cve_id"`
+	Summary  string `gorm:"size:512" json:"summary"`
+	Severity string `gorm:"size:16;not null;default:UNKNOWN" json:"severity"`
+	// ProductID 是产品版本标识（OC8-8.10 / OC9-9.6）；匹配按主版本号。
+	ProductID    string    `gorm:"size:32;not null;uniqueIndex:uk_vuln_advisory" json:"product_id"`
+	PackageName  string    `gorm:"size:128;not null;uniqueIndex:uk_vuln_advisory;index" json:"package_name"`
+	FixedVersion string    `gorm:"size:128;not null;uniqueIndex:uk_vuln_advisory" json:"fixed_version"`
+	FixedRelease string    `gorm:"size:128;not null;uniqueIndex:uk_vuln_advisory" json:"fixed_release"`
+	Arch         string    `gorm:"size:32;not null;uniqueIndex:uk_vuln_advisory" json:"arch"`
+	Epoch        string    `gorm:"size:16" json:"epoch"`
+	PublishedAt  time.Time `json:"published_at"`
+	IngestedAt   time.Time `json:"ingested_at"`
+}
+
+func (VulnAdvisory) TableName() string { return "vuln_advisories" }

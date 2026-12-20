@@ -171,9 +171,9 @@ func ecosystemFor(osFamily, osVersionID string) (string, bool) {
 	return "", false
 }
 
-// majorVersion 取点分段的主版本号（"9.3" → "9"，无点原样返回）。
+// majorVersion 取主版本号（"9.3" → "9"；OCSA 产品标识 "8-8.10" → "8"）。
 func majorVersion(version string) string {
-	if idx := strings.Index(version, "."); idx > 0 {
+	if idx := strings.IndexAny(version, "-."); idx > 0 {
 		return version[:idx]
 	}
 	return version

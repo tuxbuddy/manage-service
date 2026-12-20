@@ -453,6 +453,12 @@
   `VULN_REMEDIATION_ENABLED`（修复下发总开关，开启后仍需控制台显式确认）。
 - **修复通道**：复用 ops `package_install`（`vuln.Service.Remediate` 只做
   门控/聚合/校验，项目管理员权限由 ops 域再校验一次）。
-- **已知口径**：rpm 版本匹配 epoch 丢弃；严重度取 OSV database_specific，
-  缺失落 UNKNOWN 不本地算分；centos/opencloudos/kylin 显式 unsupported
-  （OCSA 接入 = #113）。用户指南见 manage 仓 `website/docs/user-guide/vulns.md`。
+- **OCSA 源（issue #113）**：`vuln.ocsa_enabled`（缺省 false）开启后，扫描前
+  增量拉取 OpenCloudOS 安全中心 CSAF v2 公告（列表翻页 + 单条详情，无鉴权）
+  到 `vuln_advisories`（同 sa_id 先删后插幂等），opencloudos 节点本地匹配
+  （包名/架构/主版本一致 + rpmvercmp 比较 installed<fixed）；关闭时节点显式
+  unsupported。匹配阶段不外呼。
+- **已知口径**：rpm 版本匹配 epoch 丢弃；严重度取 OSV database_specific
+  / OCSA CVSS baseSeverity，缺失落 UNKNOWN 不本地算分；centos/kylin/rhel
+  显式 unsupported（centos 借 Rocky 流 = TuxBuddy#32 D1）。用户指南见
+  manage 仓 `website/docs/user-guide/vulns.md`。

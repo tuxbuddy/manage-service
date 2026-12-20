@@ -178,6 +178,11 @@ vuln:
   # 修复下发总开关（TuxBuddy#32 分期 2，issue #114）：缺省关；开启后
   # 仍需控制台对每次下发显式确认（双门控）。
   remediation_enabled: false
+  # OCSA 公告源接入(issue #113):开启后扫描增量拉取 OpenCloudOS 安全中心
+  # CSAF 公告到本地 vuln_advisories,opencloudos 节点本地匹配(rpmvercmp);
+  # 关闭时 opencloudos 节点显式 unsupported(不静默漏扫)。
+  ocsa_enabled: false
+  # ocsa_api_url: "https://security.opencloudos.tech/api/v1/vms/public-info"
 
 agent_tcp:
   # 旧 TCP 帧协议兼容监听（存量旧版 agent）；留空关闭。需要 AGENT_TLS_* 与 AGENT_MTLS_CA_* 才能签发证书。

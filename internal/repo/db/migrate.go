@@ -227,6 +227,7 @@ func schemaModels() []any {
 		&model.K8sResource{},
 		&model.VulnerabilityFinding{},
 		&model.VulnScanRun{},
+		&model.VulnAdvisory{},
 		&model.RelayNode{},
 		&model.RelayCertificate{},
 		&model.RelayACLRule{},
