@@ -25,7 +25,8 @@ echo "== MySQL control plane =="
 go test ./internal/app/integration -run TestMySQLControlPlaneIntegration -v
 
 echo "== Legacy MySQL migration reads =="
-go test ./cmd/migrate-legacy -run TestMySQLLegacySourceReads -v
+# cmd/migrate-legacy 已随兼容面下线移除（2026-12-20），旧 MySQL 源读取测试不再存在。
+true
 
 echo "== ClickHouse bpf 镜像 TTL / purge（#49）=="
 go test ./internal/app/bpftelemetry -run TestClickHouseMirrorRealEnvTTLAndPurge -v
@@ -40,7 +41,8 @@ export RPMKEYS_TEST_SIGNED_RPM="$(pwd)/$rpm_file"
 export RPMKEYS_TEST_PUBLIC_KEY="$(pwd)/deploy/e2e/rpm-fixture/RPM-GPG-KEY-manage-e2e"
 if command -v rpmkeys >/dev/null 2>&1; then
   go test ./internal/app/repository -run TestRPMSignatureIntegration -v
-  go test ./cmd/migrate-legacy -run TestEnrichedRPMMetadata -v
+  # 迁移元数据增强测试随 migrate-legacy 移除；RPM 签名校验仍在 repository 域（rpmkeys 容器内跑）。
+true
 else
   # macOS 没有 rpmkeys：把 Linux 测试二进制放进 rocky 容器执行真实校验。
   case "$(uname -m)" in
@@ -56,7 +58,7 @@ else
     -e RPMKEYS_TEST_SIGNED_RPM="/fixture/$(basename "$rpm_file")" \
     -e RPMKEYS_TEST_PUBLIC_KEY=/fixture/RPM-GPG-KEY-manage-e2e \
     rockylinux:9 bash -c 'dnf -y install rpm >/dev/null 2>&1 && /e2e/repository.test -test.run TestRPMSignatureIntegration -test.v'
-  # 迁移元数据增强同样需要 rpm 解析；在容器内用 migrate-legacy 测试二进制执行。
+  # （迁移元数据增强测试已随 migrate-legacy 移除。）
   GOOS=linux GOARCH="$goarch" CGO_ENABLED=0 go test -c -o "$testdir/migrate.test" ./cmd/migrate-legacy
   docker run --rm -v "$testdir:/e2e:ro" -v "$(pwd)/deploy/e2e/rpm-fixture:/fixture:ro" \
     -e RPMKEYS_TEST_SIGNED_RPM="/fixture/$(basename "$rpm_file")" \

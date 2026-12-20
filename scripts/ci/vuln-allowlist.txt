@@ -7,4 +7,4 @@
 # 新增豁免必须走 PR 评审，格式：GO-YYYY-NNNN<空格>豁免理由（理由须含上游修复状态）。
 #
 # 存量条目：
-GO-2026-5932 golang.org/x/crypto/openpgp 已废弃（unmaintained, unsafe by design），上游 Fixed in: N/A 无修复版本；唯一引入路径是 cavaliergopher/rpm（RPM 签名校验），仅 cmd/migrate-legacy 这个一次性迁移工具可达，服务进程（cmd/server）不链接该路径。跟进：迁移工具改用 ProtonMail/go-crypto 后本条目移除。
+GO-2026-5932 golang.org/x/crypto/openpgp 已废弃（unmaintained, unsafe by design），上游 Fixed in: N/A 无修复版本；唯一引入路径是 cavaliergopher/rpm（RPM 签名校验），原仅一次性迁移工具 cmd/migrate-legacy 可达（该工具已于 2026-12-20 随兼容面下线移除，本条目可移除——保留到 govuln 基线重算确认无告警后清理）。

@@ -60,7 +60,6 @@ import (
 	parityhttp "github.com/tuxbuddy/manage-service/internal/transport/http/parity"
 	"github.com/tuxbuddy/manage-service/internal/transport/legacymetrics"
 	"github.com/tuxbuddy/manage-service/internal/transport/rpcserver"
-
 )
 
 // Run 启动服务；失败时打印错误并返回非 nil（main 据此 exit 1）。
@@ -372,7 +371,6 @@ func Run() error {
 		} else if cfg.Agent.TLSCertFile != "" || cfg.Agent.ClientCAFile != "" {
 			logger.Warn("agent TLS/mTLS files are configured but AGENT_HTTP_LISTEN_ADDR is empty; ignored")
 		}
-
 
 		// --- 对内 Kitex RPC 服务面（服务间调用；issue #19/#35）---
 		//

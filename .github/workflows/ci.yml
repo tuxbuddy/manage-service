@@ -62,7 +62,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Race detector
-        run: go test -race ./internal/app/agent ./internal/app/auth ./internal/app/command ./internal/app/ai ./internal/app/ops ./internal/transport/tcp -count=1
+        run: go test -race ./internal/app/agent ./internal/app/auth ./internal/app/command ./internal/app/ai ./internal/app/ops ./internal/app/vuln ./internal/app/plugindata -count=1
 
   real-deps:
     if: github.event_name == 'push'
