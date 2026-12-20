@@ -181,11 +181,6 @@ func parseAdvisoryNevra(full string) (advisoryNevra, bool) {
 	return out, true
 }
 
-// fullAdvisoryRef 拼回 CSAF 引用形态（"OC8-8.10:pcs-0:…-…-…arch"）。
-func fullAdvisoryRef(productID, nevra string) string {
-	return productID + ":" + nevra
-}
-
 // splitFullAdvisoryRef 拆 CSAF 引用：首个 ':' 前是产品（OC8-8.10），后是 NEVRA。
 func splitFullAdvisoryRef(ref string) (productID, nevra string, ok bool) {
 	colon := strings.Index(ref, ":")
