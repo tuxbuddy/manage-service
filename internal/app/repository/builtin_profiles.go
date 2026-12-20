@@ -91,30 +91,30 @@ var builtinUpstreamProfiles = []builtinProfileDef{
 
 	{Name: "OpenCloudOS BaseOS", SystemProduct: "OpenCloudOS", Channel: "BaseOS",
 		URLTemplate:   "https://mirrors.opencloudos.org/opencloudos/{version}/BaseOS/{architecture}/os/",
-		PackageFormat: model.PackageFormatRPM, SupportedArchitectures: allArchs,
+		PackageFormat: model.PackageFormatRPM, SupportedVersions: []string{"9", "9.6"}, SupportedArchitectures: allArchs,
 		Description: "OpenCloudOS 基础系统软件包官方源"},
 	{Name: "OpenCloudOS AppStream", SystemProduct: "OpenCloudOS", Channel: "AppStream",
 		URLTemplate:   "https://mirrors.opencloudos.org/opencloudos/{version}/AppStream/{architecture}/os/",
-		PackageFormat: model.PackageFormatRPM, SupportedArchitectures: allArchs,
+		PackageFormat: model.PackageFormatRPM, SupportedVersions: []string{"9", "9.6"}, SupportedArchitectures: allArchs,
 		Description: "OpenCloudOS 应用与运行时组件官方源"},
 	{Name: "OpenCloudOS BaseOS 国内镜像", SystemProduct: "OpenCloudOS", Channel: "BaseOS",
 		URLTemplate:   "https://mirrors.opencloudos.tech/opencloudos/{version}/BaseOS/{architecture}/os/",
-		PackageFormat: model.PackageFormatRPM, SupportedArchitectures: allArchs,
+		PackageFormat: model.PackageFormatRPM, SupportedVersions: []string{"9", "9.6"}, SupportedArchitectures: allArchs,
 		Description: "OpenCloudOS 基础系统软件包国内镜像源，与官方源同构"},
 	{Name: "OpenCloudOS AppStream 国内镜像", SystemProduct: "OpenCloudOS", Channel: "AppStream",
 		URLTemplate:   "https://mirrors.opencloudos.tech/opencloudos/{version}/AppStream/{architecture}/os/",
-		PackageFormat: model.PackageFormatRPM, SupportedArchitectures: allArchs,
+		PackageFormat: model.PackageFormatRPM, SupportedVersions: []string{"9", "9.6"}, SupportedArchitectures: allArchs,
 		Description: "OpenCloudOS 应用与运行时组件国内镜像源，与官方源同构"},
 
 	// ---- OpenCloudOS（rpm 系同构；目录按通用目录呈现，不做缺省发行版假设）----
 	// ---- Ubuntu / Debian（deb 系：dists 目录模板，version 填套件代号）----
 	{Name: "Ubuntu 官方主源", SystemProduct: "Ubuntu", Channel: "",
 		URLTemplate:   "https://archive.ubuntu.com/ubuntu/dists/{version}/",
-		PackageFormat: model.PackageFormatDEB, SupportedArchitectures: debArchs,
+		PackageFormat: model.PackageFormatDEB, SupportedVersions: []string{"jammy", "noble", "questing", "resolute"}, SupportedArchitectures: debArchs,
 		Description: "Ubuntu 官方源，版本填套件代号（如 noble、jammy），同步 Release 全部组件"},
 	{Name: "Ubuntu 清华镜像", SystemProduct: "Ubuntu", Channel: "",
 		URLTemplate:   "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/dists/{version}/",
-		PackageFormat: model.PackageFormatDEB, SupportedArchitectures: debArchs,
+		PackageFormat: model.PackageFormatDEB, SupportedVersions: []string{"jammy", "noble", "questing", "resolute"}, SupportedArchitectures: debArchs,
 		Description: "Ubuntu 清华镜像源，版本填套件代号（如 noble、jammy）"},
 	{Name: "Debian 官方源", SystemProduct: "Debian", Channel: "",
 		URLTemplate:       "https://deb.debian.org/debian/dists/{version}/",
@@ -134,8 +134,21 @@ func SeedBuiltinUpstreamProfiles(ctx context.Context) (int, error) {
 	repo := dao.NewUpstreamProfileRepository()
 	created := 0
 	for _, def := range builtinUpstreamProfiles {
-		_, err := repo.FindByProjectAndName(ctx, 0, def.Name)
+		existing, err := repo.FindByProjectAndName(ctx, 0, def.Name)
 		if err == nil {
+			// 模板升级传播：内置条目已存在但版本清单/描述与内置定义不一致时更新
+			// （否则旧部署永远拿不到新补充的 SupportedVersions，级联选择空转）。
+			wantVersions := marshalJSONStrings(def.SupportedVersions)
+			if existing.SupportedVersions != wantVersions || existing.Description != def.Description {
+				if err := repo.Update(ctx, existing.ID, map[string]any{
+					"supported_versions": wantVersions,
+					"description":        def.Description,
+					"url_template":       def.URLTemplate,
+					"updated_at":         time.Now().UTC(),
+				}); err != nil {
+					return created, err
+				}
+			}
 			continue
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
