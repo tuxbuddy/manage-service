@@ -18,28 +18,28 @@ require (
 	github.com/oekit/bootstrap v0.9.2
 	github.com/oekit/concurrency v0.51.0
 	github.com/oekit/core v0.23.1
-	github.com/oekit/gormx v0.18.0
+	github.com/oekit/gormx v0.19.0
 	github.com/oekit/hertz v0.19.3
 	github.com/oekit/hertz/hertzotel v0.1.3
 	github.com/oekit/httpx v0.16.3
 	github.com/oekit/kitex v0.12.0
 	github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel v0.7.19
-	github.com/oekit/logx v0.15.1
-	github.com/oekit/metrics v0.4.4
+	github.com/oekit/logx v0.16.0
+	github.com/oekit/metrics v0.5.0
 	github.com/oekit/middleware v0.31.0
 	github.com/oekit/nns v0.14.2
 	github.com/oekit/nns-endpoint v0.5.8
 	github.com/oekit/nns/nacos v0.2.1
-	github.com/oekit/pkg v0.84.0
-	github.com/oekit/redisx v0.21.0
+	github.com/oekit/pkg v0.85.0
+	github.com/oekit/redisx v0.24.0
 	github.com/oekit/registry v0.11.5
 	github.com/oekit/registry/nacos v0.4.2
-	github.com/oekit/tracing v0.7.0
+	github.com/oekit/tracing v0.8.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/ulikunitz/xz v0.5.18
 	go.opentelemetry.io/otel/trace v1.48.0
 	go.opentelemetry.io/proto/otlp v1.12.0
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/tools v0.54.0
 	google.golang.org/protobuf v1.36.12
@@ -98,7 +98,7 @@ require (
 	github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/websocket v1.5.3 // indirect
-	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
+	github.com/grpc-ecosystem/grpc-gateway/v2 v2.35.0 // indirect
 	github.com/hertz-contrib/obs-opentelemetry/tracing v0.4.1 // indirect
 	github.com/hertz-contrib/requestid v1.1.0 // indirect
 	github.com/iancoleman/strcase v0.3.0 // indirect
@@ -121,7 +121,7 @@ require (
 	github.com/modern-go/reflect2 v1.0.2 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/nacos-group/nacos-sdk-go/v2 v2.3.6 // indirect
-	github.com/ncruces/go-strftime v1.2.1 // indirect
+	github.com/ncruces/go-strftime v1.2.2 // indirect
 	github.com/oekit/core/transport/hertzbridge v0.1.2 // indirect
 	github.com/oekit/registry/nacosimpl v0.3.4 // indirect
 	github.com/opentracing/opentracing-go v1.2.1-0.20220228012449-10b1cf09e00b // indirect
@@ -140,7 +140,7 @@ require (
 	github.com/tidwall/pretty v1.3.1 // indirect
 	github.com/tjfoc/gmsm v1.4.1 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
-	github.com/yuin/gopher-lua v1.1.1 // indirect
+	github.com/yuin/gopher-lua v1.1.2 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/contrib/instrumentation/runtime v0.73.0 // indirect
 	go.opentelemetry.io/contrib/propagators/b3 v1.48.0 // indirect
@@ -169,14 +169,15 @@ require (
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/genproto v0.0.0-20261208174415-ec42e8b014cb // indirect
-	google.golang.org/genproto/googleapis/api v0.0.0-20261208174415-ec42e8b014cb // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb // indirect
+	google.golang.org/genproto/googleapis/api v0.0.0-20261214173527-5f09e1c32006 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261214173527-5f09e1c32006 // indirect
 	google.golang.org/grpc v1.86.0 // indirect
 	gopkg.in/ini.v1 v1.68.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	gorm.io/driver/mysql v1.6.0 // indirect
 	gorm.io/driver/postgres v1.6.3 // indirect
-	modernc.org/libc v1.83.2 // indirect
+	gorm.io/plugin/dbresolver v1.6.2 // indirect
+	modernc.org/libc v1.83.3 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.13.2 // indirect
 	modernc.org/sqlite v1.64.0 // indirect
