@@ -126,13 +126,19 @@ func (s *Service) rollupOnce(ctx context.Context, step int) error {
 		first := now - backTo
 		last = first/int64(step)*int64(step) - int64(step)
 	}
-	for i := 0; i < rollupMaxBucketsPerCycle; i++ {
+	// 追赶循环：整段桶（≤ 预算）一条范围聚合 SQL 处理——单桶逐条查询在
+	// 首轮回放/大幅落后时一轮最多 240 条查询，这里收敛为 1 条聚合 + 批量
+	// upsert（语句数见 dao.UpsertRollups 注释）。
+	budget := int64(rollupMaxBucketsPerCycle)
+	alignedSeal := (now - int64(rollupLateGraceSec)) / int64(step) * int64(step)
+	for last < alignedSeal && budget > 0 {
 		start := last + int64(step)
-		end := start + int64(step)
-		if end > now-int64(rollupLateGraceSec) {
-			return nil
+		remaining := alignedSeal/int64(step) - start/int64(step) + 1
+		if remaining > budget {
+			remaining = budget
 		}
-		rows, err := s.metrics.AggregateRawBuckets(ctx, start, end)
+		end := start + remaining*int64(step)
+		rows, err := s.metrics.AggregateRawBucketRange(ctx, start, end, int64(step))
 		if err != nil {
 			return err
 		}
@@ -142,10 +148,11 @@ func (s *Service) rollupOnce(ctx context.Context, step int) error {
 		if err := s.metrics.UpsertRollups(ctx, rows); err != nil {
 			return err
 		}
-		if err := s.metrics.RollupStateSet(ctx, step, start); err != nil {
+		if err := s.metrics.RollupStateSet(ctx, step, end-int64(step)); err != nil {
 			return err
 		}
-		last = start
+		last = end - int64(step)
+		budget -= remaining
 	}
 	return nil
 }

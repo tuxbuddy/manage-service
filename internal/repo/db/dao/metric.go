@@ -400,32 +400,69 @@ func (r *MetricRepository) Aggregate(ctx context.Context, projectID, agentID uin
 
 // ---- 轻量分层（简易监控去 ClickHouse）：rollup / latest / 分批清理 ----
 
-// AggregateRawBuckets 对原始样本按 [start, end) epoch 秒窗口做
-// (agent_id, metric) 粒度聚合——rollup worker 的单桶来源。
-func (r *MetricRepository) AggregateRawBuckets(ctx context.Context, start, end int64,
+// AggregateRawBucketRange 对原始样本按 [start, end) epoch 秒窗口内的 step 桶
+// 做 (bucket, agent_id, metric) 粒度聚合——rollup worker 的批量来源：
+// 一轮追赶的整段桶从「每桶一条查询」收敛为整段一条 GROUP BY。
+func (r *MetricRepository) AggregateRawBucketRange(ctx context.Context, start, end, step int64,
 ) ([]*model.MetricRollup, error) {
+	if step <= 0 {
+		return nil, fmt.Errorf("metric rollup range aggregate: step must be > 0")
+	}
 	var rows []*model.MetricRollup
 	err := r.db.WithContext(ctx).Table("metric_samples").
-		Select("agent_id, metric, AVG(value) AS avg, MIN(value) AS min, "+
-			"MAX(value) AS max, SUM(value) AS sum, COUNT(*) AS cnt").
+		Select("(ts_unix / ? * ?) AS bucket, agent_id, metric, "+
+			"AVG(value) AS avg, MIN(value) AS min, MAX(value) AS max, "+
+			"SUM(value) AS sum, COUNT(*) AS cnt", step, step).
 		Where("ts_unix >= ? AND ts_unix < ?", start, end).
-		Group("agent_id, metric").Scan(&rows).Error
+		Group("bucket, agent_id, metric").Scan(&rows).Error
 	return rows, err
 }
 
-// UpsertRollups 幂等合并 rollup 行（同桶跨轮可能重复处理）：存在即读旧值
-// 在 Go 侧合并（sum/cnt 累加、min/max 收敛、avg 重算）后按唯一键覆盖写。
+// UpsertRollups 幂等合并 rollup 行（同桶跨轮可能重复处理）：
+// 先一条范围 SELECT 取回受影响桶的现有行，在 Go 侧合并（sum/cnt 累加、
+// min/max 收敛、avg 重算），再逐行按唯一键 ON CONFLICT 覆盖写
+// （plain 赋值由 gorm 按方言翻译，不经 excluded./VALUES() 语法差异）。
+// 相比旧实现（每行 First + FirstOrCreate = 3 条语句），语句数收敛为
+// 「1 + 每行 1 条」。
 func (r *MetricRepository) UpsertRollups(ctx context.Context, rows []*model.MetricRollup) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	step := rows[0].StepSec
+	minBucket, maxBucket := rows[0].Bucket, rows[0].Bucket
+	for _, row := range rows {
+		if row.StepSec != step {
+			return fmt.Errorf("upsert rollups: mixed step_sec in one batch")
+		}
+		if row.Bucket < minBucket {
+			minBucket = row.Bucket
+		}
+		if row.Bucket > maxBucket {
+			maxBucket = row.Bucket
+		}
+	}
+	var olds []*model.MetricRollup
+	if err := r.db.WithContext(ctx).
+		Where("step_sec = ? AND bucket BETWEEN ? AND ?", step, minBucket, maxBucket).
+		Find(&olds).Error; err != nil {
+		return err
+	}
+	type rollupKey struct {
+		agentID uint64
+		metric  string
+		bucket  int64
+	}
+	oldByKey := make(map[rollupKey]*model.MetricRollup, len(olds))
+	for _, old := range olds {
+		oldByKey[rollupKey{old.AgentID, old.Metric, old.Bucket}] = old
+	}
+	now := time.Now().UTC()
+	conflictColumns := []clause.Column{
+		{Name: "agent_id"}, {Name: "metric"}, {Name: "step_sec"}, {Name: "bucket"},
+	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, row := range rows {
-			var old model.MetricRollup
-			err := tx.Where("agent_id = ? AND metric = ? AND step_sec = ? AND bucket = ?",
-				row.AgentID, row.Metric, row.StepSec, row.Bucket).First(&old).Error
-			switch {
-			case err == nil:
+			if old, ok := oldByKey[rollupKey{row.AgentID, row.Metric, row.Bucket}]; ok {
 				row.Sum += old.Sum
 				row.Cnt += old.Cnt
 				if old.Min < row.Min {
@@ -437,18 +474,17 @@ func (r *MetricRepository) UpsertRollups(ctx context.Context, rows []*model.Metr
 				if row.Cnt > 0 {
 					row.Avg = row.Sum / float64(row.Cnt)
 				}
-			case errors.Is(err, gorm.ErrRecordNotFound):
-				// 新桶，直接插入。
-			default:
-				return err
 			}
-			row.UpdatedAt = time.Now().UTC()
-			if err := tx.Where("agent_id = ? AND metric = ? AND step_sec = ? AND bucket = ?",
-				row.AgentID, row.Metric, row.StepSec, row.Bucket).
-				Assign(map[string]any{
+			row.UpdatedAt = now
+			// plain 赋值（字面量）由 gorm 按方言翻译 upsert，避开
+			// excluded./VALUES() 的语法差异；每行赋值不同故逐行 Create。
+			if err := tx.Clauses(clause.OnConflict{
+				Columns: conflictColumns,
+				DoUpdates: clause.Assignments(map[string]any{
 					"avg": row.Avg, "min": row.Min, "max": row.Max, "sum": row.Sum,
 					"cnt": row.Cnt, "updated_at": row.UpdatedAt,
-				}).FirstOrCreate(row).Error; err != nil {
+				}),
+			}).Create(row).Error; err != nil {
 				return err
 			}
 		}
@@ -526,21 +562,16 @@ func (r *MetricRepository) RollupPurgeBefore(ctx context.Context, stepSec int, c
 	return res.RowsAffected, res.Error
 }
 
-// LatestUpsert 批量覆盖写最新值缓存（Ingest 顺手维护）。
+// LatestUpsert 批量覆盖写最新值缓存（Ingest 顺手维护）：
+// 单条批量 upsert（唯一键冲突按全列覆盖），2N 条语句收敛为 1 条。
 func (r *MetricRepository) LatestUpsert(ctx context.Context, rows []*model.MetricLatest) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, row := range rows {
-			if err := tx.Where("agent_id = ? AND metric = ?", row.AgentID, row.Metric).
-				Assign(map[string]any{"value": row.Value, "ts": row.TS, "updated_at": row.UpdatedAt}).
-				FirstOrCreate(row).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "agent_id"}, {Name: "metric"}},
+		DoUpdates: clause.AssignmentColumns([]string{"value", "ts", "updated_at"}),
+	}).CreateInBatches(rows, 100).Error
 }
 
 // LatestFromTable 读最新值缓存表；返回 model.MetricSample 形态以对齐查询面契约。
