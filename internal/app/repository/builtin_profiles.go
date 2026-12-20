@@ -42,24 +42,6 @@ var rpmArchs = []string{"x86_64", "aarch64"}
 var debArchs = []string{"x86_64", "aarch64"}
 
 var builtinUpstreamProfiles = []builtinProfileDef{
-	// ---- OpenCloudOS（与前端既有四条内置模板同构，保持 id/名称语义一致）----
-	{Name: "OpenCloudOS BaseOS", SystemProduct: "OpenCloudOS", Channel: "BaseOS",
-		URLTemplate:   "https://mirrors.opencloudos.org/opencloudos/{version}/BaseOS/{architecture}/os/",
-		PackageFormat: model.PackageFormatRPM, SupportedArchitectures: allArchs,
-		Description: "OpenCloudOS 基础系统软件包官方源"},
-	{Name: "OpenCloudOS AppStream", SystemProduct: "OpenCloudOS", Channel: "AppStream",
-		URLTemplate:   "https://mirrors.opencloudos.org/opencloudos/{version}/AppStream/{architecture}/os/",
-		PackageFormat: model.PackageFormatRPM, SupportedArchitectures: allArchs,
-		Description: "OpenCloudOS 应用与运行时组件官方源"},
-	{Name: "OpenCloudOS BaseOS 国内镜像", SystemProduct: "OpenCloudOS", Channel: "BaseOS",
-		URLTemplate:   "https://mirrors.opencloudos.tech/opencloudos/{version}/BaseOS/{architecture}/os/",
-		PackageFormat: model.PackageFormatRPM, SupportedArchitectures: allArchs,
-		Description: "OpenCloudOS 基础系统软件包国内镜像源，与官方源同构"},
-	{Name: "OpenCloudOS AppStream 国内镜像", SystemProduct: "OpenCloudOS", Channel: "AppStream",
-		URLTemplate:   "https://mirrors.opencloudos.tech/opencloudos/{version}/AppStream/{architecture}/os/",
-		PackageFormat: model.PackageFormatRPM, SupportedArchitectures: allArchs,
-		Description: "OpenCloudOS 应用与运行时组件国内镜像源，与官方源同构"},
-
 	// ---- CentOS Stream / Rocky / AlmaLinux / EPEL（rpm 系同构，dnf 可直接消费）----
 	{Name: "CentOS Stream BaseOS", SystemProduct: "CentOS Stream", Channel: "BaseOS",
 		URLTemplate:       "https://stream.centos.org/{version}-stream/BaseOS/{architecture}/os/",
@@ -107,6 +89,24 @@ var builtinUpstreamProfiles = []builtinProfileDef{
 		SupportedVersions: []string{"V10SP3"}, SupportedArchitectures: rpmArchs,
 		Description: "银河麒麟高级服务器版 V10 官方源，版本填 SP 号（如 V10SP3）"},
 
+	{Name: "OpenCloudOS BaseOS", SystemProduct: "OpenCloudOS", Channel: "BaseOS",
+		URLTemplate:   "https://mirrors.opencloudos.org/opencloudos/{version}/BaseOS/{architecture}/os/",
+		PackageFormat: model.PackageFormatRPM, SupportedArchitectures: allArchs,
+		Description: "OpenCloudOS 基础系统软件包官方源"},
+	{Name: "OpenCloudOS AppStream", SystemProduct: "OpenCloudOS", Channel: "AppStream",
+		URLTemplate:   "https://mirrors.opencloudos.org/opencloudos/{version}/AppStream/{architecture}/os/",
+		PackageFormat: model.PackageFormatRPM, SupportedArchitectures: allArchs,
+		Description: "OpenCloudOS 应用与运行时组件官方源"},
+	{Name: "OpenCloudOS BaseOS 国内镜像", SystemProduct: "OpenCloudOS", Channel: "BaseOS",
+		URLTemplate:   "https://mirrors.opencloudos.tech/opencloudos/{version}/BaseOS/{architecture}/os/",
+		PackageFormat: model.PackageFormatRPM, SupportedArchitectures: allArchs,
+		Description: "OpenCloudOS 基础系统软件包国内镜像源，与官方源同构"},
+	{Name: "OpenCloudOS AppStream 国内镜像", SystemProduct: "OpenCloudOS", Channel: "AppStream",
+		URLTemplate:   "https://mirrors.opencloudos.tech/opencloudos/{version}/AppStream/{architecture}/os/",
+		PackageFormat: model.PackageFormatRPM, SupportedArchitectures: allArchs,
+		Description: "OpenCloudOS 应用与运行时组件国内镜像源，与官方源同构"},
+
+	// ---- OpenCloudOS（rpm 系同构；目录按通用目录呈现，不做缺省发行版假设）----
 	// ---- Ubuntu / Debian（deb 系：dists 目录模板，version 填套件代号）----
 	{Name: "Ubuntu 官方主源", SystemProduct: "Ubuntu", Channel: "",
 		URLTemplate:   "https://archive.ubuntu.com/ubuntu/dists/{version}/",

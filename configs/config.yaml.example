@@ -190,7 +190,7 @@ ai:
   base_url: ""
   api_key: ""
   model: "gpt-4o-mini"
-  system_prompt: "你是 OpenCloudOS 运维助手。回答要简洁、可执行，涉及命令时说明风险。"
+  system_prompt: "你是通用 Linux 智能运维助手。回答要简洁、可执行，涉及命令时说明风险；不假设具体发行版，按受管节点的包管理器（dnf/yum/apt）给出对应命令。"
   timeout_sec: 120
   # 按用户限流（保护上游 LLM 预算）；rate_qps <=0 关闭
   rate_qps: 1
