@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/oekit/concurrency/retry"
 )
 
 // osv.go — OSV.dev querybatch 客户端与 OS 生态映射（TuxBuddy#32 分期 1）。
@@ -86,61 +89,61 @@ func (c *osvClient) QueryBatch(ctx context.Context, queries []osvQuery) ([][]*os
 	if err != nil {
 		return nil, fmt.Errorf("marshal queries: %w", err)
 	}
-	var lastErr error
-	for attempt := 0; attempt <= osvMaxRetries; attempt++ {
-		if attempt > 0 {
-			// 429/5xx 退避：1s / 2s 固定步进（礼貌级，不做抖动）。
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(time.Duration(attempt) * time.Second):
-			}
-		}
-		results, retryable, err := c.postQueryBatch(ctx, body)
+	// 429/5xx/网络错误走 retry.Do 指数退避（1s/2s，礼貌级不做抖动）；
+	// 其余错误（非法状态/解码/超限）不经哨兵包装，立即失败。
+	results, err := retry.DoValue(ctx, retry.Config{
+		Attempts:    osvMaxRetries + 1,
+		Delay:       time.Second,
+		MaxDelay:    2 * time.Second,
+		Exponential: true,
+	}, func(attempt int) ([][]*osvVuln, error) {
+		results, err := c.postQueryBatch(ctx, body)
 		if err == nil {
 			return results, nil
 		}
-		lastErr = err
-		if !retryable {
-			return nil, err
-		}
-	}
-	return nil, lastErr
+		// 保持哨兵链（retry.Do 以 errors.Is 判定可重试），文案不变。
+		return nil, err
+	})
+	return results, err
 }
 
-func (c *osvClient) postQueryBatch(ctx context.Context, body []byte) ([][]*osvVuln, bool, error) {
+// errOSVRetryable 包装可重试失败（429/5xx/网络错误），包内不外泄；
+// retry.Do 以 errors.Is 判定是否重试。
+var errOSVRetryable = errors.New("osv retryable failure")
+
+func (c *osvClient) postQueryBatch(ctx context.Context, body []byte) ([][]*osvVuln, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/querybatch", bytes.NewReader(body))
 	if err != nil {
-		return nil, false, fmt.Errorf("build request: %w", err)
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, true, fmt.Errorf("osv querybatch: %w", err)
+		return nil, fmt.Errorf("%w: osv querybatch: %v", errOSVRetryable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
-		return nil, true, fmt.Errorf("osv querybatch: rate limited (429)")
+		return nil, fmt.Errorf("%w: rate limited (429)", errOSVRetryable)
 	case resp.StatusCode >= 500:
-		return nil, true, fmt.Errorf("osv querybatch: upstream error (%d)", resp.StatusCode)
+		return nil, fmt.Errorf("%w: upstream error (%d)", errOSVRetryable, resp.StatusCode)
 	case resp.StatusCode != http.StatusOK:
-		return nil, false, fmt.Errorf("osv querybatch: unexpected status %d", resp.StatusCode)
+		return nil, fmt.Errorf("osv querybatch: unexpected status %d", resp.StatusCode)
 	}
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxOSVResponseSize+1))
 	if err != nil {
-		return nil, true, fmt.Errorf("read osv response: %w", err)
+		return nil, fmt.Errorf("%w: read osv response: %v", errOSVRetryable, err)
 	}
 	if len(payload) > maxOSVResponseSize {
-		return nil, false, fmt.Errorf("osv response exceeds %d bytes", maxOSVResponseSize)
+		return nil, fmt.Errorf("osv response exceeds %d bytes", maxOSVResponseSize)
 	}
 	var decoded struct {
 		Results [][]*osvVuln `json:"results"`
 	}
 	if err := json.Unmarshal(payload, &decoded); err != nil {
-		return nil, false, fmt.Errorf("decode osv response: %w", err)
+		return nil, fmt.Errorf("decode osv response: %w", err)
 	}
-	return decoded.Results, false, nil
+	return decoded.Results, nil
 }
 
 // ecosystemFor 把节点的 OS 身份映射到 OSV 生态名；ok=false 表示第一期

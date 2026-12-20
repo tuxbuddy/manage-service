@@ -144,7 +144,10 @@ func NewService() *Service {
 	svc.userCache = cache.NewSingleFlightCache(cache.NewLocalCache(cache.LocalConfig[authUserEntry]{
 		TTL:     authCacheTTL,
 		MaxSize: 4096,
-		Source:  svc.loadAuthUserEntry,
+		// 读序淘汰（pkg v0.84 EvictLRU，pkg#25）：认证流量高度偏热账号，
+		// FIFO 写序会把活跃账号挤出缓存；LRU 让冷条目先走。
+		EvictPolicy: cache.EvictLRU,
+		Source:      svc.loadAuthUserEntry,
 		// 用户不存在走 null marker 防穿透；被删用户 30 秒内不重复打库。
 		NullTTL: authCacheTTL,
 	}))
