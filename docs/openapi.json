@@ -1276,6 +1276,94 @@
         },
         "type": "object"
       },
+      "internal.app.agent.AssetContext": {
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "applications": {
+            "items": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "owners": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "name",
+                "owners"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "cluster_id": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "environment_owners": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "host_owners": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "last_successful_sync_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "project_name": {
+            "type": "string"
+          },
+          "recent_changes": {
+            "items": {
+              "properties": {
+                "at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "at",
+                "summary"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "resource_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "resource_id",
+          "cluster_id",
+          "state"
+        ],
+        "type": "object"
+      },
       "internal.app.agent.CertificateStatus": {
         "properties": {
           "active": {
@@ -9363,7 +9451,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 398 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 106/201；GET query 参数 21/191；响应 data 逐字段声明 324/398。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 400 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 106/202；GET query 参数 21/192；响应 data 逐字段声明 326/400。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -9373,18 +9461,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         21,
-        191
+        192
       ],
-      "operations_total": 398,
+      "operations_total": 400,
       "request_body_typed": [
         106,
-        201
+        202
       ],
       "response_data_typed": [
-        324,
-        398
+        326,
+        400
       ],
-      "routes_total": 398,
+      "routes_total": 400,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -21191,6 +21279,70 @@
         "x-source": "parity"
       }
     },
+    "/api/v1/projects/{project_id}/asset-context/batch": {
+      "post": {
+        "operationId": "post_api_v1_projects__project_id_asset_context_batch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/internal.app.agent.AssetContext"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "asset_context"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.assetContext",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
     "/api/v1/projects/{project_id}/baselines": {
       "get": {
         "operationId": "get_api_v1_projects__project_id_baselines",
@@ -23423,6 +23575,78 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listProjectInstances",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/instances/{agent_id}/asset-context": {
+      "get": {
+        "operationId": "get_api_v1_projects__project_id_instances__agent_id_asset_context",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/internal.app.agent.AssetContext"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "asset_context"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.assetContext",
         "x-risk": "read",
         "x-source": "parity"
       }
@@ -38860,6 +39084,9 @@
     {
       "description": "物料（artifact）上传、分发与下载",
       "name": "artifact"
+    },
+    {
+      "name": "asset_context"
     },
     {
       "description": "操作/浏览审计日志与菜单权限",

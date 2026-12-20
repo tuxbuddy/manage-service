@@ -37,6 +37,8 @@ func RegisterInstance(h *server.Hertz) {
 
 	g.GET("/projects/:project_id/overview", projectOverview)
 	g.GET("/projects/:project_id/instances", listProjectInstances)
+	g.GET("/projects/:project_id/instances/:agent_id/asset-context", assetContext)
+	g.POST("/projects/:project_id/asset-context/batch", assetContext)
 	g.GET("/projects/:project_id/agents/export", exportAgents)
 	g.POST("/projects/:project_id/agents/import", importAgents)
 	g.POST("/projects/:project_id/agents/batch-delete", batchDeleteAgents)

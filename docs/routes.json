@@ -1,17 +1,17 @@
 {
   "summary": {
-    "total": 398,
+    "total": 400,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "parity": 336
+      "parity": 338
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "manual": 336
+      "manual": 338
     },
     "by_domain": {
       "agent": 11,
@@ -22,6 +22,7 @@
       "alert_inbound": 2,
       "alerts": 9,
       "artifact": 12,
+      "asset_context": 2,
       "audit": 14,
       "auth": 5,
       "baseline": 5,
@@ -65,12 +66,12 @@
       "metrics-token": 1,
       "node-token": 6,
       "public": 24,
-      "user": 342
+      "user": 344
     },
     "by_risk": {
       "admin": 31,
-      "read": 191,
-      "write": 176
+      "read": 192,
+      "write": 177
     }
   },
   "routes": [
@@ -2268,6 +2269,19 @@
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlerts"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/asset-context/batch",
+      "domain": "asset_context",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.assetContext"
+    },
+    {
       "method": "GET",
       "path": "/api/v1/projects/:project_id/baselines",
       "domain": "baseline",
@@ -2617,6 +2631,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listProjectInstances"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/instances/:agent_id/asset-context",
+      "domain": "asset_context",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.assetContext"
     },
     {
       "method": "GET",
