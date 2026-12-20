@@ -1,6 +1,6 @@
 # Resource Contract：稳定 resource_id 资源标识层（issue #6）
 
-- 更新日期：2026-12-14
+- 2026-12-14 核对现有契约，2026-12-21 补充 Ark 关联提案。
 - 相关：Task Contract（#3/#9，任务挂 resource_id）、Evidence Contract
   （#8 bpf 遥测）、组织级评审 §4「四套统一契约」
 - 代码位置：`internal/app/resource`（解析层）、
@@ -34,6 +34,16 @@ GET /api/v1/resources/:resource_id
   调用方逐步切换）；解析结果恒返回 uuid 形态 id；
 - uuid 缺失的脏数据由 `resource.AgentRef` 降级为 `agent-<id>` 桥接形态，
   保证引用恒非空。
+
+## Ark 资产关联的身份边界
+
+组织内独立资产服务 `tuxbuddy/ark` v0.1.0 通过 `GET /api/v1/agents` 拉取主机。`manage_host_id` 对应 Agent 数字编号，`manage_cluster_id` 对应 Manage 环境。两者都不能用作 Ark 的 CI 主键。
+
+组织仓 `TuxBuddy/docs/RFCs/RFC-0002-manage-ark.md` 提议增加可选的归属摘要。以下为实现约束，现有 API 保持不变。
+
+- 控制面先按当前用户校验项目与实例，再解析 `linux.host` 的 UUID。请求中自报的项目、来源或 UUID 不能替代授权。跨项目资源沿用 404 行为，批量路径逐条过滤。
+- 来源实例、资源类型和稳定 ID 一起用于外部匹配。`agent-<id>` 回退值只作过渡查询，UUID 缺失或冲突时不自动绑定。移动主机后重新校验关联对象与历史的可见范围。
+- 采集密钥只供 Ark 读 Manage，反向查询须使用独立只读身份。超时或未配置时保留原有主机查询。告警和 AI 工具复用同一授权路径。
 
 ## 桥接点（本次落地面）
 
