@@ -11,15 +11,30 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 // fakeSMTPServer 最小 SMTP 会话：记录收到的命令动词，按约定回包。
 type fakeSMTPServer struct {
-	ln        net.Listener
-	commands  chan string
-	closeOnce chan struct{}
+	ln  net.Listener
+	mu  sync.Mutex
+	cmd []string
+}
+
+// record 记录收到的命令动词（互斥保护：服务端 goroutine 写、测试端读快照）。
+func (s *fakeSMTPServer) record(verb string) {
+	s.mu.Lock()
+	s.cmd = append(s.cmd, verb)
+	s.mu.Unlock()
+}
+
+// commands 返回已收到命令动词的快照，替代原先 close(channel) + range 的写法。
+func (s *fakeSMTPServer) commands() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.cmd...)
 }
 
 func startFakeSMTP(t *testing.T, advertiseSTARTTLS bool) *fakeSMTPServer {
@@ -28,7 +43,7 @@ func startFakeSMTP(t *testing.T, advertiseSTARTTLS bool) *fakeSMTPServer {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	srv := &fakeSMTPServer{ln: ln, commands: make(chan string, 32), closeOnce: make(chan struct{})}
+	srv := &fakeSMTPServer{ln: ln}
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		conn, err := ln.Accept()
@@ -45,10 +60,7 @@ func startFakeSMTP(t *testing.T, advertiseSTARTTLS bool) *fakeSMTPServer {
 				return
 			}
 			verb := strings.TrimSpace(line)
-			select {
-			case srv.commands <- verb:
-			default:
-			}
+			srv.record(verb)
 			switch {
 			case strings.HasPrefix(verb, "EHLO"), strings.HasPrefix(verb, "HELO"):
 				resp := "250-localhost\r\n250 AUTH PLAIN\r\n"
@@ -99,9 +111,8 @@ func TestSendEmailPlainFlow(t *testing.T) {
 	if err := sendEmail(context.Background(), emailTestConfig(host, port, false), testNotice()); err != nil {
 		t.Fatalf("plain flow: %v", err)
 	}
-	close(srv.commands)
 	seen := map[string]bool{}
-	for verb := range srv.commands {
+	for _, verb := range srv.commands() {
 		switch {
 		case strings.HasPrefix(verb, "EHLO"):
 			seen["EHLO"] = true
@@ -137,9 +148,8 @@ func TestSendEmailSTARTTLSHonorsAdvertisement(t *testing.T) {
 	if err == nil {
 		t.Fatal("fake server cannot complete a real TLS handshake; STARTTLS upgrade must fail")
 	}
-	close(srv.commands)
 	sawSTARTTLS := false
-	for verb := range srv.commands {
+	for _, verb := range srv.commands() {
 		if strings.HasPrefix(verb, "STARTTLS") {
 			sawSTARTTLS = true
 		}

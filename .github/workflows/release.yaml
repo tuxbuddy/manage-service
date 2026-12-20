@@ -36,14 +36,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # CHANGELOG --check 需要完整历史（按 tag 切段）
           fetch-depth: 0
           # 手动触发时按输入 tag 检出（tag 推送事件默认就是该 tag）
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -85,14 +85,14 @@ jobs:
         run: bash scripts/release-notes.sh "${{ steps.version.outputs.tag }}"
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: manage-service-${{ steps.version.outputs.tag }}
           path: dist/
           retention-days: 30
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: manage-service ${{ steps.version.outputs.tag }}
