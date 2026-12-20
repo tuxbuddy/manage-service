@@ -548,6 +548,17 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 				func(ctx context.Context) { appservices.Get().Vuln.RunScheduler(ctx, logger) })
 		})
 	}
+	// 基线定时扫描（TuxBuddy#35 一期）：baseline.scan_enabled 且 interval>0
+	// 才留调度 goroutine，缺省关=零触发零后台任务；热启用需重启。
+	// 多副本下走领导门，与 vuln 调度同语义（触发会写 ops 任务 + findings）。
+	if cfg.Baseline.ScanEnabled && cfg.Baseline.ScanIntervalHours > 0 {
+		interval := time.Duration(cfg.Baseline.ScanIntervalHours) * time.Hour
+		async.GoSafeLabeled("baseline-scan-scheduler", func() {
+			coord.Supervise(app.Context(),
+				coord.New("baseline-scan-scheduler", coord.LeaderTTL(interval)), interval,
+				func(ctx context.Context) { appservices.Get().Baseline.RunScheduler(ctx, logger) })
+		})
+	}
 	// issue #22：节点任务 requeue 有「读-改」竞态（双副本并发会把刚被
 	// 领取的任务打回 pending）⇒ 领导门。
 	async.GoSafeLabeled("node-task-reaper", func() {

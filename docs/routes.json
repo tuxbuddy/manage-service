@@ -1,17 +1,17 @@
 {
   "summary": {
-    "total": 393,
+    "total": 398,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "parity": 331
+      "parity": 336
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "manual": 331
+      "manual": 336
     },
     "by_domain": {
       "agent": 11,
@@ -24,6 +24,7 @@
       "artifact": 12,
       "audit": 14,
       "auth": 5,
+      "baseline": 5,
       "bpf_telemetry": 3,
       "command": 10,
       "command_extras": 3,
@@ -64,12 +65,12 @@
       "metrics-token": 1,
       "node-token": 6,
       "public": 24,
-      "user": 337
+      "user": 342
     },
     "by_risk": {
       "admin": 31,
-      "read": 187,
-      "write": 175
+      "read": 191,
+      "write": 176
     }
   },
   "routes": [
@@ -310,6 +311,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.AssignAgent"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/baselines",
+      "domain": "baseline",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAgentBaselineFindings"
     },
     {
       "method": "POST",
@@ -2252,6 +2266,58 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlerts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/baselines",
+      "domain": "baseline",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listBaselineFindings"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/baselines/scan",
+      "domain": "baseline",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.triggerBaselineScan"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/baselines/scans",
+      "domain": "baseline",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listBaselineScans"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/baselines/summary",
+      "domain": "baseline",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.baselineSummary"
     },
     {
       "method": "GET",

@@ -118,6 +118,18 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, 
 			}
 			return handler(ctx, agentID, typed.VulnFindings)
 		}
+		if typed.DataType == DataTypeBaselineFinding {
+			// 插件名与清单 name 逐字一致（拼写分裂是 vuln-scanner 的存量
+			// 教训：datachan 原样转发插件自编码帧）。
+			if typed.Plugin != "baseline-scanner" {
+				return 0, apperrors.BadRequest("baseline findings require plugin name baseline-scanner")
+			}
+			handler := baselineFindingsIngestHandler()
+			if handler == nil {
+				return 0, apperrors.InternalError("baseline findings handler is not wired")
+			}
+			return handler(ctx, agentID, typed.Attr, typed.BaselineFindings)
+		}
 		handler := typedIngestHandler()
 		if handler == nil {
 			return 0, apperrors.InternalError("typed telemetry handler is not wired")

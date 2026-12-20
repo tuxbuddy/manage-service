@@ -76,3 +76,29 @@ func vulnFindingsIngestHandler() VulnFindingsHandler {
 	defer vulnFindingsHandlerMu.RUnlock()
 	return vulnFindingsHandler
 }
+
+// BaselineFindingsHandler 处理一次基线插件发现上报（data_type 45，
+// manage-agent#126 baseline-scanner）。attr 是 PluginData.Attr（插件以
+// engine 标记本轮扫描引擎，空批次=该引擎全量清白）。返回入库（含对账
+// resolved）条数。
+type BaselineFindingsHandler func(ctx context.Context, agentID uint64,
+	attr map[string]string, findings []BaselinePluginFinding) (int, error)
+
+var (
+	baselineFindingsHandlerMu sync.RWMutex
+	baselineFindingsHandler   BaselineFindingsHandler
+)
+
+// SetBaselineFindingsHandler 装配基线发现委托（生产装配点 services.Init；
+// 测试可换装/复位 nil）。
+func SetBaselineFindingsHandler(handler BaselineFindingsHandler) {
+	baselineFindingsHandlerMu.Lock()
+	defer baselineFindingsHandlerMu.Unlock()
+	baselineFindingsHandler = handler
+}
+
+func baselineFindingsIngestHandler() BaselineFindingsHandler {
+	baselineFindingsHandlerMu.RLock()
+	defer baselineFindingsHandlerMu.RUnlock()
+	return baselineFindingsHandler
+}

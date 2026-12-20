@@ -43,6 +43,12 @@ const (
 	// manage-agent#123 vuln-scanner）。载荷=一次扫描的全量发现（控制面按
 	// 批次对账：不在最新批次里的旧发现自动 resolved）。
 	DataTypeVulnFinding = 44
+	// DataTypeBaselineFinding：安全基线扫描插件发现批次（TuxBuddy#35 一期，
+	// manage-agent#126 baseline-scanner）。载荷=一次扫描的全量不合规项
+	// （fail/warning/suggestion；控制面按批次对账，缺席即 resolved，空
+	// data 条目跳过——扫描无发现 ≠ 清空已有发现）。插件名必须
+	// baseline-scanner。
+	DataTypeBaselineFinding = 45
 )
 
 // UnsupportedDataTypeError 是未知 data_type 的可诊断错误（HTTP 层透出 4xx）。
@@ -52,7 +58,8 @@ type UnsupportedDataTypeError struct {
 
 func (e *UnsupportedDataTypeError) Error() string {
 	return fmt.Sprintf("unsupported plugin data_type %d (allowed: 0/1 legacy metrics, "+
-		"41 bpf histogram, 42 bpf kernel event, 43 relay open event, 44 vuln finding)", e.DataType)
+		"41 bpf histogram, 42 bpf kernel event, 43 relay open event, 44 vuln finding, "+
+		"45 baseline finding)", e.DataType)
 }
 
 // TypedItem 是一条归一化后的类型化遥测条目（校验已通过）。
@@ -102,6 +109,22 @@ type VulnPluginFinding struct {
 	Title     string `json:"title,omitempty"`
 }
 
+// BaselinePluginFinding 是 baseline-scanner 插件上报的一条不合规基线项
+// （data_type=45）。
+type BaselinePluginFinding struct {
+	// BaselineID 是规则稳定标识（oscap = 规则 id；lynis = 测试编号）。
+	BaselineID string `json:"baseline_id"`
+	// Title 是人类可读描述。
+	Title string `json:"title"`
+	// Severity HIGH/MEDIUM/LOW/UNKNOWN（未知值归 UNKNOWN 不拒收）。
+	Severity string `json:"severity,omitempty"`
+	// Engine 是引擎标识，白名单 oscap|lynis。
+	Engine string `json:"engine"`
+	// Remediation 修复建议（可选）；Category 类别（可选）。
+	Remediation string `json:"remediation,omitempty"`
+	Category    string `json:"category,omitempty"`
+}
+
 // TypedPayload 是一次上报的完整分流结果。
 type TypedPayload struct {
 	Plugin     string
@@ -114,6 +137,8 @@ type TypedPayload struct {
 	RelayOpenEvents []RelayOpenEvent
 	// 漏洞发现批次（data_type=44）。
 	VulnFindings []VulnPluginFinding
+	// 基线发现批次（data_type=45）。
+	BaselineFindings []BaselinePluginFinding
 }
 
 // DecodeTyped 解码并按 data_type 白名单分流。data_type 0/1（旧 MetricsData）
@@ -162,6 +187,18 @@ func DecodeTyped(raw []byte) (*TypedPayload, error) {
 			}
 		}
 		return out, nil
+	case DataTypeBaselineFinding:
+		for _, data := range shell.dataEntries {
+			findings, err := decodeBaselineFindings(data)
+			if err != nil {
+				return nil, err
+			}
+			out.BaselineFindings = append(out.BaselineFindings, findings...)
+			if len(out.BaselineFindings) > 1000 {
+				return nil, errors.New("baseline finding batch too large (max 1000)")
+			}
+		}
+		return out, nil
 	default:
 		return nil, &UnsupportedDataTypeError{DataType: shell.dataType}
 	}
@@ -193,6 +230,35 @@ func decodeVulnFindings(data []byte) ([]VulnPluginFinding, error) {
 		row.InstalledVersion = strings.TrimSpace(row.InstalledVersion)
 		if row.VulnerabilityID == "" || row.PackageName == "" || row.InstalledVersion == "" {
 			return nil, errors.New("vuln finding requires vulnerability_id, package_name and installed_version")
+		}
+		row.Severity = severityWord(row.Severity)
+	}
+	return findings, nil
+}
+
+// decodeBaselineFindings 解析一份 data 字节（JSON 对象数组，字段见
+// BaselinePluginFinding）；baseline_id/title/engine 必填，engine 白名单
+// oscap|lynis。空 data 条目跳过（返回 nil）——基线扫描「无发现」是合法
+// 批次语义，交给调用方决定是否清空对账（baseline 域跳过空批次的 resolved）。
+func decodeBaselineFindings(data []byte) ([]BaselinePluginFinding, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	var findings []BaselinePluginFinding
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&findings); err != nil {
+		return nil, errors.New("baseline findings payload is not valid JSON: " + err.Error())
+	}
+	for i := range findings {
+		row := &findings[i]
+		row.BaselineID = strings.TrimSpace(row.BaselineID)
+		row.Title = strings.TrimSpace(row.Title)
+		row.Engine = strings.ToLower(strings.TrimSpace(row.Engine))
+		if row.BaselineID == "" || row.Title == "" || row.Engine == "" {
+			return nil, errors.New("baseline finding requires baseline_id, title and engine")
+		}
+		if row.Engine != "oscap" && row.Engine != "lynis" {
+			return nil, errors.New("baseline finding engine must be oscap or lynis")
 		}
 		row.Severity = severityWord(row.Severity)
 	}

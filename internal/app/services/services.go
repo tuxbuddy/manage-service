@@ -12,6 +12,7 @@ import (
 	alertapp "github.com/tuxbuddy/manage-service/internal/app/alert"
 	artifactsvc "github.com/tuxbuddy/manage-service/internal/app/artifact"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
+	baselineapp "github.com/tuxbuddy/manage-service/internal/app/baseline"
 	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
 	commandsvc "github.com/tuxbuddy/manage-service/internal/app/command"
 	diagnosisapp "github.com/tuxbuddy/manage-service/internal/app/diagnosis"
@@ -65,6 +66,9 @@ type Services struct {
 	Relay *relaysvc.Service
 	// Vuln CVE 发现面（TuxBuddy#32 分期 1）：OSV 匹配 + 扫描调度（默认关）。
 	Vuln *vulnsvc.Service
+	// Baseline 安全基线面（TuxBuddy#35 一期）：ops plugin_action 触发 +
+	// data_type=45 发现对账（默认关）。
+	Baseline *baselineapp.Service
 }
 
 var loaded *Services
@@ -96,6 +100,7 @@ func Init() {
 		TopK:         toptelemetry.NewService(),
 		Relay:        relaysvc.NewService(agentSvc),
 		Vuln:         vulnsvc.NewService(opsSvc),
+		Baseline:     baselineapp.NewService(opsSvc),
 	}
 	// 内置资源 Provider 装配（#7 / #40）：agents（inventory → linux.host）
 	// 与 k8s（节点侧只读采集 → k8s.node / container.instance）。幂等：
@@ -111,6 +116,15 @@ func Init() {
 	plugindata.SetVulnFindingsHandler(
 		func(ctx context.Context, agentID uint64, findings []plugindata.VulnPluginFinding) (int, error) {
 			return loaded.Vuln.IngestPluginFindings(ctx, agentID, findings)
+		})
+
+	// 基线插件发现委托（data_type=45，manage-agent#126）：baseline-scanner
+	// 的全量发现按 agent+engine 对账入库（attr.engine 标记本轮扫描引擎）。
+	plugindata.SetBaselineFindingsHandler(
+		func(ctx context.Context, agentID uint64, attr map[string]string,
+			findings []plugindata.BaselinePluginFinding,
+		) (int, error) {
+			return loaded.Baseline.IngestPluginFindings(ctx, agentID, attr, findings)
 		})
 
 	// 统一 Task Domain 对账器装配（issue #3 / #9）：ops/diagnosis 域由

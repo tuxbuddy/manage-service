@@ -97,6 +97,9 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	// CVE 发现面（TuxBuddy#32 分期 1，issue #112）：列表/概览/扫描历史 +
 	// 手动触发（vuln.scan_enabled 门控）。
 	parityhttp.RegisterVuln(h)
+	// 安全基线面（TuxBuddy#35 一期，#116）：列表/概览/扫描历史 + 手动触发
+	// （baseline.scan_enabled 门控）。
+	parityhttp.RegisterBaseline(h)
 	// 远程终端（会话式 shell）：浏览器会话接口 + 主监听器上的 agent 拉取/回传面。
 	parityhttp.RegisterTerminal(h)
 	parityhttp.RegisterTerminalAgentMain(h)

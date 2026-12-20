@@ -373,6 +373,8 @@ var semanticActionRoutes = map[string]auditSemanticRoute{
 		model.SemanticVerificationCancel, "verification_task", "task_id"},
 	"POST /api/v1/verification-tasks/:task_id/retry": {
 		model.SemanticVerificationRetry, "verification_task", "task_id"},
+	"POST /api/v1/projects/:project_id/baselines/scan": {
+		model.SemanticBaselineScanTrigger, "baseline_scan", ""},
 }
 
 // legacyToken 按旧 tRPC 兼容层的取法提取控制台 token：优先 X-Token，

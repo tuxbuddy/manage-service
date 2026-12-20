@@ -351,17 +351,17 @@
 ## 全量路由清单统计（issue #13）
 
 <!-- route-inventory:begin 以下内容由 go test ./internal/transport/http/routeinv -update 生成，勿手改 -->
-清单文件：[`routes.json`](routes.json)（机器可读，共 393 条；每条含 method/path/domain/source/contract/auth/risk/listeners/handler）。
+清单文件：[`routes.json`](routes.json)（机器可读，共 398 条；每条含 method/path/domain/source/contract/auth/risk/listeners/handler）。
 采集方式：构造不监听端口的 Hertz 实例，调用与生产相同的 `cmd/server/bootstrap.RegisterMainRoutes/RegisterAgentRoutes` 遍历路由树；
 校验：`go test ./internal/transport/http/routeinv -run TestRoutesInventory`（CI 全量 `go test ./...` 覆盖），清单与实际注册不一致即判红；重新生成加 `-update`。
 
 | 来源 source | 路由数 | 契约 contract | 说明 |
 |---|---:|---|---|
 | idl | 52 | idl | `idl/*.proto` 定义 + hz 生成（gen/http） |
-| parity | 331 | manual | parity 层手写，契约只在代码里——IDL 迁移缺口 |
+| parity | 336 | manual | parity 层手写，契约只在代码里——IDL 迁移缺口 |
 | legacy-mirror | 4 | legacy-mirror | `/repo/*` 仓库文件镜像（mirror 包） |
 | infra | 6 | infra | 探活 / 构建版本 / Prometheus 指标 |
-| **合计** | **393** | | |
+| **合计** | **398** | | |
 
 按域（domain = handler 所在源文件/包，未命中规则即判红）：
 
@@ -377,6 +377,7 @@
 | artifact | 12 | manual=12 |
 | audit | 14 | manual=14 |
 | auth | 5 | idl=4 manual=1 |
+| baseline | 5 | manual=5 |
 | bpf_telemetry | 3 | manual=3 |
 | command | 10 | idl=10 |
 | command_extras | 3 | manual=3 |
@@ -411,9 +412,9 @@
 | verification | 5 | manual=5 |
 | vuln | 7 | manual=7 |
 
-鉴权分布：agent-token=23 inbound-token=2 metrics-token=1 node-token=6 public=24 user=337
+鉴权分布：agent-token=23 inbound-token=2 metrics-token=1 node-token=6 public=24 user=342
 
-风险分布：admin=31 read=187 write=175
+风险分布：admin=31 read=191 write=176
 
 <!-- route-inventory:end -->
 

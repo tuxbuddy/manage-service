@@ -79,6 +79,8 @@ type Config struct {
 	Alert AlertConfig `yaml:"alert"`
 	// Vuln CVE 发现面（TuxBuddy#32 分期 1）：扫描默认关，见 VulnConfig。
 	Vuln VulnConfig `yaml:"vuln"`
+	// Baseline 安全基线面（TuxBuddy#35 一期）：扫描默认关，见 BaselineConfig。
+	Baseline BaselineConfig `yaml:"baseline"`
 	// AgentRelease agent 自助升级清单发布面（manage-agent#38 M4）。
 	AgentRelease AgentReleaseConfig `yaml:"agent_release"`
 	// Nacos Nacos 配置面接入（issue #21 远程 dataId + 热更）。缺省零值 =
@@ -172,6 +174,23 @@ type VulnConfig struct {
 	// OcsaAPIURL OCSA 安全中心 API 基址（VULN_OCSA_API_URL，缺省官方
 	// https://security.opencloudos.tech/api/v1/vms/public-info）。
 	OcsaAPIURL string `yaml:"ocsa_api_url"`
+}
+
+// BaselineConfig 控制安全基线面的触发与对账（安全防护 epic 一期，
+// TuxBuddy#35 / manage-service#116）。
+//
+// 全部缺省关闭：ScanEnabled=false 时进程不产生任何基线扫描触发行为、
+// 零后台 goroutine（插件侧另有清单/配置双层默认关，控制面开关只管
+// 触发面）；基线列表/统计 API 无害常开（无数据即空列表）。
+type BaselineConfig struct {
+	// ScanEnabled 扫描触发总开关（BASELINE_SCAN_ENABLED，缺省 false）：
+	// 门控定时调度与手动触发接口（触发 = ops plugin_action，不新增
+	// agent 协议）。列表/详情/统计不受此开关影响。
+	ScanEnabled bool `yaml:"scan_enabled"`
+	// ScanIntervalHours 定时扫描周期（小时，BASELINE_SCAN_INTERVAL_HOURS，
+	// 缺省 0 = 不定时，只能手动触发）；仅 ScanEnabled=true 时生效。
+	// 热启用需重启进程（调度器随进程生命周期拉起，与 vuln 同语义）。
+	ScanIntervalHours int `yaml:"scan_interval_hours"`
 }
 
 // AIConfig 是会话附件的本地兼容存储配置（LLM/会话字段已随 #4 移除，
