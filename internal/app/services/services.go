@@ -5,6 +5,8 @@
 package services
 
 import (
+	"context"
+
 	"github.com/tuxbuddy/manage-service/internal/app/agent"
 	agentreleasesvc "github.com/tuxbuddy/manage-service/internal/app/agentrelease"
 	alertapp "github.com/tuxbuddy/manage-service/internal/app/alert"
@@ -103,6 +105,13 @@ func Init() {
 	// bpf 遥测委托（issue #8）：插件数据入口按 data_type 分流后，41/42
 	// 条目交给 BPF 服务入库。插件入口（HTTP + 旧 TCP 帧）共用同一委托。
 	plugindata.SetTypedHandler(loaded.BPF)
+
+	// 漏洞插件发现委托（data_type=44，manage-agent#123）：vuln-scanner 的
+	// 全量发现按 agent 对账入库。显式传 ctx，生命周期随请求。
+	plugindata.SetVulnFindingsHandler(
+		func(ctx context.Context, agentID uint64, findings []plugindata.VulnPluginFinding) (int, error) {
+			return loaded.Vuln.IngestPluginFindings(ctx, agentID, findings)
+		})
 
 	// 统一 Task Domain 对账器装配（issue #3 / #9）：ops/diagnosis 域由
 	// 各自 Service 直接实现（可注入节点侧状态查询）；command/repository

@@ -108,6 +108,16 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, 
 			}
 			return s.ingestRelayOpenEvents(agent, typed.RelayOpenEvents)
 		}
+		if typed.DataType == DataTypeVulnFinding {
+			if typed.Plugin != "vuln-scanner" {
+				return 0, apperrors.BadRequest("vuln findings require plugin name vuln-scanner")
+			}
+			handler := vulnFindingsIngestHandler()
+			if handler == nil {
+				return 0, apperrors.InternalError("vuln findings handler is not wired")
+			}
+			return handler(ctx, agentID, typed.VulnFindings)
+		}
 		handler := typedIngestHandler()
 		if handler == nil {
 			return 0, apperrors.InternalError("typed telemetry handler is not wired")

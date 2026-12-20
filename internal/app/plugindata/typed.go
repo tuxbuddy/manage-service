@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/tuxbuddy/manage-service/internal/app/bpfevent"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -38,6 +39,10 @@ const (
 	DataTypeBPFKernelEvent = 42
 	// DataTypeRelayOpenEvent：中继 OPEN 审计事件批次（manage-service#82）。
 	DataTypeRelayOpenEvent = 43
+	// DataTypeVulnFinding：漏洞扫描插件发现批次（TuxBuddy#32 分期 4，
+	// manage-agent#123 vuln-scanner）。载荷=一次扫描的全量发现（控制面按
+	// 批次对账：不在最新批次里的旧发现自动 resolved）。
+	DataTypeVulnFinding = 44
 )
 
 // UnsupportedDataTypeError 是未知 data_type 的可诊断错误（HTTP 层透出 4xx）。
@@ -47,7 +52,7 @@ type UnsupportedDataTypeError struct {
 
 func (e *UnsupportedDataTypeError) Error() string {
 	return fmt.Sprintf("unsupported plugin data_type %d (allowed: 0/1 legacy metrics, "+
-		"41 bpf histogram, 42 bpf kernel event, 43 relay open event)", e.DataType)
+		"41 bpf histogram, 42 bpf kernel event, 43 relay open event, 44 vuln finding)", e.DataType)
 }
 
 // TypedItem 是一条归一化后的类型化遥测条目（校验已通过）。
@@ -82,6 +87,21 @@ type RelayOpenEvent struct {
 	ObservedAt string `json:"observed_at"`
 }
 
+// VulnPluginFinding 是 vuln-scanner 插件上报的一条漏洞发现（data_type=44）。
+type VulnPluginFinding struct {
+	// VulnerabilityID 是扫描器漏洞主键（trivy = CVE 或 GHSA 等）。
+	VulnerabilityID  string `json:"vulnerability_id"`
+	CVEID            string `json:"cve_id,omitempty"`
+	PackageName      string `json:"package_name"`
+	InstalledVersion string `json:"installed_version"`
+	FixedVersion     string `json:"fixed_version,omitempty"`
+	// Severity 是扫描器输出的定性词（CRITICAL/HIGH/MEDIUM/LOW/UNKNOWN）。
+	Severity string `json:"severity"`
+	// Ecosystem 是发现来源标签（fs 扫描 = 扫描根路径，控制面展示用）。
+	Ecosystem string `json:"ecosystem,omitempty"`
+	Title     string `json:"title,omitempty"`
+}
+
 // TypedPayload 是一次上报的完整分流结果。
 type TypedPayload struct {
 	Plugin     string
@@ -92,6 +112,8 @@ type TypedPayload struct {
 	Items      []TypedItem
 	// 中继 OPEN 审计批次（data_type=43）。
 	RelayOpenEvents []RelayOpenEvent
+	// 漏洞发现批次（data_type=44）。
+	VulnFindings []VulnPluginFinding
 }
 
 // DecodeTyped 解码并按 data_type 白名单分流。data_type 0/1（旧 MetricsData）
@@ -116,6 +138,18 @@ func DecodeTyped(raw []byte) (*TypedPayload, error) {
 	case DataTypeUnspecified, DataTypeTMMetrics:
 		return nil, nil
 	case DataTypeBPFHistogram, DataTypeBPFKernelEvent:
+	case DataTypeVulnFinding:
+		for _, data := range shell.dataEntries {
+			findings, err := decodeVulnFindings(data)
+			if err != nil {
+				return nil, err
+			}
+			out.VulnFindings = append(out.VulnFindings, findings...)
+			if len(out.VulnFindings) > 2000 {
+				return nil, errors.New("vuln finding batch too large (max 2000)")
+			}
+		}
+		return out, nil
 	case DataTypeRelayOpenEvent:
 		for _, data := range shell.dataEntries {
 			events, err := decodeRelayOpenEventItems(data)
@@ -139,6 +173,45 @@ func DecodeTyped(raw []byte) (*TypedPayload, error) {
 		out.Items = append(out.Items, items...)
 	}
 	return out, nil
+}
+
+// decodeVulnFindings 解析一份 data 字节（JSON 对象数组，字段见
+// VulnPluginFinding）；漏洞 ID/包名/已装版本是必填，其余可选。
+func decodeVulnFindings(data []byte) ([]VulnPluginFinding, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	var findings []VulnPluginFinding
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&findings); err != nil {
+		return nil, errors.New("vuln findings payload is not valid JSON: " + err.Error())
+	}
+	for i := range findings {
+		row := &findings[i]
+		row.VulnerabilityID = strings.TrimSpace(row.VulnerabilityID)
+		row.PackageName = strings.TrimSpace(row.PackageName)
+		row.InstalledVersion = strings.TrimSpace(row.InstalledVersion)
+		if row.VulnerabilityID == "" || row.PackageName == "" || row.InstalledVersion == "" {
+			return nil, errors.New("vuln finding requires vulnerability_id, package_name and installed_version")
+		}
+		row.Severity = severityWord(row.Severity)
+	}
+	return findings, nil
+}
+
+// severityWord 归一扫描器严重度词；未知值落 UNKNOWN 不拒收。
+func severityWord(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "CRITICAL":
+		return "CRITICAL"
+	case "HIGH":
+		return "HIGH"
+	case "MEDIUM", "MODERATE":
+		return "MEDIUM"
+	case "LOW":
+		return "LOW"
+	}
+	return "UNKNOWN"
 }
 
 // decodeTypedItems 解析一份 data 字节（单 JSON 对象或对象数组）并逐条按

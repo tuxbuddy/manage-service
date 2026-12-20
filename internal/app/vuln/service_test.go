@@ -9,6 +9,7 @@ import (
 	"time"
 
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
+	"github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	"github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
@@ -400,4 +401,55 @@ func TestFixPlanAndRemediate(t *testing.T) {
 	if _, _, err := svc.Remediate(ctx, admin, rpmAgent, nil); err == nil {
 		t.Fatal("empty selection must be rejected")
 	}
+}
+
+// 插件发现入库（#123）：全量对账——首轮新增、二轮续在、缺失 resolved；
+// 跨 agent 的 finding key 隔离。
+func TestIngestPluginFindings(t *testing.T) {
+	svc, admin, projectID, _ := newVulnTestEnv(t, func(_ http.ResponseWriter, _ *http.Request) {
+		t.Error("plugin ingestion must not call OSV")
+	})
+	agentID := seedAgent(t, svc, projectID, "ubuntu", "24.04", []model.InstancePackage{
+		{Name: "curl", Version: "8.5.0", Release: "1", Arch: "amd64", Source: "deb"},
+	})
+	ctx := context.Background()
+
+	batch := func(ids ...string) []plugindata.VulnPluginFinding {
+		out := make([]plugindata.VulnPluginFinding, 0, len(ids))
+		for _, id := range ids {
+			out = append(out, plugindata.VulnPluginFinding{
+				VulnerabilityID: id, PackageName: "golang.org/x/net",
+				InstalledVersion: "v0.20.0", FixedVersion: "v0.23.0",
+				Severity: "HIGH", Ecosystem: "/srv/app/go", Title: "HTTP/2 flood",
+			})
+		}
+		return out
+	}
+
+	n, err := svc.IngestPluginFindings(ctx, agentID, batch("CVE-2026-1111", "CVE-2026-2222"))
+	if err != nil || n != 2 {
+		t.Fatalf("first ingest = %d (err %v), want 2", n, err)
+	}
+	rows, err := svc.vulns.ListForAgent(ctx, agentID, true, 0)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("rows = %d (err %v), want 2", len(rows), err)
+	}
+	if rows[0].Source != "plugin-trivy" || rows[0].Severity != "HIGH" || rows[0].FixedVersion != "v0.23.0" {
+		t.Fatalf("row = %+v", rows[0])
+	}
+
+	// 二轮只报一条：另一条对账 resolved。
+	if _, err := svc.IngestPluginFindings(ctx, agentID, batch("CVE-2026-1111")); err != nil {
+		t.Fatalf("second ingest: %v", err)
+	}
+	remaining, err := svc.vulns.ListForAgent(ctx, agentID, true, 0)
+	if err != nil || len(remaining) != 1 || remaining[0].VulnerabilityID != "CVE-2026-1111" {
+		t.Fatalf("remaining = %v (err %v)", remaining, err)
+	}
+
+	// 未知 agent 拒绝。
+	if _, err := svc.IngestPluginFindings(ctx, 99999, batch("CVE-1")); err == nil {
+		t.Fatal("unknown agent must be rejected")
+	}
+	_ = admin
 }

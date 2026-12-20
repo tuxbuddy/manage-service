@@ -52,3 +52,27 @@ func countUnknownDataType() {
 	})
 	unknownDataTypeCounter.Inc()
 }
+
+// VulnFindingsHandler 处理一次漏洞插件发现上报（data_type 44，
+// manage-agent#123 vuln-scanner）。返回入库（含对账 resolved）条数。
+type VulnFindingsHandler func(ctx context.Context, agentID uint64,
+	findings []VulnPluginFinding) (int, error)
+
+var (
+	vulnFindingsHandlerMu sync.RWMutex
+	vulnFindingsHandler   VulnFindingsHandler
+)
+
+// SetVulnFindingsHandler 装配漏洞发现委托（生产装配点 services.Init；
+// 测试可换装/复位 nil）。
+func SetVulnFindingsHandler(handler VulnFindingsHandler) {
+	vulnFindingsHandlerMu.Lock()
+	defer vulnFindingsHandlerMu.Unlock()
+	vulnFindingsHandler = handler
+}
+
+func vulnFindingsIngestHandler() VulnFindingsHandler {
+	vulnFindingsHandlerMu.RLock()
+	defer vulnFindingsHandlerMu.RUnlock()
+	return vulnFindingsHandler
+}

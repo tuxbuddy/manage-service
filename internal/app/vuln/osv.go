@@ -197,14 +197,17 @@ func packageVersion(pkgVersion, pkgRelease string) string {
 }
 
 // normalizeSeverity 归一 OSV 的严重度表达为 CRITICAL/HIGH/MEDIUM/LOW/UNKNOWN。
-// 优先 database_specific.severity（Debian/Ubuntu/Rocky 系公告常见）；
-// 没有则落 UNKNOWN——不本地算 CVSS 分（引评分库 vs UNKNOWN 是 TuxBuddy#32 D2）。
+// 优先级：database_specific.severity 词汇 → severity[] 里 CVSS_V3 向量本地
+// 算 base score 分档（D2 决策落地，cvss.go）→ UNKNOWN 兜底。
 func normalizeSeverity(vuln *osvVuln) string {
 	if vuln == nil {
 		return "UNKNOWN"
 	}
 	if raw, ok := vuln.DatabaseSpecific["severity"].(string); ok {
 		return severityBucket(raw)
+	}
+	if bucket := severityFromOSV(vuln); bucket != "" {
+		return bucket
 	}
 	return "UNKNOWN"
 }

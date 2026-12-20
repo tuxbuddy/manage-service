@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
+	"github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -728,4 +729,48 @@ func wrapDB(err error) error {
 		return apperrors.NotFound("record not found")
 	}
 	return apperrors.WrapDB(err)
+}
+
+// IngestPluginFindings 接收 vuln-scanner 插件（data_type=44）上报的一次
+// 扫描全量发现：按 agent 归属落 findings（source=plugin-trivy）并与存量
+// 对账——不在最新批次里的旧发现自动 resolved（TuxBuddy#32 分期 4，#123）。
+// 返回入库条数。上限 2000 与 plugindata 解码侧一致。
+func (s *Service) IngestPluginFindings(ctx context.Context, agentID uint64,
+	findings []plugindata.VulnPluginFinding,
+) (int, error) {
+	agent, err := s.agents.GetByID(ctx, agentID)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return 0, apperrors.NotFound("agent not found")
+		}
+		return 0, wrapDB(err)
+	}
+	if len(findings) > 2000 {
+		findings = findings[:2000]
+	}
+	now := s.nowFn().UTC()
+	candidates := make(map[findingKey]*model.VulnerabilityFinding, len(findings))
+	for _, item := range findings {
+		key := findingKey{agentID, item.VulnerabilityID, item.PackageName, item.InstalledVersion}
+		if _, exists := candidates[key]; exists {
+			continue
+		}
+		candidates[key] = &model.VulnerabilityFinding{
+			ProjectID: agent.ProjectID, AgentID: agentID,
+			VulnerabilityID: item.VulnerabilityID, CVEID: item.CVEID,
+			Summary:          strings.TrimSpace(item.Title),
+			Severity:         item.Severity,
+			PackageName:      item.PackageName,
+			InstalledVersion: item.InstalledVersion,
+			FixedVersion:     item.FixedVersion,
+			Ecosystem:        item.Ecosystem, Source: "plugin-trivy",
+			Status:      model.VulnStatusOpen,
+			FirstSeenAt: now, LastSeenAt: now, CreatedAt: now, UpdatedAt: now,
+		}
+	}
+	stats, err := s.reconcileFindings(ctx, agentID, candidates, now)
+	if err != nil {
+		return 0, err
+	}
+	return int(stats.found), nil
 }
