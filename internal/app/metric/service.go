@@ -571,14 +571,31 @@ func (s *Service) Aggregate(ctx context.Context, operator *model.User, q Query,
 		rows, err = s.ch.Aggregate(ctx, agentIDs, strings.TrimSpace(q.Metric),
 			q.From, q.To, stepSec, limit)
 	} else if storedStep, ok := s.rollupLayerFor(int64(q.To.Sub(q.From).Seconds())); ok {
-		// 轻量分层：窗口超过原始保留窗口时整段走 rollup 层（简易监控去
-		// ClickHouse，见 rollup.go）。avg 按样本数加权（rollup 表存 sum/cnt）。
+		// 轻量分层：窗口超过原始保留窗口时主体走 rollup 层（简易监控去
+		// ClickHouse，见 rollup.go）；尾窗（原始保留窗口内）用原始层补齐最新
+		// 数据——rollup 封口有巡检+宽限滞后，不拼接会让「最近几分钟」缺数。
 		agentIDs, aerr := s.projectAgentIDs(ctx, q.ProjectID, q.AgentID)
 		if aerr != nil {
 			return nil, coverage, aerr
 		}
 		rows, err = s.metrics.AggregateRollup(ctx, agentIDs, strings.TrimSpace(q.Metric),
 			q.From, q.To, storedStep, stepSec, limit)
+		if err == nil {
+			raw := rawRetentionSeconds()
+			if raw > 0 {
+				tailFrom := q.To.Add(-time.Duration(raw) * time.Second)
+				if tailFrom.Before(q.From) {
+					tailFrom = q.From
+				}
+				if tailFrom.Before(q.To) {
+					tailRows, terr := s.metrics.Aggregate(ctx, q.ProjectID, q.AgentID,
+						strings.TrimSpace(q.Metric), tailFrom, q.To, stepSec, limit)
+					if terr == nil {
+						rows = mergeRollupWithRawTail(rows, tailRows)
+					}
+				}
+			}
+		}
 	} else {
 		rows, err = s.metrics.Aggregate(ctx, q.ProjectID, q.AgentID, strings.TrimSpace(q.Metric),
 			q.From, q.To, stepSec, limit)

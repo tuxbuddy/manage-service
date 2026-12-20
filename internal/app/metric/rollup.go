@@ -12,11 +12,13 @@ package metric
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	"github.com/oekit/logx"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 )
 
 var (
@@ -165,3 +167,27 @@ func (s *Service) rollupPurge() {
 
 // purgeBatchSize 单批清理的原始样本行数（测试可注入小值验证分批循环）。
 var purgeBatchSize = 5000
+
+// mergeRollupWithRawTail 桶级合并：原始层优先（更新鲜、未降精度），
+// rollup 只补原始层没有的桶；结果按桶升序。
+func mergeRollupWithRawTail(rollup, raw []dao.AggregateRow) []dao.AggregateRow {
+	if len(raw) == 0 {
+		return rollup
+	}
+	if len(rollup) == 0 {
+		return raw
+	}
+	rawByBucket := make(map[int64]dao.AggregateRow, len(raw))
+	for _, row := range raw {
+		rawByBucket[row.Bucket] = row
+	}
+	merged := make([]dao.AggregateRow, 0, len(rollup)+len(raw))
+	merged = append(merged, raw...)
+	for _, row := range rollup {
+		if _, ok := rawByBucket[row.Bucket]; !ok {
+			merged = append(merged, row)
+		}
+	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].Bucket < merged[j].Bucket })
+	return merged
+}

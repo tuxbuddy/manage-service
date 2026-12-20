@@ -149,14 +149,18 @@ func TestAggregateLayerSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("aggregate long window: %v", err)
 	}
-	if len(points) != 2 {
-		t.Fatalf("expected 2 rollup points, got %+v", points)
+	// 补尾拼接：rollup 两个旧桶 + 原始层尾窗（10 分钟前的新鲜样本）一个桶。
+	if len(points) != 3 {
+		t.Fatalf("expected 3 points (2 rollup + 1 raw tail), got %+v", points)
 	}
 	if points[0].Avg != 50 || points[0].Count != 10 || points[1].Avg != 70 || points[1].Count != 5 {
 		t.Fatalf("rollup points wrong: %+v", points)
 	}
-	if coverage.To < b0+300 {
-		t.Fatalf("coverage should end at rollup buckets: %+v", coverage)
+	if points[2].Avg != 42 || points[2].Count != 1 {
+		t.Fatalf("raw tail point wrong: %+v", points[2])
+	}
+	if coverage.To < points[2].Bucket {
+		t.Fatalf("coverage should end at raw tail bucket: %+v", coverage)
 	}
 
 	// 短窗口（30m ≤ 原始窗口）→ 原始层：新鲜样本可见。
