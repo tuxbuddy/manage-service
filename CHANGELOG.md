@@ -3,6 +3,78 @@
 > 本文件由 `scripts/gen-changelog.sh` 从 git tag + 提交信息自动生成，请勿手工编辑。
 > 发版流程见 docs/RELEASE.md：`--new vX.Y.Z` 生成待发版段 → 提交 → 立刻打 tag。
 
+## [v0.3.0] - 2026-12-20
+
+### 新增
+
+- rollup 长窗口补尾拼接——原始层补齐最新几分钟（封口滞后不可缺数） (b47dee7)
+- CVSS v3 本地算分(D2)+ 插件发现入库面(data_type=44,#123) (7e54b36)
+- OCSA 公告源接入器——OpenCloudOS CSAF v2 拉取+本地匹配(TuxBuddy#32 分期 3,#113) (128a423)
+- CVE 修复面——FixPlan 按包聚合预览 + Remediate 走 ops package_install 双门控下发(TuxBuddy#32 分期 2,#114) (cb94a5a)
+- CVE 发现面——OSV querybatch 匹配引擎+扫描调度(默认关)+ parity 5 路由(TuxBuddy#32 分期 1,#112) (0966128)
+- 上游模板多发行版扩展——内置模板种子化(18 条 OpenCloudOS/CentOS Stream/Rocky/Alma/EPEL/麒麟 V10/Ubuntu/Debian)+ supported_versions/architectures 字段 + 内置行只读守卫 + 预检 rpm 族扩 rocky/almalinux/kylin/fedora + legacy 适配层透出数组 (ee1b2bb)
+- 仓库任务投影补齐、output 长轮询、会话级 JWT 复用 (#21 #95 #100) (2e305c9)
+- 接入 oekit 新驱动/元数据/JWKS 能力并移除 go-oidc 依赖 (e633460)
+- 指标规则聚合下推与持续语义、告警契约修复、通知异步化 (#94 #97 #92) (1a2d880)
+- single-node local map cache fallback when Redis is unset (e97ff44)
+- 轻量分层存储（rollup+latest+分批清理），简易监控零额外组件 (49cdf48)
+
+### 修复
+
+- 多副本两单——种子并发兜底(#110)+ 防爆破/用户缓存跨副本共享(#111) (92d0d43)
+- 兼容面下线收尾——race 显式包列表去 tcp 换 vuln/plugindata、run-real 脚本 migrate-legacy 段改注、allowlist 备注、bootstrap gofmt (a793dc1)
+- oidc_provider resp.Body.Close 补错误检查——e633460 新增代码 errcheck 红灯 (4cabdae)
+- 收敛 lint——测试补错误检查、文案 fmt.Fprintf、移除已被多渠道面取代的 webhookNotifier 构造（webhook 类型保留供测试注入） (340efd5)
+- 任务终态巡检 (status, updated_at|finished_at) 复合索引、emitted 有界去重与巡检抖动 (#101) (73a3fa8)
+- LeaseTargets 改造为事务外 SELECT + 事务内 CAS、DAO 纯读事务静态检查 (#99) (dd1ee53)
+- agent 监听器请求体上限可配、非上传路由 Content-Length 早拒、CRL 响应进程内缓存 (#102) (8af73d2)
+- 输入投递租约+确认防丢命令、会话属主鉴权、创建会话节点门禁与浏览器轮询空闲口径 (#96) (df26b33)
+- 轮询路径固定开销——空闲清理移入后台巡检、令牌鉴权缓存、长轮询与终端限流拆分 (#95) (27065a4)
+- 修复 bpf 两表 ObservedAt 加索引时截断的结构体标签——json tag 被吞进 gorm tag 导致 API 输出 PascalCase，openapi 契约快照与 parity 用例双红 (f064882)
+- 保留期清理分批、webhook 业务码按渠道区分、SMTP 超时预算、会话续期节流 (#93 #92 #98 #100) (aef44e5)
+- 修复 PG rollup 冲突表达式、Overview SQL 聚合与 perf1000 观测 (#89 #90 #91) (2ab8fb1)
+- rollup 测试跨小时边界抖动与 ineffassign（lint 门禁） (0d9250d)
+- 克隆 machine-id 按 MAC 隔离身份，消除共享 agent_uuid 令牌互踢 (#88) (0053450)
+- bootstrap.go import 排序（gofmt 门禁） (61bdb14)
+
+### 性能
+
+- Redis 节流心跳 DB 持久化，降低 agents UPDATE 写放大 (#107) (70e28e3)
+- Redis 共享 agent 鉴权缓存与多副本即时失效 (#106) (901204c)
+- 热点路径窄字段查询与告警项目级复用 (#105) (65e2eb6)
+- 审计批量落库扩容与指标上报 TTL 缓存 (#103 #104) (6f76d39)
+
+### 重构
+
+- 上游红利两则——OSV 重试收敛 retry.DoValue + 认证缓存 EvictLRU (e2e8c46)
+- 兼容面整体下线——legacytrpc/legacy TCP 网关/迁移工具/探针全删(吃改进红利) (78a146a)
+- route sqlite via oekit gormx and avoid direct go-redis import (c100260)
+- oekit breaker 熔断降级 + miniredis 故障恢复测试 (#108) (2d6ed36)
+
+### 测试
+
+- 只读事务静态检查合并后收回 metric.go/alert.go 豁免，补链式写动词 (23d051d)
+
+### 杂项
+
+- 版本矩阵同步 pkg v0.84.0（随 bump 同批，deps-drift 门禁要求；证据=全仓测试绿 + CI 重跑） (6609ee8)
+- pkg v0.83.0 → v0.84.0（oekit BOM 对齐，缓存 EvictLRU/CloneOnRead/GetEx 能力面可用） (be6ea11)
+- 同步契约快照（并行提交的处理函数注释漂移） (f282e2f)
+- 切换到 oekit 正式版本（gormx v0.18.0 / kitex v0.12.0 / redisx v0.21.0 / authx v0.20.0） (9b69b5c)
+- 契约快照同步 TaskItem 投影字段与 output wait_ms 参数 (28c554c)
+
+### 其他
+
+- auth_throttle.go gofmt (b3fbbac)
+- 删未用的 fullAdvisoryRef(golangci unused) (6b3b1b4)
+- staticcheck S1011——names 循环 append 换展开(FixPlan) (4abde69)
+- gofmt（auth 会话/服务两文件对齐） (a0c4594)
+- gofmt（TouchIntervalSec 对齐与 purge_test 注释） (667070b)
+
+### 其他
+
+- Merge feat/service-alert: #94/#97/#92 告警域深度修复 (37d8d8b)
+
 ## [v0.2.0] - 2026-12-19
 
 ### 新增
