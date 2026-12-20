@@ -1151,6 +1151,10 @@ func Load() (*Config, error) {
 			OcsaEnabled:         parseBoolDefault("VULN_OCSA_ENABLED", false),
 			OcsaAPIURL:          strings.TrimRight(config.Get("VULN_OCSA_API_URL"), "/"),
 		},
+		Baseline: BaselineConfig{
+			ScanEnabled:       parseBoolDefault("BASELINE_SCAN_ENABLED", false),
+			ScanIntervalHours: config.GetIntWithDefault("BASELINE_SCAN_INTERVAL_HOURS", 0),
+		},
 		ClickHouse: ClickHouseConfig{
 			URL:      strings.TrimRight(config.Get("CLICKHOUSE_URL"), "/"),
 			Database: config.GetStringWithDefault("CLICKHOUSE_DATABASE", "msg_etl"),
