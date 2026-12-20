@@ -298,6 +298,7 @@ func (s *Service) executeScan(ctx context.Context, run *model.BaselineScanRun, t
 		truncated, _ := stringx.TruncBytes(message, 512)
 		fields := map[string]any{
 			"status": status, "message": truncated, "finished_at": now,
+			"ops_task_id": run.OpsTaskID,
 			"agents_total": run.AgentsTotal, "agents_scanned": run.AgentsScanned,
 			"agents_failed": run.AgentsFailed,
 		}
