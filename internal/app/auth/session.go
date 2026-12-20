@@ -13,7 +13,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -284,7 +283,7 @@ func (s *Service) ValidateSession(ctx context.Context, sid string) (*Session, *m
 			return unauthorized()
 		}
 	}
-	user, err := s.userCache.GetOrLoad(ctx, strconv.FormatUint(rec.UserID, 10))
+	user, err := s.loadAuthUserCached(ctx, rec.UserID)
 	if err != nil {
 		return nil, nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}

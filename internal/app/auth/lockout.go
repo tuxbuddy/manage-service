@@ -21,8 +21,12 @@
 package auth
 
 import (
+	"context"
 	"sync"
 	"time"
+
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 const (
@@ -86,8 +90,11 @@ type lockoutReset struct {
 // loginThrottle 登录防爆破分层节流（进程内；多副本部署下各副本独立计数，
 // 与会话存储同款的单副本语义——见 session.go 包头的多副本注意）。
 type loginThrottle struct {
-	mu        sync.Mutex
-	entries   map[string]*lockoutEntry
+	mu      sync.Mutex
+	entries map[string]*lockoutEntry
+	// store 非空 = 跨副本 DB 共享模式（issue #111）：状态以 auth_login_throttle
+	// 行为权威副本；nil = 进程内 map（单副本/测试形态，既有行为不变）。
+	store     throttleStore
 	threshold int
 	window    time.Duration
 	lockDur   time.Duration
@@ -99,8 +106,26 @@ type loginThrottle struct {
 	ops int
 }
 
+// throttleStore 是跨副本模式的持久化面（DB 实现见 dao.AuthThrottleRepository）。
+type throttleStore interface {
+	Get(ctx context.Context, username string) (*authThrottleState, error)
+	Upsert(ctx context.Context, st *authThrottleState) error
+	Delete(ctx context.Context, username string) error
+}
+
+// authThrottleState 是一行节流状态的包内视图（字段与 DB 模型一一对应）。
+type authThrottleState struct {
+	Username    string
+	WindowStart time.Time
+	FailCount   int
+	NextAllowed time.Time
+	LockedUntil time.Time
+	Strikes     int
+	LastStrike  time.Time
+}
+
 // newLoginThrottle 构造分层节流；非法参数回落缺省（阈值至少 1、窗口与
-// 首回合锁定时长必须为正）。
+// 首回合锁定时长必须为正）。store 非 nil 时启用跨副本 DB 共享模式。
 func newLoginThrottle(threshold int, window, lockDuration time.Duration) *loginThrottle {
 	if threshold < 1 {
 		threshold = defaultLockoutThreshold
@@ -134,6 +159,9 @@ func (t *loginThrottle) clock() time.Time {
 // 429 + Retry-After（不进入密码验证）。闸门是唯一在验证前拦截的层——
 // 锁定回合不在此拦截，正确密码由此在锁定期内照常登录成功（issue #71 判据 2）。
 func (t *loginThrottle) gate(key string) (time.Duration, bool) {
+	if t.store != nil {
+		return t.gateDB(key)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e, ok := t.entries[key]
@@ -154,6 +182,9 @@ func (t *loginThrottle) gate(key string) (time.Duration, bool) {
 // recordFailure 记一次密码错误：刷新递增延迟闸门；达阈值进入（或续在）
 // 锁定回合。只对已存在的用户名调用（登录路径已确认用户存在）。
 func (t *loginThrottle) recordFailure(key string) lockoutOutcome {
+	if t.store != nil {
+		return t.recordFailureDB(key)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.clock()
@@ -204,6 +235,9 @@ func (t *loginThrottle) recordFailure(key string) lockoutOutcome {
 
 // reset 成功登录清零：删除条目并报告此前是否处于锁定/闸门（解锁审计判据）。
 func (t *loginThrottle) reset(key string) lockoutReset {
+	if t.store != nil {
+		return t.resetDB(key)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e, ok := t.entries[key]
@@ -267,4 +301,118 @@ func (t *loginThrottle) sweepLocked(now time.Time) {
 			delete(t.entries, key)
 		}
 	}
+}
+
+// ---- 跨副本 DB 共享模式（issue #111）----
+//
+// 决策阶梯与本地模式完全同构（递增延迟→阈值锁定→回合升级→成功清零），
+// 差异只在状态存放：本地是进程内 map，DB 模式是 auth_login_throttle 行
+// （多副本共享同一份记账，绕开单副本阈值不再可能）。滑动窗口用
+// 「窗口起点 + 计数」表达（窗口过期即计数清零重来），与本地样本列表的
+// 计数语义等价。
+
+func (t *loginThrottle) gateDB(key string) (time.Duration, bool) {
+	ctx := context.Background()
+	st, err := t.store.Get(ctx, key)
+	if err != nil || st == nil {
+		return 0, false
+	}
+	now := t.clock()
+	if remain := st.NextAllowed.Sub(now); remain > 0 {
+		return remain, true
+	}
+	return 0, false
+}
+
+func (t *loginThrottle) recordFailureDB(key string) lockoutOutcome {
+	ctx := context.Background()
+	now := t.clock()
+	st, err := t.store.Get(ctx, key)
+	if err != nil {
+		// 存储故障 fail-open：放行本次验证（与本地容量护栏同约定）。
+		return lockoutOutcome{}
+	}
+	if st == nil {
+		st = &authThrottleState{Username: key}
+	}
+	// 滑动窗口：过期即计数清零重来。
+	if st.WindowStart.IsZero() || now.Sub(st.WindowStart) > t.window {
+		st.WindowStart = now
+		st.FailCount = 0
+	}
+	if st.WindowStart.IsZero() {
+		st.WindowStart = now
+	}
+	st.FailCount++
+	n := st.FailCount
+	outcome := lockoutOutcome{}
+	if n >= t.threshold || now.Before(st.LockedUntil) {
+		outcome.locked = true
+		outcome.remain = st.LockedUntil.Sub(now)
+		outcome.level = st.Strikes
+		if !now.Before(st.LockedUntil) {
+			if st.LastStrike.IsZero() || now.Sub(st.LastStrike) > lockoutStrikeTTL {
+				st.Strikes = 0
+			}
+			st.Strikes++
+			st.LastStrike = now
+			st.LockedUntil = now.Add(t.lockDurationFor(st.Strikes))
+			outcome.triggered = true
+			outcome.remain = st.LockedUntil.Sub(now)
+			outcome.level = st.Strikes
+		}
+		st.NextAllowed = now.Add(t.delayCap)
+	} else {
+		st.NextAllowed = now.Add(t.delay(n))
+	}
+	st.WindowStart = st.WindowStart.UTC()
+	st.NextAllowed = st.NextAllowed.UTC()
+	st.LockedUntil = st.LockedUntil.UTC()
+	st.LastStrike = st.LastStrike.UTC()
+	if err := t.store.Upsert(ctx, st); err != nil {
+		// 写失败 fail-open（本次放行），下次失败再记账。
+		return lockoutOutcome{}
+	}
+	return outcome
+}
+
+func (t *loginThrottle) resetDB(key string) lockoutReset {
+	ctx := context.Background()
+	st, err := t.store.Get(ctx, key)
+	res := lockoutReset{}
+	if err == nil && st != nil {
+		now := t.clock()
+		res.locked = now.Before(st.LockedUntil)
+		res.gated = now.Before(st.NextAllowed)
+	}
+	_ = t.store.Delete(ctx, key)
+	return res
+}
+
+// throttleDB 是 throttleStore 的 DB 适配（dao 行模型 ↔ 包内视图解耦，
+// 避免包内决策逻辑直接依赖 gorm 模型字段）。
+type throttleDB struct{ repo *dao.AuthThrottleRepository }
+
+func (a throttleDB) Get(ctx context.Context, username string) (*authThrottleState, error) {
+	row, err := a.repo.Get(ctx, username)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	return &authThrottleState{
+		Username: row.Username, WindowStart: row.WindowStart, FailCount: row.FailCount,
+		NextAllowed: row.NextAllowed, LockedUntil: row.LockedUntil,
+		Strikes: row.Strikes, LastStrike: row.LastStrike,
+	}, nil
+}
+
+func (a throttleDB) Upsert(ctx context.Context, st *authThrottleState) error {
+	return a.repo.Upsert(ctx, &model.AuthLoginThrottle{
+		Username: st.Username, WindowStart: st.WindowStart, FailCount: st.FailCount,
+		NextAllowed: st.NextAllowed, LockedUntil: st.LockedUntil,
+		Strikes: st.Strikes, LastStrike: st.LastStrike, UpdatedAt: time.Now().UTC(),
+	})
+}
+
+func (a throttleDB) Delete(ctx context.Context, username string) error {
+	return a.repo.Delete(ctx, username)
 }

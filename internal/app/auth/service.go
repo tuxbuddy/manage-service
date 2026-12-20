@@ -49,8 +49,16 @@ type Service struct {
 	usingDevKey bool
 
 	// userCache 认证用户行的进程内缓存（SingleFlight 合并回源防击穿）。
-	// 命中返回共享引用，调用方一律只读；用户变更经 InvalidateAuthCache 失效。
-	userCache *cache.SingleFlightCache[model.User]
+	// 条目带加载时的跨副本代际戳（issue #111）：代际变化即视为过期回源；
+	// 用户变更经 InvalidateAuthCache 失效（本地立即 + 跨副本 ≤5s）。
+	userCache *cache.SingleFlightCache[authUserEntry]
+	// authGenMu/authGenCached/authGenAt 是跨副本代际的 5s 读缓存
+	// （认证路径每次都要比代际，不能每次打库）。
+	authGenMu     sync.Mutex
+	authGenCached int64
+	authGenAt     time.Time
+	// authGenTTL 代际轮询缓存窗口（缺省 5s；测试可置 0 直读）。
+	authGenTTL time.Duration
 	// lockout 登录防爆破分层节流（issue #71）：递增延迟闸门 → 阈值短时锁定
 	// → 屡犯阶梯升级；锁定回合不拦截正确密码（见 lockout.go）。
 	lockout *loginThrottle
@@ -127,14 +135,16 @@ func NewService() *Service {
 		serviceAccounts: dao.NewServiceAccountRepository(),
 		oidc:            cfg.OIDC,
 		// 分层节流（issue #71）：duration为首回合锁定时长，后续回合按
-		// 60s→5m→15m 阶梯升级（见 lockout.go）。
+		// 60s→5m→15m 阶梯升级（见 lockout.go）；状态落 DB 跨副本共享
+		// （issue #111，单副本行为不变）。
 		lockout: newLoginThrottle(threshold, window, duration),
 		audit:   auditsvc.NewService(),
 	}
-	svc.userCache = cache.NewSingleFlightCache(cache.NewLocalCache(cache.LocalConfig[model.User]{
+	svc.lockout.store = throttleDB{repo: dao.NewAuthThrottleRepository()}
+	svc.userCache = cache.NewSingleFlightCache(cache.NewLocalCache(cache.LocalConfig[authUserEntry]{
 		TTL:     authCacheTTL,
 		MaxSize: 4096,
-		Source:  svc.loadAuthUser,
+		Source:  svc.loadAuthUserEntry,
 		// 用户不存在走 null marker 防穿透；被删用户 30 秒内不重复打库。
 		NullTTL: authCacheTTL,
 	}))
@@ -418,7 +428,7 @@ func (s *Service) AuthenticateWithMeta(ctx context.Context, token string) (*mode
 	if err != nil {
 		return nil, meta, apperrors.Unauthorized("invalid token subject")
 	}
-	user, err := s.userCache.GetOrLoad(ctx, strconv.FormatUint(uid, 10))
+	user, err := s.loadAuthUserCached(ctx, uid)
 	if err != nil {
 		return nil, meta, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
@@ -477,27 +487,92 @@ func (s *Service) revokeAllForUser(ctx context.Context, userID uint64) int {
 	return s.revocations.revokeUser(ctx, userID, s.ttl)
 }
 
-// loadAuthUser 是认证缓存（SingleFlightCache）的回源函数。
-// 用户不存在返回 (nil, nil)：LocalCache 缓存 null marker（TTL=authCacheTTL）
+// authUserEntry 是缓存条目：用户行 + 加载时的跨副本代际戳（issue #111）。
+type authUserEntry struct {
+	user *model.User
+	gen  int64
+}
+
+// loadAuthUserEntry 是认证缓存的回源函数（条目携带当前代际）。
+// 用户不存在返回 user=nil：LocalCache 缓存 null marker（TTL=authCacheTTL）
 // 防穿透，被删用户的令牌不会反复打库。
-func (s *Service) loadAuthUser(ctx context.Context, key string) (*model.User, error) {
+func (s *Service) loadAuthUserEntry(ctx context.Context, key string) (*authUserEntry, error) {
 	uid, parseErr := strconv.ParseUint(key, 10, 64)
 	if parseErr != nil {
-		return nil, nil
+		return &authUserEntry{gen: s.currentAuthGen(ctx)}, nil
 	}
 	user, err := s.users.GetByID(ctx, uid)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
+			return &authUserEntry{gen: s.currentAuthGen(ctx)}, nil
 		}
 		return nil, err
 	}
-	return user, nil
+	return &authUserEntry{user: user, gen: s.currentAuthGen(ctx)}, nil
 }
 
-// InvalidateAuthCache 在用户被禁用/删除/改密后调用，让下次认证立即回源。
+// loadAuthUserCached 走缓存并做代际校验：条目代际落后于当前代际（其它
+// 副本 bump 过）→ 失效重取一次。代际读有 5s 进程内缓存。
+func (s *Service) loadAuthUserCached(ctx context.Context, uid uint64) (*model.User, error) {
+	key := strconv.FormatUint(uid, 10)
+	entry, err := s.userCache.GetOrLoad(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if entry != nil && entry.gen != s.currentAuthGen(ctx) {
+		_ = s.userCache.Del(ctx, key)
+		entry, err = s.userCache.GetOrLoad(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if entry == nil {
+		return nil, nil
+	}
+	return entry.user, nil
+}
+
+// currentAuthGen 读跨副本代际（5s 进程内缓存；单副本代价可忽略）。
+func (s *Service) currentAuthGen(ctx context.Context) int64 {
+	s.authGenMu.Lock()
+	defer s.authGenMu.Unlock()
+	now := time.Now()
+	ttl := s.authGenTTL
+	switch {
+	case ttl < 0:
+		ttl = 0 // 测试直读
+	case ttl == 0:
+		ttl = 5 * time.Second
+	}
+	if !s.authGenAt.IsZero() && now.Sub(s.authGenAt) < ttl {
+		return s.authGenCached
+	}
+	gen, err := dao.NewAuthThrottleRepository().CurrentGeneration(ctx)
+	if err != nil {
+		// 读取失败沿用上次值（甚至零值——零值与任何条目代际不等会多回源
+		// 一次，安全方向的失败）。
+		if s.authGenAt.IsZero() {
+			s.authGenAt = now
+		}
+		return s.authGenCached
+	}
+	s.authGenCached = gen
+	s.authGenAt = now
+	return gen
+}
+
+// InvalidateAuthCache 在用户被禁用/删除/改密后调用，让下次认证立即回源：
+// 本副本 Del 即刻生效；跨副本 bump 代际，其它副本 ≤5s 轮询感知（issue #111）。
 func (s *Service) InvalidateAuthCache(uid uint64) {
-	_ = s.userCache.Del(context.Background(), strconv.FormatUint(uid, 10))
+	ctx := context.Background()
+	_ = s.userCache.Del(ctx, strconv.FormatUint(uid, 10))
+	_, _ = dao.NewAuthThrottleRepository().BumpGeneration(ctx)
+	s.authGenMu.Lock()
+	if gen, err := dao.NewAuthThrottleRepository().CurrentGeneration(ctx); err == nil {
+		s.authGenCached = gen
+		s.authGenAt = time.Now()
+	}
+	s.authGenMu.Unlock()
 }
 
 // EnsureAdmin 在用户表为空时创建首个超级管理员，返回是否创建。
@@ -521,6 +596,13 @@ func (s *Service) EnsureAdmin(ctx context.Context) (bool, error) {
 		Status:       model.UserStatusActive,
 	}
 	if err := s.users.Create(ctx, admin); err != nil {
+		// 多副本并发启动：另一副本可能已插入 admin——唯一键冲突视为
+		// 已存在（issue #110），重读确认后按「未创建」返回。
+		if isDuplicateKeyErr(err) {
+			if _, gerr := s.users.GetByUsername(ctx, "admin"); gerr == nil {
+				return false, nil
+			}
+		}
 		return false, apperrors.Wrap(apperrors.CodeDBError, "create admin failed", err)
 	}
 	return true, nil

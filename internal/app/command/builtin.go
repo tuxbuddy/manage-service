@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"strings"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -131,6 +132,11 @@ func (s *Service) SeedBuiltins(ctx context.Context) (int, error) {
 				Builtin:    true,
 			}
 			if err := s.commands.Create(ctx, command); err != nil {
+				// 多副本并发启动：另一副本可能已插入同 (project,title)——
+				// 唯一键冲突视为已存在，继续补齐其余条目（issue #110）。
+				if isDuplicateKeyErr(err) {
+					continue
+				}
 				return created, err
 			}
 			created++
@@ -153,4 +159,16 @@ func (s *Service) SeedBuiltins(ctx context.Context) (int, error) {
 		}
 	}
 	return created, nil
+}
+
+// isDuplicateKeyErr 识别 MySQL(1062)/SQLite/Postgres 唯一约束冲突
+// （多副本并发种子兜底用，issue #110；与 auth 域同款判定）。
+func isDuplicateKeyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "Duplicate entry") ||
+		strings.Contains(msg, "UNIQUE constraint failed") ||
+		strings.Contains(msg, "duplicate key value")
 }
