@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
 )
 
 // TestOIDCStateCookieNameFor 并发登录隔离：不同 state 派生不同 Cookie 名，
@@ -38,7 +39,7 @@ func TestOIDCLogoutStart(t *testing.T) {
 	s := newOIDCTestService(t, m, nil)
 	ctx := context.Background()
 
-	raw, state, err := s.OIDCLogoutStart(ctx)
+	raw, state, err := s.OIDCLogoutStart(ctx, "http://localhost")
 	if err != nil {
 		t.Fatalf("logout start: %v", err)
 	}
@@ -67,7 +68,7 @@ func TestOIDCLogoutStart(t *testing.T) {
 
 	// 显式配置优先。
 	s.oidc.PostLogoutRedirectURL = "https://console.example.com/custom/logout-cb"
-	raw2, _, err := s.OIDCLogoutStart(ctx)
+	raw2, _, err := s.OIDCLogoutStart(ctx, "http://localhost")
 	if err != nil {
 		t.Fatalf("logout start explicit: %v", err)
 	}
@@ -78,7 +79,7 @@ func TestOIDCLogoutStart(t *testing.T) {
 
 	// 带 fragment 的配置被拒绝（zeus 不接受 `#`）。
 	s.oidc.PostLogoutRedirectURL = "http://localhost/#/manage/login"
-	if _, _, err := s.OIDCLogoutStart(ctx); err == nil {
+	if _, _, err := s.OIDCLogoutStart(ctx, "http://localhost"); err == nil {
 		t.Fatal("fragment-bearing post_logout_redirect_uri must be rejected")
 	}
 }
@@ -107,5 +108,91 @@ func TestOIDCLogoutCallback(t *testing.T) {
 	disabled := NewService()
 	if err := disabled.OIDCLogoutCallback("st-1", "st-1"); err == nil {
 		t.Fatal("disabled OIDC must reject logout callback")
+	}
+}
+
+func TestOIDCLogoutUsesAllowedOrigin(t *testing.T) {
+	m := newMockOIDCProvider(t)
+	s := newOIDCTestService(t, m, func(c *conf.AuthOIDCConfig) {
+		c.RedirectURL = ""
+		c.PublicOrigins = []string{"https://console.example.test", "https://ops.example.test"}
+	})
+	ctx := context.Background()
+	for _, origin := range s.oidc.PublicOrigins {
+		raw, _, err := s.OIDCLogoutStart(ctx, origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Query().Get("post_logout_redirect_uri") != origin+"/api/v1/auth/oidc/logout/callback" {
+			t.Fatalf("unexpected logout redirect: %s (%v)", raw, err)
+		}
+	}
+	for _, origin := range []string{"", "https://unregistered.example.test"} {
+		if _, _, err := s.OIDCLogoutStart(ctx, origin); err == nil {
+			t.Errorf("accepted origin %q", origin)
+		}
+	}
+}
+
+func TestOIDCIncompleteConfiguration(t *testing.T) {
+	s := newOIDCTestService(t, newMockOIDCProvider(t), nil)
+	base := s.oidc
+	for name, change := range map[string]func(*conf.AuthOIDCConfig){
+		"secret":   func(c *conf.AuthOIDCConfig) { c.ClientSecret = " " },
+		"issuer":   func(c *conf.AuthOIDCConfig) { c.IssuerURL = "missing-host" },
+		"callback": func(c *conf.AuthOIDCConfig) { c.RedirectURL = "" },
+		"fragment": func(c *conf.AuthOIDCConfig) { c.RedirectURL += "#/login" },
+		"origins": func(c *conf.AuthOIDCConfig) {
+			c.RedirectURL = ""
+			c.PublicOrigins = []string{"https://example.org/path"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s.oidc = base
+			change(&s.oidc)
+			if s.OIDCEnabled() || s.OIDCStatus("http://localhost")["enabled"] != false {
+				t.Fatal("invalid configuration advertised as enabled")
+			}
+		})
+	}
+}
+
+func TestOIDCBackChannelRollbackAndRetryAcrossReplicas(t *testing.T) {
+	ctx := context.Background()
+	m := newMockOIDCProvider(t)
+	a := newOIDCTestService(t, m, nil)
+	b := NewService()
+	state, sealed := startOIDCFlow(t, a, m, map[string]any{"sid": "session-x"})
+	view, _, meta, err := b.OIDCCallback(ctx, "valid-code", state, sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := b.CreateSession(view.ID, SessionMeta{Source: SessionSourceOIDC, OIDCIssuer: m.issuer, OIDCSub: m.sub, OIDCSID: meta.OIDCSID, TokenJTI: meta.JTI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.ValidateSession(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("A initiated, B handled callback and A restored session successfully")
+	token := signLogoutTokenFor(t, m, m.sub, "session-x")
+	if e := db.GetDB().Exec("CREATE TRIGGER review_transient BEFORE DELETE ON user_sessions BEGIN SELECT RAISE(ABORT, 'test temporarily unavailable'); END").Error; e != nil {
+		t.Fatal(e)
+	}
+	if e := a.OIDCBackChannelLogout(ctx, token); e == nil {
+		t.Error("session delete failed but service acknowledged logout")
+	}
+	if _, _, err := b.ValidateSession(ctx, sess.ID); err != nil {
+		t.Fatalf("session should remain until commit: %v", err)
+	}
+	if e := db.GetDB().Exec("DROP TRIGGER review_transient").Error; e != nil {
+		t.Fatal(e)
+	}
+	if e := b.OIDCBackChannelLogout(ctx, token); e != nil {
+		t.Fatal(e)
+	}
+	if _, _, err := b.ValidateSession(ctx, sess.ID); err == nil {
+		t.Error("after DB recovery and successful retry session is still active")
 	}
 }

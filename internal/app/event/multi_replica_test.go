@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
@@ -245,30 +247,42 @@ func TestPresenceTransitionCASRejectsStaleReplica(t *testing.T) {
 	ctx := context.Background()
 	repo := dao.NewEventRepository()
 	now := time.Now().UTC()
+	observed := dao.AgentPresence{ID: 42, LastSeenAt: now}
+	if err := dao.NewAgentRepository().Create(ctx, &model.Agent{
+		ID: observed.ID, AgentUUID: "agent-cas", LastSeenAt: now, RegisteredAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := repo.EnsurePresenceState(ctx, 42, false, now); err != nil {
 		t.Fatalf("ensure state: %v", err)
 	}
 
+	stale := observed
+	stale.LastSeenAt = now.Add(-time.Minute)
+	if seq, cur, applied, err := repo.RecordPresenceTransition(ctx, stale, false, 0, true, now); err != nil || applied || cur || seq != 0 {
+		t.Fatalf("stale heartbeat advanced state: %d/%v/%v err=%v", seq, cur, applied, err)
+	}
+
 	// 副本 1：offline(seq0) → online(seq1)。
-	seq, cur, applied, err := repo.RecordPresenceTransition(ctx, 42, false, 0, true, now)
+	seq, cur, applied, err := repo.RecordPresenceTransition(ctx, observed, false, 0, true, now)
 	if err != nil || !applied || !cur || seq != 1 {
 		t.Fatalf("transition 1 = seq=%d cur=%v applied=%v err=%v, want 1/true/true", seq, cur, applied, err)
 	}
 	// 副本 2 持同一旧快照处理同一次迁移：CAS 失败但能识别为同一迁移（seq=1）。
-	seq, cur, applied, err = repo.RecordPresenceTransition(ctx, 42, false, 0, true, now)
+	seq, cur, applied, err = repo.RecordPresenceTransition(ctx, observed, false, 0, true, now)
 	if err != nil || applied || !cur || seq != 1 {
 		t.Fatalf("same transition race = seq=%d cur=%v applied=%v err=%v, want 1/true/false", seq, cur, applied, err)
 	}
 	// 副本 1 继续：online(seq1) → offline(seq2) → online(seq3)。
-	if _, _, ok, err := repo.RecordPresenceTransition(ctx, 42, true, 1, false, now); err != nil || !ok {
+	if _, _, ok, err := repo.RecordPresenceTransition(ctx, observed, true, 1, false, now); err != nil || !ok {
 		t.Fatalf("transition 2 failed: ok=%v err=%v", ok, err)
 	}
-	seq, cur, applied, err = repo.RecordPresenceTransition(ctx, 42, false, 2, true, now)
+	seq, cur, applied, err = repo.RecordPresenceTransition(ctx, observed, false, 2, true, now)
 	if err != nil || !applied || !cur || seq != 3 {
 		t.Fatalf("transition 3 = seq=%d cur=%v applied=%v err=%v, want 3/true/true", seq, cur, applied, err)
 	}
 	// 陈旧副本仍持 (online=true, seq=1) 尝试写 offline：seq 不匹配必须被拒。
-	seq, cur, applied, err = repo.RecordPresenceTransition(ctx, 42, true, 1, false, now)
+	seq, cur, applied, err = repo.RecordPresenceTransition(ctx, observed, true, 1, false, now)
 	if err != nil || applied || !cur || seq != 3 {
 		t.Fatalf("stale CAS = seq=%d cur=%v applied=%v err=%v, want 3/true/false", seq, cur, applied, err)
 	}
@@ -467,5 +481,61 @@ func TestWatcherConcurrentReplicasPreserveSeqAndEventIDs(t *testing.T) {
 		if st == nil || st.Online != online || st.Seq != uint64(cycle+1) {
 			t.Fatalf("cycle %d persisted state = %+v, want online=%v seq=%d", cycle, st, online, cycle+1)
 		}
+	}
+}
+
+func TestWatcherDoesNotOverwriteNewHeartbeat(t *testing.T) {
+	newEventFileTestEnv(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	agent := &model.Agent{AgentUUID: "interleaved", ProjectID: 1, Hostname: "sample", IP: "192.0.2.1", Status: model.AgentStatusAllowed, AgentInstalled: true, RegisteredAt: now, LastSeenAt: now.Add(-10 * time.Minute)}
+	if e := dao.NewAgentRepository().Create(ctx, agent); e != nil {
+		t.Fatal(e)
+	}
+	bus1, bus2 := NewBus(), NewBus()
+	c1, c2 := &eventCollector{}, &eventCollector{}
+	defer c1.subscribe(bus1)()
+	defer c2.subscribe(bus2)()
+	w1 := NewWatcher(bus1, WatcherConfig{AgentThreshold: time.Minute, AgentInterval: time.Hour})
+	w2 := NewWatcher(bus2, WatcherConfig{AgentThreshold: time.Minute, AgentInterval: time.Hour})
+	if e := w1.RunAgentOnce(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if e := w2.RunAgentOnce(ctx); e != nil {
+		t.Fatal(e)
+	}
+	// Pause A after its first read. A new heartbeat and a full pass on B occur before A continues.
+	did := false
+	e := db.GetDB().Callback().Query().After("gorm:query").Register("interleave_heartbeat", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]dao.AgentPresence); !ok || did {
+			return
+		}
+		did = true
+		if e := dao.NewAgentRepository().UpdateFields(ctx, agent.ID, map[string]any{"last_seen_at": time.Now().UTC()}); e != nil {
+			t.Fatal(e)
+		}
+		if e := w2.RunAgentOnce(ctx); e != nil {
+			t.Fatal(e)
+		}
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e := w1.RunAgentOnce(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if !did {
+		t.Fatal("interleave not exercised")
+	}
+	states, e := dao.NewEventRepository().ListPresenceStates(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	stale := !states[agent.ID].Online || states[agent.ID].Seq != 1
+	if e := w2.RunAgentOnce(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if stale || len(c2.types()) != 1 || c2.types()[0] != TypeAgentOnline {
+		t.Errorf("single real heartbeat, delayed A persisted offline; events A=%v B=%v", c1.types(), c2.types())
 	}
 }

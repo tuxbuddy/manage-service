@@ -140,7 +140,7 @@ func TestOIDCLogoutFlow(t *testing.T) {
 		t.Fatalf("invalid logout callback must not revoke active session: %v", err)
 	}
 
-	// 回调：state 匹配 → 302 /#/manage/login，并清理本地会话。
+	// 回调：state 匹配 → 302 /#/manage/login，不影响另一个标签页的新会话。
 	rec = ut.PerformRequest(h.Engine, http.MethodGet,
 		"/api/v1/auth/oidc/logout/callback?state="+url.QueryEscape(q.Get("state")), nil,
 		ut.Header{Key: "Cookie", Value: "manage_session=" + active.ID + "; " +
@@ -151,11 +151,36 @@ func TestOIDCLogoutFlow(t *testing.T) {
 	if got := rec.Header().Get("Location"); got != authsvc.OIDCLogoutLandingURL {
 		t.Fatalf("logout callback location = %q, want %q", got, authsvc.OIDCLogoutLandingURL)
 	}
-	if _, _, err := auth.ValidateSession(ctx, active.ID); err == nil {
-		t.Fatal("logout callback must clear local session")
+	if _, _, err := auth.ValidateSession(ctx, active.ID); err != nil {
+		t.Fatalf("delayed callback revoked a newer session: %v", err)
 	}
 	cbCookies := parseParitySetCookies(t, rec)
+	if _, ok := cbCookies["manage_session"]; ok {
+		t.Fatal("delayed callback must not overwrite the new session cookie")
+	}
 	if _, ok := cbCookies[authsvc.OIDCLogoutStateCookieName]; !ok {
 		t.Fatal("logout state cookie must be cleared on callback")
+	}
+}
+
+func TestOIDCLogoutForwardedOrigin(t *testing.T) {
+	h, _ := newOIDCLogoutEnv(t)
+	cfg := &conf.GlobalConfig.Auth.OIDC
+	cfg.RedirectURL = ""
+	cfg.PublicOrigins = []string{"https://console.example.com", "https://ops.example.com"}
+	authsvc.ResetDefaultForTest()
+	req := func(path, host string) *ut.ResponseRecorder {
+		return ut.PerformRequest(h.Engine, http.MethodGet, "http://"+host+"/api/v1/auth/oidc/"+path, nil,
+			ut.Header{Key: "X-Forwarded-Proto", Value: "https, http"})
+	}
+	rec := req("logout", "ops.example.com")
+	u, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || rec.Code != 302 || u.Query().Get("post_logout_redirect_uri") != "https://ops.example.com/api/v1/auth/oidc/logout/callback" {
+		t.Fatalf("forwarded origin ignored: status=%d err=%v", rec.Code, err)
+	}
+	for _, path := range []string{"login", "logout"} {
+		if rec := req(path, "unregistered.example.com"); rec.Code != 400 {
+			t.Fatalf("unexpected %s status for disallowed origin: %d", path, rec.Code)
+		}
 	}
 }

@@ -104,7 +104,7 @@ func TestOIDCBackChannelMissingToken(t *testing.T) {
 		JWTSecret: "oidc-handler-test", TokenTTLHours: 1,
 		Cookie: conf.AuthCookieConfig{Enabled: true, SecureMode: "auto", SameSite: "lax", CSRFEnabled: true},
 		OIDC: conf.AuthOIDCConfig{
-			Enabled: true, IssuerURL: "http://127.0.0.1:1", ClientID: "c",
+			Enabled: true, IssuerURL: "http://127.0.0.1:1", ClientID: "c", ClientSecret: "test",
 			RedirectURL: "http://localhost/cb",
 		},
 	}}

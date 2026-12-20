@@ -174,8 +174,24 @@ func oidcRandomToken() (string, error) {
 // OIDC 登录只支持 Cookie 会话形态（storage 模式无恢复路径），故 cookie 关闭时
 // OIDC 视为未启用（fail-closed，status.enabled=false）。
 func (s *Service) OIDCEnabled() bool {
-	return s.oidc.Enabled && s.cookie.enabled && !s.usingDevKey &&
-		strings.TrimSpace(s.oidc.IssuerURL) != "" && strings.TrimSpace(s.oidc.ClientID) != ""
+	if !s.oidc.Enabled || !s.cookie.enabled || s.usingDevKey ||
+		strings.TrimSpace(s.oidc.ClientID) == "" || strings.TrimSpace(s.oidc.ClientSecret) == "" {
+		return false
+	}
+	issuer, err := url.Parse(strings.TrimSpace(s.oidc.IssuerURL))
+	if err != nil || issuer.RawQuery != "" || !validOIDCURL(issuer) {
+		return false
+	}
+	if raw := strings.TrimSpace(s.oidc.RedirectURL); raw != "" {
+		u, err := url.Parse(raw)
+		return err == nil && validOIDCURL(u) && !strings.Contains(raw, "#")
+	}
+	for _, origin := range s.oidc.PublicOrigins {
+		if normalizeOrigin(origin) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // OIDCLoginRedirect 登录成功后的浏览器跳转目标（hash 路由站内路径，缺省
@@ -203,6 +219,11 @@ func SanitizeReturnTo(raw string) string {
 	return v
 }
 
+func validOIDCURL(u *url.URL) bool {
+	return (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" &&
+		u.User == nil && u.Fragment == "" && !strings.Contains(u.Host+u.Path, "\\")
+}
+
 // normalizeOrigin 归一 scheme://host（小写、去尾斜杠）；带路径/凭据/查询的
 // 非 origin 形态一律判非法返回空串。
 func normalizeOrigin(raw string) string {
@@ -211,8 +232,7 @@ func normalizeOrigin(raw string) string {
 		return ""
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
-		u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || !validOIDCURL(u) || strings.ContainsAny(raw, "?#") {
 		return ""
 	}
 	if p := strings.TrimRight(u.Path, "/"); p != "" {
@@ -251,9 +271,14 @@ func (s *Service) resolveRedirectURI(requestOrigin string) (string, error) {
 }
 
 // OIDCStatus 返回给前端的登录入口形态（GET /api/v1/auth/oidc/status）。
-func (s *Service) OIDCStatus() map[string]any {
+func (s *Service) OIDCStatus(requestOrigin string) map[string]any {
+	enabled := s.OIDCEnabled()
+	if enabled && strings.TrimSpace(s.oidc.RedirectURL) == "" {
+		_, err := s.resolveRedirectURI(requestOrigin)
+		enabled = err == nil
+	}
 	return map[string]any{
-		"enabled": s.OIDCEnabled(),
+		"enabled": enabled,
 		"issuer":  s.oidc.IssuerURL,
 	}
 }
@@ -301,11 +326,14 @@ func (s *Service) OIDCAuthorizeURL(ctx context.Context, opts ...OIDCAuthorizeOpt
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
-	_, cfg, err := s.oidcStack(ctx)
+	if !s.OIDCEnabled() {
+		return "", "", "", oidcError(OIDCErrSSODisabled, apperrors.Forbidden("OIDC login is disabled"))
+	}
+	redirectURI, err := s.resolveRedirectURI(opt.RequestOrigin)
 	if err != nil {
 		return "", "", "", err
 	}
-	redirectURI, err := s.resolveRedirectURI(opt.RequestOrigin)
+	_, cfg, err := s.oidcStack(ctx)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -467,7 +495,14 @@ func (s *Service) upsertOIDCUser(ctx context.Context, issuer, sub string, claims
 	}
 	email, _ := claims[emailClaim].(string)
 	email = strings.TrimSpace(strings.ToLower(email))
-	name, _ := claims["name"].(string)
+	// Zeus 的 profile 提供 preferred_username / nickname；只在首次建户时取用。
+	var profileName string
+	for _, key := range []string{"preferred_username", "nickname"} {
+		v, _ := claims[key].(string)
+		if profileName = strings.TrimSpace(v); profileName != "" {
+			break
+		}
+	}
 
 	// 1. (issuer, sub) 绑定优先。
 	user, err := s.users.GetByOIDCIdentity(ctx, issuer, sub)
@@ -522,9 +557,12 @@ func (s *Service) upsertOIDCUser(ctx context.Context, issuer, sub string, claims
 	// 3. JIT 建户（普通用户，不继承任何 claim 提权）。
 	//    users.username 列宽 64：长邮箱（RFC 允许 >64）不能直接透传，否则
 	//    MySQL 等严格模式建户失败；按 rune 截断后再走冲突退避。
-	username := email
+	username := profileName
 	if username == "" {
-		username = "oidc-" + sub[:min(len(sub), 12)]
+		username = email
+	}
+	if username == "" {
+		username = "oidc-" + truncateRunes(sub, 12)
 	}
 	username = s.uniqueOIDCUsername(ctx, username)
 	secret, err := oidcRandomToken()
@@ -535,10 +573,18 @@ func (s *Service) upsertOIDCUser(ctx context.Context, issuer, sub string, claims
 	if err != nil {
 		return nil, apperrors.New(apperrors.CodeInternalError, "hash placeholder password failed")
 	}
-	displayName := truncateRunes(strings.TrimSpace(name), 128)
+	displayName := profileName
+	if displayName == "" {
+		name, _ := claims["name"].(string) // 兼容其他 IdP
+		displayName = strings.TrimSpace(name)
+	}
+	if displayName == "" {
+		displayName, _, _ = strings.Cut(email, "@")
+	}
 	if displayName == "" {
 		displayName = username
 	}
+	displayName = truncateRunes(displayName, 128)
 	created := &model.User{
 		Username:     username,
 		PasswordHash: string(hash),
@@ -668,33 +714,23 @@ func (s *Service) OIDCBackChannelLogout(ctx context.Context, rawToken string) er
 	if !verified.ExpiresAt.IsZero() {
 		expiresAt = verified.ExpiresAt
 	}
-	recorded, err := s.oidcRepo.RecordLogoutJTI(ctx, jti, expiresAt)
-	if err != nil {
-		return apperrors.Wrap(apperrors.CodeDBError, "record logout jti failed", err)
-	}
-	if !recorded {
-		return nil // 重复投递：幂等成功，不再执行吊销副作用
-	}
-	_ = s.oidcRepo.CleanupLogoutJTI(ctx, time.Now())
-
 	issuer := verified.Issuer
 	if issuer == "" {
 		issuer, _ = claims["iss"].(string)
 	}
 	sid, _ := claims["sid"].(string)
-	if sid != "" {
-		s.RevokeSessionsByOIDCSID(ctx, issuer, sid)
-		return nil
-	}
 	sub := verified.Subject
 	if sub == "" {
 		sub, _ = claims["sub"].(string)
 	}
-	if sub == "" {
+	if sid == "" && sub == "" {
 		return apperrors.Unauthorized("logout token missing sid and sub")
 	}
-	// 降级路径（logout token 无 sid）：仅吊销该 (iss, sub) 的 OIDC 会话，
-	// 本地口令会话保留。
-	s.RevokeSessionsByOIDCIdentity(ctx, issuer, sub)
+	rows, err := s.oidcRepo.ApplyLogout(ctx, jti, expiresAt, issuer, sid, sub)
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeDBError, "apply oidc logout failed", err)
+	}
+	s.revokeSessionRows(ctx, rows)
+	_ = s.oidcRepo.CleanupLogoutJTI(ctx, time.Now())
 	return nil
 }

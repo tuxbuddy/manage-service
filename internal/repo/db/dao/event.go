@@ -161,30 +161,39 @@ func (r *EventRepository) EnsurePresenceState(ctx context.Context, agentID uint6
 }
 
 // RecordPresenceTransition 原子记录一次在线状态迁移并返回该迁移的全局 seq。
-// CAS 以 (online, seq) 为版本：只有仍处于 expectedOnline/expectedSeq 的副本
+// 先在事务内锁定并核对巡检时的心跳，再以 (online, seq) 为版本：只有仍处于 expectedOnline/expectedSeq 的副本
 // 能把状态推进到 online 并 seq+1；陈旧副本（两次迁移后持旧快照）会失败，
 // 不会把状态"复活"。返回当前持久化状态 (seq, curOnline, applied)：
 //   - applied=true：本副本完成迁移，seq 为新序号；
 //   - applied=false 且 curOnline==online && seq==expectedSeq+1：其他副本刚完成
 //     同一次迁移，调用方可用同一 seq 生成同一确定性 event_id（本地 SSE 仍可见）；
 //   - 其余情况：状态已被推进到更晚，调用方应采纳当前状态而不发陈旧事件。
-func (r *EventRepository) RecordPresenceTransition(ctx context.Context, agentID uint64,
+func (r *EventRepository) RecordPresenceTransition(ctx context.Context, observed AgentPresence,
 	expectedOnline bool, expectedSeq uint64, online bool, now time.Time,
 ) (seq uint64, curOnline bool, applied bool, err error) {
 	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		res := tx.Model(&model.AgentPresenceState{}).
-			Where("agent_id = ? AND online = ? AND seq = ?", agentID, expectedOnline, expectedSeq).
-			Updates(map[string]any{
-				"online":     online,
-				"seq":        gorm.Expr("seq + 1"),
-				"updated_at": now,
-			})
-		if res.Error != nil {
-			return res.Error
+		// 仅候选迁移需要锁行。SQLite 使用 immediate 事务，PG/MySQL 使用 FOR UPDATE。
+		var agent model.Agent
+		check := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "last_seen_at").Where("id = ?", observed.ID).Find(&agent)
+		if check.Error != nil {
+			return check.Error
 		}
-		applied = res.RowsAffected == 1
+		if check.RowsAffected == 1 && agent.LastSeenAt.Equal(observed.LastSeenAt) {
+			res := tx.Model(&model.AgentPresenceState{}).
+				Where("agent_id = ? AND online = ? AND seq = ?", observed.ID, expectedOnline, expectedSeq).
+				Updates(map[string]any{
+					"online":     online,
+					"seq":        gorm.Expr("seq + 1"),
+					"updated_at": now,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			applied = res.RowsAffected == 1
+		}
 		var row model.AgentPresenceState
-		if err := tx.Where("agent_id = ?", agentID).First(&row).Error; err != nil {
+		if err := tx.Where("agent_id = ?", observed.ID).First(&row).Error; err != nil {
 			return err
 		}
 		seq = row.Seq

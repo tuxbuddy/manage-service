@@ -171,15 +171,16 @@ func (w *Watcher) RunTaskWatch(ctx context.Context) {
 //     陈旧事件，杜绝旧快照把状态"复活"。
 func (w *Watcher) RunAgentOnce(ctx context.Context) error {
 	repo := dao.NewEventRepository()
+	// 先读状态版本，再取心跳。避免把旧心跳与另一副本刚提交的新版本拼在一起。
+	states, err := repo.ListPresenceStates(ctx)
+	if err != nil {
+		return err
+	}
 	agents, err := repo.ListAgentPresence(ctx)
 	if err != nil {
 		return err
 	}
 	now := time.Now()
-	states, err := repo.ListPresenceStates(ctx)
-	if err != nil {
-		return err
-	}
 	seen := make(map[uint64]bool, len(agents))
 
 	emit := func(a dao.AgentPresence, online bool, seq uint64) {
@@ -228,7 +229,7 @@ func (w *Watcher) RunAgentOnce(ctx context.Context) error {
 			continue
 		}
 		seq, curOnline, applied, err := repo.RecordPresenceTransition(
-			ctx, a.ID, st.Online, st.Seq, online, now)
+			ctx, a, st.Online, st.Seq, online, now)
 		if err != nil {
 			return err
 		}

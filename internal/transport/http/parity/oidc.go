@@ -43,7 +43,7 @@ func RegisterOIDC(h *server.Hertz) {
 // OIDCStatus 处理 GET /api/v1/auth/oidc/status：前端据此决定是否展示
 // 「统一身份登录」入口（enabled=false 时本地口令登录完全不受影响）。
 func OIDCStatus(ctx context.Context, c *app.RequestContext) {
-	resp.Success(c, authsvc.Default().OIDCStatus())
+	resp.Success(c, authsvc.Default().OIDCStatus(oidcRequestOrigin(c)))
 }
 
 // oidcRequestOrigin 取登录请求的 origin（X-Forwarded-Proto 优先，回退请求
@@ -103,7 +103,13 @@ func OIDCLogin(ctx context.Context, c *app.RequestContext) {
 		ReturnTo:      string(c.Query("redirect")),
 	})
 	if err != nil {
-		resp.Fail(ctx, c, err)
+		code := authsvc.OIDCErrorCode(err)
+		if code == authsvc.OIDCErrSSODisabled || apperrors.GetErrorCode(err) == apperrors.CodeBadRequest {
+			resp.Fail(ctx, c, err)
+			return
+		}
+		logx.Warn("oidc login failed", "code", code, logx.ErrKey, err)
+		oidcErrorRedirect(c, code, c.Query("redirect"))
 		return
 	}
 	secure := authmw.RequestIsHTTPS(c)
@@ -204,7 +210,7 @@ func OIDCLogout(ctx context.Context, c *app.RequestContext) {
 	if token, ok := authmw.BearerToken(string(c.GetHeader("Authorization"))); ok {
 		_ = auth.RevokeToken(ctx, token)
 	}
-	url, state, err := auth.OIDCLogoutStart(ctx)
+	url, state, err := auth.OIDCLogoutStart(ctx, oidcRequestOrigin(c))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -215,7 +221,7 @@ func OIDCLogout(ctx context.Context, c *app.RequestContext) {
 }
 
 // OIDCLogoutCallback 处理 GET /api/v1/auth/oidc/logout/callback：校验 logout
-// state → 再次清理本地会话 Cookie → 302 控制台登录页（无 fragment 回跳中转）。
+// state → 302 控制台登录页。发起时已清会话，迟到的回调不能清掉后续新登录。
 func OIDCLogoutCallback(ctx context.Context, c *app.RequestContext) {
 	auth := authsvc.Default()
 	cookieState := strings.TrimSpace(string(c.Cookie(authsvc.OIDCLogoutStateCookieName)))
@@ -225,12 +231,6 @@ func OIDCLogoutCallback(ctx context.Context, c *app.RequestContext) {
 	if err := auth.OIDCLogoutCallback(string(c.Query("state")), cookieState); err != nil {
 		resp.Fail(ctx, c, err)
 		return
-	}
-	if auth.CookieSessionsEnabled() {
-		if sid := authmw.SessionCookieValue(c); sid != "" {
-			auth.RevokeSession(sid)
-		}
-		authmw.ClearSessionCookies(c, auth)
 	}
 	c.Redirect(consts.StatusFound, []byte(authsvc.OIDCLogoutLandingURL))
 }

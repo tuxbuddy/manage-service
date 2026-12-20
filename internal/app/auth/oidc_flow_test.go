@@ -38,7 +38,7 @@ func TestOIDCStatusRequiresCookieMode(t *testing.T) {
 	if s.OIDCEnabled() {
 		t.Fatal("cookie disabled must disable OIDC")
 	}
-	if status := s.OIDCStatus(); status["enabled"] != false {
+	if status := s.OIDCStatus("http://localhost"); status["enabled"] != false {
 		t.Fatalf("status.enabled = %v, want false", status["enabled"])
 	}
 	if _, _, _, err := s.OIDCAuthorizeURL(context.Background()); err == nil {
@@ -56,6 +56,9 @@ func TestOIDCAuthorizeOriginWhitelistAndStateContext(t *testing.T) {
 	})
 	ctx := context.Background()
 
+	if s.OIDCStatus("https://console.example.com")["enabled"] != true || s.OIDCStatus("https://other.example.com")["enabled"] != false {
+		t.Fatal("status must reflect the request origin")
+	}
 	authURL, sealed, state, err := s.OIDCAuthorizeURL(ctx, OIDCAuthorizeOption{
 		RequestOrigin: "https://console.example.com",
 		ReturnTo:      "/manage/instances/1?tab=overview",
@@ -211,5 +214,22 @@ func TestOIDCCallbackErrorCodes(t *testing.T) {
 	})
 	if _, _, _, err := sBad.OIDCAuthorizeURL(ctx); OIDCErrorCode(err) != OIDCErrProviderUnavailable {
 		t.Fatalf("provider unreachable = %s err=%v", OIDCErrorCode(err), err)
+	}
+}
+
+func TestOIDCZeusProfileOnlyNamesNewUsers(t *testing.T) {
+	m := newMockOIDCProvider(t)
+	s := newOIDCTestService(t, m, nil)
+	for _, tc := range []struct{ sub, preferred, nickname, want string }{
+		{"first", "alice", "Alice", "alice"},
+		{"first", "renamed", "", "alice"},
+		{"second", " ", "AliceTwo", "AliceTwo"},
+	} {
+		user, err := s.upsertOIDCUser(context.Background(), m.issuer, tc.sub, map[string]any{
+			"preferred_username": tc.preferred, "nickname": tc.nickname, "email": "test@example.test",
+		})
+		if err != nil || user.Username != tc.want || user.DisplayName != tc.want {
+			t.Fatalf("expected %q for sub %s, err=%v", tc.want, tc.sub, err)
+		}
 	}
 }

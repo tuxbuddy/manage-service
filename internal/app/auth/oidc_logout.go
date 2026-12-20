@@ -37,15 +37,15 @@ const (
 )
 
 // oidcPostLogoutRedirectURI 返回向 zeus 登记的 post_logout_redirect_uri：
-// 显式配置优先（AUTH_OIDC_POST_LOGOUT_REDIRECT），否则由 RedirectURL 同源
+// 显式配置优先（AUTH_OIDC_POST_LOGOUT_REDIRECT），否则沿用登录的固定地址或白名单入口，同源
 // 推导 <origin>/api/v1/auth/oidc/logout/callback（无 fragment）。
-func (s *Service) oidcPostLogoutRedirectURI() (string, error) {
+func (s *Service) oidcPostLogoutRedirectURI(requestOrigin string) (string, error) {
+	raw, err := s.resolveRedirectURI(requestOrigin)
+	if err != nil {
+		return "", err
+	}
 	if v := strings.TrimSpace(s.oidc.PostLogoutRedirectURL); v != "" {
 		return validatePostLogoutURI(v)
-	}
-	raw := strings.TrimSpace(s.oidc.RedirectURL)
-	if raw == "" {
-		return "", errors.New("oidc redirect_url is not configured")
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Host == "" {
@@ -61,7 +61,7 @@ func validatePostLogoutURI(raw string) (string, error) {
 		return "", errors.New("oidc post logout redirect must not contain fragment or backslash")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Fragment != "" {
+	if err != nil || !validOIDCURL(u) {
 		return "", errors.New("oidc post logout redirect is invalid")
 	}
 	return raw, nil
@@ -70,9 +70,13 @@ func validatePostLogoutURI(raw string) (string, error) {
 // OIDCLogoutStart 生成登出 state 并返回跳转 zeus endsession 的地址（调用方负责
 // 把 state 写入 HttpOnly Cookie）。使用 client_id 标识客户端；end_session_endpoint
 // 来自 discovery。
-func (s *Service) OIDCLogoutStart(ctx context.Context) (redirectURL, state string, err error) {
+func (s *Service) OIDCLogoutStart(ctx context.Context, requestOrigin string) (redirectURL, state string, err error) {
 	if !s.OIDCEnabled() {
 		return "", "", apperrors.Forbidden("OIDC login is disabled")
+	}
+	postLogout, err := s.oidcPostLogoutRedirectURI(requestOrigin)
+	if err != nil {
+		return "", "", apperrors.BadRequest("invalid oidc post logout redirect or origin")
 	}
 	provider, _, err := s.oidcStack(ctx)
 	if err != nil {
@@ -81,10 +85,6 @@ func (s *Service) OIDCLogoutStart(ctx context.Context) (redirectURL, state strin
 	endSession := strings.TrimSpace(provider.discovery.EndSessionEndpoint)
 	if endSession == "" {
 		return "", "", apperrors.New(apperrors.CodeInternalError, "oidc end_session_endpoint missing")
-	}
-	postLogout, err := s.oidcPostLogoutRedirectURI()
-	if err != nil {
-		return "", "", apperrors.New(apperrors.CodeInternalError, "oidc post logout redirect not configured")
 	}
 	state, err = oidcRandomToken()
 	if err != nil {
