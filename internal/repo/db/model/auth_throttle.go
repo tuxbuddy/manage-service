@@ -8,14 +8,14 @@ import "time"
 // 决策逻辑与单副本实现同构（lockout.go），只是状态落到行。
 type AuthLoginThrottle struct {
 	// Username 是登录用户名（主键；只对已存在用户名记账）。
-	Username     string     `gorm:"primaryKey;size:128" json:"username"`
-	WindowStart  time.Time  `gorm:"not null" json:"window_start"`
-	FailCount    int        `gorm:"not null;default:0" json:"fail_count"`
-	NextAllowed  time.Time  `json:"next_allowed"`
-	LockedUntil  time.Time  `json:"locked_until"`
-	Strikes      int        `gorm:"not null;default:0" json:"strikes"`
-	LastStrike   time.Time  `json:"last_strike"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	Username    string    `gorm:"primaryKey;size:128" json:"username"`
+	WindowStart time.Time `gorm:"not null" json:"window_start"`
+	FailCount   int       `gorm:"not null;default:0" json:"fail_count"`
+	NextAllowed time.Time `json:"next_allowed"`
+	LockedUntil time.Time `json:"locked_until"`
+	Strikes     int       `gorm:"not null;default:0" json:"strikes"`
+	LastStrike  time.Time `json:"last_strike"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 func (AuthLoginThrottle) TableName() string { return "auth_login_throttle" }
