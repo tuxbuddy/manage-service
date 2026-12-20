@@ -61,8 +61,6 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/transport/legacymetrics"
 	"github.com/tuxbuddy/manage-service/internal/transport/rpcserver"
 
-	"github.com/tuxbuddy/manage-service/internal/transport/legacytrpc/trpcwire"
-	tcpgw "github.com/tuxbuddy/manage-service/internal/transport/tcp"
 )
 
 // Run 启动服务；失败时打印错误并返回非 nil（main 据此 exit 1）。
@@ -375,9 +373,6 @@ func Run() error {
 			logger.Warn("agent TLS/mTLS files are configured but AGENT_HTTP_LISTEN_ADDR is empty; ignored")
 		}
 
-		if err := startCompatListeners(app, cfg, logger, agentSvc); err != nil {
-			return err
-		}
 
 		// --- 对内 Kitex RPC 服务面（服务间调用；issue #19/#35）---
 		//
@@ -649,44 +644,6 @@ func runIdempotencyRetention(ctx context.Context, cfg *conf.Config, logger logx.
 			}
 		}
 	}
-}
-
-// startCompatListeners 拉起存量协议兼容监听器：旧 TCP 帧（旧版 agent）与
-// 旧 tRPC 二进制帧（LEGACY_TRPC_LISTEN_ADDR 环境变量门控）。
-func startCompatListeners(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
-	agentSvc *agentapp.Service,
-) error {
-	// 旧 TCP 帧协议兼容监听器（存量旧版 agent）。
-	if strings.TrimSpace(cfg.Agent.TCPListenAddr) != "" {
-		async.GoSafe(func() {
-			if err := tcpgw.Run(app.Context(), cfg, agentSvc, logger); err != nil {
-				logger.Error("legacy TCP gateway stopped", logx.ErrKey, err)
-			}
-		})
-	}
-
-	// 旧 tRPC 二进制帧兼容监听器（unary，protobuf/json）。
-	if address := strings.TrimSpace(os.Getenv("LEGACY_TRPC_LISTEN_ADDR")); address != "" {
-		gateway, gatewayErr := trpcwire.New(trpcwire.Config{
-			BaseURL:           fmt.Sprintf("http://127.0.0.1:%d", cfg.Server.Port),
-			DefaultToken:      strings.TrimSpace(os.Getenv("LEGACY_TRPC_DEFAULT_TOKEN")),
-			TLSCertFile:       strings.TrimSpace(os.Getenv("LEGACY_TRPC_TLS_CERT_FILE")),
-			TLSKeyFile:        strings.TrimSpace(os.Getenv("LEGACY_TRPC_TLS_KEY_FILE")),
-			ClientCAFile:      strings.TrimSpace(os.Getenv("LEGACY_TRPC_CLIENT_CA_FILE")),
-			RequireClientCert: strings.EqualFold(strings.TrimSpace(os.Getenv("LEGACY_TRPC_REQUIRE_CLIENT_CERT")), "true"),
-		})
-		if gatewayErr != nil {
-			logger.Error("init legacy tRPC gateway failed", logx.ErrKey, gatewayErr)
-			return gatewayErr
-		}
-		async.GoSafe(func() {
-			if err := gateway.Run(app.Context(), address); err != nil {
-				logger.Error("legacy tRPC gateway stopped", logx.ErrKey, err)
-			}
-		})
-		logger.Info("legacy tRPC gateway started", "addr", address, "services", gateway.ServiceCount())
-	}
-	return nil
 }
 
 // parseTrustedProxyCIDRs 把配置的网段列表解析为 CIDR（manage-service#64）；

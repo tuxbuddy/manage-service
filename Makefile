@@ -1,4 +1,4 @@
-.PHONY: build build-linux-arm64 build-linux-amd64 verify-version run dev test test-race test-cover clean docker-build docker-run lint gen-http-new gen-http-update gen-openapi gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get check-oekit-drift version-check changelog changelog-check migrate e2e e2e-legacy-tcp e2e-legacy-trpc e2e-real loadtest perf1000
+.PHONY: build build-linux-arm64 build-linux-amd64 verify-version run dev test test-race test-cover clean docker-build docker-run lint gen-http-new gen-http-update gen-openapi gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get check-oekit-drift version-check changelog changelog-check migrate e2e e2e-real loadtest perf1000
 
 APP_NAME=manage-service
 MODULE_NAME=github.com/tuxbuddy/manage-service
@@ -103,11 +103,6 @@ fmt:
 e2e:
 	cd ../manage-frontend && npm run test:e2e
 
-e2e-legacy-tcp:
-	bash scripts/e2e/legacy-tcp.sh
-
-e2e-legacy-trpc:
-	bash scripts/e2e/legacy-trpc.sh
 
 e2e-real:
 	bash scripts/e2e/run-real.sh

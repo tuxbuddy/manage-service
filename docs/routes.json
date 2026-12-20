@@ -1,18 +1,17 @@
 {
   "summary": {
-    "total": 438,
+    "total": 393,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "legacy-trpc": 42,
-      "parity": 334
+      "parity": 331
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
-      "legacy-mirror": 46,
-      "manual": 334
+      "legacy-mirror": 4,
+      "manual": 331
     },
     "by_domain": {
       "agent": 11,
@@ -23,43 +22,39 @@
       "alert_inbound": 2,
       "alerts": 9,
       "artifact": 12,
-      "audit": 16,
-      "auth": 7,
+      "audit": 14,
+      "auth": 5,
       "bpf_telemetry": 3,
-      "cluster": 2,
       "command": 10,
       "command_extras": 3,
-      "common": 8,
+      "common": 2,
       "config": 1,
-      "connection": 3,
-      "diagnosis": 12,
+      "diagnosis": 10,
       "events": 7,
-      "favorite": 6,
+      "favorite": 4,
       "health": 3,
-      "infra": 8,
+      "infra": 6,
       "ingress": 11,
-      "instance": 32,
+      "instance": 30,
       "k8s": 1,
-      "metric": 15,
+      "metric": 11,
       "oidc": 6,
       "openapi": 2,
       "ops": 8,
       "org": 10,
-      "permission": 2,
       "plugin_data": 3,
-      "project": 11,
+      "project": 7,
       "relay": 12,
       "relay_acl": 5,
       "release": 3,
-      "repository": 100,
-      "repository_node": 14,
+      "repository": 98,
+      "repository_node": 6,
       "resources": 3,
       "selfupdate": 4,
       "serviceaccount": 5,
       "storage_node_access": 3,
       "task_query": 3,
       "terminal": 7,
-      "user": 2,
       "verification": 5,
       "vuln": 7
     },
@@ -69,13 +64,12 @@
       "metrics-token": 1,
       "node-token": 6,
       "public": 24,
-      "trpc-token": 42,
-      "user": 340
+      "user": 337
     },
     "by_risk": {
-      "admin": 32,
-      "read": 189,
-      "write": 217
+      "admin": 31,
+      "read": 187,
+      "write": 175
     }
   },
   "routes": [
@@ -373,19 +367,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/v1/agents/:agent_id/connection",
-      "domain": "connection",
-      "source": "parity",
-      "contract": "manual",
-      "auth": "user",
-      "risk": "read",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.agentConnection"
-    },
-    {
-      "method": "GET",
       "path": "/api/v1/agents/:agent_id/diagnosis-tasks",
       "domain": "diagnosis",
       "source": "parity",
@@ -505,19 +486,6 @@
         "agent"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ReportAgentK8sResources"
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/agents/:agent_id/kick",
-      "domain": "connection",
-      "source": "parity",
-      "contract": "manual",
-      "auth": "user",
-      "risk": "admin",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.kickAgent"
     },
     {
       "method": "POST",
@@ -853,19 +821,6 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.remediateAgentVulns"
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/agents/connections",
-      "domain": "connection",
-      "source": "parity",
-      "contract": "manual",
-      "auth": "user",
-      "risk": "read",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listConnections"
     },
     {
       "method": "POST",
@@ -5238,552 +5193,6 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/mirror.(*Handler).serveRevision-fm"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.common.Common/:method",
-      "domain": "common",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.common.NullService/:method",
-      "domain": "common",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.dependence.Authenticator/:method",
-      "domain": "auth",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.dependence.Dependence/:method",
-      "domain": "common",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.footstone.Audit/:method",
-      "domain": "audit",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.footstone.Cluster/:method",
-      "domain": "cluster",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.footstone.Footstone/:method",
-      "domain": "project",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.footstone.Infrastructure/:method",
-      "domain": "infra",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.footstone.Instance/:method",
-      "domain": "instance",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.footstone.MetricsMeta/:method",
-      "domain": "metric",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.footstone.Permission/:method",
-      "domain": "permission",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.footstone.Project/:method",
-      "domain": "project",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.footstone.User/:method",
-      "domain": "user",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.footstone.UserFavorite/:method",
-      "domain": "favorite",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.footstone.repositorynode.RepositoryNodeBootstrapService/:method",
-      "domain": "repository_node",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.footstone.repositorynode.RepositoryNodeInternalService/:method",
-      "domain": "repository_node",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.msg_etl.Metrics/:method",
-      "domain": "metric",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.repository.RepositoryService/:method",
-      "domain": "repository",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.repositorynode.RepositoryNodeBootstrapService/:method",
-      "domain": "repository_node",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.repositorynode.RepositoryNodeInternalService/:method",
-      "domain": "repository_node",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.manage.sysdiagnose.Project/:method",
-      "domain": "diagnosis",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.common.Common/:method",
-      "domain": "common",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.common.NullService/:method",
-      "domain": "common",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.dependence.Authenticator/:method",
-      "domain": "auth",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.dependence.Dependence/:method",
-      "domain": "common",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.footstone.Audit/:method",
-      "domain": "audit",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.footstone.Cluster/:method",
-      "domain": "cluster",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.footstone.Footstone/:method",
-      "domain": "project",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.footstone.Infrastructure/:method",
-      "domain": "infra",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.footstone.Instance/:method",
-      "domain": "instance",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.footstone.MetricsMeta/:method",
-      "domain": "metric",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.footstone.Permission/:method",
-      "domain": "permission",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.footstone.Project/:method",
-      "domain": "project",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.footstone.User/:method",
-      "domain": "user",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.footstone.UserFavorite/:method",
-      "domain": "favorite",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.footstone.repositorynode.RepositoryNodeBootstrapService/:method",
-      "domain": "repository_node",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.footstone.repositorynode.RepositoryNodeInternalService/:method",
-      "domain": "repository_node",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.msg_etl.Metrics/:method",
-      "domain": "metric",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.repository.RepositoryService/:method",
-      "domain": "repository",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.repositorynode.RepositoryNodeBootstrapService/:method",
-      "domain": "repository_node",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.repositorynode.RepositoryNodeInternalService/:method",
-      "domain": "repository_node",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
-    },
-    {
-      "method": "POST",
-      "path": "/trpc.ocmanager.sysdiagnose.Project/:method",
-      "domain": "diagnosis",
-      "source": "legacy-trpc",
-      "contract": "legacy-mirror",
-      "auth": "trpc-token",
-      "risk": "write",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc.Register.func1"
     },
     {
       "method": "GET",

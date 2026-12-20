@@ -76,7 +76,6 @@ func riskFor(method, path string) string {
 //   - parity：handler 所在源文件名（ai.go → ai），AST 扫描自动生成映射；
 //   - idl：hz 生成 handler 的包名（gen/http/handler/command → command）；
 //   - legacy-mirror：仓库文件面，归 repository；
-//   - legacy-trpc：旧服务前缀表（manage/ocmanager 双品牌归一）；
 //   - infra：框架探针。
 func domainOf(path, handler, source string) (string, error) {
 	switch source {
@@ -88,8 +87,6 @@ func domainOf(path, handler, source string) (string, error) {
 		return "repository", nil
 	case SourceInfra:
 		return "infra", nil
-	case SourceLegacyTRPC:
-		return trpcDomain(path)
 	default:
 		return "", fmt.Errorf("未知来源 %q（handler %q）", source, handler)
 	}
@@ -185,51 +182,6 @@ func parityDomain(handler string) (string, error) {
 		return "", fmt.Errorf("parity 函数 %q 不在 parity 包源文件中（新增文件未扫描？）", name)
 	}
 	return domain, nil
-}
-
-// trpcDomainRules 旧 tRPC 服务前缀 → 业务域（顺序敏感：长前缀在前，
-// footstone.UserFavorite 必须先于 footstone.User）。前缀表须与
-// internal/transport/legacytrpc 的 serviceRoutes 一一对应，新增服务未登记即判红。
-var trpcDomainRules = []struct {
-	prefix string
-	domain string
-}{
-	{"footstone.UserFavorite", "favorite"},
-	{"footstone.User", "user"},
-	{"footstone.Permission", "permission"},
-	{"footstone.Audit", "audit"},
-	{"footstone.MetricsMeta", "metric"},
-	{"footstone.Instance", "instance"},
-	{"footstone.Project", "project"},
-	{"footstone.Cluster", "cluster"},
-	{"footstone.Footstone", "project"},
-	{"footstone.Infrastructure", "infra"},
-	{"footstone.repositorynode.", "repository_node"},
-	{"repositorynode.", "repository_node"},
-	{"repository.RepositoryService", "repository"},
-	{"sysdiagnose.Project", "diagnosis"},
-	{"msg_etl.Metrics", "metric"},
-	{"common.Common", "common"},
-	{"common.NullService", "common"},
-	{"dependence.Authenticator", "auth"},
-	{"dependence.Dependence", "common"},
-}
-
-// trpcDomain /trpc.<brand>.<service>/:method → 业务域（manage/ocmanager 双品牌归一）。
-func trpcDomain(path string) (string, error) {
-	rest, ok := strings.CutPrefix(path, "/trpc.")
-	if !ok {
-		return "", fmt.Errorf("非 tRPC 路径 %q", path)
-	}
-	rest, _ = strings.CutPrefix(rest, "manage.")
-	rest, _ = strings.CutPrefix(rest, "ocmanager.")
-	service, _, _ := strings.Cut(rest, "/:method")
-	for _, rule := range trpcDomainRules {
-		if service == rule.prefix || strings.HasPrefix(service, rule.prefix) {
-			return rule.domain, nil
-		}
-	}
-	return "", fmt.Errorf("tRPC 服务 %q 未登记域规则（routeinv.trpcDomainRules）", service)
 }
 
 // summarize 汇总统计。

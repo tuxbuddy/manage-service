@@ -20,25 +20,6 @@ import (
 )
 
 var (
-	// tcpFrames 旧 TCP 帧协议入口：按帧类型与处置结果计数。
-	// frame_type 来自 protocol.FrameType 静态枚举；result 只有
-	// ok / unsupported / decode_error 三种（unsupported = 未桥接帧回
-	// TypeError，decode_error = 帧头解析失败）。
-	TCPFrames = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "legacy_adapter_tcp_frames_total",
-		Help: "Legacy TCP frame protocol calls by frame type and result",
-	}, []string{"frame_type", "result"})
-
-	// trpcRequests 旧 tRPC 兼容层入口：按服务 / 方法 / 传输形态计数。
-	// service+method 组合来自 legacytrpc 的静态路由表（~167 个旧方法），
-	// transport 只有 json_http（/trpc.* HTTP 入口）与 binary（trpcwire
-	// unary 帧入口）两种。binary 入口会把请求转发到 json_http 适配层，
-	// 同一次逻辑调用两个入口各自 +1，transport 标签可区分。
-	TRPCRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "legacy_adapter_trpc_requests_total",
-		Help: "Legacy tRPC compatibility calls by service, method and transport",
-	}, []string{"service", "method", "transport"})
-
 	// parityHTTP parity HTTP 入口：按路由模板与响应码计数。route 用
 	// Hertz FullPath()（注册模板，如 /api/v1/agents/:agent_id/metrics），
 	// 不含实际 ID，序列有界；未匹配路由的请求不计（避免垃圾路径撑爆
@@ -56,34 +37,8 @@ func register() {
 	registerOnce.Do(func() {
 		// Registry 是 oekit metrics 的唯一抓取面；撞名说明进程内被重复
 		// 注册（如测试双开），panic 暴露而不是静默吞掉。
-		ekitmetrics.Registry.MustRegister(TCPFrames, TRPCRequests, ParityHTTP, LegacyAI)
+		ekitmetrics.Registry.MustRegister(ParityHTTP, LegacyAI)
 	})
-}
-
-// TCPFrameResult 是 TCP 帧处置结果的受控取值集合。
-const (
-	TCPResultOK          = "ok"
-	TCPResultUnsupported = "unsupported"
-	TCPResultDecodeError = "decode_error"
-)
-
-// TRPC 传输形态的受控取值集合。
-const (
-	TransportJSONHTTP = "json_http"
-	TransportBinary   = "binary"
-)
-
-// CountTCPFrame 统计旧 TCP 帧协议入口的一次调用。frameType 建议传
-// protocol.FrameType 的 String() 形态（如 "data_small"）。
-func CountTCPFrame(frameType, result string) {
-	register()
-	TCPFrames.WithLabelValues(strings.TrimSpace(frameType), result).Inc()
-}
-
-// CountTRPC 统计旧 tRPC 兼容层入口的一次调用（JSON HTTP 或二进制帧）。
-func CountTRPC(service, method, transport string) {
-	register()
-	TRPCRequests.WithLabelValues(strings.TrimSpace(service), strings.TrimSpace(method), transport).Inc()
 }
 
 // CountParity 统计 parity HTTP 入口的一次调用（仅匹配到注册路由的请求）。

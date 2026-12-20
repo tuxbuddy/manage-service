@@ -376,7 +376,7 @@ var semanticActionRoutes = map[string]auditSemanticRoute{
 }
 
 // legacyToken 按旧 tRPC 兼容层的取法提取控制台 token：优先 X-Token，
-// 其次 Authorization: Bearer（与 internal/transport/legacytrpc 的
+// 其次 Authorization: Bearer（与
 // legacyToken 保持同一套规则，保证旧入口的审计身份与新 REST 一致）。
 func legacyToken(c *app.RequestContext) string {
 	for _, header := range []string{"X-Token", "Authorization"} {

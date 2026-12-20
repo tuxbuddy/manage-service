@@ -22,7 +22,6 @@ import (
 	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
 	mirrorhttp "github.com/tuxbuddy/manage-service/internal/transport/http/mirror"
 	parityhttp "github.com/tuxbuddy/manage-service/internal/transport/http/parity"
-	legacytrpc "github.com/tuxbuddy/manage-service/internal/transport/legacytrpc"
 )
 
 // MainRouteDeps 主监听器路由注册所需的最小依赖（仅注册期闭包捕获，不执行）。
@@ -64,7 +63,6 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	parityhttp.RegisterAIProxy(h)
 	parityhttp.RegisterFavorite(h)
 	parityhttp.RegisterOrg(h)
-	parityhttp.RegisterConnection(h)
 	parityhttp.RegisterPluginData(h)
 	parityhttp.RegisterRepositoryNode(h)
 	parityhttp.RegisterConfig(h)
@@ -117,9 +115,6 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	parityhttp.RegisterOIDC(h)
 	// 中继节点配置面（r31）：中继节点 CRUD + 插件清单下发/预览。
 	parityhttp.RegisterRelay(h)
-	// 旧 tRPC 契约兼容入口（/trpc.manage.* 与 /trpc.ocmanager.* 双前缀）。
-	legacytrpc.Register(h)
-
 	// 公开仓库文件服务：节点按 /repo/<id>/current 或 /repo/<id>/revisions/<rev> 拉取
 	mirrorhttp.NewHandler(apprepo.NewStore(d.PublishRoot, d.MaxPackageBytes)).Register(h)
 

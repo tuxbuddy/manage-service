@@ -26,7 +26,6 @@ const (
 	SourceIDL          = "idl"           // hz 从 idl/*.proto 生成（gen/http）
 	SourceParity       = "parity"        // parity 层手写（internal/transport/http/parity）
 	SourceLegacyMirror = "legacy-mirror" // 旧系统镜像：仓库文件面 /repo/*（mirror 包）
-	SourceLegacyTRPC   = "legacy-trpc"   // 旧 tRPC 契约兼容入口 /trpc.*（legacytrpc 包）
 	SourceInfra        = "infra"         // 框架/运维探针（oekit health、Prometheus 指标）
 )
 
@@ -238,8 +237,6 @@ func sourceOf(handler string) (string, error) {
 		return SourceParity, nil
 	case strings.Contains(handler, "/internal/transport/http/mirror."):
 		return SourceLegacyMirror, nil
-	case strings.Contains(handler, "/internal/transport/legacytrpc."):
-		return SourceLegacyTRPC, nil
 	case strings.Contains(handler, "/oekit/hertz/health."),
 		strings.Contains(handler, "/oekit/hertz/metrics."),
 		strings.Contains(handler, "/oekit/hertz/versionh."):
@@ -256,7 +253,7 @@ func contractOf(source string) string {
 		return ContractIDL
 	case SourceParity:
 		return ContractManual
-	case SourceLegacyMirror, SourceLegacyTRPC:
+	case SourceLegacyMirror:
 		return ContractLegacyMirror
 	default:
 		return ContractInfra

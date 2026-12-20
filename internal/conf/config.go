@@ -416,8 +416,6 @@ type AgentConfig struct {
 	ClientCAFile string `yaml:"client_ca_file"`
 	// RequireClientCert 为 true 时强制要求并校验客户端证书；否则仅在提供时校验。
 	RequireClientCert bool `yaml:"require_client_cert"`
-	// TCPListenAddr 非空时启动旧 TCP 帧协议监听器（兼容存量旧版 agent）。
-	TCPListenAddr string `yaml:"tcp_listen_addr"`
 	// TCPRequireCert 为 true 时旧 TCP 监听器强制客户端证书。
 	TCPRequireCert bool `yaml:"tcp_require_cert"`
 	// MTLSCAFile / MTLSCAKeyFile 非空时，注册响应会为 agent 签发客户端证书（CN=agent_id）。
@@ -930,7 +928,6 @@ func Load() (*Config, error) {
 			TLSKeyFile:          config.GetStringWithDefault("AGENT_TLS_KEY_FILE", fileDefaults.agentTLSKeyFile),
 			ClientCAFile:        config.GetStringWithDefault("AGENT_CLIENT_CA_FILE", fileDefaults.agentClientCAFile),
 			RequireClientCert:   parseBoolDefault("AGENT_REQUIRE_CLIENT_CERT", fileDefaults.agentRequireClientCert),
-			TCPListenAddr:       config.GetStringWithDefault("AGENT_TCP_LISTEN_ADDR", ""),
 			TCPRequireCert:      parseBoolDefault("AGENT_TCP_REQUIRE_CERT", false),
 			MTLSCAFile:          config.GetStringWithDefault("AGENT_MTLS_CA_FILE", fileDefaults.agentMTLSCAFile),
 			MTLSCAKeyFile:       config.GetStringWithDefault("AGENT_MTLS_CA_KEY_FILE", fileDefaults.agentMTLSCAKeyFile),

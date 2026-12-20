@@ -286,16 +286,6 @@ func (g *generator) responses(r routeinv.Route, body *ast.BlockStmt) map[string]
 			"404": map[string]any{"description": "文件或仓库不存在",
 				"content": map[string]any{"application/json": map[string]any{"schema": errorRef}}},
 		}
-	case routeinv.SourceLegacyTRPC:
-		// 旧 tRPC 兼容层：protobuf/JSON 线格式，不是 REST 信封（不计入已声明）。
-		return map[string]any{
-			"200": map[string]any{
-				"description": "旧 tRPC 兼容层响应（protobuf JSON 线格式，非 REST 信封）",
-				"content": map[string]any{"application/json": map[string]any{
-					"schema": map[string]any{"type": "object", "additionalProperties": true},
-				}},
-			},
-		}
 	}
 
 	data, typed := g.responseData(body)

@@ -11,42 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
-// TestCountTCPFrame：帧类型/结果标签计数单调递增且按标签分桶。
-func TestCountTCPFrame(t *testing.T) {
-	before := testutil.ToFloat64(TCPFrames.WithLabelValues("data_small", TCPResultOK))
-	CountTCPFrame("DATA_SMALL", TCPResultOK)
-	CountTCPFrame("DATA_SMALL", TCPResultOK)
-	CountTCPFrame("task_push", TCPResultUnsupported)
-	CountTCPFrame("unknown", TCPResultDecodeError)
-
-	if got := testutil.ToFloat64(TCPFrames.WithLabelValues("DATA_SMALL", TCPResultOK)); got != before+2 {
-		t.Fatalf("data_small ok counter = %v, want %v", got, before+2)
-	}
-	if got := testutil.ToFloat64(TCPFrames.WithLabelValues("task_push", TCPResultUnsupported)); got != 1 {
-		t.Fatalf("task_push unsupported counter = %v, want 1", got)
-	}
-	if got := testutil.ToFloat64(TCPFrames.WithLabelValues("unknown", TCPResultDecodeError)); got != 1 {
-		t.Fatalf("decode_error counter = %v, want 1", got)
-	}
-}
-
 // TestCountTRPC：服务/方法/传输形态三标签各自独立计数。
-func TestCountTRPC(t *testing.T) {
-	before := testutil.ToFloat64(TRPCRequests.WithLabelValues(
-		"/trpc.manage.repository.RepositoryService", "SyncRepository", TransportJSONHTTP))
-	CountTRPC("/trpc.manage.repository.RepositoryService", "SyncRepository", TransportJSONHTTP)
-	CountTRPC("/trpc.manage.repository.RepositoryService", "SyncRepository", TransportBinary)
-
-	if got := testutil.ToFloat64(TRPCRequests.WithLabelValues(
-		"/trpc.manage.repository.RepositoryService", "SyncRepository", TransportJSONHTTP)); got != before+1 {
-		t.Fatalf("json_http counter = %v, want %v", got, before+1)
-	}
-	if got := testutil.ToFloat64(TRPCRequests.WithLabelValues(
-		"/trpc.manage.repository.RepositoryService", "SyncRepository", TransportBinary)); got != 1 {
-		t.Fatalf("binary counter = %v, want 1", got)
-	}
-}
-
 // TestParityMiddleware：匹配路由的请求按 FullPath + 状态码计数，
 // 未匹配路由（FullPath 空）不计，避免垃圾路径制造无限序列。
 func TestParityMiddleware(t *testing.T) {

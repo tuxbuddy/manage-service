@@ -184,10 +184,6 @@ vuln:
   ocsa_enabled: false
   # ocsa_api_url: "https://security.opencloudos.tech/api/v1/vms/public-info"
 
-agent_tcp:
-  # 旧 TCP 帧协议兼容监听（存量旧版 agent）；留空关闭。需要 AGENT_TLS_* 与 AGENT_MTLS_CA_* 才能签发证书。
-  listen_addr: ""
-  require_client_cert: false
 
 # 原生 AI（OpenAI 兼容）
 ai:

@@ -5,9 +5,10 @@
 - 状态标记：✅ 已原生化 / 🟡 部分或简化 / ⛔ 未实现 / 🔁 旧控制面兼容代理
 
 > 说明：旧控制面共 167 个 tRPC 方法 + 18 个 tms/api HTTP 接口。本项目按域重写为 `/api/v1` 原生 REST，
-> 不运行旧 footstone/sysdiagnose/msg-etl/AI，也不做 `/trpc.*` 反向代理；167 个旧方法均由
-> `internal/transport/legacytrpc` 逐方法映射到新 REST（含 repositorynode 内部服务），并提供 JSON 与
-> 旧 tRPC unary 二进制两种入口；旧前端主入口已重定向到新控制台。
+> 不运行旧 footstone/sysdiagnose/msg-etl/AI，也不做 `/trpc.*` 反向代理。历史曾以
+> `internal/transport/legacytrpc` 提供逐方法 JSON/二进制兼容入口、以 `internal/transport/tcp` 提供
+> 旧 TCP 帧网关——**2026-12-20 兼容面整体下线**（legacytrpc/legacy TCP 网关/旧库迁移工具
+> `cmd/migrate-legacy`/kick 与连接状态路由全删，routes.json 相应 -43 条）；旧前端主入口早已重定向到新控制台。
 
 ## 总览
 
@@ -350,18 +351,17 @@
 ## 全量路由清单统计（issue #13）
 
 <!-- route-inventory:begin 以下内容由 go test ./internal/transport/http/routeinv -update 生成，勿手改 -->
-清单文件：[`routes.json`](routes.json)（机器可读，共 438 条；每条含 method/path/domain/source/contract/auth/risk/listeners/handler）。
+清单文件：[`routes.json`](routes.json)（机器可读，共 393 条；每条含 method/path/domain/source/contract/auth/risk/listeners/handler）。
 采集方式：构造不监听端口的 Hertz 实例，调用与生产相同的 `cmd/server/bootstrap.RegisterMainRoutes/RegisterAgentRoutes` 遍历路由树；
 校验：`go test ./internal/transport/http/routeinv -run TestRoutesInventory`（CI 全量 `go test ./...` 覆盖），清单与实际注册不一致即判红；重新生成加 `-update`。
 
 | 来源 source | 路由数 | 契约 contract | 说明 |
 |---|---:|---|---|
 | idl | 52 | idl | `idl/*.proto` 定义 + hz 生成（gen/http） |
-| parity | 334 | manual | parity 层手写，契约只在代码里——IDL 迁移缺口 |
+| parity | 331 | manual | parity 层手写，契约只在代码里——IDL 迁移缺口 |
 | legacy-mirror | 4 | legacy-mirror | `/repo/*` 仓库文件镜像（mirror 包） |
-| legacy-trpc | 42 | legacy-mirror | `/trpc.*` 旧契约兼容入口（legacytrpc 包） |
 | infra | 6 | infra | 探活 / 构建版本 / Prometheus 指标 |
-| **合计** | **438** | | |
+| **合计** | **393** | | |
 
 按域（domain = handler 所在源文件/包，未命中规则即判红）：
 
@@ -375,49 +375,45 @@
 | alert_inbound | 2 | manual=2 |
 | alerts | 9 | manual=9 |
 | artifact | 12 | manual=12 |
-| audit | 16 | legacy-mirror=2 manual=14 |
-| auth | 7 | idl=4 legacy-mirror=2 manual=1 |
+| audit | 14 | manual=14 |
+| auth | 5 | idl=4 manual=1 |
 | bpf_telemetry | 3 | manual=3 |
-| cluster | 2 | legacy-mirror=2 |
 | command | 10 | idl=10 |
 | command_extras | 3 | manual=3 |
-| common | 8 | idl=2 legacy-mirror=6 |
+| common | 2 | idl=2 |
 | config | 1 | manual=1 |
-| connection | 3 | manual=3 |
-| diagnosis | 12 | legacy-mirror=2 manual=10 |
+| diagnosis | 10 | manual=10 |
 | events | 7 | manual=7 |
-| favorite | 6 | legacy-mirror=2 manual=4 |
+| favorite | 4 | manual=4 |
 | health | 3 | idl=3 |
-| infra | 8 | infra=6 legacy-mirror=2 |
+| infra | 6 | infra=6 |
 | ingress | 11 | manual=11 |
-| instance | 32 | legacy-mirror=2 manual=30 |
+| instance | 30 | manual=30 |
 | k8s | 1 | manual=1 |
-| metric | 15 | legacy-mirror=4 manual=11 |
+| metric | 11 | manual=11 |
 | oidc | 6 | manual=6 |
 | openapi | 2 | manual=2 |
 | ops | 8 | manual=8 |
 | org | 10 | manual=10 |
-| permission | 2 | legacy-mirror=2 |
 | plugin_data | 3 | manual=3 |
-| project | 11 | idl=7 legacy-mirror=4 |
+| project | 7 | idl=7 |
 | relay | 12 | manual=12 |
 | relay_acl | 5 | manual=5 |
 | release | 3 | manual=3 |
-| repository | 100 | idl=17 legacy-mirror=6 manual=77 |
-| repository_node | 14 | legacy-mirror=8 manual=6 |
+| repository | 98 | idl=17 legacy-mirror=4 manual=77 |
+| repository_node | 6 | manual=6 |
 | resources | 3 | manual=3 |
 | selfupdate | 4 | manual=4 |
 | serviceaccount | 5 | manual=5 |
 | storage_node_access | 3 | manual=3 |
 | task_query | 3 | manual=3 |
 | terminal | 7 | manual=7 |
-| user | 2 | legacy-mirror=2 |
 | verification | 5 | manual=5 |
 | vuln | 7 | manual=7 |
 
-鉴权分布：agent-token=23 inbound-token=2 metrics-token=1 node-token=6 public=24 trpc-token=42 user=340
+鉴权分布：agent-token=23 inbound-token=2 metrics-token=1 node-token=6 public=24 user=337
 
-风险分布：admin=32 read=189 write=217
+风险分布：admin=31 read=187 write=175
 
 <!-- route-inventory:end -->
 

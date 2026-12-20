@@ -182,7 +182,6 @@ func paritySummaryBlock(inv *Inventory) string {
 		{SourceIDL, ContractIDL, "`idl/*.proto` 定义 + hz 生成（gen/http）"},
 		{SourceParity, ContractManual, "parity 层手写，契约只在代码里——IDL 迁移缺口"},
 		{SourceLegacyMirror, ContractLegacyMirror, "`/repo/*` 仓库文件镜像（mirror 包）"},
-		{SourceLegacyTRPC, ContractLegacyMirror, "`/trpc.*` 旧契约兼容入口（legacytrpc 包）"},
 		{SourceInfra, ContractInfra, "探活 / 构建版本 / Prometheus 指标"},
 	}
 	for _, r := range rows {
