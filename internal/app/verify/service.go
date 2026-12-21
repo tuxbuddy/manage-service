@@ -307,13 +307,27 @@ func (s *Service) RunWorker(ctx context.Context, logger interface {
 //  2. running 且到点 → 采验证窗 → 判定 → 终态 + 结构化证据。
 func (s *Service) StepOnce(ctx context.Context) error {
 	now := s.now()
+	var firstErr error
+	noteErr := func(err error) bool {
+		if firstErr == nil {
+			firstErr = err
+		}
+		return ctx.Err() == nil
+	}
 	pending, err := s.tasks.ListPending(ctx, workerBatch)
 	if err != nil {
 		return err
 	}
 	for _, row := range pending {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err := s.sampleBaseline(ctx, row, now); err != nil {
-			return err // 查询面故障：本轮中止，下一轮重试（不误判为 inconclusive）
+			// 单任务查询面错误不拖死整批：保留 pending 下轮重试，但继续处理
+			// 后面的任务（旧实现直接 return 会造成队头阻塞）。
+			if !noteErr(err) {
+				return ctx.Err()
+			}
 		}
 	}
 	due, err := s.tasks.ListDueRunning(ctx, now, workerBatch)
@@ -321,11 +335,16 @@ func (s *Service) StepOnce(ctx context.Context) error {
 		return err
 	}
 	for _, row := range due {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err := s.sampleVerifyAndFinish(ctx, row, now); err != nil {
-			return err
+			if !noteErr(err) {
+				return ctx.Err()
+			}
 		}
 	}
-	return nil
+	return firstErr
 }
 
 // sampleBaseline 采修复前基线窗并推进到 running（CAS）。

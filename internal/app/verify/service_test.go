@@ -2,7 +2,9 @@ package verify
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -399,5 +401,98 @@ func TestVerifyConcurrentStepOnce(t *testing.T) {
 	if final.Status != model.VerifyStatusSucceeded || final.EvidenceID == "" {
 		t.Fatalf("final status=%s evidence=%q, want succeeded with evidence",
 			final.Status, final.EvidenceID)
+	}
+}
+
+// TestVerifyStepOnceIsolatesTaskErrors 回归：单个任务采样失败只应让该任务
+// 保留待重试，不能中断整轮批处理（否则持续失败的任务会永久堵住后续任务）。
+func TestVerifyStepOnceIsolatesTaskErrors(t *testing.T) {
+	clock := &fakeClock{t: time.Now().UTC()}
+	plane := FuncPlane(func(_ context.Context, _, _ uint64, sel Selector, _, to time.Time) (Summary, bool, error) {
+		if sel.Name == "broken_metric" {
+			return Summary{}, false, errors.New("metric backend unavailable")
+		}
+		if !to.After(clock.Now().Add(time.Minute)) {
+			return Summary{Count: 10, Avg: 80}, true, nil
+		}
+		return Summary{Count: 10, Avg: 40}, true, nil
+	})
+	svc, user, agent, _ := newVerifyEnv(t, plane)
+	ctx := context.Background()
+
+	broken, err := svc.Create(ctx, user, agent.ProjectID, CreateInput{
+		AgentID:    agent.ID,
+		Selectors:  []Selector{{Source: "metric", Name: "broken_metric", Agg: "avg"}},
+		Thresholds: []Threshold{{Selector: "metric:broken_metric:avg", Direction: "decrease", MinPct: 20}},
+	})
+	if err != nil {
+		t.Fatalf("create broken: %v", err)
+	}
+	good, err := svc.Create(ctx, user, agent.ProjectID, CreateInput{
+		AgentID: agent.ID, Selectors: testSelectors(), Thresholds: testThresholds(20),
+	})
+	if err != nil {
+		t.Fatalf("create good: %v", err)
+	}
+
+	if err := svc.StepOnce(ctx); err == nil {
+		t.Fatal("expected firstErr to report per-task failure")
+	}
+	brokenView, _ := svc.Get(ctx, user, broken.ID)
+	goodView, _ := svc.Get(ctx, user, good.ID)
+	if brokenView.Status != model.VerifyStatusPending {
+		t.Fatalf("broken task status = %s, want pending (retry next cycle)", brokenView.Status)
+	}
+	if goodView.Status != model.VerifyStatusRunning {
+		t.Fatalf("good task status = %s, want running (must not be blocked by earlier failure)", goodView.Status)
+	}
+}
+
+// TestVerifyStepOnceIsolatesDueTaskErrors 回归：due 列表中前一个任务判定
+// 失败时，后续到点任务仍应完成验证。
+func TestVerifyStepOnceIsolatesDueTaskErrors(t *testing.T) {
+	var switchAt time.Time
+	plane := FuncPlane(func(_ context.Context, _, _ uint64, sel Selector, _, to time.Time) (Summary, bool, error) {
+		if !to.After(switchAt) {
+			return Summary{Count: 10, Avg: 80}, true, nil
+		}
+		if sel.Name == "broken_metric" {
+			return Summary{}, false, errors.New("metric backend unavailable")
+		}
+		return Summary{Count: 10, Avg: 40}, true, nil
+	})
+	svc, user, agent, envClock := newVerifyEnv(t, plane)
+	clock := envClock
+	switchAt = clock.Now().Add(2 * time.Minute)
+	ctx := context.Background()
+	broken, err := svc.Create(ctx, user, agent.ProjectID, CreateInput{
+		AgentID:    agent.ID,
+		Selectors:  []Selector{{Source: "metric", Name: "broken_metric", Agg: "avg"}},
+		Thresholds: []Threshold{{Selector: "metric:broken_metric:avg", Direction: "decrease", MinPct: 20}},
+	})
+	if err != nil {
+		t.Fatalf("create broken: %v", err)
+	}
+	good, err := svc.Create(ctx, user, agent.ProjectID, CreateInput{
+		AgentID: agent.ID, Selectors: testSelectors(), Thresholds: testThresholds(20),
+	})
+	if err != nil {
+		t.Fatalf("create good: %v", err)
+	}
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("baseline step: %v", err)
+	}
+	clock.Advance(5*time.Minute + 5*time.Second)
+	stepErr := svc.StepOnce(ctx)
+	if stepErr == nil || !strings.Contains(stepErr.Error(), "metric backend unavailable") {
+		t.Fatalf("step error = %v, want per-task backend error", stepErr)
+	}
+	brokenView, _ := svc.Get(ctx, user, broken.ID)
+	goodView, _ := svc.Get(ctx, user, good.ID)
+	if brokenView.Status != model.VerifyStatusRunning {
+		t.Fatalf("broken task status = %s, want running (retry next cycle)", brokenView.Status)
+	}
+	if goodView.Status != model.VerifyStatusSucceeded {
+		t.Fatalf("good task status = %s, want succeeded", goodView.Status)
 	}
 }
