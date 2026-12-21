@@ -639,15 +639,16 @@ func (s *Service) scanAgent(ctx context.Context, run *model.VulnScanRun, agent *
 		}
 	}
 
-	return s.reconcileFindings(ctx, agent.ID, candidates, now)
+	return s.reconcileFindings(ctx, agent.ID, "osv", candidates, now)
 }
 
-// reconcileFindings 候选集与存量 open 发现对账（OSV/OCSA 两源共用）：
-// 新增插入、仍在刷 last_seen、消失 resolved。
-func (s *Service) reconcileFindings(ctx context.Context, agentID uint64,
+// reconcileFindings 候选集与存量 open 发现对账（OSV/OCSA/插件共用）：
+// 按 source 隔离——只对账同来源的存量行，新增插入、仍在刷 last_seen、
+// 消失 resolved；其它来源的发现保持不变。
+func (s *Service) reconcileFindings(ctx context.Context, agentID uint64, source string,
 	candidates map[findingKey]*model.VulnerabilityFinding, now time.Time,
 ) (*agentScanStats, error) {
-	existing, err := s.vulns.OpenFindingsByAgent(ctx, agentID)
+	existing, err := s.vulns.OpenFindingsByAgentSource(ctx, agentID, source)
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -720,7 +721,7 @@ func (s *Service) scanAgentOCSA(ctx context.Context, run *model.VulnScanRun, age
 			FirstSeenAt: now, LastSeenAt: now, CreatedAt: now, UpdatedAt: now,
 		}
 	}
-	return s.reconcileFindings(ctx, agent.ID, candidates, now)
+	return s.reconcileFindings(ctx, agent.ID, "ocsa", candidates, now)
 }
 
 // wrapDB 统一把 DAO 错误转业务错误（与其它域一致，走 apperrors.WrapDB）。
@@ -771,7 +772,7 @@ func (s *Service) IngestPluginFindings(ctx context.Context, agentID uint64,
 			FirstSeenAt: now, LastSeenAt: now, CreatedAt: now, UpdatedAt: now,
 		}
 	}
-	stats, err := s.reconcileFindings(ctx, agentID, candidates, now)
+	stats, err := s.reconcileFindings(ctx, agentID, "plugin-trivy", candidates, now)
 	if err != nil {
 		return 0, err
 	}

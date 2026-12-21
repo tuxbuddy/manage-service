@@ -16,11 +16,16 @@ type VulnRepository struct{ db *gorm.DB }
 
 func NewVulnRepository() *VulnRepository { return &VulnRepository{db: db.GetDB()} }
 
-// OpenFindingsByAgent 返回节点当前 open 的发现行（对账基线）。
-func (r *VulnRepository) OpenFindingsByAgent(ctx context.Context, agentID uint64) ([]*model.VulnerabilityFinding, error) {
+// OpenFindingsByAgentSource 返回节点指定来源当前 open 的发现行（对账基线）。
+// 对账必须按 source 隔离：OSV/OCSA/插件各自只对账自己的发现，否则任一来源
+// 上报都会把其它来源仍存在的漏洞误标 resolved。
+func (r *VulnRepository) OpenFindingsByAgentSource(ctx context.Context, agentID uint64,
+	source string,
+) ([]*model.VulnerabilityFinding, error) {
 	var rows []*model.VulnerabilityFinding
 	err := r.db.WithContext(ctx).
-		Where("agent_id = ? AND status = ?", agentID, model.VulnStatusOpen).Find(&rows).Error
+		Where("agent_id = ? AND status = ? AND source = ?", agentID, model.VulnStatusOpen, source).
+		Find(&rows).Error
 	return rows, err
 }
 

@@ -486,3 +486,55 @@ func TestListFindingsPagingOrderAndPluginSeverity(t *testing.T) {
 		t.Fatalf("severity order/normalization = %q,%q,%q", rows[0].Severity, rows[1].Severity, rows[2].Severity)
 	}
 }
+
+// TestReconcileScopedBySource 回归：插件上报/清空只对账 plugin-trivy 来源，
+// 不能把 OSV 等其它来源仍存在的 open 发现误标 resolved。
+func TestReconcileScopedBySource(t *testing.T) {
+	svc, _, projectID, _ := newVulnTestEnv(t, func(_ http.ResponseWriter, _ *http.Request) {
+		t.Error("plugin ingestion must not call OSV")
+	})
+	ctx := context.Background()
+	agentID := seedAgent(t, svc, projectID, "ubuntu", "24.04", []model.InstancePackage{
+		{Name: "curl", Version: "8.5.0", Release: "1", Arch: "amd64", Source: "deb"},
+	})
+	now := svc.nowFn().UTC()
+	osvRow := &model.VulnerabilityFinding{
+		ProjectID: projectID, AgentID: agentID, VulnerabilityID: "GHSA-osv-1",
+		PackageName: "curl", InstalledVersion: "8.5.0-1", Source: "osv",
+		Status: model.VulnStatusOpen, FirstSeenAt: now, LastSeenAt: now,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := svc.vulns.CreateFindings(ctx, []*model.VulnerabilityFinding{osvRow}); err != nil {
+		t.Fatalf("seed osv finding: %v", err)
+	}
+	if _, err := svc.IngestPluginFindings(ctx, agentID, []plugindata.VulnPluginFinding{
+		{VulnerabilityID: "CVE-plugin-1", PackageName: "pkg", InstalledVersion: "1", Severity: "high", Title: "plugin"},
+	}); err != nil {
+		t.Fatalf("ingest plugin finding: %v", err)
+	}
+	var gotOSV model.VulnerabilityFinding
+	if err := db.GetDB().First(&gotOSV, osvRow.ID).Error; err != nil {
+		t.Fatalf("reload osv finding: %v", err)
+	}
+	if gotOSV.Status != model.VulnStatusOpen {
+		t.Fatalf("OSV finding status = %s, want open (plugin reconcile must not touch other sources)", gotOSV.Status)
+	}
+	if _, err := svc.IngestPluginFindings(ctx, agentID, nil); err != nil {
+		t.Fatalf("empty plugin batch: %v", err)
+	}
+	if err := db.GetDB().First(&gotOSV, osvRow.ID).Error; err != nil {
+		t.Fatalf("reload osv finding: %v", err)
+	}
+	if gotOSV.Status != model.VulnStatusOpen {
+		t.Fatalf("OSV finding status after empty plugin batch = %s, want open", gotOSV.Status)
+	}
+	var pluginResolved int64
+	if err := db.GetDB().Model(&model.VulnerabilityFinding{}).
+		Where("agent_id = ? AND source = ? AND status = ?", agentID, "plugin-trivy", model.VulnStatusResolved).
+		Count(&pluginResolved).Error; err != nil {
+		t.Fatalf("count plugin findings: %v", err)
+	}
+	if pluginResolved != 1 {
+		t.Fatalf("plugin-trivy resolved = %d, want 1", pluginResolved)
+	}
+}
