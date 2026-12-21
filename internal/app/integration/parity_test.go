@@ -561,3 +561,28 @@ func TestRepositoryPackageUploadRejectsSizeMismatch(t *testing.T) {
 		t.Fatalf("upload status = %s, want open after rejected completion", got.Status)
 	}
 }
+
+// TestRepositoryURLValidation 回归：CreateSource/UpdateSource/CreateInstallSource
+// 统一校验绝对 http(s) URL（scheme + host），不能接受 http:// 这类空主机地址。
+func TestRepositoryURLValidation(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := repoapp.NewService()
+	repo, err := svc.Create(ctx, e.admin, e.project.ID, repoapp.CreateInput{
+		Name: "url-validation-repo", PackageFormat: "rpm", Arch: "x86_64", MirrorPath: "/url-validation",
+	})
+	if err != nil {
+		t.Fatalf("create repo: %v", err)
+	}
+	source, err := svc.CreateSource(ctx, e.admin, repo.ID, "raw", "https://example.com/repo")
+	if err != nil {
+		t.Fatalf("create source: %v", err)
+	}
+	bad := "http://"
+	if _, err := svc.UpdateSource(ctx, e.admin, repo.ID, source.ID, repoapp.SourceUpdate{URL: &bad}); err == nil {
+		t.Fatal("UpdateSource accepted host-less URL")
+	}
+	if _, err := svc.CreateInstallSource(ctx, e.admin, repo.ID, "mirror", "http://"); err == nil {
+		t.Fatal("CreateInstallSource accepted host-less URL")
+	}
+}

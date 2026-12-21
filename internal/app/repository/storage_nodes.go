@@ -245,8 +245,8 @@ func (s *Service) CreateInstallSource(ctx context.Context, operator *model.User,
 		return nil, err
 	}
 	rawURL = strings.TrimSpace(rawURL)
-	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
-		return nil, apperrors.BadRequest("url must be http(s)")
+	if !isValidHTTPURL(rawURL) {
+		return nil, apperrors.BadRequest("url must be a valid http(s) URL")
 	}
 	row := &model.RepositoryInstallSource{RepositoryID: repositoryID, Name: strings.TrimSpace(name),
 		URL: rawURL, Enabled: true, CreatedAt: time.Now().UTC()}

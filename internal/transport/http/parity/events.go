@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 
@@ -81,8 +82,9 @@ func CreateEventSubscription(ctx context.Context, c *app.RequestContext) {
 		resp.BadRequest(c, "name and url are required")
 		return
 	}
-	if !strings.HasPrefix(req.URL, "http://") && !strings.HasPrefix(req.URL, "https://") {
-		resp.BadRequest(c, "url must be http(s)")
+	if parsed, perr := url.Parse(req.URL); perr != nil ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		resp.BadRequest(c, "url must be a valid http(s) URL")
 		return
 	}
 	if len(req.EventTypes) == 0 {

@@ -3,14 +3,23 @@ package repository
 import (
 	"context"
 	"errors"
-	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
-	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
-	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
-	"gorm.io/gorm"
+	"net/url"
 	"os"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
+
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
+
+// isValidHTTPURL 只接受带合法 scheme 与 host 的绝对 http(s) 地址。
+func isValidHTTPURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
 
 // extras.go — 仓库删除、上游源 CRUD 与库存导入/确认。
 
@@ -91,8 +100,8 @@ func (s *Service) UpdateSource(ctx context.Context, operator *model.User, reposi
 	}
 	if in.URL != nil {
 		value := strings.TrimSpace(*in.URL)
-		if !strings.HasPrefix(value, "http://") && !strings.HasPrefix(value, "https://") {
-			return nil, apperrors.BadRequest("source URL must be http(s)")
+		if !isValidHTTPURL(value) {
+			return nil, apperrors.BadRequest("source URL must be a valid http(s) URL")
 		}
 		fields["url"] = value
 	}

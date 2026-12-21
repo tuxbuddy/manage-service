@@ -243,11 +243,15 @@ func TestEventSubscriptionCRUD(t *testing.T) {
 		t.Fatalf("列表 secret 未脱敏: %s", raw)
 	}
 
-	// 非法 URL 拒绝。
-	code, _ = saRequest(t, h, http.MethodPost, "/api/v1/event-subscriptions", token, "",
-		`{"name":"bad","url":"ftp://x"}`)
-	if code != 400 {
-		t.Fatalf("bad url code=%d, want 400", code)
+	// 非法 URL 拒绝（包括无 host 的 http://）。
+	for _, raw := range []string{
+		`{"name":"bad","url":"ftp://x"}`,
+		`{"name":"bad","url":"http://"}`,
+	} {
+		code, _ = saRequest(t, h, http.MethodPost, "/api/v1/event-subscriptions", token, "", raw)
+		if code != 400 {
+			t.Fatalf("bad url %s code=%d, want 400", raw, code)
+		}
 	}
 
 	// 详情：存在 200；不存在 404（不能把 gorm.ErrRecordNotFound 暴露成 500）。
