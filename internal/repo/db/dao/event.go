@@ -7,6 +7,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -42,6 +43,7 @@ func (r *EventRepository) GetSubscription(ctx context.Context, id uint64) (*mode
 // ListSubscriptions 列出订阅（超管面；按创建倒序）。
 func (r *EventRepository) ListSubscriptions(ctx context.Context, page, pageSize int,
 ) ([]*model.EventSubscription, int64, error) {
+	page, pageSize = paging.Normalize(page, pageSize, 20, 100)
 	q := r.db.WithContext(ctx).Model(&model.EventSubscription{})
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
@@ -210,6 +212,7 @@ func (r *EventRepository) RecordPresenceTransition(ctx context.Context, observed
 func (r *EventRepository) ListDeliveries(ctx context.Context, page, pageSize int,
 	status, eventType string,
 ) ([]*model.EventDelivery, int64, error) {
+	page, pageSize = paging.Normalize(page, pageSize, 20, 100)
 	q := r.db.WithContext(ctx).Model(&model.EventDelivery{})
 	if status != "" {
 		q = q.Where("status = ?", status)

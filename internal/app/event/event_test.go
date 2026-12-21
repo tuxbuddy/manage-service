@@ -481,3 +481,41 @@ func TestEmittedSetBounded(t *testing.T) {
 		t.Fatal("just re-added id must be deduplicated")
 	}
 }
+
+// TestEventListPagingNormalizesBounds 回归：事件订阅列表分页参数必须归一，
+// 负数/超大 page_size 不能用 -1 取消 LIMIT 或放大查询；默认 20、上限 100。
+func TestEventListPagingNormalizesBounds(t *testing.T) {
+	newEventTestEnv(t)
+	ctx := context.Background()
+	repo := dao.NewEventRepository()
+	for i := 0; i < 105; i++ {
+		if err := repo.CreateSubscription(ctx, &model.EventSubscription{
+			Name: "sub-" + strconv.Itoa(i), URL: "http://127.0.0.1:1/hook",
+			Secret: "secret", EventTypes: "*", Enabled: true,
+			CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("create subscription %d: %v", i, err)
+		}
+	}
+	rows, total, err := repo.ListSubscriptions(ctx, 1, 500)
+	if err != nil {
+		t.Fatalf("list huge page_size: %v", err)
+	}
+	if total != 105 || len(rows) != 100 {
+		t.Fatalf("page_size=500: total=%d rows=%d, want 105/100 (cap)", total, len(rows))
+	}
+	rows, _, err = repo.ListSubscriptions(ctx, 0, -1)
+	if err != nil {
+		t.Fatalf("list negative page_size: %v", err)
+	}
+	if len(rows) != 20 {
+		t.Fatalf("page_size=-1: rows=%d, want default 20 (must not cancel LIMIT)", len(rows))
+	}
+	rows, _, err = repo.ListSubscriptions(ctx, 2, 20)
+	if err != nil {
+		t.Fatalf("list page 2: %v", err)
+	}
+	if len(rows) != 20 {
+		t.Fatalf("page 2: rows=%d, want 20", len(rows))
+	}
+}

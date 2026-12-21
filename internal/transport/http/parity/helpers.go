@@ -15,6 +15,7 @@ import (
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -82,6 +83,15 @@ func queryInt(c *app.RequestContext, name string, fallback int) int {
 		return fallback
 	}
 	return value
+}
+
+// queryPaging 统一归一列表接口的 page / page_size：查询与响应回显必须使用
+// 同一组归一值，避免 page_size=500 时响应写 500 而实际只返回上限条数，
+// 或 page_size=-1 绕过 LIMIT 把整表拉出来。
+func queryPaging(c *app.RequestContext, defaultSize, maxSize int) (int, int) {
+	return paging.Normalize(
+		queryInt(c, "page", 1), queryInt(c, "page_size", defaultSize),
+		defaultSize, maxSize)
 }
 
 func bindJSON(c *app.RequestContext, out any) error {

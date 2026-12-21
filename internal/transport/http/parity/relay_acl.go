@@ -107,7 +107,7 @@ func listRelayOpenAudit(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	page, pageSize := queryInt(c, "page", 1), queryInt(c, "page_size", 50)
+	page, pageSize := queryPaging(c, 50, 200)
 	filter := relayapp.OpenAuditFilter{
 		NodeID:  strings.TrimSpace(string(c.Query("node_id"))),
 		Result:  strings.TrimSpace(string(c.Query("result"))),

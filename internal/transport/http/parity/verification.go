@@ -73,13 +73,14 @@ func listVerificationTasks(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
+	page, pageSize := queryPaging(c, 20, 100)
 	views, total, err := S().Verify.List(ctx, user, projectID,
-		c.Query("status"), queryInt(c, "page", 1), queryInt(c, "page_size", 20))
+		c.Query("status"), page, pageSize)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	resp.Page(c, views, total, queryInt(c, "page", 1), queryInt(c, "page_size", 20))
+	resp.Page(c, views, total, page, pageSize)
 }
 
 func getVerificationTask(ctx context.Context, c *app.RequestContext) {

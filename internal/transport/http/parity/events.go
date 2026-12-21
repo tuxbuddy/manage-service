@@ -119,7 +119,7 @@ func ListEventSubscriptions(ctx context.Context, c *app.RequestContext) {
 	if !requireEventAdmin(ctx, c) {
 		return
 	}
-	page, pageSize := queryInt(c, "page", 1), queryInt(c, "page_size", 20)
+	page, pageSize := queryPaging(c, 20, 100)
 	rows, total, err := dao.NewEventRepository().ListSubscriptions(ctx, page, pageSize)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -196,7 +196,7 @@ func ListEventDeliveries(ctx context.Context, c *app.RequestContext) {
 	if !requireEventAdmin(ctx, c) {
 		return
 	}
-	page, pageSize := queryInt(c, "page", 1), queryInt(c, "page_size", 20)
+	page, pageSize := queryPaging(c, 20, 100)
 	rows, total, err := dao.NewEventRepository().ListDeliveries(ctx, page, pageSize,
 		string(c.Query("status")), string(c.Query("event_type")))
 	if err != nil {
