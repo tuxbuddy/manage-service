@@ -395,7 +395,7 @@ func TestLoadAuthOIDCConfig(t *testing.T) {
 		t.Fatalf("OIDC must default to disabled/empty: %+v", def)
 	}
 	if len(def.Scopes) != 3 || def.Scopes[0] != "openid" || def.EmailClaim != "email" ||
-		def.LoginRedirectURL != "/manage/dashboard" || def.LinkByEmail {
+		def.LoginRedirectURL != "/manage/workbench" || def.LinkByEmail {
 		t.Fatalf("OIDC defaults wrong: %+v", def)
 	}
 

@@ -162,7 +162,7 @@
 | `/ipDetail`、`/ipDetailLog`、`/ipDetailCommandLog` | 新增 `/manage/instances/by-ip/:ip`，按 IP 查询并跳转实例详情 |
 | `/repository/*` 子页 | 统一收敛到 `/manage/repository-ops`，保留 `project_id/repository_id` 查询参数 |
 | `/permission/reset-password` | 重定向到 `/manage/users` |
-| `/overview/dashboard`、`/monitor` | 分别重定向到 `/manage/dashboard`、`/manage/monitoring` |
+| `/overview/dashboard`、`/monitor` | 分别重定向到 `/manage/instances`（经 `/manage/dashboard` 兼容跳转）、`/manage/monitoring` |
 
 服务端补充：`PATCH/GET /projects/:id/profile`（en_name/organization）、项目实例列表支持 `cluster_id` 过滤、`View.MemberView` JSON tag。Playwright 扩到 7 条（集群页、项目详情页）。
 

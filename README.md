@@ -380,7 +380,7 @@ make vet
 - 新增 `/manage/clusters`：集群 CRUD、搜索、实例数、内核分布、映射导入、跳转实例。
 - 新增 `/manage/projects/:id`：项目信息/统计/成员/集群/仓库页签，支持 `en_name/organization`。
 - 新增 `/manage/403`、`/manage/instances/by-ip/:ip`。
-- 旧 `/repository/*` 子页统一收敛到 `/manage/repository-ops` 并保留 `project_id/repository_id`；`/permission/reset-password` → `/manage/users`；`/overview/dashboard` → `/manage/dashboard`；`/monitor` → `/manage/monitoring`。
+- 旧 `/repository/*` 子页统一收敛到 `/manage/repository-ops` 并保留 `project_id/repository_id`；`/permission/reset-password` → `/manage/users`；`/overview/dashboard` → `/manage/instances`（经 `/manage/dashboard` 兼容跳转）；`/monitor` → `/manage/monitoring`。
 - 服务端补 `PATCH/GET /projects/:id/profile` 和实例列表 `cluster_id` 过滤。
 - Playwright 扩到 7 条（集群页、项目详情页）。
 

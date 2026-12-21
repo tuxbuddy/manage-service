@@ -78,7 +78,7 @@ func oidcErrorRedirect(c *app.RequestContext, code, redirect string) {
 func oidcCallbackSuccessURL(target string) string {
 	t := authsvc.SanitizeReturnTo(target)
 	if t == "" {
-		t = "/manage/dashboard"
+		t = "/manage/workbench"
 	}
 	return authsvc.OIDCSSOCallbackURL + "?redirect=" + url.QueryEscape(t)
 }

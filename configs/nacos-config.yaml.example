@@ -114,7 +114,7 @@ auth:
     scopes: ["openid", "profile", "email"]
     email_claim: "email"
     link_by_email: false
-    login_redirect: "/manage/dashboard"
+    login_redirect: "/manage/workbench"
     # 向 zeus 登记的登出中转地址（无 fragment）；留空时由 redirect_url 同源推导
     # <origin>/api/v1/auth/oidc/logout/callback。
     post_logout_redirect: ""

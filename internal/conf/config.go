@@ -556,7 +556,7 @@ type AuthOIDCConfig struct {
 	// 开启时也只允许绑定普通 active 账号（超管/已绑其他 sub/禁用账号拒绝）。
 	// 对应 AUTH_OIDC_LINK_BY_EMAIL。
 	LinkByEmail bool `yaml:"link_by_email"`
-	// LoginRedirectURL 登录成功后浏览器跳转目标（hash 路由站内路径）；缺省 "/manage/dashboard"。
+	// LoginRedirectURL 登录成功后浏览器跳转目标（hash 路由站内路径）；缺省 "/manage/workbench"。
 	// 对应 AUTH_OIDC_LOGIN_REDIRECT。
 	LoginRedirectURL string `yaml:"login_redirect"`
 	// PostLogoutRedirectURL 向 zeus 登记的 post_logout_redirect_uri：必须
@@ -990,7 +990,7 @@ func Load() (*Config, error) {
 				Scopes:                splitCSVDefault("AUTH_OIDC_SCOPES", fileDefaults.authOIDCScopes),
 				EmailClaim:            config.GetStringWithDefault("AUTH_OIDC_EMAIL_CLAIM", fileDefaults.authOIDCEmailClaim),
 				LinkByEmail:           parseBoolDefault("AUTH_OIDC_LINK_BY_EMAIL", fileDefaults.authOIDCLinkByEmail),
-				LoginRedirectURL:      config.GetStringWithDefault("AUTH_OIDC_LOGIN_REDIRECT", firstNonEmpty(fileDefaults.authOIDCLoginRedirect, "/manage/dashboard")),
+				LoginRedirectURL:      config.GetStringWithDefault("AUTH_OIDC_LOGIN_REDIRECT", firstNonEmpty(fileDefaults.authOIDCLoginRedirect, "/manage/workbench")),
 				PostLogoutRedirectURL: config.GetStringWithDefault("AUTH_OIDC_POST_LOGOUT_REDIRECT", fileDefaults.authOIDCPostLogoutRedirect),
 			},
 		},
@@ -1814,7 +1814,7 @@ func init() {
 	// OIDC 缺省：总开关关闭、scope/email claim/默认落地与历史默认对齐。
 	fileDefaults.authOIDCScopes = "openid,profile,email"
 	fileDefaults.authOIDCEmailClaim = "email"
-	fileDefaults.authOIDCLoginRedirect = "/manage/dashboard"
+	fileDefaults.authOIDCLoginRedirect = "/manage/workbench"
 }
 
 func splitHostPort(addr, defHost string, defPort int) (string, int) {

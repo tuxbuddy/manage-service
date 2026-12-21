@@ -195,12 +195,12 @@ func (s *Service) OIDCEnabled() bool {
 }
 
 // OIDCLoginRedirect 登录成功后的浏览器跳转目标（hash 路由站内路径，缺省
-// "/manage/dashboard"）。
+// "/manage/workbench"）。
 func OIDCLoginRedirect(s *Service) string {
 	if t := strings.TrimSpace(s.oidc.LoginRedirectURL); t != "" {
 		return t
 	}
-	return "/manage/dashboard"
+	return "/manage/workbench"
 }
 
 // SanitizeReturnTo 校验站内回跳路径（以 / 开头、非 //、无控制字符/反斜杠）；

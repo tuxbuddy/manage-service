@@ -120,19 +120,23 @@ func TestOIDCBackChannelMissingToken(t *testing.T) {
 }
 
 // TestOIDCCallbackRedirectURLs 回调落地页 URL：成功只带站内 redirect（不携带
-// token），非法 redirect 回落 /manage/dashboard；错误带白名单 code，state 已
+// token），非法 redirect 回落 /manage/workbench；错误带白名单 code，state 已
 // 验真时保留合法的 redirect 供重试。
 func TestOIDCCallbackRedirectURLs(t *testing.T) {
+	if got := oidcCallbackSuccessURL("/manage/dashboard?project_id=7"); got !=
+		"/#/manage/sso/callback?redirect=%2Fmanage%2Fdashboard%3Fproject_id%3D7" {
+		t.Fatalf("legacy deep link = %q", got)
+	}
 	if got := oidcCallbackSuccessURL("/manage/instances/1?tab=overview"); got !=
 		"/#/manage/sso/callback?redirect=%2Fmanage%2Finstances%2F1%3Ftab%3Doverview" {
 		t.Fatalf("success url = %q", got)
 	}
 	if got := oidcCallbackSuccessURL("//evil.example/x"); got !=
-		"/#/manage/sso/callback?redirect=%2Fmanage%2Fdashboard" {
+		"/#/manage/sso/callback?redirect=%2Fmanage%2Fworkbench" {
 		t.Fatalf("illegal redirect fallback = %q", got)
 	}
 	if got := oidcCallbackSuccessURL(""); got !=
-		"/#/manage/sso/callback?redirect=%2Fmanage%2Fdashboard" {
+		"/#/manage/sso/callback?redirect=%2Fmanage%2Fworkbench" {
 		t.Fatalf("empty redirect fallback = %q", got)
 	}
 	if got := oidcCallbackErrorURL(authsvc.OIDCErrStateInvalid, ""); got !=
