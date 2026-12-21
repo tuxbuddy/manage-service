@@ -565,15 +565,17 @@ func backfillUserOIDCIssuer() error {
 // backfillTerminalInputAcks 把旧投递语义（delivered 布尔）迁移到租约+确认
 // 语义（issue #96）：delivered=true 的存量行回填 acked_at（= created_at，
 // 语义「已投递即视同已确认、永不再投」），避免升级后这些历史输入因
-// acked_at IS NULL 而被重新投给 agent 重放。幂等（WHERE delivered = 1 AND
+// acked_at IS NULL 而被重新投给 agent 重放。幂等（WHERE delivered = TRUE AND
 // acked_at IS NULL 门控 + 旧列缺失即跳过——全新库没有 delivered 列）。
+// 布尔字面量用 TRUE 而不是 1：PostgreSQL 的 delivered 列是 boolean（= 1 报
+// operator does not exist: boolean = integer），SQLite/MySQL 同样接受 TRUE。
 func backfillTerminalInputAcks() error {
 	if !DB.Migrator().HasTable(&model.TerminalInput{}) ||
 		!DB.Migrator().HasColumn(&model.TerminalInput{}, "delivered") {
 		return nil
 	}
 	res := DB.Exec("UPDATE terminal_inputs SET acked_at = created_at " +
-		"WHERE delivered = 1 AND acked_at IS NULL")
+		"WHERE delivered = TRUE AND acked_at IS NULL")
 	if res.Error != nil {
 		return res.Error
 	}

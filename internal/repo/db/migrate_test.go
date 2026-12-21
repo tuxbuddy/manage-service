@@ -493,3 +493,43 @@ func TestAcquireLockDuplicateRowRace(t *testing.T) {
 		t.Fatalf("idempotent table ensure: %v", err)
 	}
 }
+
+// TestBackfillTerminalInputAcksBoolDialect 回归 PG boolean 兼容：旧
+// terminal_inputs 的 delivered 是布尔列（SQLite 存 0/1，PostgreSQL 是
+// boolean），迁移回填必须用方言通用写法（delivered = TRUE），且幂等。
+func TestBackfillTerminalInputAcksBoolDialect(t *testing.T) {
+	setupMigrateDB(t)
+	if err := Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if err := DB.Exec("ALTER TABLE terminal_inputs ADD COLUMN delivered BOOLEAN NOT NULL DEFAULT 0").Error; err != nil {
+		t.Fatalf("add legacy delivered column: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := DB.Exec("INSERT INTO terminal_inputs (id, session_id, data, delivered, created_at) VALUES (1, 1, 'x', 1, ?)", now).Error; err != nil {
+		t.Fatalf("seed delivered=true: %v", err)
+	}
+	if err := DB.Exec("INSERT INTO terminal_inputs (id, session_id, data, delivered, created_at) VALUES (2, 1, 'y', 0, ?)", now).Error; err != nil {
+		t.Fatalf("seed delivered=false: %v", err)
+	}
+	if err := backfillTerminalInputAcks(); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	var ackedRows, unackedRows int64
+	if err := DB.Raw("SELECT COUNT(*) FROM terminal_inputs WHERE id = 1 AND acked_at IS NOT NULL").Scan(&ackedRows).Error; err != nil {
+		t.Fatalf("count backfilled: %v", err)
+	}
+	if ackedRows != 1 {
+		t.Fatal("delivered=true legacy row should get acked_at backfilled")
+	}
+	if err := DB.Raw("SELECT COUNT(*) FROM terminal_inputs WHERE id = 2 AND acked_at IS NULL").Scan(&unackedRows).Error; err != nil {
+		t.Fatalf("count unacked: %v", err)
+	}
+	if unackedRows != 1 {
+		t.Fatal("delivered=false row must keep acked_at NULL")
+	}
+	// 幂等：重复执行不改变结果、不报错。
+	if err := backfillTerminalInputAcks(); err != nil {
+		t.Fatalf("backfill idempotent: %v", err)
+	}
+}
