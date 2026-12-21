@@ -31,6 +31,7 @@ import (
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -479,12 +480,9 @@ func (s *Service) fillFleet(ctx context.Context, fleet *FleetEvents, recentLimit
 // ListByAgent 单节点事件流（控制台）。
 func (s *Service) ListByAgent(ctx context.Context, agentID uint64, page, pageSize int,
 ) ([]*model.AgentSelfUpdateEvent, int64, error) {
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 || pageSize > 200 {
-		pageSize = 20
-	}
+	// 与其它列表接口同一归一语义：page 最小 1，pageSize 缺省 20、超过上限
+	// 裁剪到 200（此前 >200 直接回落 20，且 HTTP 层回显原始值误导分页器）。
+	page, pageSize = paging.Normalize(page, pageSize, 20, 200)
 	rows, total, err := s.repo.ListByAgent(ctx, agentID, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, apperrors.WrapDB(err)

@@ -157,8 +157,7 @@ func listSelfUpdateEvents(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	page := queryInt(c, "page", 1)
-	pageSize := queryInt(c, "page_size", 20)
+	page, pageSize := queryPaging(c, 20, 200)
 	rows, total, err := S().SelfUpdate.ListByAgent(ctx, agentID, page, pageSize)
 	if err != nil {
 		resp.Fail(ctx, c, err)

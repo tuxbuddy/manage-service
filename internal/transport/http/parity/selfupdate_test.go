@@ -226,6 +226,26 @@ func TestSelfUpdateConsoleEndpoints(t *testing.T) {
 		t.Fatalf("list = %s", body)
 	}
 
+	// 非法分页参数必须归一后回显：page=-1 → 1，page_size=500 → 200，
+	// 而不是把请求值原样写回响应误导前端分页器。
+	code, body = suPerform(h, http.MethodGet,
+		agentPath+"/self-update-events?page=-1&page_size=500", "", jwt)
+	if code != 200 {
+		t.Fatalf("list with bogus paging status = %d body=%s", code, body)
+	}
+	var paged struct {
+		Data struct {
+			Page     int `json:"page"`
+			PageSize int `json:"page_size"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &paged); err != nil {
+		t.Fatalf("decode paged %s: %v", body, err)
+	}
+	if paged.Data.Page != 1 || paged.Data.PageSize != 200 {
+		t.Fatalf("normalized paging = %+v, want page=1 page_size=200 (body=%s)", paged.Data, body)
+	}
+
 	code, body = suPerform(h, http.MethodGet, "/api/v1/agent-releases/status", "", jwt)
 	if code != 200 {
 		t.Fatalf("status = %d body=%s", code, body)
