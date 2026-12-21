@@ -539,3 +539,47 @@ func TestSubscriptionUnavailableReason(t *testing.T) {
 		t.Fatalf("transient error: reason=%q dead=%v, want retryable", reason, dead)
 	}
 }
+
+// TestRetryDeliveryDoesNotOverwriteDelivered 重试投递只复活未送达行：
+// 已送达行的条件更新不命中，不会被覆盖回 pending（避免重复 Webhook）。
+func TestRetryDeliveryDoesNotOverwriteDelivered(t *testing.T) {
+	newEventTestEnv(t)
+	ctx := context.Background()
+	repo := dao.NewEventRepository()
+	sub := &model.EventSubscription{Name: "retry", URL: "https://example.com/hook",
+		Secret: "x", EventTypes: "*", Enabled: true}
+	if err := repo.CreateSubscription(ctx, sub); err != nil {
+		t.Fatalf("create sub: %v", err)
+	}
+	delivered := &model.EventDelivery{EventID: "evt-retry-1", SubscriptionID: sub.ID,
+		EventType: TypeAgentOffline, Payload: "{}", Status: model.EventDeliveryDelivered, Attempts: 1}
+	if _, err := repo.InsertDeliveryIfAbsent(ctx, delivered); err != nil {
+		t.Fatalf("insert delivered: %v", err)
+	}
+	if ok, err := repo.RetryDelivery(ctx, delivered.ID, time.Now()); err != nil || ok {
+		t.Fatalf("retry delivered = %v err %v, want false", ok, err)
+	}
+	row, err := repo.GetDelivery(ctx, delivered.ID)
+	if err != nil {
+		t.Fatalf("get delivered: %v", err)
+	}
+	if row.Status != model.EventDeliveryDelivered {
+		t.Fatalf("delivered status = %q, want delivered", row.Status)
+	}
+
+	dead := &model.EventDelivery{EventID: "evt-retry-2", SubscriptionID: sub.ID,
+		EventType: TypeAgentOffline, Payload: "{}", Status: model.EventDeliveryDead, Attempts: 8}
+	if _, err := repo.InsertDeliveryIfAbsent(ctx, dead); err != nil {
+		t.Fatalf("insert dead: %v", err)
+	}
+	if ok, err := repo.RetryDelivery(ctx, dead.ID, time.Now()); err != nil || !ok {
+		t.Fatalf("retry dead = %v err %v, want true", ok, err)
+	}
+	row, err = repo.GetDelivery(ctx, dead.ID)
+	if err != nil {
+		t.Fatalf("get dead: %v", err)
+	}
+	if row.Status != model.EventDeliveryPending || row.Attempts != 0 {
+		t.Fatalf("retried row = %+v, want pending/0", row)
+	}
+}

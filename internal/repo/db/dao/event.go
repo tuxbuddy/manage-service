@@ -129,6 +129,19 @@ func (r *EventRepository) ClaimDelivery(ctx context.Context, id uint64, now time
 	return res.RowsAffected == 1, res.Error
 }
 
+// RetryDelivery 管理员重试投递：仅未送达（delivered 以外）的行可复活为
+// pending 并清零尝试次数。条件更新兜底「读取后、写入前已被 dispatcher 送达」
+// 的竞态：不把 delivered 覆盖回 pending，避免同一事件被重复 Webhook 投递。
+func (r *EventRepository) RetryDelivery(ctx context.Context, id uint64, now time.Time) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.EventDelivery{}).
+		Where("id = ? AND status <> ?", id, model.EventDeliveryDelivered).
+		Updates(map[string]any{
+			"status": model.EventDeliveryPending, "attempts": 0,
+			"next_attempt_at": now, "updated_at": now,
+		})
+	return res.RowsAffected == 1, res.Error
+}
+
 // ListPresenceStates 返回全部节点在线状态持久化行（按 agent_id 索引）。
 func (r *EventRepository) ListPresenceStates(ctx context.Context) (map[uint64]*model.AgentPresenceState, error) {
 	var rows []*model.AgentPresenceState

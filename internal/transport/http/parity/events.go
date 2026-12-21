@@ -233,11 +233,19 @@ func RetryEventDelivery(ctx context.Context, c *app.RequestContext) {
 		resp.Success(c, map[string]any{"ok": true, "status": row.Status})
 		return
 	}
-	if err := repo.UpdateDelivery(ctx, id, map[string]any{
-		"status": model.EventDeliveryPending, "attempts": 0,
-		"next_attempt_at": time.Now(), "updated_at": time.Now(),
-	}); err != nil {
+	retried, err := repo.RetryDelivery(ctx, id, time.Now())
+	if err != nil {
 		resp.Fail(ctx, c, err)
+		return
+	}
+	if !retried {
+		// 并发期间已被 dispatcher 送达：幂等返回送达态，不覆盖回 pending。
+		current, gerr := repo.GetDelivery(ctx, id)
+		if gerr == nil && current.Status == model.EventDeliveryDelivered {
+			resp.Success(c, map[string]any{"ok": true, "status": current.Status})
+			return
+		}
+		resp.Fail(ctx, c, apperrors.Conflict("event delivery is already delivered"))
 		return
 	}
 	resp.Success(c, map[string]any{"ok": true, "status": model.EventDeliveryPending})
