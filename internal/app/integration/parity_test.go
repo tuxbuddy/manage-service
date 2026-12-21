@@ -526,3 +526,38 @@ func TestRemoteRepositoryNodeMigration(t *testing.T) {
 		t.Fatalf("file = %q err %v", data, err)
 	}
 }
+
+// TestRepositoryPackageUploadRejectsSizeMismatch 回归：分片齐全但总字节数小于
+// 声明大小时必须拒绝完成，不能把截断包按声明 Size 入库。
+func TestRepositoryPackageUploadRejectsSizeMismatch(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := repoapp.NewService()
+	repo, err := svc.Create(ctx, e.admin, e.project.ID, repoapp.CreateInput{
+		Name: "size-mismatch-repo", PackageFormat: "rpm", Arch: "x86_64", MirrorPath: "/size-mismatch",
+	})
+	if err != nil {
+		t.Fatalf("create repo: %v", err)
+	}
+	upload, err := svc.BeginPackageUpload(ctx, e.admin, repo.ID, repoapp.PackageUploadInput{
+		Filename: "nginx-1.24.0-1.el9.x86_64.rpm", Size: 10, ChunkSize: 4,
+	})
+	if err != nil {
+		t.Fatalf("begin upload: %v", err)
+	}
+	for index, part := range []string{"abc", "def", "gh"} {
+		if _, err := svc.PutPackageChunk(ctx, e.admin, repo.ID, upload.ID, index, []byte(part)); err != nil {
+			t.Fatalf("chunk %d: %v", index, err)
+		}
+	}
+	if _, err := svc.CompletePackageUpload(ctx, e.admin, repo.ID, upload.ID); err == nil {
+		t.Fatal("complete accepted truncated package (total 8 < declared 10)")
+	}
+	got, err := svc.GetPackageUpload(ctx, e.admin, repo.ID, upload.ID)
+	if err != nil {
+		t.Fatalf("reload upload: %v", err)
+	}
+	if got.Status != "open" {
+		t.Fatalf("upload status = %s, want open after rejected completion", got.Status)
+	}
+}

@@ -45,7 +45,7 @@ func (s *Service) BeginPackageUpload(ctx context.Context, operator *model.User, 
 		return nil, apperrors.BadRequest("repository does not allow direct package upload")
 	}
 	filename := filepath.Base(strings.TrimSpace(in.Filename))
-	if filename == "" || filename == "." {
+	if filename == "" || filename == "." || filename == ".." {
 		return nil, apperrors.BadRequest("filename is required")
 	}
 	if in.Size <= 0 || in.Size > s.store.maxPackageBytes {
@@ -142,18 +142,24 @@ func (s *Service) CompletePackageUpload(ctx context.Context, operator *model.Use
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
 	hash := sha256.New()
+	var written int64
 	for _, chunk := range chunks {
 		file, err := os.Open(chunk.Path)
 		if err != nil {
 			_ = tmp.Close()
 			return nil, apperrors.Wrap(apperrors.CodeInternalError, "open chunk failed", err)
 		}
-		if _, err := io.Copy(io.MultiWriter(tmp, hash), file); err != nil {
-			_ = file.Close()
+		n, err := io.Copy(io.MultiWriter(tmp, hash), file)
+		_ = file.Close()
+		if err != nil {
 			_ = tmp.Close()
 			return nil, apperrors.Wrap(apperrors.CodeInternalError, "assemble chunk failed", err)
 		}
-		_ = file.Close()
+		written += n
+	}
+	if written != upload.Size {
+		_ = tmp.Close()
+		return nil, apperrors.BadRequest(fmt.Sprintf("package size mismatch: got %d, want %d", written, upload.Size))
 	}
 	if err := tmp.Close(); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "close temp file failed", err)
