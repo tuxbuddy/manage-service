@@ -48,6 +48,10 @@ func (s *Service) CreateStorageNode(ctx context.Context, operator *model.User, p
 	if name == "" {
 		return nil, apperrors.BadRequest("name is required")
 	}
+	baseURL := strings.TrimSpace(in.BaseURL)
+	if baseURL != "" && !isValidHTTPURL(baseURL) {
+		return nil, apperrors.BadRequest("base_url must be an absolute http(s) url")
+	}
 	secret := ""
 	if kind == "remote" {
 		randomPart, err := stringx.RandomToken(24, stringx.TokenBase64RawURL)
@@ -57,7 +61,7 @@ func (s *Service) CreateStorageNode(ctx context.Context, operator *model.User, p
 		secret = "rnode_" + randomPart
 	}
 	node := &model.RepositoryStorageNode{
-		ProjectID: projectID, Name: name, Kind: kind, BaseURL: strings.TrimSpace(in.BaseURL),
+		ProjectID: projectID, Name: name, Kind: kind, BaseURL: baseURL,
 		RootPath: strings.TrimSpace(in.RootPath), Secret: secret, Status: "unknown",
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	}
@@ -90,7 +94,11 @@ func (s *Service) UpdateStorageNode(ctx context.Context, operator *model.User, n
 		fields["name"] = strings.TrimSpace(*name)
 	}
 	if baseURL != nil {
-		fields["base_url"] = strings.TrimSpace(*baseURL)
+		trimmed := strings.TrimSpace(*baseURL)
+		if trimmed != "" && !isValidHTTPURL(trimmed) {
+			return nil, apperrors.BadRequest("base_url must be an absolute http(s) url")
+		}
+		fields["base_url"] = trimmed
 	}
 	if rootPath != nil {
 		fields["root_path"] = strings.TrimSpace(*rootPath)
@@ -129,17 +137,28 @@ func (s *Service) ProbeStorageNode(ctx context.Context, operator *model.User, no
 		}
 	} else if strings.TrimSpace(node.BaseURL) == "" {
 		status, message = "failed", "base_url is required for remote node"
+	} else if !isValidHTTPURL(node.BaseURL) {
+		// 历史行可能带着非法地址（创建校验上线前写入）；直接判失败，
+		// 不把错误请求交给 http.Client（Do(nil) 会 panic）。
+		status, message = "failed", "base_url must be an absolute http(s) url"
 	} else {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, node.BaseURL, nil)
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, node.BaseURL, nil)
 		client, clientErr := repositoryNodeClient()
-		if clientErr != nil {
+		switch {
+		case reqErr != nil:
+			status, message = "failed", "invalid base_url: "+reqErr.Error()
+		case clientErr != nil:
 			status, message = "failed", clientErr.Error()
-		} else if resp, err := client.Do(req); err != nil {
-			status, message = "failed", err.Error()
-		} else {
-			_ = resp.Body.Close()
-			if resp.StatusCode >= 400 {
-				status, message = "failed", "HTTP "+strconv.Itoa(resp.StatusCode)
+		case req == nil:
+			status, message = "failed", "invalid base_url"
+		default:
+			if resp, err := client.Do(req); err != nil {
+				status, message = "failed", err.Error()
+			} else {
+				_ = resp.Body.Close()
+				if resp.StatusCode >= 400 {
+					status, message = "failed", "HTTP "+strconv.Itoa(resp.StatusCode)
+				}
 			}
 		}
 	}
