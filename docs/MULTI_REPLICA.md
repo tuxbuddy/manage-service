@@ -35,11 +35,11 @@ Supervise），开关 `COORDINATION_ENABLED`（缺省 true，见 conf.Coordinati
 | 16 | 旧 TCP 网关连接推送 | `internal/transport/tcp/gateway.go` → bridge.runPusher | 5s | connection-local | 同 #4（同一 bridge，agent 连接是进程本地的） |
 | 17 | 指标 rollup 汇总 | `internal/app/metric/rollup.go` RunRollup | 30–600s（缺省 60s） | run-everywhere | 桶聚合结果确定性 upsert（`UpsertRollups`）与游标 set；并发重复只重算同一桶/推进同一游标 |
 | 18 | 远程终端空闲关闭 + 保留期清理 | `internal/app/terminal/service.go` RunRetention | 30s 空闲巡检 / 1h 保留期 | run-everywhere | 空闲关闭按活跃状态与轮询时间条件更新；输入/输出/会话按时间删除，重复执行同结果 |
-| 19 | 制品保留期清理 | `internal/app/artifact/service.go` RunRetention | 1h + 启动一次 | run-everywhere | 过期行按 `expires_at` 删除、CAS 文件按引用计数仅在最后引用时删除；停滞上传与临时文件按时间清理，删除幂等 |
+| 19 | 制品保留期清理 | `internal/app/artifact/service.go` RunRetention | 1h + 启动一次 | run-everywhere | 过期行按 `expires_at` 删除、CAS 文件按引用计数仅在最后引用时删除；停滞上传（含崩溃在 `completing` 的合并中会话）与临时文件按时间清理，删除幂等 |
 | 20 | 漏洞定时扫描调度 | `internal/app/vuln/service.go` RunScheduler | `vuln.scan_interval_hours`（缺省关） | **leader** | 扫描会外呼 OSV 并写 findings/对账，领导门保证单副本触发 |
 | 21 | 基线定时扫描调度 | `internal/app/baseline/service.go` RunScheduler | `baseline.scan_interval_hours`（缺省关） | **leader** | 触发会创建 ops 任务并写 findings，领导门保证单副本触发 |
 | 22 | 修复效果验证 worker | `internal/app/verify/service.go` RunWorker | 15s（`VERIFY_WORKER_INTERVAL_SEC`） | run-everywhere | 状态推进全 CAS（MarkRunning/Finish 带状态/attempt 守卫），并发 worker 只有一个推进成功；单任务错误已隔离不拖死整批 |
-| 23 | 出站事件投递 worker | `internal/app/event/dispatcher.go` Run | 5s（`EVENT_DISPATCH_INTERVAL_SEC`） | run-everywhere | 投递行原子抢占租约（`ClaimDelivery` 条件更新）；`(event_id, subscription_id)` 唯一索引幂等 |
+| 23 | 出站事件投递 worker | `internal/app/event/dispatcher.go` Run | 5s（`EVENT_DISPATCH_INTERVAL_SEC`） | run-everywhere | 投递行原子抢占租约（`ClaimDelivery` 条件更新）；`(event_id, subscription_id)` 唯一索引幂等；订阅读取瞬时 DB 错误保留 pending 等租约到期重试，仅订阅缺失/停用置 dead |
 | 24 | 事件巡检 watcher | `internal/app/event/watcher.go` RunWatchers | 节点 30s / 任务 15s±20% | run-everywhere | 节点在线迁移用 `agent_presence_states (online, seq)` CAS；任务终态 event_id 内容哈希 + 投递表唯一键去重 |
 | 25 | 中继证书自动续签 | `internal/app/relay/certificate.go` RunCertificateRenewer | 5m（`relay.cert_issuance_enabled` 开启时） | **leader** | 扫描并签发证书有创建副作用；领导门保证多副本只由 leader 续签 |
 | 26 | 中继 OPEN 审计保留期 | `internal/app/relay/acl.go` RunAuditRetention | 1h（`relay.audit_enabled` 开启时） | run-everywhere | 按 `observed_at < cutoff` 删除行，删除幂等 |
