@@ -33,6 +33,13 @@ type Artifact struct {
 
 func (Artifact) TableName() string { return "artifacts" }
 
+// 分片上传会话状态。
+const (
+	ArtifactUploadStatusOpen       = "open"
+	ArtifactUploadStatusCompleting = "completing"
+	ArtifactUploadStatusCompleted  = "completed"
+)
+
 // ArtifactUpload 分片上传会话。
 type ArtifactUpload struct {
 	ID          uint64 `gorm:"primaryKey" json:"id"`

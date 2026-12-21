@@ -128,6 +128,38 @@ func (r *ArtifactRepository) UpdateUpload(ctx context.Context, id uint64, fields
 	return r.db.WithContext(ctx).Model(&model.ArtifactUpload{}).Where("id = ?", id).Updates(fields).Error
 }
 
+// ClaimUploadCompletion 原子抢占分片上传的合并权：仅当会话仍为 open 时
+// 推进到 completing，成功返回 true。并发/多副本同时 complete 只有一个能
+// 抢到，避免重复合并与重复写入制品行。
+func (r *ArtifactRepository) ClaimUploadCompletion(ctx context.Context, id uint64,
+	now time.Time,
+) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.ArtifactUpload{}).
+		Where("id = ? AND status = ?", id, model.ArtifactUploadStatusOpen).
+		Updates(map[string]any{"status": model.ArtifactUploadStatusCompleting, "updated_at": now})
+	return res.RowsAffected == 1, res.Error
+}
+
+// MarkUploadCompleted 把已抢占（completing）的会话置为 completed。
+func (r *ArtifactRepository) MarkUploadCompleted(ctx context.Context, id uint64,
+	now time.Time,
+) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.ArtifactUpload{}).
+		Where("id = ? AND status = ?", id, model.ArtifactUploadStatusCompleting).
+		Updates(map[string]any{"status": model.ArtifactUploadStatusCompleted, "updated_at": now})
+	return res.RowsAffected == 1, res.Error
+}
+
+// ReleaseUploadCompletion 合并失败时把 completing 会话退回 open，允许客户端重试。
+func (r *ArtifactRepository) ReleaseUploadCompletion(ctx context.Context, id uint64,
+	now time.Time,
+) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.ArtifactUpload{}).
+		Where("id = ? AND status = ?", id, model.ArtifactUploadStatusCompleting).
+		Updates(map[string]any{"status": model.ArtifactUploadStatusOpen, "updated_at": now})
+	return res.RowsAffected == 1, res.Error
+}
+
 func (r *ArtifactRepository) PutChunk(ctx context.Context, chunk *model.ArtifactChunk) error {
 	// index 是保留字：用 map 让 GORM 按方言引用标识符（sqlite/mysql 反引号、pg 双引号）。
 	return r.db.WithContext(ctx).Where(map[string]any{

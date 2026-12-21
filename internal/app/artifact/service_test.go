@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,7 +18,13 @@ import (
 // setup 每用例独立内存库 + 临时制品根目录。
 func setup(t *testing.T) *Service {
 	t.Helper()
-	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
+	return setupWithDSN(t, ":memory:")
+}
+
+// setupWithDSN 指定库 DSN 建立独立服务；并发用例用 WAL 文件库避免共享缓存锁。
+func setupWithDSN(t *testing.T, dsn string) *Service {
+	t.Helper()
+	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: dsn}); err != nil {
 		t.Fatalf("db init: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
@@ -282,5 +289,101 @@ func TestSweepRemovesStaleTempFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(fresh); err != nil {
 		t.Fatalf("fresh tmp file removed: %v", err)
+	}
+}
+
+// TestCompleteUploadConcurrentOnlyOneWins 并发 complete 同一会话只有一个请求
+// 能抢到合并权，其余返回冲突；不得产生重复制品行。
+func TestCompleteUploadConcurrentOnlyOneWins(t *testing.T) {
+	svc := setupWithDSN(t, filepath.Join(t.TempDir(), "artifact.db"))
+	ctx := context.Background()
+	admin := &model.User{ID: 1, Username: "admin", IsSuperAdmin: true}
+	upload, err := svc.BeginUpload(ctx, admin, 0, "concurrent", "blob.bin", 10, 4)
+	if err != nil {
+		t.Fatalf("begin upload: %v", err)
+	}
+	for index, chunk := range [][]byte{[]byte("0123"), []byte("4567"), []byte("89")} {
+		if _, err := svc.PutChunk(ctx, admin, upload.ID, index, chunk); err != nil {
+			t.Fatalf("put chunk %d: %v", index, err)
+		}
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := svc.CompleteUpload(ctx, admin, upload.ID, "assembled")
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	success, conflict := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			success++
+		case strings.Contains(err.Error(), "already completed"):
+			conflict++
+		default:
+			t.Fatalf("unexpected complete error: %v", err)
+		}
+	}
+	if success != 1 || conflict != 1 {
+		t.Fatalf("success=%d conflict=%d, want 1/1", success, conflict)
+	}
+	var count int64
+	if err := db.GetDB().Model(&model.Artifact{}).Count(&count).Error; err != nil {
+		t.Fatalf("count artifacts: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("artifact rows = %d, want 1", count)
+	}
+}
+
+// TestCompleteUploadReleasesClaimOnFailure 合并失败（分片总大小与声明不符）
+// 必须把会话退回 open，补齐分片后可重试成功。
+func TestCompleteUploadReleasesClaimOnFailure(t *testing.T) {
+	svc := setup(t)
+	ctx := context.Background()
+	admin := &model.User{ID: 1, Username: "admin", IsSuperAdmin: true}
+	upload, err := svc.BeginUpload(ctx, admin, 0, "retry", "blob.bin", 10, 4)
+	if err != nil {
+		t.Fatalf("begin upload: %v", err)
+	}
+	for index, chunk := range [][]byte{[]byte("0123"), []byte("4567"), []byte("8")} {
+		if _, err := svc.PutChunk(ctx, admin, upload.ID, index, chunk); err != nil {
+			t.Fatalf("put chunk %d: %v", index, err)
+		}
+	}
+	if _, err := svc.CompleteUpload(ctx, admin, upload.ID, "assembled"); err == nil {
+		t.Fatal("complete with short chunks succeeded")
+	}
+	stored, err := svc.GetUpload(ctx, admin, upload.ID)
+	if err != nil {
+		t.Fatalf("get upload: %v", err)
+	}
+	if stored.Status != uploadStatusOpen {
+		t.Fatalf("upload status after failure = %q, want %q", stored.Status, uploadStatusOpen)
+	}
+	if _, err := svc.PutChunk(ctx, admin, upload.ID, 2, []byte("89")); err != nil {
+		t.Fatalf("replace chunk 2: %v", err)
+	}
+	artifact, err := svc.CompleteUpload(ctx, admin, upload.ID, "assembled")
+	if err != nil || artifact.Size != 10 {
+		t.Fatalf("retry complete = %+v err %v", artifact, err)
+	}
+	stored, err = svc.GetUpload(ctx, admin, upload.ID)
+	if err != nil {
+		t.Fatalf("get upload after retry: %v", err)
+	}
+	if stored.Status != uploadStatusCompleted {
+		t.Fatalf("upload status after retry = %q, want %q", stored.Status, uploadStatusCompleted)
 	}
 }

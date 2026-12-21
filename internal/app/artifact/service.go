@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/logx"
 	"gorm.io/gorm"
 
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
@@ -25,8 +26,9 @@ import (
 )
 
 const (
-	uploadStatusOpen      = "open"
-	uploadStatusCompleted = "completed"
+	uploadStatusOpen       = model.ArtifactUploadStatusOpen
+	uploadStatusCompleting = model.ArtifactUploadStatusCompleting
+	uploadStatusCompleted  = model.ArtifactUploadStatusCompleted
 )
 
 // 制品归属（issue #53）：
@@ -425,6 +427,27 @@ func (s *Service) CompleteUpload(ctx context.Context, operator *model.User, uplo
 	if upload.Status != uploadStatusOpen {
 		return nil, apperrors.Conflict("upload is already completed")
 	}
+	// 原子抢占合并权（open → completing）：并发/多副本同时 complete 只有
+	// 一个请求能继续合并，其余 409，避免重复合并与重复落制品行。
+	claimed, err := s.repo.ClaimUploadCompletion(ctx, uploadID, time.Now().UTC())
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "claim upload completion failed", err)
+	}
+	if !claimed {
+		return nil, apperrors.Conflict("upload is already completed")
+	}
+	done := false
+	defer func() {
+		if done {
+			return
+		}
+		// 合并/落库失败：退回 open 允许客户端重试；用独立 ctx 避免请求
+		// 已取消时退回也失败，把会话永久卡在 completing。
+		if _, rerr := s.repo.ReleaseUploadCompletion(context.Background(), uploadID, time.Now().UTC()); rerr != nil {
+			logx.Warn("artifact complete: release upload claim failed",
+				"upload_id", uploadID, logx.ErrKey, rerr)
+		}
+	}()
 	chunks, err := s.repo.ListChunks(ctx, uploadID)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list chunks failed", err)
@@ -465,7 +488,12 @@ func (s *Service) CompleteUpload(ctx context.Context, operator *model.User, uplo
 	if err != nil {
 		return nil, err
 	}
-	_ = s.repo.UpdateUpload(ctx, uploadID, map[string]any{"status": uploadStatusCompleted, "updated_at": time.Now().UTC()})
+	if _, err := s.repo.MarkUploadCompleted(ctx, uploadID, time.Now().UTC()); err != nil {
+		// 制品行已落库；返回错误让客户端重试，重试时 Save 按 sha 作用域
+		// 去重返回同一制品，而 defer 已把会话退回 open。
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "mark upload completed failed", err)
+	}
+	done = true
 	_ = os.RemoveAll(s.uploadDir(uploadID))
 	return artifact, nil
 }
