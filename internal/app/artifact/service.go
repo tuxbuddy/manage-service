@@ -149,7 +149,14 @@ func (s *Service) save(ctx context.Context, operator *model.User, projectID uint
 	shaHex := hex.EncodeToString(sha.Sum(nil))
 	md5Hex := hex.EncodeToString(md5Hash.Sum(nil))
 	storagePath := s.casPath(shaHex)
-	if existing, err := s.repo.GetBySHA256(ctx, shaHex); err == nil && existing != nil {
+	// 内容寻址去重只限同一可见作用域：跨项目复用行会让上传者拿到另一个
+	// 项目的记录（列表不可见、元数据泄露，删除还可能影响对方），因此跨项目
+	// 必须新建一行共享同一 CAS 文件（引用计数由 removeCASIfUnreferenced 维护）。
+	existing, err := s.repo.FindBySHAInScope(ctx, shaHex, projectID, operator.ID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "lookup artifact by sha256 failed", err)
+	}
+	if existing != nil {
 		_ = os.Remove(tmpPath)
 		cleanup = false
 		if err := s.reconcileOwnership(ctx, existing, source); err != nil {

@@ -2,6 +2,7 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"gorm.io/gorm"
@@ -35,6 +36,27 @@ func (r *ArtifactRepository) GetByID(ctx context.Context, id uint64) (*model.Art
 func (r *ArtifactRepository) GetBySHA256(ctx context.Context, sha string) (*model.Artifact, error) {
 	var artifact model.Artifact
 	if err := r.db.WithContext(ctx).Where("sha256 = ?", sha).First(&artifact).Error; err != nil {
+		return nil, err
+	}
+	return &artifact, nil
+}
+
+// FindBySHAInScope 查找同作用域下已存在的同内容制品（内容寻址去重）。
+// projectID>0 时项目成员共享同项目行；projectID=0（未指定项目/历史行）仅
+// 创建者可见，必须同时匹配 createdBy，避免把他人不可见的行返回给上传者。
+// 无匹配返回 (nil, nil)。
+func (r *ArtifactRepository) FindBySHAInScope(ctx context.Context, sha string,
+	projectID, createdBy uint64,
+) (*model.Artifact, error) {
+	q := r.db.WithContext(ctx).Where("sha256 = ? AND project_id = ?", sha, projectID)
+	if projectID == 0 {
+		q = q.Where("created_by = ?", createdBy)
+	}
+	var artifact model.Artifact
+	if err := q.Order("id ASC").First(&artifact).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	return &artifact, nil

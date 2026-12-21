@@ -6,6 +6,7 @@ package artifact
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -180,5 +181,70 @@ func TestListAndReadProjectScoping(t *testing.T) {
 		t.Fatal("non-super-admin must not upload without project_id")
 	} else {
 		assertCode(t, err, apperrors.CodeForbidden)
+	}
+}
+
+// TestSameContentDeduplicatesWithinScopeOnly 回归：同内容上传只在同一项目
+// 作用域内去重；跨项目必须各自建行（共享 CAS 文件），不能把 A 项目的制品行
+// 返回给 B 项目上传者，也不能在 A 删除时把 B 仍在用的 CAS 文件删掉。
+func TestSameContentDeduplicatesWithinScopeOnly(t *testing.T) {
+	svc := setup(t)
+	ctx := context.Background()
+	prepo := dao.NewProjectRepository()
+	deptA := &model.Project{Name: "dept-a", OwnerID: 1}
+	deptB := &model.Project{Name: "dept-b", OwnerID: 1}
+	if err := prepo.Create(ctx, deptA); err != nil {
+		t.Fatalf("create dept-a: %v", err)
+	}
+	if err := prepo.Create(ctx, deptB); err != nil {
+		t.Fatalf("create dept-b: %v", err)
+	}
+	alice := &model.User{ID: 21, Username: "alice"}
+	bob := &model.User{ID: 22, Username: "bob"}
+	if err := prepo.AddMember(ctx, &model.ProjectMember{ProjectID: deptA.ID, UserID: alice.ID, Role: model.ProjectRoleAdmin}); err != nil {
+		t.Fatalf("add alice: %v", err)
+	}
+	if err := prepo.AddMember(ctx, &model.ProjectMember{ProjectID: deptB.ID, UserID: bob.ID, Role: model.ProjectRoleAdmin}); err != nil {
+		t.Fatalf("add bob: %v", err)
+	}
+	save := func(user *model.User, projectID uint64, name, payload string) *model.Artifact {
+		t.Helper()
+		art, err := svc.Save(ctx, user, projectID, name, name+".bin",
+			"application/octet-stream", strings.NewReader(payload), int64(len(payload)))
+		if err != nil {
+			t.Fatalf("save %s: %v", name, err)
+		}
+		return art
+	}
+	const payload = "shared-content"
+	artA := save(alice, deptA.ID, "pkg-a", payload)
+	artA2 := save(alice, deptA.ID, "pkg-a-dup", payload)
+	if artA2.ID != artA.ID {
+		t.Fatalf("same-project dedup id = %d, want %d", artA2.ID, artA.ID)
+	}
+	artB := save(bob, deptB.ID, "pkg-b", payload)
+	if artB.ID == artA.ID {
+		t.Fatal("cross-project upload reused another project's artifact row")
+	}
+	if artB.ProjectID != deptB.ID || artB.CreatedBy != bob.ID {
+		t.Fatalf("artB scope = project %d creator %d, want %d/%d",
+			artB.ProjectID, artB.CreatedBy, deptB.ID, bob.ID)
+	}
+	if artA.StoragePath != artB.StoragePath {
+		t.Fatalf("same content should share CAS path: %q vs %q", artA.StoragePath, artB.StoragePath)
+	}
+	// 跨项目读取仍按 404 隔离，B 能正常读自己的行。
+	if _, err := svc.GetFor(ctx, bob, artA.ID); err == nil {
+		t.Fatal("bob must not read dept-a artifact")
+	}
+	if got, err := svc.GetFor(ctx, bob, artB.ID); err != nil || got.ID != artB.ID {
+		t.Fatalf("bob read own artifact: %v", err)
+	}
+	// A 删除后 CAS 仍被 B 引用，文件不能在 B 还在用时被删。
+	if err := svc.Delete(ctx, artA.ID); err != nil {
+		t.Fatalf("delete artA: %v", err)
+	}
+	if _, err := os.Stat(artB.StoragePath); err != nil {
+		t.Fatalf("CAS file removed while dept-b still references it: %v", err)
 	}
 }
