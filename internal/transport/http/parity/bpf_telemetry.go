@@ -4,7 +4,6 @@ package parity
 
 import (
 	"context"
-	"strconv"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -57,7 +56,11 @@ func queryBPFHistograms(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	agentID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("agent_id")), 10, 64)
+	agentID, err := queryAgentID(c)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
 	distributions, err := S().BPF.QueryHistograms(ctx, user, bpfsvc.HistogramQuery{
 		ProjectID: projectID, AgentID: agentID, ResourceID: strings.TrimSpace(c.Query("resource_id")),
 		Kind: strings.TrimSpace(c.Query("kind")), LabelFilters: bpfLabelFilters(c.Query("label")),
@@ -90,7 +93,11 @@ func queryBPFKernelEvents(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	agentID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("agent_id")), 10, 64)
+	agentID, err := queryAgentID(c)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
 	events, err := S().BPF.QueryKernelEvents(ctx, user, bpfsvc.EventQuery{
 		ProjectID: projectID, AgentID: agentID, ResourceID: strings.TrimSpace(c.Query("resource_id")),
 		Kind: strings.TrimSpace(c.Query("kind")), Severity: strings.TrimSpace(c.Query("severity")),
@@ -114,8 +121,11 @@ func listBPFKinds(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	from, _ := parseTime(c.Query("from"))
-	to, _ := parseTime(c.Query("to"))
+	from, to, err := queryTimeRange(c)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
 	kinds, err := S().BPF.Kinds(ctx, user, projectID, from, to)
 	if err != nil {
 		resp.Fail(ctx, c, err)

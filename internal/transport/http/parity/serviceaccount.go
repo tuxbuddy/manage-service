@@ -90,9 +90,14 @@ func ListServiceAccounts(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	operator, _ := currentUser(ctx)
+	projectID, err := queryProjectID(c)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
 	views, total, page, pageSize, err := auth.ListServiceAccounts(ctx, operator,
 		queryInt(c, "page", 1), queryInt(c, "page_size", 20),
-		string(c.Query("keyword")), uint64(queryInt(c, "project_id", 0)))
+		string(c.Query("keyword")), projectID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

@@ -106,9 +106,14 @@ func listOpsTasks(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
+	agentID, err := queryAgentID(c)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
 	views, total, page, pageSize, err := S().Ops.List(ctx, user, projectID,
 		queryInt(c, "page", 1), queryInt(c, "page_size", 20), c.Query("status"), c.Query("action"),
-		uint64(queryInt(c, "agent_id", 0)))
+		agentID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

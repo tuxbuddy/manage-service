@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
@@ -71,6 +72,35 @@ func queryProjectID(c *app.RequestContext) (uint64, error) {
 		return 0, nil
 	}
 	return ids.ParseProject(raw)
+}
+
+// queryAgentID 解析 agent_id query 参数：空 = 0（不指定节点）；非法值 400。
+// 此前各 handler 用 strconv 忽略错误 / int 转 uint64，非法值会静默退化成
+// 0（全节点）或溢出成巨大 id，查询语义与请求参数不一致。
+func queryAgentID(c *app.RequestContext) (uint64, error) {
+	raw := strings.TrimSpace(c.Query("agent_id"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil || value == 0 {
+		return 0, apperrors.BadRequest("agent_id must be a positive integer")
+	}
+	return value, nil
+}
+
+// queryTimeRange 解析 from/to 时间窗参数（空 = 不指定）；任一非法即 400，
+// 与列表/审计/聚合查询同一口径，不再静默退化成零值（不限）做全量扫描。
+func queryTimeRange(c *app.RequestContext) (time.Time, time.Time, error) {
+	from, err := parseTime(c.Query("from"))
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	to, err := parseTime(c.Query("to"))
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	return from, to, nil
 }
 
 func queryInt(c *app.RequestContext, name string, fallback int) int {

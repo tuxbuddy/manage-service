@@ -255,7 +255,11 @@ func EventStream(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	typeFilter := strings.TrimSpace(string(c.Query("type")))
-	projectFilter := uint64(queryInt(c, "project_id", 0))
+	projectFilter, err := queryProjectID(c)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
 
 	// 可见范围：超管全量；普通用户按项目成员关系（project_id 指定时
 	// 先校验成员身份，越权直接 403）。

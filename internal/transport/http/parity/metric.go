@@ -68,9 +68,16 @@ func queryTopK(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	from, _ := parseTime(c.Query("from"))
-	to, _ := parseTime(c.Query("to"))
-	agentID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("agent_id")), 10, 64)
+	from, to, err := queryTimeRange(c)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	agentID, err := queryAgentID(c)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
 	list, err := S().TopK.TopK(ctx, user, toptelemetry.Query{
 		ProjectID: projectID, AgentID: agentID,
 		Metric: c.Query("metric"), From: from, To: to,
@@ -102,7 +109,11 @@ func aggregateMetrics(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	agentID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("agent_id")), 10, 64)
+	agentID, err := queryAgentID(c)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
 	rows, coverage, err := S().Metric.Aggregate(ctx, user, metricsvc.Query{
 		ProjectID: projectID, AgentID: agentID, Metric: c.Query("metric"), From: from, To: to,
 	}, queryInt(c, "step", 60), c.Query("agg"))
@@ -125,9 +136,16 @@ func metricTagValues(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	from, _ := parseTime(c.Query("from"))
-	to, _ := parseTime(c.Query("to"))
-	agentID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("agent_id")), 10, 64)
+	from, to, err := queryTimeRange(c)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	agentID, err := queryAgentID(c)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
 	values, err := S().Metric.TagValues(ctx, user, metricsvc.Query{
 		ProjectID: projectID, AgentID: agentID, Metric: c.Query("metric"), From: from, To: to,
 	}, c.Query("tag"))
@@ -221,7 +239,11 @@ func queryMetrics(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	agentID, _ := strconv.ParseUint(strings.TrimSpace(c.Query("agent_id")), 10, 64)
+	agentID, err := queryAgentID(c)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
 	from, err := parseTime(c.Query("from"))
 	if err != nil {
 		resp.Fail(ctx, c, err)
