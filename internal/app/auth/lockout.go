@@ -55,6 +55,9 @@ const (
 	maxLockoutEntries = 10_000
 	// lockoutSweepEvery 每 N 次 recordFailure 顺带清扫一次可回收条目。
 	lockoutSweepEvery = 256
+	// throttleDBOpTimeout 跨副本 DB 节流单次读/写预算：存储变慢时 fail-open，
+	// 不把登录请求无限期挂起。
+	throttleDBOpTimeout = 3 * time.Second
 )
 
 // lockoutEntry 单个用户名的节流状态（全部字段由 loginThrottle.mu 串行化）。
@@ -107,9 +110,10 @@ type loginThrottle struct {
 }
 
 // throttleStore 是跨副本模式的持久化面（DB 实现见 dao.AuthThrottleRepository）。
+// Update 必须在事务内把「读当前行 → 修改 → 写回」串行化。
 type throttleStore interface {
 	Get(ctx context.Context, username string) (*authThrottleState, error)
-	Upsert(ctx context.Context, st *authThrottleState) error
+	Update(ctx context.Context, username string, fn func(*authThrottleState) error) error
 	Delete(ctx context.Context, username string) error
 }
 
@@ -312,7 +316,8 @@ func (t *loginThrottle) sweepLocked(now time.Time) {
 // 计数语义等价。
 
 func (t *loginThrottle) gateDB(key string) (time.Duration, bool) {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), throttleDBOpTimeout)
+	defer cancel()
 	st, err := t.store.Get(ctx, key)
 	if err != nil || st == nil {
 		return 0, false
@@ -325,59 +330,56 @@ func (t *loginThrottle) gateDB(key string) (time.Duration, bool) {
 }
 
 func (t *loginThrottle) recordFailureDB(key string) lockoutOutcome {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), throttleDBOpTimeout)
+	defer cancel()
 	now := t.clock()
-	st, err := t.store.Get(ctx, key)
-	if err != nil {
-		// 存储故障 fail-open：放行本次验证（与本地容量护栏同约定）。
-		return lockoutOutcome{}
-	}
-	if st == nil {
-		st = &authThrottleState{Username: key}
-	}
-	// 滑动窗口：过期即计数清零重来。
-	if st.WindowStart.IsZero() || now.Sub(st.WindowStart) > t.window {
-		st.WindowStart = now
-		st.FailCount = 0
-	}
-	if st.WindowStart.IsZero() {
-		st.WindowStart = now
-	}
-	st.FailCount++
-	n := st.FailCount
 	outcome := lockoutOutcome{}
-	if n >= t.threshold || now.Before(st.LockedUntil) {
-		outcome.locked = true
-		outcome.remain = st.LockedUntil.Sub(now)
-		outcome.level = st.Strikes
-		if !now.Before(st.LockedUntil) {
-			if st.LastStrike.IsZero() || now.Sub(st.LastStrike) > lockoutStrikeTTL {
-				st.Strikes = 0
-			}
-			st.Strikes++
-			st.LastStrike = now
-			st.LockedUntil = now.Add(t.lockDurationFor(st.Strikes))
-			outcome.triggered = true
+	err := t.store.Update(ctx, key, func(st *authThrottleState) error {
+		// 滑动窗口：过期即计数清零重来。
+		if st.WindowStart.IsZero() || now.Sub(st.WindowStart) > t.window {
+			st.WindowStart = now
+			st.FailCount = 0
+		}
+		if st.WindowStart.IsZero() {
+			st.WindowStart = now
+		}
+		st.FailCount++
+		n := st.FailCount
+		if n >= t.threshold || now.Before(st.LockedUntil) {
+			outcome.locked = true
 			outcome.remain = st.LockedUntil.Sub(now)
 			outcome.level = st.Strikes
+			if !now.Before(st.LockedUntil) {
+				if st.LastStrike.IsZero() || now.Sub(st.LastStrike) > lockoutStrikeTTL {
+					st.Strikes = 0
+				}
+				st.Strikes++
+				st.LastStrike = now
+				st.LockedUntil = now.Add(t.lockDurationFor(st.Strikes))
+				outcome.triggered = true
+				outcome.remain = st.LockedUntil.Sub(now)
+				outcome.level = st.Strikes
+			}
+			st.NextAllowed = now.Add(t.delayCap)
+		} else {
+			st.NextAllowed = now.Add(t.delay(n))
 		}
-		st.NextAllowed = now.Add(t.delayCap)
-	} else {
-		st.NextAllowed = now.Add(t.delay(n))
-	}
-	st.WindowStart = st.WindowStart.UTC()
-	st.NextAllowed = st.NextAllowed.UTC()
-	st.LockedUntil = st.LockedUntil.UTC()
-	st.LastStrike = st.LastStrike.UTC()
-	if err := t.store.Upsert(ctx, st); err != nil {
-		// 写失败 fail-open（本次放行），下次失败再记账。
+		st.WindowStart = st.WindowStart.UTC()
+		st.NextAllowed = st.NextAllowed.UTC()
+		st.LockedUntil = st.LockedUntil.UTC()
+		st.LastStrike = st.LastStrike.UTC()
+		return nil
+	})
+	if err != nil {
+		// 存储故障 fail-open（本次放行），与本地容量护栏同约定。
 		return lockoutOutcome{}
 	}
 	return outcome
 }
 
 func (t *loginThrottle) resetDB(key string) lockoutReset {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), throttleDBOpTimeout)
+	defer cancel()
 	st, err := t.store.Get(ctx, key)
 	res := lockoutReset{}
 	if err == nil && st != nil {
@@ -393,23 +395,48 @@ func (t *loginThrottle) resetDB(key string) lockoutReset {
 // 避免包内决策逻辑直接依赖 gorm 模型字段）。
 type throttleDB struct{ repo *dao.AuthThrottleRepository }
 
-func (a throttleDB) Get(ctx context.Context, username string) (*authThrottleState, error) {
-	row, err := a.repo.Get(ctx, username)
-	if err != nil || row == nil {
-		return nil, err
+func throttleStateFromModel(row *model.AuthLoginThrottle) *authThrottleState {
+	if row == nil {
+		return nil
 	}
 	return &authThrottleState{
 		Username: row.Username, WindowStart: row.WindowStart, FailCount: row.FailCount,
 		NextAllowed: row.NextAllowed, LockedUntil: row.LockedUntil,
 		Strikes: row.Strikes, LastStrike: row.LastStrike,
-	}, nil
+	}
 }
 
-func (a throttleDB) Upsert(ctx context.Context, st *authThrottleState) error {
-	return a.repo.Upsert(ctx, &model.AuthLoginThrottle{
-		Username: st.Username, WindowStart: st.WindowStart, FailCount: st.FailCount,
-		NextAllowed: st.NextAllowed, LockedUntil: st.LockedUntil,
-		Strikes: st.Strikes, LastStrike: st.LastStrike, UpdatedAt: time.Now().UTC(),
+func applyThrottleStateToModel(row *model.AuthLoginThrottle, st *authThrottleState) {
+	row.Username = st.Username
+	row.WindowStart = st.WindowStart
+	row.FailCount = st.FailCount
+	row.NextAllowed = st.NextAllowed
+	row.LockedUntil = st.LockedUntil
+	row.Strikes = st.Strikes
+	row.LastStrike = st.LastStrike
+}
+
+func (a throttleDB) Get(ctx context.Context, username string) (*authThrottleState, error) {
+	row, err := a.repo.Get(ctx, username)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	return throttleStateFromModel(row), nil
+}
+
+func (a throttleDB) Update(ctx context.Context, username string,
+	fn func(*authThrottleState) error,
+) error {
+	return a.repo.Mutate(ctx, username, func(row *model.AuthLoginThrottle) error {
+		st := throttleStateFromModel(row)
+		if st.Username == "" {
+			st.Username = username
+		}
+		if err := fn(st); err != nil {
+			return err
+		}
+		applyThrottleStateToModel(row, st)
+		return nil
 	})
 }
 

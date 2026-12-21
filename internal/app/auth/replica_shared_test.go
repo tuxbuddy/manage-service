@@ -2,6 +2,9 @@ package auth
 
 import (
 	"context"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,7 +18,19 @@ import (
 // （同一 DB = 同一份节流记账与缓存代际，模拟多副本）。
 func replicaTestEnv(t *testing.T) (a, b *loginThrottle, svcA, svcB *Service, users *dao.UserRepository) {
 	t.Helper()
-	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
+	return initReplicaEnv(t, ":memory:")
+}
+
+// replicaFileTestEnv 用 WAL 文件库验证真实并发：内存共享缓存的 SQLITE_LOCKED
+// 不受 busy_timeout 节制，只适合顺序用例；生产单机走 WAL 文件库。
+func replicaFileTestEnv(t *testing.T) (a, b *loginThrottle, svcA, svcB *Service, users *dao.UserRepository) {
+	t.Helper()
+	return initReplicaEnv(t, filepath.Join(t.TempDir(), "replica.db"))
+}
+
+func initReplicaEnv(t *testing.T, dbName string) (a, b *loginThrottle, svcA, svcB *Service, users *dao.UserRepository) {
+	t.Helper()
+	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: dbName}); err != nil {
 		t.Fatalf("init db: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
@@ -115,5 +130,93 @@ func TestAuthCacheGenerationCrossReplica(t *testing.T) {
 	}
 	if seen.Status != model.UserStatusDisabled {
 		t.Fatalf("status after invalidate = %v", seen.Status)
+	}
+}
+
+// TestLockoutConcurrentFailuresAtomicAcrossReplicas 回归：多副本并发记失败
+// 不能丢失计数（旧实现事务外 Get + Save，并发读改写会互相覆盖，导致
+// 阈值内就放行或同一回合重复触发）。24 次并发失败最终应完整落账、且
+// 只触发一次新锁定回合并进入锁定。
+func TestLockoutConcurrentFailuresAtomicAcrossReplicas(t *testing.T) {
+	a, _, _, _, _ := replicaFileTestEnv(t)
+	store := throttleDB{repo: dao.NewAuthThrottleRepository()}
+	replicas := []*loginThrottle{a}
+	for i := 0; i < 3; i++ {
+		th := newLoginThrottle(3, time.Minute, time.Minute)
+		th.store = store
+		replicas = append(replicas, th)
+	}
+	const total = 24
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var triggered atomic.Int32
+	for i := 0; i < total; i++ {
+		th := replicas[i%len(replicas)]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if out := th.recordFailure("bob"); out.triggered {
+				triggered.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	row, err := dao.NewAuthThrottleRepository().Get(context.Background(), "bob")
+	if err != nil {
+		t.Fatalf("get throttle row: %v", err)
+	}
+	if row == nil {
+		t.Fatal("throttle row missing after concurrent failures")
+	}
+	if row.FailCount != total {
+		t.Fatalf("fail_count = %d, want %d (lost update under concurrency)", row.FailCount, total)
+	}
+	if row.LockedUntil.IsZero() || !row.LockedUntil.After(time.Now()) {
+		t.Fatalf("locked_until = %v, want active lock", row.LockedUntil)
+	}
+	if got := triggered.Load(); got != 1 {
+		t.Fatalf("triggered lock rounds = %d, want 1", got)
+	}
+}
+
+// TestAuthCacheGenerationBumpAtomic 回归：并发的跨副本缓存代际自增必须
+// 逐次累加（旧实现读当前值再写回，会丢 bump，其它副本可能感知不到失效）。
+func TestAuthCacheGenerationBumpAtomic(t *testing.T) {
+	replicaFileTestEnv(t)
+	repo := dao.NewAuthThrottleRepository()
+	ctx := context.Background()
+	base, err := repo.CurrentGeneration(ctx)
+	if err != nil {
+		t.Fatalf("current generation: %v", err)
+	}
+	const bumps = 24
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, bumps)
+	for i := 0; i < bumps; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := repo.BumpGeneration(ctx); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("bump generation: %v", err)
+	}
+	final, err := repo.CurrentGeneration(ctx)
+	if err != nil {
+		t.Fatalf("final generation: %v", err)
+	}
+	if final != base+bumps {
+		t.Fatalf("generation = %d, want %d (lost bump under concurrency)", final, base+bumps)
 	}
 }

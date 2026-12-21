@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -31,9 +32,35 @@ func (r *AuthThrottleRepository) Get(ctx context.Context, username string) (*mod
 	return &row, nil
 }
 
-// Upsert 写回节流行（记录/清零路径共用）。
-func (r *AuthThrottleRepository) Upsert(ctx context.Context, row *model.AuthLoginThrottle) error {
-	return r.db.WithContext(ctx).Save(row).Error
+// Mutate 在事务内原子更新用户名对应的节流行（登录失败记账专用）。
+// 并发安全：先以 ON CONFLICT DO NOTHING 补种行，再 SELECT ... FOR UPDATE
+// 锁行（SQLite 由 DSN 的 _txlock=immediate 开启事务即取写锁），最后 Save
+// 写回。旧实现是事务外 Get + Save，多个副本/并发请求同时读到同一 FailCount
+// 后各自加一再覆盖写，会把并发失败吞成一次，削弱跨副本防爆破阈值。
+func (r *AuthThrottleRepository) Mutate(ctx context.Context, username string,
+	mutate func(row *model.AuthLoginThrottle) error,
+) error {
+	now := time.Now().UTC()
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		seed := &model.AuthLoginThrottle{
+			Username: username, WindowStart: now, UpdatedAt: now,
+		}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "username"}}, DoNothing: true,
+		}).Create(seed).Error; err != nil {
+			return err
+		}
+		var row model.AuthLoginThrottle
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("username = ?", username).First(&row).Error; err != nil {
+			return err
+		}
+		if err := mutate(&row); err != nil {
+			return err
+		}
+		row.UpdatedAt = time.Now().UTC()
+		return tx.Save(&row).Error
+	})
 }
 
 // Delete 清零（成功登录）。
@@ -65,14 +92,19 @@ func (r *AuthThrottleRepository) CurrentGeneration(ctx context.Context) (int64, 
 }
 
 // BumpGeneration 代际自增（InvalidateAuthCache 触发）。
+// 用 SQL 侧 generation + 1 原子自增：旧实现先读当前值再写回、
+// 并发失效会互相覆盖；自增保证每次失效都产生新的代际。
 func (r *AuthThrottleRepository) BumpGeneration(ctx context.Context) (int64, error) {
-	gen, err := r.CurrentGeneration(ctx)
-	if err != nil {
+	if _, err := r.CurrentGeneration(ctx); err != nil {
 		return 0, err
 	}
-	next := gen + 1
-	err = r.db.WithContext(ctx).Model(&model.AuthCacheGeneration{}).
+	if err := r.db.WithContext(ctx).Model(&model.AuthCacheGeneration{}).
 		Where("id = ?", 1).
-		Updates(map[string]any{"generation": next, "updated_at": time.Now().UTC()}).Error
-	return next, err
+		Updates(map[string]any{
+			"generation": gorm.Expr("generation + 1"),
+			"updated_at": time.Now().UTC(),
+		}).Error; err != nil {
+		return 0, err
+	}
+	return r.CurrentGeneration(ctx)
 }
