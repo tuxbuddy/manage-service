@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/oekit/concurrency/breaker"
 	"github.com/oekit/concurrency/retry"
 	"github.com/oekit/logx"
@@ -187,16 +189,18 @@ func (d *Dispatcher) deliver(ctx context.Context, repo *dao.EventRepository, row
 		return // 其他副本已抢占/已完成
 	}
 	sub, err := repo.GetSubscription(ctx, row.SubscriptionID)
-	if err != nil || !sub.Enabled {
+	if reason, dead := subscriptionUnavailableReason(sub, err); dead {
 		// 订阅被删/停用：终止投递（记录原因，失败列表可见）。
-		reason := "subscription disabled or missing"
-		if err != nil {
-			reason = "load subscription failed: " + err.Error()
-		}
 		_ = repo.UpdateDelivery(ctx, row.ID, map[string]any{
 			"status": model.EventDeliveryDead, "last_error": truncate(reason, 512),
 			"attempts": row.Attempts + 1, "updated_at": time.Now(),
 		})
+		return
+	} else if err != nil {
+		// 瞬时 DB 错误：不要永久置 dead；ClaimDelivery 已把 next_attempt_at
+		// 推后一个租约，等租约到期由下一轮重试。
+		logx.Warn("event deliver: load subscription failed; retry after lease",
+			"delivery_id", row.ID, "subscription_id", row.SubscriptionID, logx.ErrKey, err)
 		return
 	}
 
@@ -226,6 +230,24 @@ func (d *Dispatcher) deliver(ctx context.Context, repo *dao.EventRepository, row
 		logx.Warn("event deliver: update delivery failed",
 			"delivery_id", row.ID, logx.ErrKey, err)
 	}
+}
+
+// subscriptionUnavailableReason 判定订阅是否已不可投递（删除/停用），
+// 瞬时读取错误返回 dead=false 由调用方保留重试。
+func subscriptionUnavailableReason(sub *model.EventSubscription, err error) (string, bool) {
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "subscription missing", true
+		}
+		return "", false
+	}
+	if sub == nil {
+		return "subscription missing", true
+	}
+	if !sub.Enabled {
+		return "subscription disabled", true
+	}
+	return "", false
 }
 
 // post 执行一次 webhook 投递（熔断保护，upstream.Call 骨架）。

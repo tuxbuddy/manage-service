@@ -3,6 +3,7 @@ package event
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+	"gorm.io/gorm"
 )
 
 // newEventTestEnv 内存 SQLite + 事件表迁移（订阅/投递/watcher 查询都落库）。
@@ -517,5 +519,23 @@ func TestEventListPagingNormalizesBounds(t *testing.T) {
 	}
 	if len(rows) != 20 {
 		t.Fatalf("page 2: rows=%d, want 20", len(rows))
+	}
+}
+
+// TestSubscriptionUnavailableReason 区分不可恢复（删除/停用→dead）与瞬时 DB 错误（保留重试）。
+func TestSubscriptionUnavailableReason(t *testing.T) {
+	enabled := &model.EventSubscription{Enabled: true}
+	disabled := &model.EventSubscription{Enabled: false}
+	if reason, dead := subscriptionUnavailableReason(enabled, nil); dead || reason != "" {
+		t.Fatalf("enabled subscription: reason=%q dead=%v, want retryable", reason, dead)
+	}
+	if reason, dead := subscriptionUnavailableReason(disabled, nil); !dead || reason != "subscription disabled" {
+		t.Fatalf("disabled subscription: reason=%q dead=%v", reason, dead)
+	}
+	if reason, dead := subscriptionUnavailableReason(nil, gorm.ErrRecordNotFound); !dead || reason != "subscription missing" {
+		t.Fatalf("missing subscription: reason=%q dead=%v", reason, dead)
+	}
+	if reason, dead := subscriptionUnavailableReason(nil, errors.New("db temp timeout")); dead || reason != "" {
+		t.Fatalf("transient error: reason=%q dead=%v, want retryable", reason, dead)
 	}
 }
