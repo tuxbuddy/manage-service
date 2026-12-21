@@ -757,3 +757,70 @@ func TestOutputLongPollWakeOnAppend(t *testing.T) {
 		t.Fatal("wait_ms=0 must not wait")
 	}
 }
+
+// TestAgentWakePoolPersistsAfterWake 回归：一次 wake 不能把等待者从池中删掉，
+// 否则被唤醒但本轮未取到工作的长轮询会失去后续唤醒（只能退化为 1s 兜底）。
+func TestAgentWakePoolPersistsAfterWake(t *testing.T) {
+	pool := newAgentWakePool()
+	ch := pool.register(7)
+	pool.wake(7)
+	select {
+	case <-ch:
+	default:
+		t.Fatal("first wake missing")
+	}
+	pool.wake(7)
+	select {
+	case <-ch:
+	default:
+		t.Fatal("second wake missing: waiter was removed by first wake")
+	}
+	pool.deregister(7, ch)
+	pool.wake(7) // 已注销：不得 panic
+}
+
+// TestTerminalCloseWakesWaiters 回归：手动关闭会话立即唤醒浏览器与 agent 长轮询。
+func TestTerminalCloseWakesWaiters(t *testing.T) {
+	svc, admin, agent := setup(t)
+	ctx := context.Background()
+	view, err := svc.CreateSession(ctx, admin, agent.ID)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	chSession := svc.sessionWakes.register(view.ID)
+	chAgent := svc.wakes.register(agent.ID)
+	if err := svc.Close(ctx, admin, view.ID); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	select {
+	case <-chSession:
+	default:
+		t.Fatal("session wake missing on close")
+	}
+	select {
+	case <-chAgent:
+	default:
+		t.Fatal("agent wake missing on close")
+	}
+}
+
+// TestTruncateTerminalOutputUTF8 截断必须停在完整 rune 边界。
+func TestTruncateTerminalOutputUTF8(t *testing.T) {
+	in := "ab你好"
+	cases := []struct {
+		limit int
+		want  string
+	}{
+		{0, ""},
+		{2, "ab"},
+		{4, "ab"},
+		{5, "ab你"},
+		{99, "ab你好"},
+	}
+	for _, tc := range cases {
+		got := truncateTerminalOutput(in, tc.limit)
+		if got != tc.want {
+			t.Fatalf("limit %d: got %q, want %q", tc.limit, got, tc.want)
+		}
+	}
+}

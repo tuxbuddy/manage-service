@@ -67,7 +67,8 @@ func (p *agentWakePool) wake(agentID uint64) {
 	for ch := range set {
 		chans = append(chans, ch)
 	}
-	delete(p.waiters, agentID)
+	// 不删除登记：等待方被唤醒后可能本轮未取到工作（被并发拉取消费）并继续
+	// 等待，必须保留登记才能收到下一次唤醒；摘除由等待方 deregister 负责。
 	p.mu.Unlock()
 	for _, ch := range chans {
 		// 缓冲为 1：唤醒即置位，不阻塞业务写路径。

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -462,6 +463,9 @@ func (s *Service) Close(ctx context.Context, operator *model.User, sessionID uin
 	if err := s.repo.CloseSession(ctx, row.ID, s.now()); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "close terminal session failed", err)
 	}
+	// 让挂起的浏览器输出长轮询与 agent 拉取长轮询立即看到关闭态，不等 1s 兜底。
+	s.sessionWakes.wake(row.ID)
+	s.wakes.wake(row.AgentID)
 	s.recordAudit(ctx, operator, "close", row, 200)
 	return nil
 }
@@ -585,7 +589,7 @@ func (s *Service) AgentOutput(ctx context.Context, agentID uint64, in AgentOutpu
 	}
 	if data := in.Data; strings.TrimSpace(data) != "" {
 		if len(data) > maxOutputChunkBytes {
-			data = data[:maxOutputChunkBytes]
+			data = truncateTerminalOutput(data, maxOutputChunkBytes)
 		}
 		if err := s.repo.AppendOutput(ctx, &model.TerminalOutput{
 			SessionID: row.ID, Data: data, CreatedAt: s.now(),
@@ -603,6 +607,19 @@ func (s *Service) AgentOutput(ctx context.Context, agentID uint64, in AgentOutpu
 	}
 	s.touch(ctx, row.ID, s.now())
 	return nil
+}
+
+// truncateTerminalOutput 按字节上限截断并回退到完整 UTF-8 rune 边界，避免把
+// 多字节字符截成非法 UTF-8 后写入输出行/返回给浏览器。
+func truncateTerminalOutput(data string, limit int) string {
+	if limit < 0 || len(data) <= limit {
+		return data
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(data[cut]) {
+		cut--
+	}
+	return data[:cut]
 }
 
 // Logger 保留期清理循环的最小日志依赖（对齐 bpftelemetry.RunRetention 形态）。
