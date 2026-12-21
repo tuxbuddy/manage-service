@@ -177,3 +177,33 @@ func TestTriggerScanGated(t *testing.T) {
 		t.Fatal("disabled trigger must be rejected")
 	}
 }
+
+// TestListFindingsNormalizesPagingAndSeverityOrder 回归：page/pageSize 归一
+// （返回体与查询一致）；severity 大小写归一；排序按严重度语义（HIGH →
+// MEDIUM → LOW）而不是字符串字典序。
+func TestListFindingsNormalizesPagingAndSeverityOrder(t *testing.T) {
+	svc, admin, projectID := newBaselineTestEnv(t)
+	agentID := seedBaselineAgent(t, svc, projectID, "baseline-order-agent")
+	ctx := context.Background()
+	batch := []plugindata.BaselinePluginFinding{
+		{BaselineID: "b-low", Title: "low", Severity: "low", Engine: "oscap"},
+		{BaselineID: "b-high", Title: "high", Severity: "high", Engine: "oscap"},
+		{BaselineID: "b-med", Title: "med", Severity: "moderate", Engine: "oscap"},
+	}
+	if _, err := svc.IngestPluginFindings(ctx, agentID, map[string]string{"engine": "oscap"}, batch); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	rows, total, page, pageSize, err := svc.ListFindings(ctx, admin, projectID, "", "", "", 0, "", 0, 500)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if page != 1 || pageSize != 200 {
+		t.Fatalf("paging = %d/%d, want 1/200", page, pageSize)
+	}
+	if total != 3 || len(rows) != 3 {
+		t.Fatalf("total/rows = %d/%d, want 3/3", total, len(rows))
+	}
+	if rows[0].Severity != "HIGH" || rows[1].Severity != "MEDIUM" || rows[2].Severity != "LOW" {
+		t.Fatalf("severity order/normalization = %q,%q,%q", rows[0].Severity, rows[1].Severity, rows[2].Severity)
+	}
+}

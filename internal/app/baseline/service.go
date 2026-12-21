@@ -17,6 +17,7 @@ import (
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -104,6 +105,20 @@ type SummaryView struct {
 	LastRun        *model.BaselineScanRun `json:"last_run,omitempty"`
 }
 
+// normalizeBaselineSeverity 把插件上报的 severity 归一到模型约定四档
+// （HIGH/MEDIUM/LOW/UNKNOWN，基线扫描不产生 CRITICAL；大小写/同义词容忍）。
+func normalizeBaselineSeverity(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "critical", "high", "important":
+		return "HIGH"
+	case "moderate", "medium":
+		return "MEDIUM"
+	case "low":
+		return "LOW"
+	}
+	return "UNKNOWN"
+}
+
 // engineCountsOpenTotal 汇总 open 总数。
 func engineCountsOpenTotal(counts map[string]int64) int64 {
 	open := int64(0)
@@ -120,9 +135,12 @@ func (s *Service) ListFindings(ctx context.Context, operator *model.User, projec
 	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
 		return nil, 0, 0, 0, err
 	}
+	page, pageSize = paging.Normalize(page, pageSize, 50, 200)
 	rows, total, err := s.baselines.ListForProject(ctx, projectID, dao.BaselineFilter{
-		Severity: severity, Status: status, Engine: engine, AgentID: agentID, Keyword: keyword,
-		Page: page, PageSize: pageSize,
+		Severity: strings.ToUpper(strings.TrimSpace(severity)),
+		Status:   strings.ToLower(strings.TrimSpace(status)),
+		Engine:   strings.ToLower(strings.TrimSpace(engine)),
+		AgentID:  agentID, Keyword: keyword, Page: page, PageSize: pageSize,
 	})
 	if err != nil {
 		return nil, 0, 0, 0, wrapDB(err)
@@ -462,7 +480,7 @@ func (s *Service) IngestPluginFindings(ctx context.Context, agentID uint64,
 			ProjectID: agent.ProjectID, AgentID: agentID,
 			BaselineID:  item.BaselineID,
 			Title:       strings.TrimSpace(item.Title),
-			Severity:    item.Severity,
+			Severity:    normalizeBaselineSeverity(item.Severity),
 			Engine:      engine,
 			Remediation: strings.TrimSpace(item.Remediation),
 			Category:    strings.TrimSpace(item.Category),

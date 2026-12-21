@@ -18,6 +18,7 @@ import (
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -105,9 +106,11 @@ func (s *Service) ListFindings(ctx context.Context, operator *model.User, projec
 	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
 		return nil, 0, 0, 0, err
 	}
+	page, pageSize = paging.Normalize(page, pageSize, 50, 200)
 	rows, total, err := s.vulns.ListForProject(ctx, projectID, dao.VulnFilter{
-		Severity: severity, Status: status, AgentID: agentID, Keyword: keyword,
-		Page: page, PageSize: pageSize,
+		Severity: strings.ToUpper(strings.TrimSpace(severity)),
+		Status:   strings.ToLower(strings.TrimSpace(status)),
+		AgentID:  agentID, Keyword: keyword, Page: page, PageSize: pageSize,
 	})
 	if err != nil {
 		return nil, 0, 0, 0, wrapDB(err)
@@ -759,7 +762,7 @@ func (s *Service) IngestPluginFindings(ctx context.Context, agentID uint64,
 			ProjectID: agent.ProjectID, AgentID: agentID,
 			VulnerabilityID: item.VulnerabilityID, CVEID: item.CVEID,
 			Summary:          strings.TrimSpace(item.Title),
-			Severity:         item.Severity,
+			Severity:         severityBucket(item.Severity),
 			PackageName:      item.PackageName,
 			InstalledVersion: item.InstalledVersion,
 			FixedVersion:     item.FixedVersion,

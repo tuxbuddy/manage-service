@@ -453,3 +453,36 @@ func TestIngestPluginFindings(t *testing.T) {
 	}
 	_ = admin
 }
+
+// TestListFindingsPagingOrderAndPluginSeverity 回归：插件上报 severity 大小
+// 写归一；列表分页返回归一值；严重度按语义排序（CRITICAL → HIGH → LOW）。
+func TestListFindingsPagingOrderAndPluginSeverity(t *testing.T) {
+	svc, admin, projectID, _ := newVulnTestEnv(t, func(_ http.ResponseWriter, _ *http.Request) {
+		t.Error("plugin ingestion must not call OSV")
+	})
+	agentID := seedAgent(t, svc, projectID, "ubuntu", "24.04", []model.InstancePackage{
+		{Name: "curl", Version: "8.5.0", Release: "1", Arch: "amd64", Source: "deb"},
+	})
+	ctx := context.Background()
+	batch := []plugindata.VulnPluginFinding{
+		{VulnerabilityID: "CVE-low", PackageName: "a", InstalledVersion: "1", Severity: "low", Title: "low"},
+		{VulnerabilityID: "CVE-high", PackageName: "b", InstalledVersion: "1", Severity: "high", Title: "high"},
+		{VulnerabilityID: "CVE-crit", PackageName: "c", InstalledVersion: "1", Severity: "critical", Title: "crit"},
+	}
+	if _, err := svc.IngestPluginFindings(ctx, agentID, batch); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	rows, total, page, pageSize, err := svc.ListFindings(ctx, admin, projectID, "", "", 0, "", 0, 500)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if page != 1 || pageSize != 200 {
+		t.Fatalf("paging = %d/%d, want 1/200", page, pageSize)
+	}
+	if total != 3 || len(rows) != 3 {
+		t.Fatalf("total/rows = %d/%d, want 3/3", total, len(rows))
+	}
+	if rows[0].Severity != "CRITICAL" || rows[1].Severity != "HIGH" || rows[2].Severity != "LOW" {
+		t.Fatalf("severity order/normalization = %q,%q,%q", rows[0].Severity, rows[1].Severity, rows[2].Severity)
+	}
+}

@@ -6,9 +6,15 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
+
+// severityOrderClause 按严重度从高到低排序（CASE 方言兼容 sqlite/MySQL/PG）。
+// 直接字符串 DESC 会把 LOW 排在 HIGH 前（字典序），与页面展示语义相反。
+const severityOrderClause = "CASE severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 " +
+	"WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END ASC"
 
 // BaselineRepository 安全基线发现与扫描记录（TuxBuddy#35 一期，#116）。
 type BaselineRepository struct{ db *gorm.DB }
@@ -89,14 +95,11 @@ func (r *BaselineRepository) ListForProject(ctx context.Context, projectID uint6
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	if f.Page <= 0 {
-		f.Page = 1
-	}
-	if f.PageSize <= 0 || f.PageSize > 200 {
-		f.PageSize = 50
-	}
+	f.Page, f.PageSize = paging.Normalize(f.Page, f.PageSize, 50, 200)
 	var rows []*model.BaselineFinding
-	err := query.Order("status ASC, severity DESC, baseline_id ASC, id ASC").
+	// severity 是归一后的枚举字符串（CRITICAL/HIGH/MEDIUM/LOW/UNKNOWN），
+	// 不能按字典序 DESC 排（会把 LOW 排到 HIGH 前），用显式严重度秩排序。
+	err := query.Order(severityOrderClause + ", baseline_id ASC, id ASC").
 		Offset((f.Page - 1) * f.PageSize).Limit(f.PageSize).Find(&rows).Error
 	return rows, total, err
 }
@@ -113,7 +116,7 @@ func (r *BaselineRepository) ListForAgent(ctx context.Context, agentID uint64, o
 		limit = 200
 	}
 	var rows []*model.BaselineFinding
-	err := query.Order("status ASC, severity DESC, baseline_id ASC").Limit(limit).Find(&rows).Error
+	err := query.Order(severityOrderClause + ", baseline_id ASC").Limit(limit).Find(&rows).Error
 	return rows, err
 }
 

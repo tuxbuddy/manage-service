@@ -6,6 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -86,14 +87,9 @@ func (r *VulnRepository) ListForProject(ctx context.Context, projectID uint64, f
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	if f.Page <= 0 {
-		f.Page = 1
-	}
-	if f.PageSize <= 0 || f.PageSize > 200 {
-		f.PageSize = 50
-	}
+	f.Page, f.PageSize = paging.Normalize(f.Page, f.PageSize, 50, 200)
 	var rows []*model.VulnerabilityFinding
-	err := query.Order("status ASC, severity DESC, package_name ASC, id ASC").
+	err := query.Order(severityOrderClause + ", package_name ASC, id ASC").
 		Offset((f.Page - 1) * f.PageSize).Limit(f.PageSize).Find(&rows).Error
 	return rows, total, err
 }
@@ -110,7 +106,7 @@ func (r *VulnRepository) ListForAgent(ctx context.Context, agentID uint64, onlyO
 		limit = 200
 	}
 	var rows []*model.VulnerabilityFinding
-	err := query.Order("status ASC, severity DESC, package_name ASC").Limit(limit).Find(&rows).Error
+	err := query.Order(severityOrderClause + ", package_name ASC").Limit(limit).Find(&rows).Error
 	return rows, err
 }
 
