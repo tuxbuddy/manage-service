@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/pkg/encoding"
@@ -285,7 +286,7 @@ func (s *Service) attachmentContext(row *model.AIAttachment) string {
 	}
 	truncated := int64(len(data)) > s.attachmentText
 	if truncated {
-		data = data[:s.attachmentText]
+		data = truncateUTF8Bytes(data, s.attachmentText)
 	}
 	lang := strings.TrimPrefix(strings.ToLower(filepath.Ext(row.Filename)), ".")
 	out := header + "\n```" + lang + "\n" + string(data) + "\n```"
@@ -375,26 +376,61 @@ func extractDocxText(path string, limit int64) ([]byte, error) {
 	return nil, errors.New("word/document.xml not found")
 }
 
+// truncateUTF8Bytes 按字节上限截断并回退到完整 rune 边界，避免把多字节
+// 字符切成非法 UTF-8（注入模型与 JSON 序列化时会出现替换符）。
+func truncateUTF8Bytes(data []byte, limit int64) []byte {
+	if limit < 0 || int64(len(data)) <= limit {
+		return data
+	}
+	cut := int(limit)
+	for cut > 0 && !utf8.RuneStart(data[cut]) {
+		cut--
+	}
+	return data[:cut]
+}
+
+// limitedOutput 只保留前 limit 字节，其余继续消费但不占内存。配合
+// exec.Cmd.Stdout 使用时，os/exec 的拷贝 goroutine 会持续排空管道——
+// 子进程不会因输出超过上限写满管道而阻塞到超时。
+type limitedOutput struct {
+	buf   bytes.Buffer
+	limit int64
+}
+
+func (w *limitedOutput) Write(p []byte) (int, error) {
+	if remain := w.limit - int64(w.buf.Len()); remain > 0 {
+		if int64(len(p)) > remain {
+			_, _ = w.buf.Write(p[:remain])
+		} else {
+			_, _ = w.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+// pdfExtractTimeout 单份 PDF 抽文本预算；超时会终止子进程并返回错误。
+const pdfExtractTimeout = 20 * time.Second
+
 // extractPDFText 优先调用系统 pdftotext；没有该工具时返回明确说明。
 func extractPDFText(path string, limit int64) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), pdfExtractTimeout)
+	defer cancel()
+	return extractPDFTextContext(ctx, path, limit)
+}
+
+func extractPDFTextContext(ctx context.Context, path string, limit int64) ([]byte, error) {
 	binary, err := exec.LookPath("pdftotext")
 	if err != nil {
 		return nil, errors.New("pdftotext is not installed")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
 	command := exec.CommandContext(ctx, binary, "-layout", path, "-")
-	stdout, err := command.StdoutPipe()
-	if err != nil {
+	out := &limitedOutput{limit: limit + 1}
+	command.Stdout = out
+	if err := command.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("pdftotext: %w", ctxErr)
+		}
 		return nil, err
 	}
-	if err := command.Start(); err != nil {
-		return nil, err
-	}
-	data, readErr := io.ReadAll(io.LimitReader(stdout, limit+1))
-	_ = command.Wait()
-	if readErr != nil {
-		return nil, readErr
-	}
-	return data, nil
+	return out.buf.Bytes(), nil
 }
