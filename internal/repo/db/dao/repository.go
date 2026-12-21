@@ -146,6 +146,24 @@ func (r *TaskRepository) Update(ctx context.Context, id uint64, fields map[strin
 	return r.db.WithContext(ctx).Model(&model.RepositoryTask{}).Where("id = ?", id).Updates(fields).Error
 }
 
+// CancelIfActive 仅 pending/running 任务可取消（CAS）：已成功/失败的任务
+// 不会被取消操作改写成 canceled，与完成上报的并发竞态由 RowsAffected 判定。
+func (r *TaskRepository) CancelIfActive(ctx context.Context, id uint64, now time.Time) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.RepositoryTask{}).
+		Where("id = ? AND status IN ?", id, []string{model.TaskStatusPending, model.TaskStatusRunning}).
+		Updates(map[string]any{"status": model.TaskStatusCanceled, "summary": "canceled by user", "finished_at": now})
+	return res.RowsAffected == 1, res.Error
+}
+
+// FinishIfActive 写入任务终态：仅当任务仍为 pending/running（未被并发取消）
+// 时生效，避免完成上报覆盖取消态。
+func (r *TaskRepository) FinishIfActive(ctx context.Context, id uint64, fields map[string]any) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.RepositoryTask{}).
+		Where("id = ? AND status IN ?", id, []string{model.TaskStatusPending, model.TaskStatusRunning}).
+		Updates(fields)
+	return res.RowsAffected == 1, res.Error
+}
+
 func (r *TaskRepository) GetByID(ctx context.Context, id uint64) (*model.RepositoryTask, error) {
 	var task model.RepositoryTask
 	if err := r.db.WithContext(ctx).First(&task, id).Error; err != nil {

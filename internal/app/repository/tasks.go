@@ -75,14 +75,29 @@ func (s *Service) CancelTask(ctx context.Context, operator *model.User, reposito
 	if task.RepositoryID != repositoryID {
 		return nil, apperrors.NotFound("task not found")
 	}
+	if task.Status == model.TaskStatusCanceled {
+		return toTaskView(task), nil
+	}
+	if task.Status != model.TaskStatusPending && task.Status != model.TaskStatusRunning {
+		return nil, apperrors.Conflict("task is already finished")
+	}
 	if cancel := s.cancelFuncs.Lookup(taskID); cancel != nil {
 		cancel()
 	}
 	now := time.Now().UTC()
-	if err := s.tasks.Update(ctx, taskID, map[string]any{
-		"status": model.TaskStatusCanceled, "summary": "canceled by user", "finished_at": now,
-	}); err != nil {
+	canceled, err := s.tasks.CancelIfActive(ctx, taskID, now)
+	if err != nil {
 		return nil, wrapDBError(err)
+	}
+	if !canceled {
+		updated, gerr := s.tasks.GetByID(ctx, taskID)
+		if gerr != nil {
+			return nil, wrapDBError(gerr)
+		}
+		if updated.Status == model.TaskStatusCanceled {
+			return toTaskView(updated), nil
+		}
+		return nil, apperrors.Conflict("task is already finished")
 	}
 	_ = s.nodeTasks.CancelByTaskID(ctx, repositoryID, taskID)
 	s.appendTaskLog(ctx, repositoryID, taskID, "warn", "task canceled by "+operator.Username)

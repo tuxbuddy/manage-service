@@ -80,16 +80,14 @@ func (r *NodeTaskRepository) Heartbeat(ctx context.Context, nodeID, id uint64, p
 }
 
 // Finish 结束任务并返回更新后的记录。
+//
+// CAS 守卫：仅 running 可转入终态。任务被用户取消（canceled）或租约过期
+// 被回收重新入队（pending）后，迟到/重复的 worker 上报不得再把状态改写
+// 成 success/failed（此前「先读后无条件写」会让取消丢失或被重派的任务
+// 被旧执行者抢先完成）。
 func (r *NodeTaskRepository) Finish(ctx context.Context, nodeID, id uint64, status, message, result string) (
 	*model.RepositoryNodeTask, error,
 ) {
-	var row model.RepositoryNodeTask
-	if err := r.db.WithContext(ctx).Where("id = ? AND node_id = ?", id, nodeID).First(&row).Error; err != nil {
-		return nil, err
-	}
-	if row.Status == model.NodeTaskCanceled {
-		return nil, fmt.Errorf("task already canceled")
-	}
 	now := time.Now().UTC()
 	fields := map[string]any{
 		"status": status, "message": truncate(message, 1024), "result_json": result,
@@ -98,11 +96,49 @@ func (r *NodeTaskRepository) Finish(ctx context.Context, nodeID, id uint64, stat
 	if status == model.NodeTaskSuccess {
 		fields["progress"] = 100
 	}
-	if err := r.db.WithContext(ctx).Model(&row).Updates(fields).Error; err != nil {
+	res := r.db.WithContext(ctx).Model(&model.RepositoryNodeTask{}).
+		Where("id = ? AND node_id = ? AND status = ?", id, nodeID, model.NodeTaskRunning).
+		Updates(fields)
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	var row model.RepositoryNodeTask
+	if err := r.db.WithContext(ctx).Where("id = ? AND node_id = ?", id, nodeID).First(&row).Error; err != nil {
 		return nil, err
 	}
-	row.Status, row.Message, row.ResultJSON, row.FinishedAt = status, truncate(message, 1024), result, &now
+	if res.RowsAffected == 0 {
+		if row.Status == model.NodeTaskCanceled {
+			return nil, fmt.Errorf("task already canceled")
+		}
+		return nil, fmt.Errorf("task is not running (status=%s)", row.Status)
+	}
 	return &row, nil
+}
+
+// MarkFailedAfterApply 结果应用失败时把已成功的节点任务改判失败
+// （仅允许 success → failed，不覆盖取消态）。
+func (r *NodeTaskRepository) MarkFailedAfterApply(ctx context.Context, nodeID, id uint64,
+	message, result string,
+) error {
+	now := time.Now().UTC()
+	return r.db.WithContext(ctx).Model(&model.RepositoryNodeTask{}).
+		Where("id = ? AND node_id = ? AND status = ?", id, nodeID, model.NodeTaskSuccess).
+		Updates(map[string]any{
+			"status": model.NodeTaskFailed, "message": truncate(message, 1024),
+			"result_json": result, "finished_at": now, "lease_until": nil,
+		}).Error
+}
+
+// MarkCanceled 把节点任务收敛为 canceled（用户取消与 worker 上报并发竞态时，
+// 晚到的成功上报不得让节点任务与已取消的父任务状态不一致）。
+func (r *NodeTaskRepository) MarkCanceled(ctx context.Context, nodeID, id uint64, message string) error {
+	now := time.Now().UTC()
+	return r.db.WithContext(ctx).Model(&model.RepositoryNodeTask{}).
+		Where("id = ? AND node_id = ?", id, nodeID).
+		Updates(map[string]any{
+			"status": model.NodeTaskCanceled, "message": truncate(message, 1024),
+			"finished_at": now, "lease_until": nil,
+		}).Error
 }
 
 // RequeueExpired 将租约过期的 running 任务重新放回 pending。

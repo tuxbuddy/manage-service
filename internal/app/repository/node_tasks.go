@@ -266,6 +266,12 @@ func (s *Service) CommitNodeTask(ctx context.Context, nodeID, taskID uint64, sta
 	if err != nil {
 		return nil, wrapDBError(err)
 	}
+	if repoTask.Status == model.TaskStatusCanceled {
+		// 用户已取消（或与本次上报并发取消）：不以 worker 结果覆盖取消态，
+		// 节点任务也收敛为 canceled，保持父子状态一致。
+		_ = s.nodeTasks.MarkCanceled(ctx, nodeID, taskID, "canceled by user")
+		return toTaskView(repoTask), nil
+	}
 	repoTask.Status = status
 	if status != model.NodeTaskSuccess {
 		repoTask.Failed = 1
@@ -281,9 +287,21 @@ func (s *Service) CommitNodeTask(ctx context.Context, nodeID, taskID uint64, sta
 			repoTask.Status = model.TaskStatusFailed
 			repoTask.Failed, repoTask.Succeeded = 1, 0
 			repoTask.Summary = err.Error()
-			_ = s.tasks.Update(ctx, repoTask.ID, map[string]any{"status": repoTask.Status,
-				"summary": repoTask.Summary, "failed": 1, "finished_at": repoTask.FinishedAt})
-			_, _ = s.nodeTasks.Finish(ctx, nodeID, taskID, model.NodeTaskFailed, err.Error(), resultJSON)
+			finished, ferr := s.tasks.FinishIfActive(ctx, repoTask.ID, map[string]any{
+				"status": repoTask.Status, "summary": repoTask.Summary, "failed": 1,
+				"finished_at": repoTask.FinishedAt,
+			})
+			if ferr != nil {
+				return nil, wrapDBError(ferr)
+			}
+			_ = s.nodeTasks.MarkFailedAfterApply(ctx, nodeID, taskID, err.Error(), resultJSON)
+			if !finished {
+				current, gerr := s.tasks.GetByID(ctx, repoTask.ID)
+				if gerr != nil {
+					return nil, wrapDBError(gerr)
+				}
+				return toTaskView(current), nil
+			}
 			s.appendTaskLog(ctx, repoTask.RepositoryID, repoTask.ID, "error", err.Error())
 			return toTaskView(repoTask), nil
 		}
@@ -291,12 +309,24 @@ func (s *Service) CommitNodeTask(ctx context.Context, nodeID, taskID uint64, sta
 	if repoTask.Summary == "" {
 		repoTask.Summary = message
 	}
-	if err := s.tasks.Update(ctx, repoTask.ID, map[string]any{
+	applied, err := s.tasks.FinishIfActive(ctx, repoTask.ID, map[string]any{
 		"status": repoTask.Status, "summary": repoTask.Summary,
 		"succeeded": repoTask.Succeeded, "failed": repoTask.Failed,
 		"finished_at": repoTask.FinishedAt,
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, wrapDBError(err)
+	}
+	if !applied {
+		// 完成上报与用户取消并发：父任务已被取消则保持取消态，节点任务一并收敛。
+		current, gerr := s.tasks.GetByID(ctx, repoTask.ID)
+		if gerr != nil {
+			return nil, wrapDBError(gerr)
+		}
+		if current.Status == model.TaskStatusCanceled {
+			_ = s.nodeTasks.MarkCanceled(ctx, nodeID, taskID, "canceled by user")
+		}
+		return toTaskView(current), nil
 	}
 	level := "info"
 	if repoTask.Status != model.TaskStatusSuccess {
