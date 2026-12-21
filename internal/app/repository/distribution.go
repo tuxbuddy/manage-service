@@ -116,17 +116,21 @@ func (s *Service) SetPackageUploadPaused(ctx context.Context, operator *model.Us
 	if err != nil {
 		return nil, err
 	}
-	if upload.Status != "open" && upload.Status != "paused" {
+	if upload.Status != model.RepositoryUploadStatusOpen && upload.Status != model.RepositoryUploadStatusPaused {
 		return nil, apperrors.Conflict("upload is already completed or aborted")
 	}
-	status := "open"
+	status := model.RepositoryUploadStatusOpen
 	if paused {
-		status = "paused"
+		status = model.RepositoryUploadStatusPaused
 	}
-	if err := dao.NewRepositoryUploadRepository().Update(ctx, uploadID, map[string]any{
-		"status": status, "updated_at": time.Now().UTC(),
-	}); err != nil {
+	// 条件更新（仅 open/paused 可切换）：并发 complete 已把会话推进到
+	// completing 时，暂停/恢复不能把合并中状态覆盖回 open/paused。
+	ok, err := dao.NewRepositoryUploadRepository().SetPaused(ctx, uploadID, paused, time.Now().UTC())
+	if err != nil {
 		return nil, wrapDBError(err)
+	}
+	if !ok {
+		return nil, apperrors.Conflict("upload is already completed or aborted")
 	}
 	upload.Status = status
 	return upload, nil

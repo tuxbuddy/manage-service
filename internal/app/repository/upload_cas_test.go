@@ -207,3 +207,51 @@ func TestRepositoryUploadClaimCompletionIsExclusive(t *testing.T) {
 		t.Fatalf("claim after release = %v err %v, want true", third, err)
 	}
 }
+
+// TestSetPackageUploadPausedGuardsCompleting 合并中（completing）的上传会话
+// 不能被暂停/恢复覆盖回 open/paused；普通暂停/恢复保持原有语义。
+func TestSetPackageUploadPausedGuardsCompleting(t *testing.T) {
+	svc, admin, projectID := newUploadTestEnv(t, ":memory:")
+	ctx := context.Background()
+	repo, err := svc.Create(ctx, admin, projectID, CreateInput{
+		Name: "upload-pause-repo", PackageFormat: model.PackageFormatRPM, Arch: "x86_64",
+		MirrorPath: "/upload-pause",
+	})
+	if err != nil {
+		t.Fatalf("create repo: %v", err)
+	}
+	upload, err := svc.BeginPackageUpload(ctx, admin, repo.ID, PackageUploadInput{
+		Filename: "demo-1.0-1.x86_64.rpm", Size: 4, ChunkSize: 4,
+	})
+	if err != nil {
+		t.Fatalf("begin upload: %v", err)
+	}
+	paused, err := svc.SetPackageUploadPaused(ctx, admin, repo.ID, upload.ID, true)
+	if err != nil || paused.Status != model.RepositoryUploadStatusPaused {
+		t.Fatalf("pause = %+v err %v", paused, err)
+	}
+	resumed, err := svc.SetPackageUploadPaused(ctx, admin, repo.ID, upload.ID, false)
+	if err != nil || resumed.Status != model.RepositoryUploadStatusOpen {
+		t.Fatalf("resume = %+v err %v", resumed, err)
+	}
+
+	uploads := dao.NewRepositoryUploadRepository()
+	claimed, err := uploads.ClaimCompletion(ctx, upload.ID, time.Now().UTC())
+	if err != nil || !claimed {
+		t.Fatalf("claim completion = %v err %v", claimed, err)
+	}
+	if _, err := svc.SetPackageUploadPaused(ctx, admin, repo.ID, upload.ID, true); err == nil {
+		t.Fatal("pause succeeded while upload is completing")
+	}
+	stored, err := svc.GetPackageUpload(ctx, admin, repo.ID, upload.ID)
+	if err != nil {
+		t.Fatalf("get upload: %v", err)
+	}
+	if stored.Status != model.RepositoryUploadStatusCompleting {
+		t.Fatalf("upload status = %q, want %q (completing must not be overwritten)",
+			stored.Status, model.RepositoryUploadStatusCompleting)
+	}
+	if ok, err := uploads.SetPaused(ctx, upload.ID, false, time.Now().UTC()); err != nil || ok {
+		t.Fatalf("direct SetPaused on completing = %v err %v, want false", ok, err)
+	}
+}

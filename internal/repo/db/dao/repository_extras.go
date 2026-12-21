@@ -264,6 +264,22 @@ func (r *RepositoryUploadRepository) ReleaseCompletion(ctx context.Context, id u
 	return res.RowsAffected == 1, res.Error
 }
 
+// SetPaused 条件更新暂停/恢复状态：仅 open/paused 可切换（合并中 completing
+// 或已完成的会话不可被覆盖）。返回是否命中。
+func (r *RepositoryUploadRepository) SetPaused(ctx context.Context, id uint64, paused bool,
+	now time.Time,
+) (bool, error) {
+	status := model.RepositoryUploadStatusOpen
+	if paused {
+		status = model.RepositoryUploadStatusPaused
+	}
+	res := r.db.WithContext(ctx).Model(&model.RepositoryUpload{}).
+		Where("id = ? AND status IN ?", id,
+			[]string{model.RepositoryUploadStatusOpen, model.RepositoryUploadStatusPaused}).
+		Updates(map[string]any{"status": status, "updated_at": now})
+	return res.RowsAffected == 1, res.Error
+}
+
 func (r *RepositoryUploadRepository) Delete(ctx context.Context, uploadID uint64) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("upload_id = ?", uploadID).Delete(&model.RepositoryUploadChunk{}).Error; err != nil {
