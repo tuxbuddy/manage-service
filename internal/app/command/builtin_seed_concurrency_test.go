@@ -2,10 +2,9 @@ package command
 
 import (
 	"context"
-	"strings"
+	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
@@ -15,7 +14,11 @@ import (
 // 多副本并发启动兜底（issue #110）：N 个 goroutine 同时 SeedBuiltins 打
 // 同一个库——唯一键冲突必须被兜成「已存在」，任何一方不得报错。
 func TestSeedBuiltinsConcurrentReplicas(t *testing.T) {
-	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
+	// 用 WAL 文件库而不是 :memory: 共享缓存：后者并发写报 SQLITE_LOCKED(262)
+	// 且不受 busy_timeout 节制，只能靠重试掩盖环境限制，无法验证真实多副本
+	// 并发写语义。生产单机/SQLite 形态走的正是 WAL 文件库。
+	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite",
+		DBName: filepath.Join(t.TempDir(), "command-seed.db")}); err != nil {
 		t.Fatalf("init db: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
@@ -32,16 +35,7 @@ func TestSeedBuiltinsConcurrentReplicas(t *testing.T) {
 		go func(slot int) {
 			defer wg.Done()
 			svc := NewService()
-			// sqlite 内存库不支持并发写（表锁）：锁冲突属测试环境限制，
-			// 重试即可；唯一键冲突（真多副本形态）由 isDuplicateKeyErr
-			// 兜底路径消化，两处都不允许以错误告终。
-			for attempt := 0; attempt < 20; attempt++ {
-				createds[slot], errs[slot] = svc.SeedBuiltins(context.Background())
-				if errs[slot] == nil || !strings.Contains(errs[slot].Error(), "locked") {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
+			createds[slot], errs[slot] = svc.SeedBuiltins(context.Background())
 		}(i)
 	}
 	wg.Wait()
