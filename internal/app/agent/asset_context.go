@@ -127,7 +127,7 @@ func lookupAssets(ctx context.Context, base, token string, query contextQuery) (
 	if e != nil {
 		return nil, 0
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		return nil, res.StatusCode
 	}

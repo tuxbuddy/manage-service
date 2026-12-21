@@ -156,4 +156,16 @@ func init() {
 			{Name: "keyword", Type: "string", Required: false, Description: "摘要/模板模糊匹配"},
 		},
 	})
+	Register(Tool{
+		Name: "manage_get_instance_asset_context",
+		Description: "查询主机已授权的业务归属摘要（部门/环境、关联应用与负责人、最近变更）。" +
+			"只读；state 标识匹配状态（linked/unlinked/restricted/stale/unavailable/disabled），" +
+			"跨项目与实例不存在统一 404",
+		Method: "GET", Path: "/api/v1/projects/{project_id}/instances/{agent_id}/asset-context",
+		Permission: "登录用户（项目与实例均可见）", Risk: "low",
+		Params: []Param{
+			{Name: "project_id", Type: "integer", Required: true, Description: "项目（部门）ID"},
+			{Name: "agent_id", Type: "integer", Required: true, Description: "主机 ID（可用 manage_list_instances 查询）"},
+		},
+	})
 }

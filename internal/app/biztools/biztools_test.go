@@ -20,10 +20,16 @@ func TestRegistryBuiltinTools(t *testing.T) {
 	for _, want := range []string{
 		"manage_list_diagnosis_templates", "manage_create_diagnosis_task",
 		"manage_get_diagnosis_task", "manage_cancel_diagnosis_task", "manage_list_tasks",
+		"manage_get_instance_asset_context",
 	} {
 		if !names[want] {
 			t.Fatalf("tool %s not registered", want)
 		}
+	}
+	asset, ok := Get("manage_get_instance_asset_context")
+	if !ok || asset.Method != "GET" || asset.Risk != "low" ||
+		asset.Path != "/api/v1/projects/{project_id}/instances/{agent_id}/asset-context" {
+		t.Fatalf("asset context tool = %+v", asset)
 	}
 }
 
