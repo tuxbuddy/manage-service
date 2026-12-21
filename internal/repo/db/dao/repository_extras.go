@@ -232,6 +232,38 @@ func (r *RepositoryUploadRepository) ListChunks(ctx context.Context, uploadID ui
 	return rows, err
 }
 
+// ClaimCompletion 原子抢占仓库包上传的合并权：仅当会话仍为 open 时推进到
+// completing，成功返回 true。并发/多副本同时 complete 只有一个能继续
+// 合并，避免重复写包文件/元数据与重复创建包行。
+func (r *RepositoryUploadRepository) ClaimCompletion(ctx context.Context, id uint64,
+	now time.Time,
+) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.RepositoryUpload{}).
+		Where("id = ? AND status = ?", id, model.RepositoryUploadStatusOpen).
+		Updates(map[string]any{"status": model.RepositoryUploadStatusCompleting, "updated_at": now})
+	return res.RowsAffected == 1, res.Error
+}
+
+// MarkCompleted 把已抢占（completing）的会话置为 completed。
+func (r *RepositoryUploadRepository) MarkCompleted(ctx context.Context, id uint64,
+	now time.Time,
+) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.RepositoryUpload{}).
+		Where("id = ? AND status = ?", id, model.RepositoryUploadStatusCompleting).
+		Updates(map[string]any{"status": model.RepositoryUploadStatusCompleted, "updated_at": now})
+	return res.RowsAffected == 1, res.Error
+}
+
+// ReleaseCompletion 合并失败时把 completing 会话退回 open，允许客户端重试。
+func (r *RepositoryUploadRepository) ReleaseCompletion(ctx context.Context, id uint64,
+	now time.Time,
+) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.RepositoryUpload{}).
+		Where("id = ? AND status = ?", id, model.RepositoryUploadStatusCompleting).
+		Updates(map[string]any{"status": model.RepositoryUploadStatusOpen, "updated_at": now})
+	return res.RowsAffected == 1, res.Error
+}
+
 func (r *RepositoryUploadRepository) Delete(ctx context.Context, uploadID uint64) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("upload_id = ?", uploadID).Delete(&model.RepositoryUploadChunk{}).Error; err != nil {

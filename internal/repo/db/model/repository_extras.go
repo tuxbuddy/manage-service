@@ -40,6 +40,14 @@ type RepositoryGPGKey struct {
 
 func (RepositoryGPGKey) TableName() string { return "repository_gpg_keys" }
 
+// 仓库包分片上传会话状态（open/paused 可写入分片；completing 为合并中）。
+const (
+	RepositoryUploadStatusOpen       = "open"
+	RepositoryUploadStatusPaused     = "paused"
+	RepositoryUploadStatusCompleting = "completing"
+	RepositoryUploadStatusCompleted  = "completed"
+)
+
 // RepositoryUpload 仓库包分片上传会话。
 type RepositoryUpload struct {
 	ID           uint64    `gorm:"primaryKey" json:"id"`

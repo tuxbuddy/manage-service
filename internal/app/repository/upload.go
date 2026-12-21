@@ -6,6 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"fmt"
+
+	"github.com/oekit/logx"
+
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -128,6 +131,28 @@ func (s *Service) CompletePackageUpload(ctx context.Context, operator *model.Use
 	if upload.Status != "open" {
 		return nil, apperrors.Conflict("upload is already completed")
 	}
+	// 原子抢占合并权（open → completing）：并发/多副本同时 complete 只有
+	// 一个请求能继续合并，其余 409，避免重复写包文件/元数据与包行。
+	claimed, err := dao.NewRepositoryUploadRepository().ClaimCompletion(ctx, uploadID, time.Now().UTC())
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	if !claimed {
+		return nil, apperrors.Conflict("upload is already completed")
+	}
+	done := false
+	defer func() {
+		if done {
+			return
+		}
+		// 合并/落库失败：退回 open 允许客户端重试（独立 ctx 防止请求已取消
+		// 时退回也失败，把会话永久卡在 completing）。
+		if _, rerr := dao.NewRepositoryUploadRepository().ReleaseCompletion(
+			context.Background(), uploadID, time.Now().UTC()); rerr != nil {
+			logx.Warn("repository complete: release upload claim failed",
+				"upload_id", uploadID, logx.ErrKey, rerr)
+		}
+	}()
 	chunks, err := dao.NewRepositoryUploadRepository().ListChunks(ctx, uploadID)
 	if err != nil {
 		return nil, wrapDBError(err)
@@ -193,10 +218,13 @@ func (s *Service) CompletePackageUpload(ctx context.Context, operator *model.Use
 	if err := s.pkgs.Create(ctx, pkg); err != nil {
 		return nil, apperrors.Conflict("package already exists or cannot be saved: " + err.Error())
 	}
+	if _, err := dao.NewRepositoryUploadRepository().MarkCompleted(ctx, uploadID, time.Now().UTC()); err != nil {
+		// 包行已落库；defer 会把会话退回 open，重试时因包已存在返回 409，
+		// 不会产生重复包。
+		return nil, wrapDBError(err)
+	}
+	done = true
 	_ = os.RemoveAll(s.packageUploadDir(repositoryID, uploadID))
-	_ = dao.NewRepositoryUploadRepository().Update(ctx, uploadID, map[string]any{
-		"status": "completed", "updated_at": time.Now().UTC(),
-	})
 	s.appendTaskLog(ctx, repositoryID, 0, "info", "package uploaded: "+name+"-"+version)
 	return pkg, nil
 }
