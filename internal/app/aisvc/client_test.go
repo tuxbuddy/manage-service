@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -93,6 +94,23 @@ func TestUpstreamErrorSurfacesMessage(t *testing.T) {
 	var biz *apperrors.AppError
 	if !errorsAs(err, &biz) || biz.BizCode != apperrors.CodeServiceUnavailable {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestUpstreamMessageTruncatesOnUTF8Boundary(t *testing.T) {
+	raw := []byte(strings.Repeat("上游错误", 100))
+	got := upstreamMessage(raw)
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncated message is not valid UTF-8: %q", got)
+	}
+	if len(got) > 200 {
+		t.Fatalf("truncated message too long: %d bytes", len(got))
+	}
+	if !strings.HasPrefix(string(raw), got) {
+		t.Fatalf("message is not a prefix of raw body: %q", got)
+	}
+	if short := upstreamMessage([]byte("短错误")); short != "短错误" {
+		t.Fatalf("short message changed: %q", short)
 	}
 }
 

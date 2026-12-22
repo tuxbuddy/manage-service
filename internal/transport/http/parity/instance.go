@@ -13,6 +13,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/oekit/pkg/stringx"
 
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	instancesvc "github.com/tuxbuddy/manage-service/internal/app/instance"
@@ -224,7 +225,8 @@ func normalizePluginFilename(plugin, filename string) string {
 		name = plugin + ".bin"
 	}
 	if len(name) > 200 {
-		name = name[:200]
+		out, _ := stringx.TruncBytes(name, 200)
+		name = out
 	}
 	return name
 }

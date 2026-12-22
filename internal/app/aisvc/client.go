@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/oekit/pkg/sse"
+	"github.com/oekit/pkg/stringx"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 )
@@ -191,10 +192,7 @@ func upstreamMessage(raw []byte) string {
 			return probe.Detail
 		}
 	}
-	out := string(raw)
-	if len(out) > 200 {
-		out = out[:200]
-	}
+	out, _ := stringx.TruncBytes(string(raw), 200)
 	return out
 }
 

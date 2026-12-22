@@ -655,7 +655,7 @@ func failureSummary(task *model.RepositoryTask) string {
 		summary = strings.TrimSpace(task.Summary)
 	}
 	if len(summary) > 200 {
-		summary = summary[:200] + "…"
+		summary = truncate(summary, 200) + "…"
 	}
 	return summary
 }
