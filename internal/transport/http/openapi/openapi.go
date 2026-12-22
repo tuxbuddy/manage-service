@@ -162,6 +162,7 @@ func securitySchemes() map[string]any {
 			"type": "apiKey", "in": "header", "name": "X-Inbound-Token",
 			"description": "外部告警入站共享令牌（ALERT_INBOUND_TOKEN，Alertmanager/Prometheus 推送；也可放 Authorization: Bearer）",
 		},
+		"arkTokenAuth": map[string]any{"type": "http", "scheme": "bearer", "description": "Ark 鉴权服务专用令牌（ARK_ACCESS_TOKEN）"},
 		"metricsTokenAuth": map[string]any{
 			"type": "http", "scheme": "bearer",
 			"description": "/metrics 抓取令牌（METRICS_TOKEN，issue #66：未配置时端点关闭，任何请求 401；Prometheus scrape_configs.authorization.credentials 直接对接）",
@@ -180,6 +181,8 @@ func securityFor(auth string) []any {
 		return []any{map[string]any{"nodeTokenAuth": []any{}}}
 	case routeinv.AuthTokenTRPC:
 		return []any{map[string]any{"trpcTokenAuth": []any{}}}
+	case routeinv.AuthTokenArk:
+		return []any{map[string]any{"arkTokenAuth": []any{}}}
 	case routeinv.AuthTokenInbound:
 		return []any{map[string]any{"inboundTokenAuth": []any{}}}
 	case routeinv.AuthTokenMetrics:

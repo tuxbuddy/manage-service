@@ -45,6 +45,7 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	// 控制台会话补充面（issue #3 / manage-frontend#3）：POST /api/v1/auth/logout
 	// 吊销服务端会话并下发过期 Cookie（登录/会话恢复走 IDL 的 login/me）。
 	parityhttp.RegisterAuthSession(h)
+	parityhttp.RegisterArkAccess(h)
 	// 原生化补充路由（实例/集群/清单、运维任务、物料、指标、审计等）
 	parityhttp.RegisterInstance(h)
 	parityhttp.RegisterOps(h)

@@ -2,6 +2,8 @@ package dao
 
 import (
 	"context"
+	"errors"
+	"github.com/tuxbuddy/manage-service/internal/peerlogout"
 	"time"
 
 	"gorm.io/gorm"
@@ -62,4 +64,55 @@ func (r *OIDCRepository) ApplyLogout(ctx context.Context, jti string, expiresAt 
 // CleanupLogoutJTI 清理已过期的 jti 记录。
 func (r *OIDCRepository) CleanupLogoutJTI(ctx context.Context, now time.Time) error {
 	return r.db.WithContext(ctx).Where("expires_at < ?", now).Delete(&model.OIDCLogoutJTI{}).Error
+}
+
+// LogoutBrowser consumes a peer handoff even when the cookie is missing or
+// belongs to a different user. A later replay cannot affect another device.
+func (r *OIDCRepository) LogoutBrowser(ctx context.Context, id, issuer, subjectHash, eventID string, before, expires time.Time) ([]model.UserSession, error) {
+	var rows []model.UserSession
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if eventID != "" {
+			ok, err := (&OIDCRepository{db: tx}).RecordLogoutJTI(ctx, eventID, expires)
+			if err != nil || !ok {
+				return err
+			}
+		}
+		if id == "" {
+			return nil
+		}
+		var current model.UserSession
+		err := tx.Where("id = ? AND source = ?", id, model.SessionSourceOIDC).First(&current).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if current.ID != id || current.OIDCIssuer != issuer || current.OIDCSub == "" || peerlogout.Digest(current.OIDCSub) != subjectHash || current.CreatedAt.After(before) {
+			return nil
+		}
+		q := tx.Where("user_id = ? AND source = ? AND oidc_issuer = ? AND oidc_sub = ?", current.UserID, model.SessionSourceOIDC, issuer, current.OIDCSub)
+		if current.OIDCSID == "" {
+			q = q.Where("id = ?", id)
+		} else {
+			q = q.Where("oidc_sid = ?", current.OIDCSID)
+		}
+		var candidates []model.UserSession
+		if err = q.Find(&candidates).Error; err != nil {
+			return err
+		}
+		var ids []string
+		for _, s := range candidates {
+			// SQLite stores offsets as text. Compare instants in Go for UTC handoffs.
+			if !s.CreatedAt.After(before) && s.OIDCSID == current.OIDCSID && s.OIDCSub == current.OIDCSub && s.OIDCIssuer == issuer {
+				ids = append(ids, s.ID)
+				rows = append(rows, s)
+			}
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		return tx.Where("id IN ?", ids).Delete(&model.UserSession{}).Error
+	})
+	return rows, err
 }

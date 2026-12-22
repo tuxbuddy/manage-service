@@ -730,7 +730,12 @@ func (s *Service) OIDCBackChannelLogout(ctx context.Context, rawToken string) er
 	if err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "apply oidc logout failed", err)
 	}
-	s.revokeSessionRows(ctx, rows)
+	s.invalidateSessionTokens(ctx, rows)
 	_ = s.oidcRepo.CleanupLogoutJTI(ctx, time.Now())
 	return nil
+}
+
+// MatchesOIDCIssuer checks the currently enabled issuer byte for byte.
+func (s *Service) MatchesOIDCIssuer(issuer string) bool {
+	return s.OIDCEnabled() && issuer != "" && issuer == s.oidc.IssuerURL
 }

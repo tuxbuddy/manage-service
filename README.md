@@ -6,6 +6,8 @@
 >
 > **产品定位**：**分布式系统观测与健康管理服务**（TuxBuddy Manage 产品线控制面）——Linux 系统观测/诊断/健康管理的统一控制面，Kubernetes 只读观测接入。组织定位见 [TuxBuddy#8](https://github.com/tuxbuddy/TuxBuddy/issues/8)。
 
+Manage 维护账号、部门成员和角色。可选的 [Ark](https://github.com/tuxbuddy/ark) 通过内部接口实时核对台账访问权限。配置和退出流程见[会话说明](docs/AUTH_COOKIE_SESSION.md#ark-部门授权与统一退出)。
+
 ## 当前进度
 
 第一阶段已迁移 **受管节点资产域**（原 `tms/asset-manager` 的注册/心跳/准入状态语义）：

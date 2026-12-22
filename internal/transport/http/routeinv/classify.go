@@ -34,11 +34,14 @@ func authFor(method, path string) string {
 		// OIDC 登录面（issue #23）：与 bootstrap skip 同一规则。
 		"/api/v1/auth/oidc/status", "/api/v1/auth/oidc/login",
 		"/api/v1/auth/oidc/callback", "/api/v1/auth/oidc/backchannel-logout",
-		"/api/v1/auth/oidc/logout", "/api/v1/auth/oidc/logout/callback":
+		"/api/v1/auth/oidc/logout", "/api/v1/auth/oidc/logout/callback", "/api/v1/auth/oidc/logout/peer":
 		return AuthPublic
 	}
 	// /metrics 抓取面（issue #66）：RequireAuth 豁免 + METRICS_TOKEN Bearer
 	// 守门（缺省端点关闭），与 bootstrap MetricsAuth 逐字对齐。
+	if path == "/internal/v1/ark/access" {
+		return AuthTokenArk
+	}
 	if path == "/metrics" {
 		return AuthTokenMetrics
 	}

@@ -90,3 +90,14 @@ YAML（`auth.cookie`）与环境变量（优先）二选一或叠加：
 - [x] 登出后原 Cookie 即使被复制也无法再调用受保护接口：服务端会话吊销 + 旧 Cookie 请求 401（`TestCookieSessionFlowWithRealHandlers`）；
 - [x] CSRF/越权测试覆盖：双提交缺失/不一致/吊销后拒绝，GET 与豁免路径不受影响（`TestRequireAuthCSRFEnforcement`）；
 - [x] storage 模式客户端不受影响：登录不签发 Cookie、Bearer 流程照旧（`TestCookieModeStorageClientsUnaffected`）。
+
+## Ark 部门授权与统一退出
+
+使用同一个 Zeus issuer 和不同客户端。首次通过 Zeus 登录 Manage 后为该用户分配部门，Ark 只按 `iss + sub` 精确匹配已有账号。用户名、邮箱和浏览器提交的角色均不参与授权。
+
+- `POST /internal/v1/ark/access` 仅由 Ark 服务调用。配置 `ARK_CONTEXT_SOURCE` 和独立的 `ARK_ACCESS_TOKEN`（随机生成，至少 32 字节）并限制集群网络访问。请求携带 Bearer 专用凭据和 JSON 字段 `source`、`issuer`、`subject`、可选 `project_id` 和 `overview`。禁止将凭据和请求正文写入日志。此调用不创建用户或延长会话。
+- 在只读事务中读取用户、部门成员、环境和主机。返回状态、部门目录、当前选择及对应资源键。`overview=true` 时仅返回目录和状态。`member` 只读，`admin` 在本部门维护，超级管理员可进入全库。账号禁用、撤销部门和主机迁移在下一次台账请求重新核对。旧的 `ARK_CONTEXT_TOKEN` 仅限反向归属查询，不能用于授权。
+- `GET /api/v1/auth/oidc/status` 的 `session_source` 为 `none`、`password` 或 `oidc`，查询不续期。口令会话仍通过 `POST /api/v1/auth/logout` 退出。统一退出使用 `/api/v1/auth/oidc/logout`，经 Zeus 回调后访问固定对端 `/api/v1/auth/oidc/logout/peer`。另一端发起时由本服务消费一次性票据。
+- 在两侧配置独立随机的 `ARK_LOGOUT_KEY`（至少 32 字节），Manage 设置 `ARK_CONSOLE_ORIGIN` 指向 Ark 公开 HTTPS 源。与登录、采集、授权及归属凭据分别生成。两端时钟需同步。票据有效两分钟，绑定 issuer、方向、用户摘要和签发时间。只处理本浏览器中相同身份、退出前建立的 OIDC 会话。日志不记录查询串。直接从 Zeus 退出或中断跳转仍依赖后端通知，其他设备和本地口令会话独立。
+
+[部署样例和验证步骤](https://github.com/tuxbuddy/deploy/blob/main/docs/20-zeus-sso.md)

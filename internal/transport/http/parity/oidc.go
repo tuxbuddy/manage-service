@@ -14,6 +14,8 @@ package parity
 
 import (
 	"context"
+	"errors"
+	"github.com/tuxbuddy/manage-service/internal/peerlogout"
 	"net/url"
 	"strings"
 
@@ -37,13 +39,28 @@ func RegisterOIDC(h *server.Hertz) {
 	g.GET("/callback", OIDCCallback)
 	g.GET("/logout", OIDCLogout)
 	g.GET("/logout/callback", OIDCLogoutCallback)
+	g.GET("/logout/peer", OIDCPeerLogout)
 	g.POST("/backchannel-logout", OIDCBackChannelLogout)
 }
 
 // OIDCStatus 处理 GET /api/v1/auth/oidc/status：前端据此决定是否展示
 // 「统一身份登录」入口（enabled=false 时本地口令登录完全不受影响）。
 func OIDCStatus(ctx context.Context, c *app.RequestContext) {
-	resp.Success(c, authsvc.Default().OIDCStatus(oidcRequestOrigin(c)))
+	c.Header("Cache-Control", "no-store")
+	auth := authsvc.Default()
+	out := auth.OIDCStatus(oidcRequestOrigin(c))
+	if auth.CookieSessionsEnabled() {
+		row, err := auth.BrowserSession(ctx, authmw.SessionCookieValue(c))
+		if err != nil {
+			c.AbortWithStatus(503)
+			return
+		}
+		out["session_source"] = "none"
+		if row != nil {
+			out["session_source"] = row.Source
+		}
+	}
+	resp.Success(c, out)
 }
 
 // oidcRequestOrigin 取登录请求的 origin（X-Forwarded-Proto 优先，回退请求
@@ -200,13 +217,18 @@ func OIDCLogout(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, apperrors.Forbidden("OIDC login is disabled"))
 		return
 	}
-	// 本地会话先清除（不依赖 zeus 回跳是否成功）。
-	if auth.CookieSessionsEnabled() {
-		if sid := authmw.SessionCookieValue(c); sid != "" {
-			auth.RevokeSession(sid)
-		}
-		authmw.ClearSessionCookies(c, auth)
+	c.Header("Cache-Control", "no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	if site := string(c.GetHeader("Sec-Fetch-Site")); site != "" && site != "same-origin" && site != "none" {
+		c.AbortWithStatus(403)
+		return
 	}
+	ticket, err := auth.StartPeerLogout(ctx, authmw.SessionCookieValue(c))
+	if err != nil {
+		c.AbortWithStatus(503)
+		return
+	}
+	authmw.ClearSessionCookies(c, auth)
 	if token, ok := authmw.BearerToken(string(c.GetHeader("Authorization"))); ok {
 		_ = auth.RevokeToken(ctx, token)
 	}
@@ -214,6 +236,9 @@ func OIDCLogout(ctx context.Context, c *app.RequestContext) {
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
+	}
+	if ticket != "" {
+		state += "." + ticket
 	}
 	c.SetCookie(authsvc.OIDCLogoutStateCookieName, state, authsvc.OIDCLogoutStateCookieMaxAge,
 		authsvc.OIDCLogoutStateCookiePath, "", protocol.CookieSameSiteLaxMode, authmw.RequestIsHTTPS(c), true)
@@ -224,15 +249,50 @@ func OIDCLogout(ctx context.Context, c *app.RequestContext) {
 // state → 302 控制台登录页。发起时已清会话，迟到的回调不能清掉后续新登录。
 func OIDCLogoutCallback(ctx context.Context, c *app.RequestContext) {
 	auth := authsvc.Default()
-	cookieState := strings.TrimSpace(string(c.Cookie(authsvc.OIDCLogoutStateCookieName)))
+	c.Header("Cache-Control", "no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	cookieState, ticket, _ := strings.Cut(strings.TrimSpace(string(c.Cookie(authsvc.OIDCLogoutStateCookieName))), ".")
 	// logout state Cookie 一次性使用：无论校验结果都清除。
 	c.SetCookie(authsvc.OIDCLogoutStateCookieName, "", -1,
 		authsvc.OIDCLogoutStateCookiePath, "", protocol.CookieSameSiteLaxMode, authmw.RequestIsHTTPS(c), true)
+	if oidcParamCount(c, "state") != 1 {
+		c.AbortWithStatus(400)
+		return
+	}
 	if err := auth.OIDCLogoutCallback(string(c.Query("state")), cookieState); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	c.Redirect(consts.StatusFound, []byte(authsvc.OIDCLogoutLandingURL))
+	dest, err := auth.PeerDestination(ticket)
+	if err != nil {
+		c.AbortWithStatus(400)
+		return
+	}
+	c.Redirect(consts.StatusFound, []byte(dest))
+}
+
+// OIDCPeerLogout only affects the matching OIDC session in this browser.
+func OIDCPeerLogout(ctx context.Context, c *app.RequestContext) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	if oidcParamCount(c, "state") != 1 {
+		c.AbortWithStatus(400)
+		return
+	}
+	auth := authsvc.Default()
+	dest, clear, err := auth.ConsumePeerLogout(ctx, authmw.SessionCookieValue(c), string(c.Query("state")))
+	if errors.Is(err, peerlogout.ErrInvalid) {
+		c.AbortWithStatus(400)
+		return
+	}
+	if err != nil {
+		c.AbortWithStatus(503)
+		return
+	}
+	if clear {
+		authmw.ClearSessionCookies(c, auth)
+	}
+	c.Redirect(consts.StatusFound, []byte(dest))
 }
 
 // OIDCBackChannelLogout 处理 POST /api/v1/auth/oidc/backchannel-logout：

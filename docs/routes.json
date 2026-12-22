@@ -1,17 +1,17 @@
 {
   "summary": {
-    "total": 400,
+    "total": 402,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "parity": 338
+      "parity": 340
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "manual": 338
+      "manual": 340
     },
     "by_domain": {
       "agent": 11,
@@ -21,6 +21,7 @@
       "alert_channels": 6,
       "alert_inbound": 2,
       "alerts": 9,
+      "ark": 1,
       "artifact": 12,
       "asset_context": 2,
       "audit": 14,
@@ -40,7 +41,7 @@
       "instance": 30,
       "k8s": 1,
       "metric": 11,
-      "oidc": 6,
+      "oidc": 7,
       "openapi": 2,
       "ops": 8,
       "org": 10,
@@ -62,16 +63,17 @@
     },
     "by_auth": {
       "agent-token": 23,
+      "ark-token": 1,
       "inbound-token": 2,
       "metrics-token": 1,
       "node-token": 6,
-      "public": 24,
+      "public": 25,
       "user": 344
     },
     "by_risk": {
       "admin": 31,
-      "read": 192,
-      "write": 177
+      "read": 193,
+      "write": 178
     }
   },
   "routes": [
@@ -1474,6 +1476,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCLogoutCallback"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/oidc/logout/peer",
+      "domain": "oidc",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCPeerLogout"
     },
     {
       "method": "GET",
@@ -5168,6 +5183,19 @@
         "main"
       ],
       "handler": "github.com/oekit/hertz/health.PingHandler"
+    },
+    {
+      "method": "POST",
+      "path": "/internal/v1/ark/access",
+      "domain": "ark",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "ark-token",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ArkAccess"
     },
     {
       "method": "GET",

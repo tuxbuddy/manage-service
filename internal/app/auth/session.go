@@ -356,18 +356,30 @@ func (s *Service) RevokeSessionsByOIDCIdentity(ctx context.Context, issuer, sub 
 	return s.revokeSessionRows(ctx, rows)
 }
 
+// invalidateSessionTokens follows the committed deletion of browser sessions.
+func (s *Service) invalidateSessionTokens(ctx context.Context, rows []model.UserSession) {
+	expiresAt := time.Now().Add(s.ttl)
+	for _, row := range rows {
+		if s.sessionJWTs != nil {
+			s.sessionJWTs.mu.Lock()
+			delete(s.sessionJWTs.entries, row.ID)
+			s.sessionJWTs.mu.Unlock()
+		}
+		if row.TokenJTI != "" {
+			s.revocations.revoke(ctx, row.TokenJTI, row.UserID, expiresAt)
+		}
+	}
+}
+
 // revokeSessionRows 删除会话行并吊销各自关联的 JWT jti（按会话精确作用域）。
 func (s *Service) revokeSessionRows(ctx context.Context, rows []model.UserSession) int {
 	if len(rows) == 0 {
 		return 0
 	}
+	s.invalidateSessionTokens(ctx, rows)
 	ids := make([]string, 0, len(rows))
-	expiresAt := time.Now().Add(s.ttl)
 	for _, row := range rows {
 		ids = append(ids, row.ID)
-		if row.TokenJTI != "" {
-			s.revocations.revoke(ctx, row.TokenJTI, row.UserID, expiresAt)
-		}
 	}
 	n, err := s.sessionRepo.DeleteIDs(ctx, ids)
 	if err != nil {
