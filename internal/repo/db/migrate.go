@@ -363,7 +363,21 @@ func cleanOrphanUserPermissions() error {
 // cleanOrphanAgentAssets 清理节点已不存在的资产侧数据；幂等。
 // IP 映射、软件包/补丁/插件清单、节点证书都挂在节点上，节点删除后必须一并清掉。
 // 逐表门控：单独执行修复阶段时缺表即跳过该条。
+//
+// 属于一次性旧数据修复：当前 AgentRepository.Delete 已级联清理这些表，
+// 完成后记入 schema_data_repairs，后续启动不再重复扫描大表（instance_plugin_data
+// 可达千万行）。
 func cleanOrphanAgentAssets() error {
+	if !DB.Migrator().HasTable(&model.Agent{}) {
+		return nil
+	}
+	done, err := repairRecorded("cleanOrphanAgentAssets")
+	if err != nil {
+		return err
+	}
+	if done {
+		return nil
+	}
 	statements := []struct {
 		table string
 		sql   string
@@ -389,7 +403,7 @@ func cleanOrphanAgentAssets() error {
 			return err
 		}
 	}
-	return nil
+	return recordRepair("cleanOrphanAgentAssets")
 }
 
 // cleanOrphanRepositoryAnalyses 清理仓库已不存在、但分析历史仍残留的记录；幂等。
@@ -444,10 +458,20 @@ const metricTSUnixBackfillChunk = 100000
 // 幂等（WHERE ts_unix = 0 门控，已就绪时 COUNT 即返回），新写入由
 // MetricSample.BeforeCreate 自动填充。
 //
+// 属于一次性存量回填：ts_unix=0 的 COUNT 在千万行表上没有可用索引（会全表
+// 扫描约 48s），完成后记入 schema_data_repairs，后续启动直接跳过。
+//
 // 顺带清理 2026-12-15 过渡期的 idx_metric_cover(agent_id, metric, ts, value)：
 // 它已被带整数 epoch 的 idx_metric_epoch_cover 取代，留着只占空间并拖慢写入。
 func backfillMetricTSUnix() error {
 	if !DB.Migrator().HasTable(&model.MetricSample{}) {
+		return nil
+	}
+	done, err := repairRecorded("backfillMetricTSUnix")
+	if err != nil {
+		return err
+	}
+	if done {
 		return nil
 	}
 	if DB.Migrator().HasIndex(&model.MetricSample{}, "idx_metric_cover") {
@@ -460,7 +484,7 @@ func backfillMetricTSUnix() error {
 		return err
 	}
 	if pending == 0 {
-		return nil
+		return recordRepair("backfillMetricTSUnix")
 	}
 	// 各数据库方言的 epoch 表达式；只用于存量回填，新数据由钩子写入。
 	expr := ""
@@ -489,7 +513,7 @@ func backfillMetricTSUnix() error {
 			break
 		}
 	}
-	return nil
+	return recordRepair("backfillMetricTSUnix")
 }
 
 // backfillUserOIDCIssuer 把存量 OIDC 绑定迁移到 (iss, sub) 复合主键形态：

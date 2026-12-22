@@ -533,3 +533,67 @@ func TestBackfillTerminalInputAcksBoolDialect(t *testing.T) {
 		t.Fatalf("backfill idempotent: %v", err)
 	}
 }
+
+// TestRepairLedgerSkipsCompletedLegacyRepairs 一次性旧数据修复完成后记入
+// schema_data_repairs，后续 RepairData 不再重复全表扫描（大库启动耗时回归）。
+func TestRepairLedgerSkipsCompletedLegacyRepairs(t *testing.T) {
+	setupMigrateDB(t)
+	if err := MigrateSchema(); err != nil {
+		t.Fatalf("schema: %v", err)
+	}
+	now := time.Now().UTC()
+	// 模拟升级前存量脏数据：已删节点遗留的插件数据、未回填 ts_unix 的采样行。
+	if err := DB.Exec("INSERT INTO instance_plugin_data (agent_id, plugin, data_type, metric_name, tags_json, ts, created_at) VALUES (999999, 'legacy', 1, 'm', '{}', ?, ?)", now, now).Error; err != nil {
+		t.Fatalf("seed orphan plugin data: %v", err)
+	}
+	if err := DB.Exec("INSERT INTO metric_samples (agent_id, metric, value, ts, ts_unix) VALUES (999999, 'legacy_m', 1, ?, 0)", now).Error; err != nil {
+		t.Fatalf("seed legacy sample: %v", err)
+	}
+	if err := RepairData(); err != nil {
+		t.Fatalf("first repair: %v", err)
+	}
+	var ledger int64
+	if err := DB.Model(&schemaDataRepair{}).
+		Where("name IN ?", []string{"cleanOrphanAgentAssets", "backfillMetricTSUnix"}).
+		Count(&ledger).Error; err != nil {
+		t.Fatalf("count ledger: %v", err)
+	}
+	if ledger != 2 {
+		t.Fatalf("repair ledger rows = %d, want 2", ledger)
+	}
+	var n int64
+	if err := DB.Table("instance_plugin_data").Where("agent_id = ?", 999999).Count(&n).Error; err != nil {
+		t.Fatalf("count plugin data: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("legacy orphan plugin data = %d rows, want cleaned", n)
+	}
+	if err := DB.Table("metric_samples").Where("ts_unix = 0").Count(&n).Error; err != nil {
+		t.Fatalf("count pending samples: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("legacy ts_unix=0 rows = %d, want backfilled", n)
+	}
+	// 台账已记录：再次 RepairData 跳过这两项，不再触碰后来插入的数据。
+	if err := DB.Exec("INSERT INTO instance_plugin_data (agent_id, plugin, data_type, metric_name, tags_json, ts, created_at) VALUES (999998, 'legacy', 1, 'm', '{}', ?, ?)", now, now).Error; err != nil {
+		t.Fatalf("seed second orphan: %v", err)
+	}
+	if err := DB.Exec("INSERT INTO metric_samples (agent_id, metric, value, ts, ts_unix) VALUES (999999, 'legacy_m2', 1, ?, 0)", now).Error; err != nil {
+		t.Fatalf("seed second pending sample: %v", err)
+	}
+	if err := RepairData(); err != nil {
+		t.Fatalf("second repair: %v", err)
+	}
+	if err := DB.Table("instance_plugin_data").Where("agent_id = ?", 999998).Count(&n).Error; err != nil {
+		t.Fatalf("count second orphan: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("completed legacy repair must be skipped, orphan rows = %d, want 1", n)
+	}
+	if err := DB.Table("metric_samples").Where("ts_unix = 0").Count(&n).Error; err != nil {
+		t.Fatalf("count second pending: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("completed ts_unix backfill must be skipped, pending rows = %d, want 1", n)
+	}
+}
