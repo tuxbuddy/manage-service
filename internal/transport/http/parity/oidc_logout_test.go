@@ -119,8 +119,8 @@ func TestOIDCLogoutFlow(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Fatalf("logout content-type=%q, want text/html", ct)
 	}
-	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "form-action "+idp.URL) {
-		t.Fatalf("logout CSP form-action missing: %q", csp)
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "form-action 'self' "+idp.URL) {
+		t.Fatalf("logout CSP form-action must allow self redirect and IdP origin: %q", csp)
 	}
 	body := rec.Body.String()
 	if !strings.Contains(body, `method="post" action="`+idp.URL+`/endsession"`) {

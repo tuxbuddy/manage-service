@@ -248,7 +248,10 @@ func renderOIDCLogoutForm(c *app.RequestContext, p *authsvc.OIDCLogoutParams) {
 	c.Header("Referrer-Policy", "no-referrer")
 	c.Header("X-Frame-Options", "DENY")
 	if u, err := url.Parse(p.EndSessionEndpoint); err == nil && u.Scheme != "" && u.Host != "" {
-		c.Header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; form-action "+
+		// form-action 同时覆盖表单提交目标（IdP endsession）与回跳本站（'self'）：
+		// 浏览器 CSP 会校验表单提交重定向链上的每一跳，只放 IdP 会拦截 endsession
+		// 302 回本站 /oidc/logout/callback 的回跳。
+		c.Header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; form-action 'self' "+
 			u.Scheme+"://"+u.Host+"; base-uri 'none'")
 	}
 	c.Data(consts.StatusOK, "text/html; charset=utf-8", buf.Bytes())
