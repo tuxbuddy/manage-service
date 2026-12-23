@@ -3,6 +3,32 @@
 > 本文件由 `scripts/gen-changelog.sh` 从 git tag + 提交信息自动生成，请勿手工编辑。
 > 发版流程见 docs/RELEASE.md：`--new vX.Y.Z` 生成待发版段 → 提交 → 立刻打 tag。
 
+## [v0.5.0] - 2026-12-24
+
+### 新增
+
+- 标准 RP-Initiated Logout(POST+id_token_hint)、UserInfo sub 核对、移除自研 peer 退出 (705a90a)
+
+### 修复
+
+- 登出表单 CSP form-action 同时放行回跳本站 (c863e20)
+- 响应超过字节上限时返回错误，不再静默截断成功响应 (c19af1c)
+- 归一化 issuer 尾斜杠，统一会话比对与登出票据口径 (68e9c66)
+
+### 重构
+
+- 删除兼容回退并深度优化登录/登出热路径 (1eb4930)
+
+### 杂项
+
+- 配置迁移到 etc/ + oekit LoadBootstrap YAML (df89db4)
+- e2e 中间件镜像升级（mysql 8.4 / clickhouse 26.8） (bb956c2)
+
+### 其他
+
+- Merge pull request #121 from tuxbuddy/chore/etc-config-20261223 (4e6e5c0)
+- Merge pull request #120 from tuxbuddy/chore/middleware-upgrade-20261223 (98c76d3)
+
 ## [v0.4.2] - 2026-12-23
 
 ### 修复
