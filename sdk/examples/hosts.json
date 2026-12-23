@@ -1,0 +1,7 @@
+{
+  "project_id": 7,
+  "targets": [
+    {"agent_id": 41, "cluster_id": 2, "agent_uuid": "node-a", "arch": "amd64"},
+    {"agent_id": 42, "cluster_id": 2, "agent_uuid": "node-b", "arch": "arm64"}
+  ]
+}

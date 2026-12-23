@@ -543,6 +543,18 @@ func (s *Service) TriggerCheck(ctx context.Context, operator *model.User, reposi
 // ListTasks 分页查询仓库任务。
 func (s *Service) ListTasks(ctx context.Context, operator *model.User, repositoryID uint64,
 	page, pageSize int) ([]*TaskView, int64, int, int, error) {
+	return s.ListFilteredTasks(ctx, operator, repositoryID, TaskFilter{}, page, pageSize)
+}
+
+// TaskFilter 可指定期望的归属项目和任务类型。零值兼容原有查询。
+type TaskFilter struct {
+	ProjectID uint64
+	Type      string
+}
+
+// ListFilteredTasks 在返回任务前校验仓库所属项目，并在分页前按任务类型筛选。
+func (s *Service) ListFilteredTasks(ctx context.Context, operator *model.User, repositoryID uint64,
+	filter TaskFilter, page, pageSize int) ([]*TaskView, int64, int, int, error) {
 	repo, err := s.load(ctx, repositoryID)
 	if err != nil {
 		return nil, 0, 0, 0, err
@@ -550,8 +562,11 @@ func (s *Service) ListTasks(ctx context.Context, operator *model.User, repositor
 	if _, err := s.projects.Get(ctx, operator, repo.ProjectID); err != nil {
 		return nil, 0, 0, 0, err
 	}
+	if filter.ProjectID != 0 && filter.ProjectID != repo.ProjectID {
+		return nil, 0, 0, 0, apperrors.NotFound("repository not found")
+	}
 	page, pageSize = paging.Normalize(page, pageSize, defaultPageSize, maxPageSize)
-	tasks, total, err := s.tasks.ListByRepository(ctx, repositoryID, page, pageSize)
+	tasks, total, err := s.tasks.ListByRepositoryType(ctx, repositoryID, strings.TrimSpace(filter.Type), page, pageSize)
 	if err != nil {
 		return nil, 0, page, pageSize, wrapDBError(err)
 	}

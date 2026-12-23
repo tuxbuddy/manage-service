@@ -560,25 +560,24 @@ func (s *Service) UpdateStatus(ctx context.Context, agentID uint64, status strin
 func (s *Service) ListFor(ctx context.Context, operator *model.User, page, pageSize int,
 	status, keyword string,
 ) ([]*View, int64, int, int, error) {
-	page, pageSize = normalizePaging(page, pageSize)
-	status = strings.TrimSpace(status)
-	if status != "" && status != model.AgentStatusAllowed && status != model.AgentStatusBlocked {
-		return nil, 0, page, pageSize, apperrors.BadRequest("status must be allowed or blocked")
+	return s.ListFilteredFor(ctx, operator, 0, page, pageSize, ListFilter{Status: status, Keyword: keyword})
+}
+
+// ListFilteredFor 在统计与分页之前应用筛选。projectID=0 表示操作者的全部可见项目。
+func (s *Service) ListFilteredFor(ctx context.Context, operator *model.User, projectID uint64,
+	page, pageSize int, filter ListFilter,
+) ([]*View, int64, int, int, error) {
+	if projectID != 0 {
+		if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
+			return nil, 0, 0, 0, err
+		}
+		return s.listScoped(ctx, []uint64{projectID}, false, page, pageSize, filter)
 	}
-	all, projectIDs, err := s.scopeFor(ctx, operator)
+	all, ids, err := s.scopeFor(ctx, operator)
 	if err != nil {
 		return nil, 0, page, pageSize, err
 	}
-	agents, total, err := s.repo.ListScoped(ctx, page, pageSize,
-		dao.AgentFilter{Status: status, Keyword: strings.TrimSpace(keyword)}, projectIDs, all)
-	if err != nil {
-		return nil, 0, page, pageSize, wrapDBError(err)
-	}
-	views := make([]*View, 0, len(agents))
-	for _, item := range agents {
-		views = append(views, s.toView(item))
-	}
-	return views, total, page, pageSize, nil
+	return s.listScoped(ctx, ids, all, page, pageSize, filter)
 }
 
 // GetFor 按操作者数据范围查询单个节点。
@@ -1091,10 +1090,14 @@ func (s *Service) toView(agent *model.Agent) *View {
 
 // onlineOf 推导在线状态：非 allowed 恒离线；超过离线阈值未心跳判离线。
 func (s *Service) onlineOf(agent *model.Agent) string {
+	return s.onlineAt(agent, time.Now())
+}
+
+func (s *Service) onlineAt(agent *model.Agent, now time.Time) string {
 	if agent.Status != model.AgentStatusAllowed || !agent.AgentInstalled {
 		return model.AgentOffline
 	}
-	if time.Since(agent.LastSeenAt) > s.offlineThreshold {
+	if now.Sub(agent.LastSeenAt) > s.offlineThreshold {
 		return model.AgentOffline
 	}
 	return model.AgentOnline
@@ -1289,9 +1292,15 @@ type ListFilter struct {
 func (s *Service) ListProjectFor(ctx context.Context, operator *model.User, projectID uint64,
 	page, pageSize int, filter ListFilter,
 ) ([]*View, int64, int, int, error) {
-	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
-		return nil, 0, 0, 0, err
+	if projectID == 0 {
+		return nil, 0, 0, 0, apperrors.BadRequest("project_id is required")
 	}
+	return s.ListFilteredFor(ctx, operator, projectID, page, pageSize, filter)
+}
+
+func (s *Service) listScoped(ctx context.Context, ids []uint64, all bool,
+	page, pageSize int, filter ListFilter,
+) ([]*View, int64, int, int, error) {
 	page, pageSize = normalizePaging(page, pageSize)
 	filter.Status = strings.TrimSpace(filter.Status)
 	if filter.Status != "" && filter.Status != model.AgentStatusAllowed && filter.Status != model.AgentStatusBlocked {
@@ -1307,8 +1316,7 @@ func (s *Service) ListProjectFor(ctx context.Context, operator *model.User, proj
 	default:
 		return nil, 0, page, pageSize, apperrors.BadRequest("server_sub_type must be physical or virtual")
 	}
-	agents, total, err := s.repo.ListScoped(ctx, page, pageSize, s.toRepoFilter(filter),
-		[]uint64{projectID}, false)
+	agents, total, err := s.repo.ListScoped(ctx, page, pageSize, s.toRepoFilter(filter), ids, all)
 	if err != nil {
 		return nil, 0, page, pageSize, wrapDBError(err)
 	}

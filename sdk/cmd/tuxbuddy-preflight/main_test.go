@@ -1,0 +1,122 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	tuxbuddy "github.com/tuxbuddy/manage-service/sdk"
+)
+
+func TestHostCommand(t *testing.T) {
+	key := "msk_" + strings.Repeat("a", 43)
+	var calls atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("X-API-Key") != key || r.Header.Get("Authorization") != "" || r.URL.Path != "/api/v1/agent-observations" {
+			t.Error("credential or route mismatch")
+		}
+		if r.URL.Query().Get("project_id") != "7" {
+			w.Header().Set("X-Request-Id", "trace-7")
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte(`{"code":1003,"message":"private detail"}`))
+			return
+		}
+		now := time.Now().Unix()
+		a := tuxbuddy.Observation{ID: 41, ProjectID: 7, ClusterID: 2, AgentUUID: "node-a", Arch: "x86_64", Status: "allowed", AgentInstalled: true, Online: true, LastSeenAt: now}
+		items := []tuxbuddy.Observation{a}
+		if r.URL.Query().Get("agent_ids") == "41,42" {
+			b := a
+			b.ID = 42
+			b.AgentUUID = "node-b"
+			b.Arch = "aarch64"
+			b.LastSeenAt = now - 300
+			items = append(items, b)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": tuxbuddy.Snapshot{SchemaVersion: 1, ProjectID: 7, ObservedAt: now, Items: items}})
+	}))
+	defer s.Close()
+	env := map[string]string{"TUXBUDDY_URL": s.URL, "TUXBUDDY_API_KEY": key, "FUXI_TARGET_ENV": "dev"}
+	test := func(rc int, input string, args ...string) output {
+		t.Helper()
+		var buf bytes.Buffer
+		code := run(t.Context(), args, func(k string) string { return env[k] }, strings.NewReader(input), &buf)
+		var res output
+		if code != rc || json.Unmarshal(buf.Bytes(), &res) != nil || res.Ready != (rc == 0) || res.Kind != "host_preflight" ||
+			strings.Contains(buf.String(), key) || strings.Contains(buf.String(), "private detail") || strings.Contains(buf.String(), "node-a") {
+			t.Fatalf("rc=%d expected=%d, invalid or unsafe output", code, rc)
+		}
+		return res
+	}
+	r := test(0, "", "-loopback-http", "-project", "7", "-agents", "41")
+	if r.ValidUntil == 0 || r.Results[0].Reason != tuxbuddy.Ready {
+		t.Fatal("successful result missing expiry")
+	}
+	r = test(2, "", "-loopback-http", "-plan", "../../examples/hosts.json")
+	if r.ValidUntil != 0 || len(r.Results) != 2 || r.Results[1].Reason != tuxbuddy.StaleHeartbeat {
+		t.Fatal("unexpected heartbeat result")
+	}
+	r = test(2, "", "-loopback-http", "-fuxi", "../../examples/fuxi.json")
+	if len(r.Units) != 2 || r.Skipped != 1 || r.Environment != "dev" {
+		t.Fatal("missing coverage information")
+	}
+	delete(env, "TUXBUDDY_API_KEY")
+	env["TUXBUDDY_TOKEN"] = key
+	test(0, "", "-loopback-http", "-fuxi", "../../examples/fuxi.json", "-unit", "worker")
+	delete(env, "TUXBUDDY_TOKEN")
+	file := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(file, []byte(key+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env["TUXBUDDY_API_KEY_FILE"] = file
+	test(0, `{"project_id":7,"targets":[{"agent_id":41}]}`, "-loopback-http", "-plan", "-")
+	r = test(1, "", "-loopback-http", "-project", "9", "-agents", "41")
+	if r.Error != "forbidden" || r.Code != 1003 || r.Status != 403 || r.TraceID != "trace-7" {
+		t.Fatal("service diagnostics missing")
+	}
+	before := calls.Load()
+	env["FUXI_TARGET_ENV"] = "prod"
+	test(1, "", "-loopback-http", "-fuxi", "../../examples/fuxi.json")
+	test(1, `{"project_id":7,"targets":[{"agent_id":41}],"url":"https://invalid"}`, "-loopback-http", "-plan", "-")
+	for _, flags := range [][]string{
+		{}, {"-plan", "-", "-fuxi", "-"}, {"-unit", "abc"}, {"-project", "7", "-agents", "41"},
+		{"-loopback-http", "-project", "7", "-agents", "41,41"}, {"-loopback-http", "-project", "7", "-agents", "bad"},
+		{"-api-key", key}, {"-plan", "missing.json"}, {"-agents", "01"}, {"-version", "extra"},
+	} {
+		test(1, "", flags...)
+	}
+	env["TUXBUDDY_TOKEN"] = "human bearer"
+	test(1, "", "-loopback-http", "-project", "7", "-agents", "41")
+	delete(env, "TUXBUDDY_API_KEY_FILE")
+	test(1, "", "-loopback-http", "-project", "7", "-agents", "41")
+	if calls.Load() != before {
+		t.Fatal("invalid input reached service")
+	}
+}
+
+func TestCLIHelpAndErrors(t *testing.T) {
+	for _, arg := range []string{"-help", "-version"} {
+		var b bytes.Buffer
+		if run(t.Context(), []string{arg}, nil, nil, &b) != 0 || b.Len() == 0 {
+			t.Fatal("missing help or version")
+		}
+	}
+	for err, want := range map[error]string{
+		context.Canceled: "canceled", context.DeadlineExceeded: "deadline_exceeded", tuxbuddy.ErrCredential: "credential",
+		tuxbuddy.ErrRateLimited: "rate_limited", tuxbuddy.ErrInvalidResponse: "invalid_response", tuxbuddy.ErrNotFound: "not_found",
+		tuxbuddy.ErrUnauthorized: "unauthorized", errors.New("do not print"): "unavailable",
+	} {
+		if got := category(err); got != want {
+			t.Errorf("%s / %s", got, want)
+		}
+	}
+}

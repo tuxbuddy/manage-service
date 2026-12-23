@@ -1,4 +1,4 @@
-.PHONY: build build-linux-arm64 build-linux-amd64 verify-version run dev test test-race test-cover clean docker-build docker-run lint gen-http-new gen-http-update gen-openapi gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get check-oekit-drift version-check changelog changelog-check migrate e2e e2e-real loadtest perf1000
+.PHONY: gen-manage-rpc test-sdk build build-linux-arm64 build-linux-amd64 verify-version run dev test test-race test-cover clean docker-build docker-run lint gen-http-new gen-http-update gen-openapi gen-http-update-all gen-http-init gen-rpc gen-rpc-all kitex-install hz-install tools-install tidy fmt vet oekit-get oagentkit-get check-oekit-drift version-check changelog changelog-check migrate e2e e2e-real loadtest perf1000
 
 APP_NAME=manage-service
 MODULE_NAME=github.com/tuxbuddy/manage-service
@@ -158,7 +158,15 @@ gen-openapi:
 	go test ./internal/transport/http/routeinv -run TestRoutesInventory -update
 	go test ./internal/transport/http/openapi -run TestOpenAPISpec -update
 
-# ===== Kitex RPC 代码生成 (生成到 gen/rpc/) =====
+# 对内服务和独立 SDK 共用同一份 Thrift 契约，使用 Kitex v0.16.3。
+gen-manage-rpc:
+	kitex -module github.com/tuxbuddy/manage-service idl/manage_rpc.thrift
+	cd sdk && kitex -module github.com/tuxbuddy/manage-service/sdk -gen-path rpc/internal ../idl/manage_rpc.thrift
+
+test-sdk:
+	bash scripts/ci/check-sdk.sh
+
+# ===== 旧版 proto RPC 代码生成 =====
 
 gen-rpc:
 	@if [ -z "$(IDL)" ]; then \

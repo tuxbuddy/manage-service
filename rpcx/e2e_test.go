@@ -36,6 +36,10 @@ func (h *stubHandler) GetAgent(context.Context, *manageapi.GetAgentReq) (*manage
 	return nil, errors.New("not implemented")
 }
 
+func (h *stubHandler) ObserveAgents(context.Context, *manageapi.ObserveAgentsReq) (*manageapi.ObserveAgentsResp, error) {
+	return nil, errors.New("not implemented")
+}
+
 func (h *stubHandler) ListAgents(context.Context, *manageapi.ListAgentsReq) (*manageapi.ListAgentsResp, error) {
 	return nil, errors.New("not implemented")
 }

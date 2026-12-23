@@ -1,20 +1,20 @@
 {
   "summary": {
-    "total": 401,
+    "total": 402,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "parity": 339
+      "parity": 340
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "manual": 339
+      "manual": 340
     },
     "by_domain": {
-      "agent": 11,
+      "agent": 12,
       "agentca": 6,
       "ai": 20,
       "ai_proxy": 9,
@@ -68,11 +68,12 @@
       "metrics-token": 1,
       "node-token": 6,
       "public": 24,
+      "service-account": 1,
       "user": 344
     },
     "by_risk": {
       "admin": 31,
-      "read": 192,
+      "read": 193,
       "write": 178
     }
   },
@@ -128,6 +129,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RegisterAgentCA.func2"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agent-observations",
+      "domain": "agent",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "service-account",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.observeAgents"
     },
     {
       "method": "GET",

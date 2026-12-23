@@ -39,6 +39,9 @@ func authFor(method, path string) string {
 	}
 	// /metrics 抓取面（issue #66）：RequireAuth 豁免 + METRICS_TOKEN Bearer
 	// 守门（缺省端点关闭），与 bootstrap MetricsAuth 逐字对齐。
+	if path == authmw.AgentObservationPath {
+		return AuthServiceAccount
+	}
 	if path == "/internal/v1/ark/access" {
 		return AuthTokenArk
 	}

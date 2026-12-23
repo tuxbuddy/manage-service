@@ -57,12 +57,19 @@ func (r *RepositoryStatsRepository) LastSync(ctx context.Context, repositoryIDs 
 		RepositoryID uint64    `gorm:"column:repository_id"`
 		LastFinished time.Time `gorm:"column:last_finished"`
 	}
-	if err := r.db.WithContext(ctx).
+	query := r.db.WithContext(ctx).
 		Model(&model.RepositoryTask{}).
 		Select("repository_id, MAX(finished_at) AS last_finished").
-		Where("repository_id IN ? AND status = ? AND finished_at IS NOT NULL", repositoryIDs, "success").
-		Group("repository_id").
-		Scan(&rows).Error; err != nil {
+		Where("repository_id IN ? AND status = ? AND finished_at IS NOT NULL", repositoryIDs, model.TaskStatusSuccess).
+		Group("repository_id")
+	if r.db.Name() == "sqlite" {
+		// SQLite 的聚合结果会丢失 DATETIME 声明，驱动随后返回无法扫描进 time.Time 的字符串。
+		// 用聚合子查询筛选原表中的时间列，保留驱动的时区和精度处理。
+		query = r.db.WithContext(ctx).Model(&model.RepositoryTask{}).
+			Select("DISTINCT repository_id, finished_at AS last_finished").
+			Where("(repository_id, finished_at) IN (?)", query)
+	}
+	if err := query.Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make(map[uint64]time.Time, len(rows))

@@ -158,6 +158,8 @@ message ListTasksReq {
     string repository_id = 1 [(api.path) = "repository_id"];
     int32 page = 2 [(api.query) = "page"];
     int32 page_size = 3 [(api.query) = "page_size"];
+    string task_type = 4 [(api.query) = "task_type"];
+    int64 project_id = 5 [(api.query) = "project_id"];
 }
 
 message ListTasksResp {
@@ -165,6 +167,7 @@ message ListTasksResp {
     int64 total = 2 [(api.body) = "total"];
     int32 page = 3 [(api.body) = "page"];
     int32 page_size = 4 [(api.body) = "page_size"];
+    int64 project_id = 5 [(api.body) = "project_id"];
 }
 
 // ==================== 包索引（RPM 同步结果） ====================

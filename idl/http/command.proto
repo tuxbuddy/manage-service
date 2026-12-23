@@ -159,6 +159,7 @@ message ListCommandActionsResp {
 
 message GetCommandActionReq {
     string action_id = 1 [(api.path) = "action_id"];
+    bool metadata_only = 2 [(api.query) = "metadata_only"];
 }
 
 message GetCommandActionResp {

@@ -1398,6 +1398,85 @@
         ],
         "type": "object"
       },
+      "internal.app.agent.Observation": {
+        "properties": {
+          "agent_installed": {
+            "type": "boolean"
+          },
+          "agent_uuid": {
+            "type": "string"
+          },
+          "agent_version": {
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "cluster_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_seen_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "cluster_id",
+          "agent_uuid",
+          "arch",
+          "agent_version",
+          "status",
+          "agent_installed",
+          "online",
+          "last_seen_at"
+        ],
+        "type": "object"
+      },
+      "internal.app.agent.ObservationSnapshot": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.agent.Observation"
+            },
+            "type": "array"
+          },
+          "observed_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "schema_version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema_version",
+          "project_id",
+          "observed_at",
+          "items"
+        ],
+        "type": "object"
+      },
       "internal.app.agent.RuntimeStatus": {
         "properties": {
           "agent_id": {
@@ -9447,6 +9526,12 @@
         "name": "X-Repository-Node-Token",
         "type": "apiKey"
       },
+      "serviceAccountAuth": {
+        "description": "服务账号密钥，主机预检建议使用单项目 agents:observe",
+        "in": "header",
+        "name": "X-API-Key",
+        "type": "apiKey"
+      },
       "trpcTokenAuth": {
         "description": "旧 tRPC 兼容层令牌（也可放 Authorization: Bearer）",
         "in": "header",
@@ -9456,7 +9541,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 401 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 106/203；GET query 参数 21/192；响应 data 逐字段声明 326/401。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 402 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 106/203；GET query 参数 15/193；响应 data 逐字段声明 327/402。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -9465,19 +9550,19 @@
     "x-coverage": {
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
-        21,
-        192
+        15,
+        193
       ],
-      "operations_total": 401,
+      "operations_total": 402,
       "request_body_typed": [
         106,
         203
       ],
       "response_data_typed": [
-        326,
-        401
+        327,
+        402
       ],
-      "routes_total": 401,
+      "routes_total": 402,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -9698,6 +9783,111 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.RegisterAgentCA.func2",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/agent-observations": {
+      "get": {
+        "description": "observeAgents 按项目和节点 ID 批量读取主机状态，仅限服务账号。\nproject_id 为正整数，agent_ids 为逗号分隔的 1..100 个不重复正整数。\n缺失或项目外的节点不返回。observed_at 和 last_seen_at 为 Unix 秒。",
+        "operationId": "get_api_v1_agent_observations",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent_ids",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/internal.app.agent.ObservationSnapshot"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "参数无效"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "服务身份或项目范围不符"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "请求过多"
+          }
+        },
+        "security": [
+          {
+            "serviceAccountAuth": []
+          }
+        ],
+        "summary": "observeAgents 按项目和节点 ID 批量读取主机状态，仅限服务账号",
+        "tags": [
+          "agent"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.observeAgents",
         "x-risk": "read",
         "x-source": "parity"
       }
@@ -10198,6 +10388,22 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "online_only",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -10240,6 +10446,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "serviceAccountAuth": []
           }
         ],
         "summary": "ListAgents",
@@ -10399,14 +10608,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "in": "query",
-            "name": "agent_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -10451,6 +10652,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "serviceAccountAuth": []
           }
         ],
         "summary": "GetAgent",
@@ -10997,14 +11201,6 @@
             "in": "path",
             "name": "agent_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "agent_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -12748,14 +12944,6 @@
             "in": "path",
             "name": "agent_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "agent_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -17563,10 +17751,10 @@
           },
           {
             "in": "query",
-            "name": "action_id",
+            "name": "metadata_only",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "boolean"
             }
           }
         ],
@@ -17615,6 +17803,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "serviceAccountAuth": []
           }
         ],
         "summary": "GetCommandAction",
@@ -17777,14 +17968,6 @@
             "in": "path",
             "name": "command_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "command_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -20535,14 +20718,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "in": "query",
-            "name": "project_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -22577,14 +22752,6 @@
           },
           {
             "in": "query",
-            "name": "project_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
             "name": "status",
             "required": false,
             "schema": {
@@ -22867,14 +23034,6 @@
             "in": "path",
             "name": "project_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "project_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -23665,14 +23824,6 @@
             "in": "path",
             "name": "project_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "project_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -26308,14 +26459,6 @@
           },
           {
             "in": "query",
-            "name": "project_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
             "name": "page",
             "required": false,
             "schema": {
@@ -28287,14 +28430,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "in": "query",
-            "name": "repository_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -28342,6 +28477,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "serviceAccountAuth": []
           }
         ],
         "summary": "GetRepository",
@@ -28892,14 +29030,6 @@
             "in": "path",
             "name": "repository_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "repository_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -30583,14 +30713,6 @@
           },
           {
             "in": "query",
-            "name": "repository_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
             "name": "revision",
             "required": false,
             "schema": {
@@ -30935,14 +31057,6 @@
             "in": "path",
             "name": "repository_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "repository_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -31881,14 +31995,6 @@
           },
           {
             "in": "query",
-            "name": "repository_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
             "name": "page",
             "required": false,
             "schema": {
@@ -32124,14 +32230,6 @@
             "in": "path",
             "name": "repository_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "repository_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -33143,14 +33241,6 @@
           },
           {
             "in": "query",
-            "name": "repository_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
             "name": "page",
             "required": false,
             "schema": {
@@ -33162,6 +33252,23 @@
             "name": "page_size",
             "required": false,
             "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "format": "int64",
               "type": "integer"
             }
           }
@@ -33176,7 +33283,34 @@
                       "type": "integer"
                     },
                     "data": {
-                      "$ref": "#/components/schemas/internal.pkg.resp.PageData"
+                      "properties": {
+                        "list": {
+                          "additionalProperties": true,
+                          "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                          "type": "object"
+                        },
+                        "page": {
+                          "type": "integer"
+                        },
+                        "page_size": {
+                          "type": "integer"
+                        },
+                        "project_id": {
+                          "format": "int64",
+                          "type": "integer"
+                        },
+                        "total": {
+                          "format": "int64",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "list",
+                        "total",
+                        "page",
+                        "page_size"
+                      ],
+                      "type": "object"
                     },
                     "message": {
                       "type": "string"
@@ -33206,6 +33340,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "serviceAccountAuth": []
           }
         ],
         "summary": "ListTasks",

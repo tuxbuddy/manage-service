@@ -17,6 +17,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/tuxbuddy/manage-service/internal/app/agent"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
 	"github.com/tuxbuddy/manage-service/internal/app/services"
@@ -46,8 +47,8 @@ func NewHandler(svc *services.Services) (*Handler, error) {
 //     保证审计里非空可追。
 //
 // 回落路径给超管数据范围（否则平台服务账号看不到任何节点 —— 领域服务的
-// scopeFor 按 operator 的项目成员关系过滤）；服务身份本身 IsSuperAdmin=true
-// （权限边界由中间件的 scope 校验承担，issue #17 判据 2）。
+// scopeFor 按 operator 的项目成员关系过滤）。仅观察凭据不具备超管身份，
+// ObserveAgents 直接校验服务账号和项目，不经过此回落。
 func serviceOperator(ctx context.Context, fallback string) *model.User {
 	if u, ok := authsvc.UserFrom(ctx); ok && u != nil {
 		return u
@@ -91,16 +92,20 @@ func (h *Handler) ListAgents(ctx context.Context, req *manageapi.ListAgentsReq) 
 	if req == nil {
 		return nil, apperrors.BadRequest("request is required")
 	}
-	views, total, _, _, err := h.svc.Agent.ListFor(ctx, serviceOperator(ctx, ""),
-		int(req.Page), int(req.PageSize), req.Status, req.Keyword)
+	if req.ProjectId < 0 {
+		return nil, apperrors.BadRequest("project_id must not be negative")
+	}
+	filter := agent.ListFilter{Status: req.Status, Keyword: req.Keyword}
+	if req.OnlineOnly {
+		filter.OnlineState = model.AgentOnline
+	}
+	views, total, _, _, err := h.svc.Agent.ListFilteredFor(ctx, serviceOperator(ctx, ""),
+		uint64(req.ProjectId), int(req.Page), int(req.PageSize), filter)
 	if err != nil {
 		return nil, err
 	}
 	items := make([]*manageapi.AgentView, 0, len(views))
 	for _, v := range views {
-		if req.OnlineOnly && v.Online != agentOnlineYes {
-			continue
-		}
 		items = append(items, agentViewToRPC(v))
 	}
 	return &manageapi.ListAgentsResp{Page: &manageapi.AgentPage{
@@ -146,7 +151,7 @@ func (h *Handler) GetCommandAction(ctx context.Context, req *manageapi.GetComman
 	if req == nil || req.ActionId <= 0 {
 		return nil, apperrors.BadRequest("action_id is required")
 	}
-	action, err := h.svc.Command.GetAction(ctx, serviceOperator(ctx, ""), uint64(req.ActionId))
+	action, err := h.svc.Command.GetActionView(ctx, serviceOperator(ctx, ""), uint64(req.ActionId), req.GetMetadataOnly())
 	if err != nil {
 		return nil, err
 	}
@@ -170,17 +175,41 @@ func (h *Handler) ListRepositoryTask(ctx context.Context, req *manageapi.ListRep
 	if req == nil || req.RepositoryId <= 0 {
 		return nil, apperrors.BadRequest("repository_id is required")
 	}
-	tasks, total, _, _, err := repoapp.Default().ListTasks(ctx, serviceOperator(ctx, ""),
-		uint64(req.RepositoryId), int(req.Page), int(req.PageSize))
+	if req.ProjectId != nil && *req.ProjectId <= 0 {
+		return nil, apperrors.BadRequest("project_id must be positive")
+	}
+	filter := repoapp.TaskFilter{ProjectID: uint64(req.GetProjectId()), Type: req.TaskType}
+	tasks, total, _, _, err := repoapp.Default().ListFilteredTasks(ctx, serviceOperator(ctx, ""),
+		uint64(req.RepositoryId), filter, int(req.Page), int(req.PageSize))
 	if err != nil {
 		return nil, err
 	}
 	items := make([]*manageapi.RepositoryTaskView, 0, len(tasks))
 	for _, t := range tasks {
-		if req.TaskType != "" && t.Type != req.TaskType {
-			continue
-		}
 		items = append(items, repositoryTaskToRPC(t))
 	}
-	return &manageapi.ListRepositoryTaskResp{Total: total, Items: items}, nil
+	return &manageapi.ListRepositoryTaskResp{Total: total, Items: items, ProjectId: req.ProjectId}, nil
+}
+
+// ObserveAgents 按明确项目和节点清单批量取样，不对缺失 ID 另做跨项目查询。
+func (h *Handler) ObserveAgents(ctx context.Context, req *manageapi.ObserveAgentsReq) (*manageapi.ObserveAgentsResp, error) {
+	if req == nil {
+		return nil, apperrors.BadRequest("request is required")
+	}
+	snap, err := h.svc.Agent.ObserveAgents(ctx, req.ProjectId, req.AgentIds)
+	if err != nil {
+		return nil, err
+	}
+	out := &manageapi.ObserveAgentsResp{
+		SchemaVersion: snap.SchemaVersion, ProjectId: snap.ProjectID, ObservedAt: snap.ObservedAt,
+		Items: make([]*manageapi.AgentObservation, 0, len(snap.Items)),
+	}
+	for _, a := range snap.Items {
+		out.Items = append(out.Items, &manageapi.AgentObservation{
+			Id: a.ID, ProjectId: a.ProjectID, ClusterId: a.ClusterID, AgentUuid: a.AgentUUID,
+			Arch: a.Arch, AgentVersion: a.AgentVersion, Status: a.Status, AgentInstalled: a.AgentInstalled,
+			Online: a.Online, LastSeenAt: a.LastSeenAt,
+		})
+	}
+	return out, nil
 }

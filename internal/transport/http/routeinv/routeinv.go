@@ -39,14 +39,15 @@ const (
 
 // 鉴权取值：与 bootstrap 中间件规则逐字对齐（见 authFor）。
 const (
-	AuthPublic       = "public"        // 无需凭据（探活/登录/公开文件面）
-	AuthUser         = "user"          // 控制台 Bearer JWT 或 Cookie 会话
-	AuthAgentToken   = "agent-token"   // agent 令牌（X-Agent-Token / 一次性注册令牌）
-	AuthTokenNode    = "node-token"    // repository-node 节点令牌（handler 内校验）
-	AuthTokenTRPC    = "trpc-token"    // 旧 tRPC 兼容层凭据（X-Token / Bearer）
-	AuthTokenInbound = "inbound-token" // 外部告警入站共享令牌（handler 内校验，issue #38）
-	AuthTokenArk     = "ark-token"     // Ark 鉴权专用服务凭据
-	AuthTokenMetrics = "metrics-token" // /metrics 抓取令牌（METRICS_TOKEN，issue #66）
+	AuthPublic         = "public"          // 无需凭据（探活/登录/公开文件面）
+	AuthServiceAccount = "service-account" // 仅 X-API-Key 服务身份
+	AuthUser           = "user"            // 控制台 Bearer JWT 或 Cookie 会话
+	AuthAgentToken     = "agent-token"     // agent 令牌（X-Agent-Token / 一次性注册令牌）
+	AuthTokenNode      = "node-token"      // repository-node 节点令牌（handler 内校验）
+	AuthTokenTRPC      = "trpc-token"      // 旧 tRPC 兼容层凭据（X-Token / Bearer）
+	AuthTokenInbound   = "inbound-token"   // 外部告警入站共享令牌（handler 内校验，issue #38）
+	AuthTokenArk       = "ark-token"       // Ark 鉴权专用服务凭据
+	AuthTokenMetrics   = "metrics-token"   // /metrics 抓取令牌（METRICS_TOKEN，issue #66）
 )
 
 // 风险级别取值。

@@ -142,6 +142,10 @@ func (g *generator) tags(inv *routeinv.Inventory) []any {
 // securitySchemes 凭据形态（与 bootstrap 中间件规则对齐）。
 func securitySchemes() map[string]any {
 	return map[string]any{
+		"serviceAccountAuth": map[string]any{
+			"type": "apiKey", "in": "header", "name": "X-API-Key",
+			"description": "服务账号密钥，主机预检建议使用单项目 agents:observe",
+		},
 		"bearerAuth": map[string]any{
 			"type": "http", "scheme": "bearer", "bearerFormat": "JWT",
 			"description": "控制台 JWT（POST /api/v1/auth/login 签发）；Cookie 会话等价可用",
@@ -171,10 +175,20 @@ func securitySchemes() map[string]any {
 }
 
 // securityFor 按清单 auth 字段给出操作级 security（public 为空数组）。
-func securityFor(auth string) []any {
-	switch auth {
+func securityFor(r routeinv.Route) []any {
+	// 这些只读操作已用真实服务账号联调。管理凭据等仅限人类的路由保留原要求。
+	if r.Auth == routeinv.AuthUser && r.Method == "GET" {
+		switch r.Path {
+		case "/api/v1/agents", "/api/v1/agents/:agent_id", "/api/v1/command-actions/:action_id",
+			"/api/v1/repositories/:repository_id", "/api/v1/repositories/:repository_id/tasks":
+			return []any{map[string]any{"bearerAuth": []any{}}, map[string]any{"serviceAccountAuth": []any{}}}
+		}
+	}
+	switch r.Auth {
 	case routeinv.AuthPublic:
 		return []any{}
+	case routeinv.AuthServiceAccount:
+		return []any{map[string]any{"serviceAccountAuth": []any{}}}
 	case routeinv.AuthAgentToken:
 		return []any{map[string]any{"agentTokenAuth": []any{}}}
 	case routeinv.AuthTokenNode:
@@ -227,7 +241,7 @@ func (g *generator) operation(r routeinv.Route) map[string]any {
 	op := map[string]any{
 		"operationId": operationID(r.Method, r.Path),
 		"tags":        []string{r.Domain},
-		"security":    securityFor(r.Auth),
+		"security":    securityFor(r),
 		"x-handler":   r.Handler,
 		"x-source":    r.Source,
 		"x-contract":  r.Contract,
@@ -314,6 +328,11 @@ func (g *generator) responses(r routeinv.Route, body *ast.BlockStmt) map[string]
 		responses["401"] = map[string]any{
 			"description": "未认证 / 令牌无效或已吊销",
 			"content":     map[string]any{"application/json": map[string]any{"schema": errorRef}},
+		}
+	}
+	if r.Auth == routeinv.AuthServiceAccount {
+		for code, desc := range map[string]string{"400": "参数无效", "403": "服务身份或项目范围不符", "429": "请求过多"} {
+			responses[code] = map[string]any{"description": desc, "content": map[string]any{"application/json": map[string]any{"schema": errorRef}}}
 		}
 	}
 	return responses
@@ -461,7 +480,7 @@ func bodyOf(node ast.Node) *ast.BlockStmt {
 
 // bindCalleeNames 收集「把请求绑定到 struct」的调用名（hz Bind / parity bindJSON 等）。
 var bindCalleeNames = map[string]bool{
-	"Bind": true, "BindAndValidate": true, "bind": true,
+	"Bind": true, "BindQuery": true, "BindAndValidate": true, "bind": true,
 	"bindJSON": true, "bindQuery": true, "bindForm": true,
 }
 
@@ -928,7 +947,8 @@ func (g *generator) queryParams(t types.Type) []any {
 	var out []any
 	for i := 0; i < st.NumFields(); i++ {
 		field := st.Field(i)
-		if !field.Exported() {
+		// 路径 ID 已由 pathParams 生成，不能再伪造成可选 query 参数。
+		if !field.Exported() || lookupStructTag(st.Tag(i), "path") != "" {
 			continue
 		}
 		name := ""
@@ -945,7 +965,7 @@ func (g *generator) queryParams(t types.Type) []any {
 		out = append(out, map[string]any{
 			"name":     name,
 			"in":       "query",
-			"required": false,
+			"required": strings.HasSuffix(lookupStructTag(st.Tag(i), "query"), ",required"),
 			"schema":   schema,
 		})
 	}

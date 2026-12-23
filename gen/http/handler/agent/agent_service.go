@@ -192,7 +192,14 @@ func GetAgent(ctx context.Context, c *app.RequestContext) {
 // ListAgents .
 // @router /api/v1/agents [GET]
 func ListAgents(ctx context.Context, c *app.RequestContext) {
-	var req agentmodel.ListAgentsReq
+	var req struct {
+		Page       int32  `query:"page"`
+		PageSize   int32  `query:"page_size"`
+		Status     string `query:"status"`
+		Keyword    string `query:"keyword"`
+		ProjectID  string `query:"project_id"`
+		OnlineOnly bool   `query:"online_only"`
+	}
 	if err := c.BindAndValidate(&req); err != nil {
 		resp.BadRequest(c, err.Error())
 		return
@@ -203,30 +210,21 @@ func ListAgents(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	// project_id 过滤（issue #76）：显式指定项目时走项目级数据范围——
-	// 非成员 403 no permission for project（与 /projects/:id/instances、
-	// /projects/:id/metrics 同一 deny 口径），成员只返回该项目节点；
-	// 不传保持按操作者可见项目集合过滤（语义不变）。
-	// 注：project_id 字段已声明于 idl/http/agent.proto 的 ListAgentsReq，
-	// 待下次 hz 生成同步进 pb 模型；在此之前按 query 直读（hz 重新生成
-	// 后该直读仍成立，字段绑定只是多一层来源）。
-	var views []*appagent.View
-	var total int64
-	var page, pageSize int
-	var err error
-	if raw := strings.TrimSpace(c.Query("project_id")); raw != "" {
-		projectID, perr := ids.ParseProject(raw)
-		if perr != nil {
-			resp.Fail(ctx, c, perr)
+	// 同一过滤在 COUNT、分页前生效。指定项目时仍须显式校验成员关系。
+	filter := appagent.ListFilter{Status: req.Status, Keyword: req.Keyword}
+	if req.OnlineOnly {
+		filter.OnlineState = model.AgentOnline
+	}
+	var projectID uint64
+	if raw := strings.TrimSpace(req.ProjectID); raw != "" {
+		id, err := ids.ParseProject(raw)
+		if err != nil {
+			resp.Fail(ctx, c, err)
 			return
 		}
-		views, total, page, pageSize, err = appagent.NewService().ListProjectFor(
-			ctx, user, projectID, int(req.Page), int(req.PageSize),
-			appagent.ListFilter{Status: req.Status, Keyword: req.Keyword})
-	} else {
-		views, total, page, pageSize, err = appagent.NewService().ListFor(
-			ctx, user, int(req.Page), int(req.PageSize), req.Status, req.Keyword)
+		projectID = id
 	}
+	views, total, page, pageSize, err := appagent.NewService().ListFilteredFor(ctx, user, projectID, int(req.Page), int(req.PageSize), filter)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

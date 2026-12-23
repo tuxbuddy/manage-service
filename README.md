@@ -123,6 +123,7 @@ manage-service/
 │       ├── http/               # 对外 Hertz 面
 │       ├── rpc/                # 对内 Kitex 面：handler（复用 HTTP 面同一批领域服务）
 │       └── rpcserver/          # 对内 RPC 服务面装配 + NNS 注册发现
+├── sdk/                        # 独立 Go 模块、Fuxi 主机预检与命令行工具
 ├── rpcx/                       # 对内 RPC 客户端适配（NNS 发现 / 静态回退 / trace 透传）
 ├── scripts/gen.sh              # hz 代码生成封装
 └── Makefile                    # build / run / test / gen-http-update / tools-install
@@ -135,23 +136,34 @@ manage-service/
 - **生成代码边界**：`gen/http/router` 与 `gen/http/model` 由 hz 维护；handler 由 hz 生成骨架后填业务逻辑（重跑 `gen-http-update` 不会覆盖已有 handler）。
 - **健康探针**：`/ping`（存活）、`/health`（依赖检查，含 DB）、`/buildVersion` 由 oekit 注册；`/ready`、`/live`、`/version` 见 `idl/http/health.proto`；`/metrics` 为 Prometheus 抓取面。
 
+### Fuxi 和其他服务接入
+
+[独立 Go SDK 与流水线示例](sdk/README.md) 支持单项目批量主机预检、资产分页、仓库任务和已有命令的状态查询。SDK v0.1.0 对应服务端 v0.6.0。主机预检使用单独的 `agents:observe` 凭据。
+
+```bash
+go get github.com/tuxbuddy/manage-service/sdk/rpc@v0.1.0
+go install github.com/tuxbuddy/manage-service/sdk/cmd/tuxbuddy-preflight@v0.1.0
+```
+
+已配置 `TUXBUDDY_URL`、`TUXBUDDY_API_KEY_FILE` 和 `FUXI_TARGET_ENV` 的外部流水线可以运行 `tuxbuddy-preflight -fuxi sdk/examples/fuxi.json -unit worker`。服务间调用复用 NNS 客户端，接入 `sdk/rpc` 和 `sdk/fuxi`。
+
 ### 对内 RPC 服务面（服务间调用）
 
-服务间调用一律 Kitex（本仓 `internal/transport/rpc` + `rpcx/`），对外一律 Hertz
+服务间调用一律 Kitex（本仓 `internal/transport/rpc` 和 `sdk/rpc`），对外一律 Hertz
 （`internal/transport/http`）。两套传输**共用同一批领域服务实例**
 （`internal/app/services`），领域逻辑不重复实现。
 
 | 项 | 口径 |
 |---|---|
 | 契约 | `idl/manage_rpc.thrift`（namespace `manageapi`） |
-| 生成 | `kitex -module github.com/tuxbuddy/manage-service -service ManageService idl/manage_rpc.thrift` → `kitex_gen/` |
+| 生成 | `make gen-manage-rpc` 同步生成服务端和独立 SDK 契约 |
 | 端口 | RPC 9090（HTTP 另口，默认 18080） |
 | 发现名 | `manage-service-rpc`（与 HTTP 发现名 `manage-service` 分离） |
 | 开关 | `RPC_ENABLED=true`（默认关闭，本地开发无需暴露） |
 | 服务发现 | oekit NNS 门面（`oekit/nns` + `oekit/nns/nacos`），注册延迟到就绪门之后，关停先反注册 |
 | 鉴权 | 服务身份中间件（issue #19 判据 4）：metadata `x-api-key` 携带 #17 服务账号密钥（与 HTTP `X-API-Key` 同一 store/同一 scope 口径），**不复用人类 JWT**；缺凭据拒绝、探活 `Ping` 豁免；审计 operator 落合成主体 `svc:<name>` |
 
-客户端用法（被调方提供 `rpcx/` 包是平台纪律）：
+旧版 `rpcx/` 客户端保留供已有调用方继续使用。新接入见 [SDK 指南](sdk/README.md)。
 
 ```go
 import "github.com/tuxbuddy/manage-service/rpcx"
@@ -169,6 +181,7 @@ cli, err := rpcx.NewClient(opts...)
 NNS 开启后按发现名发现实例（降级链：静态 → mock → 缓存 → discoverer → 降级缓存）；
 未开启时回退静态地址。客户端侧还做**零权重归一**（NNS 无权重字段，而 kitex WRR
 会丢弃零权重实例）与 **trace_id 跨 Kitex 边界透传**（TTHeader 持久 metainfo）。
+
 ## 快速开始
 
 ```bash

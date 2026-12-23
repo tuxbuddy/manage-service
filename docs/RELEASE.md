@@ -114,3 +114,22 @@ git tag v0.1.0 && git push origin v0.1.0   # 在发版预备提交上打
 
 Actions → release → Run workflow → 输入已存在的 tag（如 `v0.1.0`）。
 工作流会按该 tag 检出代码，门禁同样生效。
+
+## 独立 SDK 发布
+
+服务端使用 `vX.Y.Z`，嵌套 Go 模块使用 `sdk/vX.Y.Z`。SDK 标签不会被根目录的版本和 CHANGELOG 脚本收录。服务端应先完成发布和兼容验证。
+
+1. 更新 `sdk/VERSION`、`sdk/CHANGELOG.md` 第一节、`sdk/README.md` 和根目录的安装示例。版本文件只填数值，变更日志首个二级标题写 `## vX.Y.Z`。
+2. 契约改动需安装 Kitex v0.16.3，执行 `make gen-manage-rpc` 同步生成两份协议代码。HTTP 路由或结构改动同时执行 `make gen-openapi`。
+3. 在仓库根目录执行 `make test-sdk`。它在独立模块运行依赖、静态和竞态检查，对比生成文件，再用真实服务和独立客户端做跨进程测试。CI 额外在 Go 1.26 下检查消费端。
+4. 合入检查通过的提交后，在对应提交上创建 SDK 标签。不要移动已经推送的 Go 模块标签。
+
+```bash
+version=$(cat sdk/VERSION)
+git tag "sdk/v$version" HEAD
+git push origin "refs/tags/sdk/v$version"
+```
+
+[SDK 发布工作流](../.github/workflows/sdk-release.yml) 检查标签与版本、重跑兼容测试，构建 Linux、macOS 和 Windows 的 amd64 与 arm64 命令行工具。随附独立源码包、Thrift、OpenAPI、构建清单和 SHA-256 文件，保留服务端为默认 Latest Release。可在干净的已打标工作树用 `bash scripts/ci/build-sdk-release.sh "sdk/v$version" /tmp/新输出目录` 验证打包。
+
+下载所有附件后在制品目录执行 `shasum -a 256 -c checksums.txt`。另建空模块并用 `GOWORK=off go get github.com/tuxbuddy/manage-service/sdk/rpc@vX.Y.Z` 验证远端消费，确认 `go list -m -json github.com/tuxbuddy/manage-service/sdk` 指向已发布版本且没有本地替换。

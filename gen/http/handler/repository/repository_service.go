@@ -328,7 +328,14 @@ func TriggerCheck(ctx context.Context, c *app.RequestContext) {
 // ListTasks .
 // @router /api/v1/repositories/:repository_id/tasks [GET]
 func ListTasks(ctx context.Context, c *app.RequestContext) {
-	var req repositorymodel.ListTasksReq
+	// 独立查询模型避免依赖历史 PB 模型中尚未同步的查询字段。
+	var req struct {
+		RepositoryId string `path:"repository_id"`
+		Page         int32  `query:"page"`
+		PageSize     int32  `query:"page_size"`
+		TaskType     string `query:"task_type"`
+		ProjectID    *int64 `query:"project_id"`
+	}
 	if err := c.BindAndValidate(&req); err != nil {
 		resp.BadRequest(c, err.Error())
 		return
@@ -344,8 +351,16 @@ func ListTasks(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	views, total, page, pageSize, err := apprepo.NewService().ListTasks(
-		ctx, user, repositoryID, int(req.Page), int(req.PageSize))
+	filter := apprepo.TaskFilter{Type: req.TaskType}
+	if req.ProjectID != nil {
+		if *req.ProjectID <= 0 {
+			resp.BadRequest(c, "project_id must be positive")
+			return
+		}
+		filter.ProjectID = uint64(*req.ProjectID)
+	}
+	views, total, page, pageSize, err := apprepo.NewService().ListFilteredTasks(
+		ctx, user, repositoryID, filter, int(req.Page), int(req.PageSize))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -354,7 +369,10 @@ func ListTasks(ctx context.Context, c *app.RequestContext) {
 	for _, view := range views {
 		list = append(list, toTaskPB(view))
 	}
-	resp.Success(c, resp.PageData{List: list, Total: total, Page: page, PageSize: pageSize})
+	resp.Success(c, struct {
+		resp.PageData
+		ProjectID uint64 `json:"project_id,omitempty"`
+	}{resp.PageData{List: list, Total: total, Page: page, PageSize: pageSize}, filter.ProjectID})
 }
 
 func toPackagePB(view *apprepo.PackageView) *repositorymodel.RepositoryPackage {

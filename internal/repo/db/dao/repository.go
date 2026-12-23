@@ -173,7 +173,15 @@ func (r *TaskRepository) GetByID(ctx context.Context, id uint64) (*model.Reposit
 }
 
 func (r *TaskRepository) ListByRepository(ctx context.Context, repositoryID uint64, page, pageSize int) ([]*model.RepositoryTask, int64, error) {
+	return r.ListByRepositoryType(ctx, repositoryID, "", page, pageSize)
+}
+
+// ListByRepositoryType 在 COUNT 和 LIMIT 前应用任务类型，避免只对当页做过滤。
+func (r *TaskRepository) ListByRepositoryType(ctx context.Context, repositoryID uint64, taskType string, page, pageSize int) ([]*model.RepositoryTask, int64, error) {
 	query := r.db.WithContext(ctx).Model(&model.RepositoryTask{}).Where("repository_id = ?", repositoryID)
+	if taskType != "" {
+		query = query.Where("type = ?", taskType)
+	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err

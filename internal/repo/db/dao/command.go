@@ -130,6 +130,16 @@ func (r *ActionRepository) GetByID(ctx context.Context, id uint64) (*model.Comma
 	return &action, nil
 }
 
+// GetMetadataByID 轮询只取身份、状态与时间。命令、凭据、参数、输出和错误正文均不加载。
+func (r *ActionRepository) GetMetadataByID(ctx context.Context, id uint64) (*model.CommandAction, error) {
+	var action model.CommandAction
+	err := r.db.WithContext(ctx).Select("id", "project_id", "agent_id", "command_id", "batch_id", "status", "exit_code", "output_truncated", "created_at", "finished_at").First(&action, id).Error
+	if err != nil {
+		return nil, err
+	}
+	return &action, nil
+}
+
 // ActionListFilter 是执行记录列表的过滤条件。
 type ActionListFilter struct {
 	ProjectID uint64

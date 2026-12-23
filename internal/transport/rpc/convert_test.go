@@ -31,7 +31,7 @@ func TestAgentViewToRPC(t *testing.T) {
 		OSFamily:     "debian",
 		Arch:         "amd64",
 		Status:       model.AgentStatusAllowed,
-		Online:       agentOnlineYes,
+		Online:       model.AgentOnline,
 		AgentVersion: "0.2.0",
 	}
 	got := agentViewToRPC(view)
@@ -57,7 +57,7 @@ func TestAgentViewToRPC(t *testing.T) {
 
 // TestAgentViewToRPCOffline 离线节点不得被映射为在线。
 func TestAgentViewToRPCOffline(t *testing.T) {
-	got := agentViewToRPC(&agent.View{ID: 1, Online: "no"})
+	got := agentViewToRPC(&agent.View{ID: 1, Online: model.AgentOffline})
 	if got.Online {
 		t.Fatal("offline agent must map to online=false")
 	}

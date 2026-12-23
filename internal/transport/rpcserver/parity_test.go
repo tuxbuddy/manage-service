@@ -199,8 +199,8 @@ func TestRPCHTTPParity(t *testing.T) {
 				item.Ip != h.IP || item.Status != h.Status {
 				t.Fatalf("field mismatch id=%d: rpc=%+v http=%+v", item.Id, item, h)
 			}
-			// online 两面载体不同（bool vs yes/no 字符串），语义必须一致。
-			if want := h.Online == "yes"; item.Online != want {
+			// online 两面载体不同（bool vs online/offline 字符串），语义必须一致。
+			if want := h.Online == model.AgentOnline; item.Online != want {
 				t.Fatalf("online mismatch id=%d: rpc=%v http=%q", item.Id, item.Online, h.Online)
 			}
 		}
@@ -311,4 +311,43 @@ func createServiceAccount(ctx context.Context, auth *authsvc.Service, operator *
 		return "", nil, err
 	}
 	return plaintext, view, nil
+}
+
+func TestListAgentsFiltersBeforePagination(t *testing.T) {
+	env := startParityEnv(t)
+	ctx := t.Context()
+	repo := dao.NewAgentRepository()
+	project := &model.Project{Name: "delivery"}
+	if err := dao.NewProjectRepository().Create(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	// The most recent rows must not push the matching agent off page one.
+	for i, a := range []*model.Agent{
+		{AgentUUID: "ready", ProjectID: project.ID, AgentInstalled: true},
+		{AgentUUID: "uninstalled", ProjectID: project.ID},
+		{AgentUUID: "elsewhere", ProjectID: project.ID + 1, AgentInstalled: true},
+	} {
+		a.Status, a.LastSeenAt = model.AgentStatusAllowed, time.Now()
+		if err := repo.Create(ctx, a); err != nil {
+			t.Fatalf("seed %d: %v", i, err)
+		}
+	}
+	cli := rpcCli(t, env.port, env.key)
+	req := &manageapi.ListAgentsReq{Page: 1, PageSize: 1, ProjectId: int64(project.ID), OnlineOnly: true}
+	got, err := cli.ListAgents(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.Page == nil || got.Page.Total != 1 || len(got.Page.Items) != 1 ||
+		got.Page.Items[0].AgentUuid != "ready" || !got.Page.Items[0].Online {
+		t.Fatalf("filtered result = %+v", got)
+	}
+	req.Page = 2
+	if next, err := cli.ListAgents(ctx, req); err != nil || next.Page.Total != 1 || len(next.Page.Items) != 0 {
+		t.Fatalf("second page: %+v, %v", next, err)
+	}
+	req.ProjectId = -1
+	if _, err := cli.ListAgents(ctx, req); err == nil {
+		t.Fatal("negative project must not select all projects")
+	}
 }

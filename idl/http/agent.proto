@@ -104,8 +104,9 @@ message ListAgentsReq {
     string status = 3 [(api.query) = "status"];
     string keyword = 4 [(api.query) = "keyword"];
     // 按项目过滤（issue #76）：非成员返回 403 no permission for project；
-    // 不传则按操作者可见项目集合过滤。生成注释见 handler ListAgents。
+    // 不传则按操作者可见项目集合过滤。
     int64 project_id = 5 [(api.query) = "project_id"];
+    bool online_only = 6 [(api.query) = "online_only"];
 }
 
 message ListAgentsResp {
