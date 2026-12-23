@@ -362,7 +362,10 @@ func ListCommandActions(ctx context.Context, c *app.RequestContext) {
 // GetCommandAction .
 // @router /api/v1/command-actions/:action_id [GET]
 func GetCommandAction(ctx context.Context, c *app.RequestContext) {
-	var req commandmodel.GetCommandActionReq
+	var req struct {
+		ActionId     string `path:"action_id"`
+		MetadataOnly bool   `query:"metadata_only"`
+	}
 	if err := c.BindAndValidate(&req); err != nil {
 		resp.BadRequest(c, err.Error())
 		return
@@ -377,7 +380,7 @@ func GetCommandAction(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := appcommand.NewService().GetAction(ctx, user, actionID)
+	view, err := appcommand.NewService().GetActionView(ctx, user, actionID, req.MetadataOnly)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

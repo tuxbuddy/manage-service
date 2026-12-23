@@ -128,6 +128,14 @@ func TestSpecStructure(t *testing.T) {
 			continue
 		}
 		checked++
+		params, _ := op["parameters"].([]any)
+		for _, raw := range params {
+			p, _ := raw.(map[string]any)
+			name, _ := p["name"].(string)
+			if p["in"] == "query" && strings.Contains(tpl, "{"+name+"}") {
+				t.Errorf("%s %s: 路径参数 %s 重复出现在 query", r.Method, r.Path, name)
+			}
+		}
 		// 鉴权映射：public 必须显式空 security；其余必须声明对应 scheme。
 		sec, _ := op["security"].([]any)
 		switch r.Auth {

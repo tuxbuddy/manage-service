@@ -9541,7 +9541,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 402 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 106/203；GET query 参数 22/193；响应 data 逐字段声明 327/402。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 402 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 106/203；GET query 参数 15/193；响应 data 逐字段声明 327/402。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -9550,7 +9550,7 @@
     "x-coverage": {
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
-        22,
+        15,
         193
       ],
       "operations_total": 402,
@@ -10388,6 +10388,22 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "online_only",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -10586,14 +10602,6 @@
             "in": "path",
             "name": "agent_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "agent_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -11187,14 +11195,6 @@
             "in": "path",
             "name": "agent_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "agent_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -12938,14 +12938,6 @@
             "in": "path",
             "name": "agent_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "agent_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -17753,10 +17745,10 @@
           },
           {
             "in": "query",
-            "name": "action_id",
+            "name": "metadata_only",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "boolean"
             }
           }
         ],
@@ -17967,14 +17959,6 @@
             "in": "path",
             "name": "command_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "command_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -20725,14 +20709,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "in": "query",
-            "name": "project_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -22767,14 +22743,6 @@
           },
           {
             "in": "query",
-            "name": "project_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
             "name": "status",
             "required": false,
             "schema": {
@@ -23057,14 +23025,6 @@
             "in": "path",
             "name": "project_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "project_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -23855,14 +23815,6 @@
             "in": "path",
             "name": "project_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "project_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -26498,14 +26450,6 @@
           },
           {
             "in": "query",
-            "name": "project_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
             "name": "page",
             "required": false,
             "schema": {
@@ -28477,14 +28421,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "in": "query",
-            "name": "repository_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -29082,14 +29018,6 @@
             "in": "path",
             "name": "repository_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "repository_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -30773,14 +30701,6 @@
           },
           {
             "in": "query",
-            "name": "repository_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
             "name": "revision",
             "required": false,
             "schema": {
@@ -31125,14 +31045,6 @@
             "in": "path",
             "name": "repository_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "repository_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -32071,14 +31983,6 @@
           },
           {
             "in": "query",
-            "name": "repository_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
             "name": "page",
             "required": false,
             "schema": {
@@ -32314,14 +32218,6 @@
             "in": "path",
             "name": "repository_id",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "repository_id",
-            "required": false,
             "schema": {
               "type": "string"
             }
@@ -33333,14 +33229,6 @@
           },
           {
             "in": "query",
-            "name": "repository_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
             "name": "page",
             "required": false,
             "schema": {
@@ -33352,6 +33240,23 @@
             "name": "page_size",
             "required": false,
             "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "format": "int64",
               "type": "integer"
             }
           }
@@ -33366,7 +33271,34 @@
                       "type": "integer"
                     },
                     "data": {
-                      "$ref": "#/components/schemas/internal.pkg.resp.PageData"
+                      "properties": {
+                        "list": {
+                          "additionalProperties": true,
+                          "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                          "type": "object"
+                        },
+                        "page": {
+                          "type": "integer"
+                        },
+                        "page_size": {
+                          "type": "integer"
+                        },
+                        "project_id": {
+                          "format": "int64",
+                          "type": "integer"
+                        },
+                        "total": {
+                          "format": "int64",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "list",
+                        "total",
+                        "page",
+                        "page_size"
+                      ],
+                      "type": "object"
                     },
                     "message": {
                       "type": "string"

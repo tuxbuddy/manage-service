@@ -939,7 +939,8 @@ func (g *generator) queryParams(t types.Type) []any {
 	var out []any
 	for i := 0; i < st.NumFields(); i++ {
 		field := st.Field(i)
-		if !field.Exported() {
+		// 路径 ID 已由 pathParams 生成，不能再伪造成可选 query 参数。
+		if !field.Exported() || lookupStructTag(st.Tag(i), "path") != "" {
 			continue
 		}
 		name := ""

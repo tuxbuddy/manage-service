@@ -32,6 +32,8 @@ struct AgentView {
     10: string last_seen_at            // 最近心跳时间（RFC3339）
     11: i64 project_id                 // 所属项目
     12: string version                 // agent 版本
+    13: optional i64 cluster_id        // 所属环境，未分配为 0
+    14: optional bool agent_installed  // 旧实例缺失该字段，不能据此放行
 }
 
 // AgentPage 节点分页结果。
@@ -47,12 +49,14 @@ struct CommandActionView {
     3: string command_name             // 命令名
     4: i64 agent_id                   // 目标节点 ID
     5: string batch_id                // 批次 ID（同一次批量下发共享）
-    6: string status                  // pending / running / success / failed / timeout
+    6: string status                  // pending / running / success / failed / timeout / unknown
     7: i32 exit_code                  // 退出码（非 0 表示失败）
     8: string output                  // 执行输出（按 max_output_bytes 截断）
     9: string error                   // 错误文案
     10: string created_at              // 创建时间（RFC3339）
     11: string finished_at             // 终态时间（RFC3339，未终结为空）
+    12: optional i64 project_id
+    13: optional bool output_truncated
 }
 
 // RepositoryView 私有软件仓库视图。
@@ -64,7 +68,8 @@ struct RepositoryView {
     5: string package_format          // rpm / deb
     6: bool enabled
     7: string published_revision      // 当前发布版本（无则空）
-    8: i64 package_count              // 包数
+    8: i64 package_count
+    9: optional i64 last_sync_at       // 最近成功任务时间，Unix 秒，未发生为 0              // 包数
 }
 
 // GetAgentResp 节点详情结果。
@@ -99,7 +104,7 @@ struct RunCommandReq {
     3: list<i64> agent_ids            // 目标节点
     4: map<string, string> values     // 参数键值（模板占位符渲染）
     5: string operator                // 操作者（审计用；服务账号标识）
-    6: string idempotency_key         // 业务幂等键（空 = 不去重）
+    6: string idempotency_key         // 保留字段；当前服务端未实现去重，禁止据此重放
 }
 
 // RunCommandResp 命令下发结果。
@@ -110,6 +115,7 @@ struct RunCommandResp {
 // GetCommandActionReq 查询单条执行记录。
 struct GetCommandActionReq {
     1: i64 action_id
+    2: optional bool metadata_only    // 轮询时不传命令、参数、错误或原始输出
 }
 
 // GetCommandActionResp 执行记录结果。
@@ -120,9 +126,10 @@ struct GetCommandActionResp {
 // ListRepositoryTaskReq 查询仓库任务记录。
 struct ListRepositoryTaskReq {
     1: i64 repository_id
-    2: string task_type               // check / sync / publish / migrate，空 = 不过滤
+    2: string task_type               // repository_check / repository_sync / repository_publish 等，空 = 不过滤
     3: i32 page
     4: i32 page_size
+    5: optional i64 project_id       // 校验仓库归属，传入时必须为正
 }
 
 // RepositoryTaskView 仓库任务视图。
@@ -131,7 +138,7 @@ struct RepositoryTaskView {
     2: i64 repository_id
     3: string task_type
     4: string status                  // pending / running / success / failed
-    5: string detail                  // 结果详情（JSON 文本）
+    5: string detail                  // 结果摘要（文本）
     6: string created_at
     7: string finished_at
 }
@@ -140,6 +147,7 @@ struct RepositoryTaskView {
 struct ListRepositoryTaskResp {
     1: i64 total
     2: list<RepositoryTaskView> items
+    3: optional i64 project_id       // 仅成功校验归属后返回
 }
 
 // GetRepositoryReq 查询仓库详情。

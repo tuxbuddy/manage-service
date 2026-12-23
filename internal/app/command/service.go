@@ -593,8 +593,17 @@ func (s *Service) ListActions(ctx context.Context, operator *model.User, project
 
 // GetAction 查询单条执行记录（含输出正文）。
 func (s *Service) GetAction(ctx context.Context, operator *model.User, actionID uint64) (*ActionView, error) {
+	return s.GetActionView(ctx, operator, actionID, false)
+}
+
+// GetActionView 复用同一授权路径，metadataOnly 用于不传递命令正文的状态轮询。
+func (s *Service) GetActionView(ctx context.Context, operator *model.User, actionID uint64, metadataOnly bool) (*ActionView, error) {
 	s.reap(ctx)
-	action, err := s.actions.GetByID(ctx, actionID)
+	load := s.actions.GetByID
+	if metadataOnly {
+		load = s.actions.GetMetadataByID
+	}
+	action, err := load(ctx, actionID)
 	if err != nil {
 		if isNotFound(err) {
 			return nil, apperrors.NotFound("command action not found")

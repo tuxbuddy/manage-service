@@ -151,7 +151,7 @@ func (h *Handler) GetCommandAction(ctx context.Context, req *manageapi.GetComman
 	if req == nil || req.ActionId <= 0 {
 		return nil, apperrors.BadRequest("action_id is required")
 	}
-	action, err := h.svc.Command.GetAction(ctx, serviceOperator(ctx, ""), uint64(req.ActionId))
+	action, err := h.svc.Command.GetActionView(ctx, serviceOperator(ctx, ""), uint64(req.ActionId), req.GetMetadataOnly())
 	if err != nil {
 		return nil, err
 	}
@@ -175,19 +175,20 @@ func (h *Handler) ListRepositoryTask(ctx context.Context, req *manageapi.ListRep
 	if req == nil || req.RepositoryId <= 0 {
 		return nil, apperrors.BadRequest("repository_id is required")
 	}
-	tasks, total, _, _, err := repoapp.Default().ListTasks(ctx, serviceOperator(ctx, ""),
-		uint64(req.RepositoryId), int(req.Page), int(req.PageSize))
+	if req.ProjectId != nil && *req.ProjectId <= 0 {
+		return nil, apperrors.BadRequest("project_id must be positive")
+	}
+	filter := repoapp.TaskFilter{ProjectID: uint64(req.GetProjectId()), Type: req.TaskType}
+	tasks, total, _, _, err := repoapp.Default().ListFilteredTasks(ctx, serviceOperator(ctx, ""),
+		uint64(req.RepositoryId), filter, int(req.Page), int(req.PageSize))
 	if err != nil {
 		return nil, err
 	}
 	items := make([]*manageapi.RepositoryTaskView, 0, len(tasks))
 	for _, t := range tasks {
-		if req.TaskType != "" && t.Type != req.TaskType {
-			continue
-		}
 		items = append(items, repositoryTaskToRPC(t))
 	}
-	return &manageapi.ListRepositoryTaskResp{Total: total, Items: items}, nil
+	return &manageapi.ListRepositoryTaskResp{Total: total, Items: items, ProjectId: req.ProjectId}, nil
 }
 
 // ObserveAgents 按明确项目和节点清单批量取样，不对缺失 ID 另做跨项目查询。

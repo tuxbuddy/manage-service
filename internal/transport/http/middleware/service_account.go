@@ -72,6 +72,7 @@ func authenticateServiceAccount(ctx context.Context, c *app.RequestContext,
 ) {
 	// 尝试限速先于查库：伪造流量到点即 429，不打唯一索引。
 	if !allowServiceAccountIP(c.ClientIP()) {
+		c.Header("Retry-After", "1")
 		resp.Fail(ctx, c, apperrors.TooManyRequests("too many api key attempts; slow down"))
 		c.Abort()
 		return
@@ -84,6 +85,7 @@ func authenticateServiceAccount(ctx context.Context, c *app.RequestContext,
 	}
 	// 成功请求按 key 限速（认证成功才消耗配额——伪造 key 挤不掉真实额度）。
 	if !allowServiceAccountRequest(sa.ID) {
+		c.Header("Retry-After", "1")
 		resp.Fail(ctx, c, apperrors.TooManyRequests("too many requests for this api key; slow down"))
 		c.Abort()
 		return

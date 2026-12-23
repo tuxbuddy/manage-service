@@ -42,19 +42,22 @@ func agentViewToRPC(v *agent.View) *manageapi.AgentView {
 	if v == nil {
 		return nil
 	}
+	clusterID := int64(v.ClusterID)
 	return &manageapi.AgentView{
-		Id:         int64(v.ID),
-		AgentUuid:  v.AgentUUID,
-		Name:       v.Hostname,
-		Hostname:   v.Hostname,
-		Ip:         v.IP,
-		OsFamily:   v.OSFamily,
-		Arch:       v.Arch,
-		Status:     v.Status,
-		Online:     v.Online == model.AgentOnline,
-		LastSeenAt: formatTime(v.LastSeenAt),
-		ProjectId:  int64(v.ProjectID),
-		Version:    v.AgentVersion,
+		Id:             int64(v.ID),
+		AgentUuid:      v.AgentUUID,
+		Name:           v.Hostname,
+		Hostname:       v.Hostname,
+		Ip:             v.IP,
+		OsFamily:       v.OSFamily,
+		Arch:           v.Arch,
+		Status:         v.Status,
+		Online:         v.Online == model.AgentOnline,
+		LastSeenAt:     formatTime(v.LastSeenAt),
+		ProjectId:      int64(v.ProjectID),
+		Version:        v.AgentVersion,
+		ClusterId:      &clusterID,
+		AgentInstalled: &v.AgentInstalled,
 	}
 }
 
@@ -63,18 +66,21 @@ func actionViewToRPC(a *command.ActionView) *manageapi.CommandActionView {
 	if a == nil {
 		return nil
 	}
+	projectID := int64(a.ProjectID)
 	return &manageapi.CommandActionView{
-		Id:          int64(a.ID),
-		CommandId:   int64(a.CommandID),
-		CommandName: a.CommandTitle,
-		AgentId:     int64(a.AgentID),
-		BatchId:     a.BatchID,
-		Status:      a.Status,
-		ExitCode:    int32(a.ExitCode),
-		Output:      a.Output,
-		Error:       a.Error,
-		CreatedAt:   formatTime(a.CreatedAt),
-		FinishedAt:  formatTimePtr(a.FinishedAt),
+		Id:              int64(a.ID),
+		CommandId:       int64(a.CommandID),
+		CommandName:     a.CommandTitle,
+		AgentId:         int64(a.AgentID),
+		BatchId:         a.BatchID,
+		Status:          a.Status,
+		ExitCode:        int32(a.ExitCode),
+		Output:          a.Output,
+		Error:           a.Error,
+		CreatedAt:       formatTime(a.CreatedAt),
+		FinishedAt:      formatTimePtr(a.FinishedAt),
+		ProjectId:       &projectID,
+		OutputTruncated: &a.OutputTruncated,
 	}
 }
 
@@ -83,7 +89,12 @@ func repositoryViewToRPC(v *repository.View) *manageapi.RepositoryView {
 	if v == nil {
 		return nil
 	}
+	var lastSync int64
+	if v.LastSyncAt != nil && !v.LastSyncAt.IsZero() {
+		lastSync = v.LastSyncAt.Unix()
+	}
 	return &manageapi.RepositoryView{
+		LastSyncAt:        &lastSync,
 		Id:                int64(v.ID),
 		ProjectId:         int64(v.ProjectID),
 		Name:              v.Name,

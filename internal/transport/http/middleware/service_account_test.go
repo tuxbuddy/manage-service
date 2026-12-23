@@ -256,11 +256,15 @@ func TestAPIKeyRateLimit(t *testing.T) {
 	okCount, limited := 0, 0
 	// 突发 30 次（IP/key 预算均为 20）：前段 200，超出 429。
 	for i := 0; i < 30; i++ {
-		code, _ := saPerform(h, http.MethodGet, "/api/v1/agents", key)
+		rec := ut.PerformRequest(h.Engine, http.MethodGet, "/api/v1/agents", nil, ut.Header{Key: APIKeyHeader, Value: key})
+		code := rec.Code
 		switch code {
 		case 200:
 			okCount++
 		case 429:
+			if string(rec.Header().Peek("Retry-After")) != "1" {
+				t.Fatal("429 missing retry budget")
+			}
 			limited++
 		default:
 			t.Fatalf("意外状态码 %d (i=%d)", code, i)

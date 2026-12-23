@@ -8,18 +8,20 @@ import (
 )
 
 type AgentView struct {
-	Id         int64  `thrift:"id,1" frugal:"1,default,i64" json:"id"`
-	AgentUuid  string `thrift:"agent_uuid,2" frugal:"2,default,string" json:"agent_uuid"`
-	Name       string `thrift:"name,3" frugal:"3,default,string" json:"name"`
-	Hostname   string `thrift:"hostname,4" frugal:"4,default,string" json:"hostname"`
-	Ip         string `thrift:"ip,5" frugal:"5,default,string" json:"ip"`
-	OsFamily   string `thrift:"os_family,6" frugal:"6,default,string" json:"os_family"`
-	Arch       string `thrift:"arch,7" frugal:"7,default,string" json:"arch"`
-	Status     string `thrift:"status,8" frugal:"8,default,string" json:"status"`
-	Online     bool   `thrift:"online,9" frugal:"9,default,bool" json:"online"`
-	LastSeenAt string `thrift:"last_seen_at,10" frugal:"10,default,string" json:"last_seen_at"`
-	ProjectId  int64  `thrift:"project_id,11" frugal:"11,default,i64" json:"project_id"`
-	Version    string `thrift:"version,12" frugal:"12,default,string" json:"version"`
+	Id             int64  `thrift:"id,1" frugal:"1,default,i64" json:"id"`
+	AgentUuid      string `thrift:"agent_uuid,2" frugal:"2,default,string" json:"agent_uuid"`
+	Name           string `thrift:"name,3" frugal:"3,default,string" json:"name"`
+	Hostname       string `thrift:"hostname,4" frugal:"4,default,string" json:"hostname"`
+	Ip             string `thrift:"ip,5" frugal:"5,default,string" json:"ip"`
+	OsFamily       string `thrift:"os_family,6" frugal:"6,default,string" json:"os_family"`
+	Arch           string `thrift:"arch,7" frugal:"7,default,string" json:"arch"`
+	Status         string `thrift:"status,8" frugal:"8,default,string" json:"status"`
+	Online         bool   `thrift:"online,9" frugal:"9,default,bool" json:"online"`
+	LastSeenAt     string `thrift:"last_seen_at,10" frugal:"10,default,string" json:"last_seen_at"`
+	ProjectId      int64  `thrift:"project_id,11" frugal:"11,default,i64" json:"project_id"`
+	Version        string `thrift:"version,12" frugal:"12,default,string" json:"version"`
+	ClusterId      *int64 `thrift:"cluster_id,13,optional" frugal:"13,optional,i64" json:"cluster_id,omitempty"`
+	AgentInstalled *bool  `thrift:"agent_installed,14,optional" frugal:"14,optional,bool" json:"agent_installed,omitempty"`
 }
 
 func NewAgentView() *AgentView {
@@ -76,6 +78,24 @@ func (p *AgentView) GetProjectId() (v int64) {
 func (p *AgentView) GetVersion() (v string) {
 	return p.Version
 }
+
+var AgentView_ClusterId_DEFAULT int64
+
+func (p *AgentView) GetClusterId() (v int64) {
+	if !p.IsSetClusterId() {
+		return AgentView_ClusterId_DEFAULT
+	}
+	return *p.ClusterId
+}
+
+var AgentView_AgentInstalled_DEFAULT bool
+
+func (p *AgentView) GetAgentInstalled() (v bool) {
+	if !p.IsSetAgentInstalled() {
+		return AgentView_AgentInstalled_DEFAULT
+	}
+	return *p.AgentInstalled
+}
 func (p *AgentView) SetId(val int64) {
 	p.Id = val
 }
@@ -112,6 +132,20 @@ func (p *AgentView) SetProjectId(val int64) {
 func (p *AgentView) SetVersion(val string) {
 	p.Version = val
 }
+func (p *AgentView) SetClusterId(val *int64) {
+	p.ClusterId = val
+}
+func (p *AgentView) SetAgentInstalled(val *bool) {
+	p.AgentInstalled = val
+}
+
+func (p *AgentView) IsSetClusterId() bool {
+	return p.ClusterId != nil
+}
+
+func (p *AgentView) IsSetAgentInstalled() bool {
+	return p.AgentInstalled != nil
+}
 
 func (p *AgentView) String() string {
 	if p == nil {
@@ -133,6 +167,8 @@ var fieldIDToName_AgentView = map[int16]string{
 	10: "last_seen_at",
 	11: "project_id",
 	12: "version",
+	13: "cluster_id",
+	14: "agent_installed",
 }
 
 type AgentPage struct {
@@ -174,17 +210,19 @@ var fieldIDToName_AgentPage = map[int16]string{
 }
 
 type CommandActionView struct {
-	Id          int64  `thrift:"id,1" frugal:"1,default,i64" json:"id"`
-	CommandId   int64  `thrift:"command_id,2" frugal:"2,default,i64" json:"command_id"`
-	CommandName string `thrift:"command_name,3" frugal:"3,default,string" json:"command_name"`
-	AgentId     int64  `thrift:"agent_id,4" frugal:"4,default,i64" json:"agent_id"`
-	BatchId     string `thrift:"batch_id,5" frugal:"5,default,string" json:"batch_id"`
-	Status      string `thrift:"status,6" frugal:"6,default,string" json:"status"`
-	ExitCode    int32  `thrift:"exit_code,7" frugal:"7,default,i32" json:"exit_code"`
-	Output      string `thrift:"output,8" frugal:"8,default,string" json:"output"`
-	Error       string `thrift:"error,9" frugal:"9,default,string" json:"error"`
-	CreatedAt   string `thrift:"created_at,10" frugal:"10,default,string" json:"created_at"`
-	FinishedAt  string `thrift:"finished_at,11" frugal:"11,default,string" json:"finished_at"`
+	Id              int64  `thrift:"id,1" frugal:"1,default,i64" json:"id"`
+	CommandId       int64  `thrift:"command_id,2" frugal:"2,default,i64" json:"command_id"`
+	CommandName     string `thrift:"command_name,3" frugal:"3,default,string" json:"command_name"`
+	AgentId         int64  `thrift:"agent_id,4" frugal:"4,default,i64" json:"agent_id"`
+	BatchId         string `thrift:"batch_id,5" frugal:"5,default,string" json:"batch_id"`
+	Status          string `thrift:"status,6" frugal:"6,default,string" json:"status"`
+	ExitCode        int32  `thrift:"exit_code,7" frugal:"7,default,i32" json:"exit_code"`
+	Output          string `thrift:"output,8" frugal:"8,default,string" json:"output"`
+	Error           string `thrift:"error,9" frugal:"9,default,string" json:"error"`
+	CreatedAt       string `thrift:"created_at,10" frugal:"10,default,string" json:"created_at"`
+	FinishedAt      string `thrift:"finished_at,11" frugal:"11,default,string" json:"finished_at"`
+	ProjectId       *int64 `thrift:"project_id,12,optional" frugal:"12,optional,i64" json:"project_id,omitempty"`
+	OutputTruncated *bool  `thrift:"output_truncated,13,optional" frugal:"13,optional,bool" json:"output_truncated,omitempty"`
 }
 
 func NewCommandActionView() *CommandActionView {
@@ -237,6 +275,24 @@ func (p *CommandActionView) GetCreatedAt() (v string) {
 func (p *CommandActionView) GetFinishedAt() (v string) {
 	return p.FinishedAt
 }
+
+var CommandActionView_ProjectId_DEFAULT int64
+
+func (p *CommandActionView) GetProjectId() (v int64) {
+	if !p.IsSetProjectId() {
+		return CommandActionView_ProjectId_DEFAULT
+	}
+	return *p.ProjectId
+}
+
+var CommandActionView_OutputTruncated_DEFAULT bool
+
+func (p *CommandActionView) GetOutputTruncated() (v bool) {
+	if !p.IsSetOutputTruncated() {
+		return CommandActionView_OutputTruncated_DEFAULT
+	}
+	return *p.OutputTruncated
+}
 func (p *CommandActionView) SetId(val int64) {
 	p.Id = val
 }
@@ -270,6 +326,20 @@ func (p *CommandActionView) SetCreatedAt(val string) {
 func (p *CommandActionView) SetFinishedAt(val string) {
 	p.FinishedAt = val
 }
+func (p *CommandActionView) SetProjectId(val *int64) {
+	p.ProjectId = val
+}
+func (p *CommandActionView) SetOutputTruncated(val *bool) {
+	p.OutputTruncated = val
+}
+
+func (p *CommandActionView) IsSetProjectId() bool {
+	return p.ProjectId != nil
+}
+
+func (p *CommandActionView) IsSetOutputTruncated() bool {
+	return p.OutputTruncated != nil
+}
 
 func (p *CommandActionView) String() string {
 	if p == nil {
@@ -290,6 +360,8 @@ var fieldIDToName_CommandActionView = map[int16]string{
 	9:  "error",
 	10: "created_at",
 	11: "finished_at",
+	12: "project_id",
+	13: "output_truncated",
 }
 
 type RepositoryView struct {
@@ -301,6 +373,7 @@ type RepositoryView struct {
 	Enabled           bool   `thrift:"enabled,6" frugal:"6,default,bool" json:"enabled"`
 	PublishedRevision string `thrift:"published_revision,7" frugal:"7,default,string" json:"published_revision"`
 	PackageCount      int64  `thrift:"package_count,8" frugal:"8,default,i64" json:"package_count"`
+	LastSyncAt        *int64 `thrift:"last_sync_at,9,optional" frugal:"9,optional,i64" json:"last_sync_at,omitempty"`
 }
 
 func NewRepositoryView() *RepositoryView {
@@ -341,6 +414,15 @@ func (p *RepositoryView) GetPublishedRevision() (v string) {
 func (p *RepositoryView) GetPackageCount() (v int64) {
 	return p.PackageCount
 }
+
+var RepositoryView_LastSyncAt_DEFAULT int64
+
+func (p *RepositoryView) GetLastSyncAt() (v int64) {
+	if !p.IsSetLastSyncAt() {
+		return RepositoryView_LastSyncAt_DEFAULT
+	}
+	return *p.LastSyncAt
+}
 func (p *RepositoryView) SetId(val int64) {
 	p.Id = val
 }
@@ -365,6 +447,13 @@ func (p *RepositoryView) SetPublishedRevision(val string) {
 func (p *RepositoryView) SetPackageCount(val int64) {
 	p.PackageCount = val
 }
+func (p *RepositoryView) SetLastSyncAt(val *int64) {
+	p.LastSyncAt = val
+}
+
+func (p *RepositoryView) IsSetLastSyncAt() bool {
+	return p.LastSyncAt != nil
+}
 
 func (p *RepositoryView) String() string {
 	if p == nil {
@@ -382,6 +471,7 @@ var fieldIDToName_RepositoryView = map[int16]string{
 	6: "enabled",
 	7: "published_revision",
 	8: "package_count",
+	9: "last_sync_at",
 }
 
 type GetAgentResp struct {
@@ -667,7 +757,8 @@ var fieldIDToName_RunCommandResp = map[int16]string{
 }
 
 type GetCommandActionReq struct {
-	ActionId int64 `thrift:"action_id,1" frugal:"1,default,i64" json:"action_id"`
+	ActionId     int64 `thrift:"action_id,1" frugal:"1,default,i64" json:"action_id"`
+	MetadataOnly *bool `thrift:"metadata_only,2,optional" frugal:"2,optional,bool" json:"metadata_only,omitempty"`
 }
 
 func NewGetCommandActionReq() *GetCommandActionReq {
@@ -680,8 +771,24 @@ func (p *GetCommandActionReq) InitDefault() {
 func (p *GetCommandActionReq) GetActionId() (v int64) {
 	return p.ActionId
 }
+
+var GetCommandActionReq_MetadataOnly_DEFAULT bool
+
+func (p *GetCommandActionReq) GetMetadataOnly() (v bool) {
+	if !p.IsSetMetadataOnly() {
+		return GetCommandActionReq_MetadataOnly_DEFAULT
+	}
+	return *p.MetadataOnly
+}
 func (p *GetCommandActionReq) SetActionId(val int64) {
 	p.ActionId = val
+}
+func (p *GetCommandActionReq) SetMetadataOnly(val *bool) {
+	p.MetadataOnly = val
+}
+
+func (p *GetCommandActionReq) IsSetMetadataOnly() bool {
+	return p.MetadataOnly != nil
 }
 
 func (p *GetCommandActionReq) String() string {
@@ -693,6 +800,7 @@ func (p *GetCommandActionReq) String() string {
 
 var fieldIDToName_GetCommandActionReq = map[int16]string{
 	1: "action_id",
+	2: "metadata_only",
 }
 
 type GetCommandActionResp struct {
@@ -738,6 +846,7 @@ type ListRepositoryTaskReq struct {
 	TaskType     string `thrift:"task_type,2" frugal:"2,default,string" json:"task_type"`
 	Page         int32  `thrift:"page,3" frugal:"3,default,i32" json:"page"`
 	PageSize     int32  `thrift:"page_size,4" frugal:"4,default,i32" json:"page_size"`
+	ProjectId    *int64 `thrift:"project_id,5,optional" frugal:"5,optional,i64" json:"project_id,omitempty"`
 }
 
 func NewListRepositoryTaskReq() *ListRepositoryTaskReq {
@@ -762,6 +871,15 @@ func (p *ListRepositoryTaskReq) GetPage() (v int32) {
 func (p *ListRepositoryTaskReq) GetPageSize() (v int32) {
 	return p.PageSize
 }
+
+var ListRepositoryTaskReq_ProjectId_DEFAULT int64
+
+func (p *ListRepositoryTaskReq) GetProjectId() (v int64) {
+	if !p.IsSetProjectId() {
+		return ListRepositoryTaskReq_ProjectId_DEFAULT
+	}
+	return *p.ProjectId
+}
 func (p *ListRepositoryTaskReq) SetRepositoryId(val int64) {
 	p.RepositoryId = val
 }
@@ -773,6 +891,13 @@ func (p *ListRepositoryTaskReq) SetPage(val int32) {
 }
 func (p *ListRepositoryTaskReq) SetPageSize(val int32) {
 	p.PageSize = val
+}
+func (p *ListRepositoryTaskReq) SetProjectId(val *int64) {
+	p.ProjectId = val
+}
+
+func (p *ListRepositoryTaskReq) IsSetProjectId() bool {
+	return p.ProjectId != nil
 }
 
 func (p *ListRepositoryTaskReq) String() string {
@@ -787,6 +912,7 @@ var fieldIDToName_ListRepositoryTaskReq = map[int16]string{
 	2: "task_type",
 	3: "page",
 	4: "page_size",
+	5: "project_id",
 }
 
 type RepositoryTaskView struct {
@@ -873,8 +999,9 @@ var fieldIDToName_RepositoryTaskView = map[int16]string{
 }
 
 type ListRepositoryTaskResp struct {
-	Total int64                 `thrift:"total,1" frugal:"1,default,i64" json:"total"`
-	Items []*RepositoryTaskView `thrift:"items,2" frugal:"2,default,list<RepositoryTaskView>" json:"items"`
+	Total     int64                 `thrift:"total,1" frugal:"1,default,i64" json:"total"`
+	Items     []*RepositoryTaskView `thrift:"items,2" frugal:"2,default,list<RepositoryTaskView>" json:"items"`
+	ProjectId *int64                `thrift:"project_id,3,optional" frugal:"3,optional,i64" json:"project_id,omitempty"`
 }
 
 func NewListRepositoryTaskResp() *ListRepositoryTaskResp {
@@ -891,11 +1018,27 @@ func (p *ListRepositoryTaskResp) GetTotal() (v int64) {
 func (p *ListRepositoryTaskResp) GetItems() (v []*RepositoryTaskView) {
 	return p.Items
 }
+
+var ListRepositoryTaskResp_ProjectId_DEFAULT int64
+
+func (p *ListRepositoryTaskResp) GetProjectId() (v int64) {
+	if !p.IsSetProjectId() {
+		return ListRepositoryTaskResp_ProjectId_DEFAULT
+	}
+	return *p.ProjectId
+}
 func (p *ListRepositoryTaskResp) SetTotal(val int64) {
 	p.Total = val
 }
 func (p *ListRepositoryTaskResp) SetItems(val []*RepositoryTaskView) {
 	p.Items = val
+}
+func (p *ListRepositoryTaskResp) SetProjectId(val *int64) {
+	p.ProjectId = val
+}
+
+func (p *ListRepositoryTaskResp) IsSetProjectId() bool {
+	return p.ProjectId != nil
 }
 
 func (p *ListRepositoryTaskResp) String() string {
@@ -908,6 +1051,7 @@ func (p *ListRepositoryTaskResp) String() string {
 var fieldIDToName_ListRepositoryTaskResp = map[int16]string{
 	1: "total",
 	2: "items",
+	3: "project_id",
 }
 
 type GetRepositoryReq struct {
