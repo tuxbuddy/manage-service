@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -30,8 +31,30 @@ type oidcDiscoveryDocument struct {
 	Issuer                string `json:"issuer"`
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
+	UserinfoEndpoint      string `json:"userinfo_endpoint"`
 	JWKSURI               string `json:"jwks_uri"`
 	EndSessionEndpoint    string `json:"end_session_endpoint"`
+
+	ResponseTypesSupported            []string `json:"response_types_supported"`
+	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
+	IDTokenSigningAlgValuesSupported  []string `json:"id_token_signing_alg_values_supported"`
+	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
+}
+
+// validOIDCEndpoint 校验 discovery 返回的端点地址是绝对 http(s) URL（无凭据/片段）。
+func validOIDCEndpoint(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && validOIDCURL(u)
+}
+
+// containsString 报告 list 是否含 want（逐字匹配，大小写敏感）。
+func containsString(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }
 
 // oidcRPProvider 缓存 discovery 结果与 JWKS 验签器。
@@ -81,10 +104,33 @@ func newOIDCProvider(ctx context.Context, issuerURL string) (*oidcRPProvider, er
 	if doc.Issuer != issuer {
 		return nil, fmt.Errorf("oidc discovery issuer mismatch: configured %q, discovered %q", issuer, doc.Issuer)
 	}
-	if strings.TrimSpace(doc.AuthorizationEndpoint) == "" ||
-		strings.TrimSpace(doc.TokenEndpoint) == "" ||
-		strings.TrimSpace(doc.JWKSURI) == "" {
-		return nil, fmt.Errorf("oidc discovery missing required endpoint (authorization/token/jwks)")
+	for name, ep := range map[string]string{
+		"authorization_endpoint": doc.AuthorizationEndpoint,
+		"token_endpoint":         doc.TokenEndpoint,
+		"userinfo_endpoint":      doc.UserinfoEndpoint,
+		"jwks_uri":               doc.JWKSURI,
+	} {
+		if !validOIDCEndpoint(ep) {
+			return nil, fmt.Errorf("oidc discovery missing or invalid %s", name)
+		}
+	}
+	if doc.EndSessionEndpoint != "" && !validOIDCEndpoint(doc.EndSessionEndpoint) {
+		return nil, fmt.Errorf("oidc discovery invalid end_session_endpoint")
+	}
+	// 严格 OIDC：只接受授权码 + PKCE S256 + RS256 id_token 的 IdP（zeus 对接标准 §2）。
+	if !containsString(doc.ResponseTypesSupported, "code") {
+		return nil, fmt.Errorf("oidc discovery does not advertise response_type=code")
+	}
+	if !containsString(doc.CodeChallengeMethodsSupported, "S256") {
+		return nil, fmt.Errorf("oidc discovery does not advertise PKCE S256")
+	}
+	if !containsString(doc.IDTokenSigningAlgValuesSupported, "RS256") {
+		return nil, fmt.Errorf("oidc discovery does not advertise RS256 id_token")
+	}
+	if len(doc.TokenEndpointAuthMethodsSupported) > 0 &&
+		!containsString(doc.TokenEndpointAuthMethodsSupported, "client_secret_basic") &&
+		!containsString(doc.TokenEndpointAuthMethodsSupported, "client_secret_post") {
+		return nil, fmt.Errorf("oidc discovery token endpoint does not support client_secret_basic/post")
 	}
 	verifier, err := jwks.NewJWKSVerifier(doc.JWKSURI, jwks.WithHTTPClient(oidcHTTPClient))
 	if err != nil {

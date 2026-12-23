@@ -60,6 +60,8 @@ type SessionMeta struct {
 	OIDCSub    string
 	OIDCSID    string
 	TokenJTI   string
+	// OIDCIDToken 登录时签发的 id_token（仅 Source=oidc；落库前加密）。
+	OIDCIDToken string
 }
 
 // cachedSessionJWT 会话级复用的短命 JWT（#100 子项 2）：Cookie 模式此前
@@ -217,7 +219,7 @@ func (s *Service) CreateSession(userID uint64, metas ...SessionMeta) (*Session, 
 	}
 	if meta.Source != model.SessionSourceOIDC {
 		// 非 OIDC 会话不携带 OIDC 元数据，避免 back-channel 误匹配。
-		meta.OIDCIssuer, meta.OIDCSub, meta.OIDCSID, meta.TokenJTI = "", "", "", ""
+		meta.OIDCIssuer, meta.OIDCSub, meta.OIDCSID, meta.TokenJTI, meta.OIDCIDToken = "", "", "", "", ""
 	}
 	sid, err := randomToken()
 	if err != nil {
@@ -227,18 +229,25 @@ func (s *Service) CreateSession(userID uint64, metas ...SessionMeta) (*Session, 
 	if err != nil {
 		return nil, apperrors.New(apperrors.CodeInternalError, "generate csrf token failed")
 	}
+	sealedIDToken := ""
+	if meta.Source == model.SessionSourceOIDC && meta.OIDCIDToken != "" {
+		if sealedIDToken, err = s.sealSessionIDToken(sid, meta.OIDCIDToken); err != nil {
+			return nil, apperrors.New(apperrors.CodeInternalError, "seal oidc id_token failed")
+		}
+	}
 	now := time.Now()
 	rec := &model.UserSession{
-		ID:         sid,
-		UserID:     userID,
-		CSRFToken:  csrf,
-		Source:     meta.Source,
-		OIDCIssuer: meta.OIDCIssuer,
-		OIDCSub:    meta.OIDCSub,
-		OIDCSID:    meta.OIDCSID,
-		TokenJTI:   meta.TokenJTI,
-		CreatedAt:  now,
-		LastSeenAt: now,
+		ID:          sid,
+		UserID:      userID,
+		CSRFToken:   csrf,
+		Source:      meta.Source,
+		OIDCIssuer:  meta.OIDCIssuer,
+		OIDCSub:     meta.OIDCSub,
+		OIDCSID:     meta.OIDCSID,
+		TokenJTI:    meta.TokenJTI,
+		OIDCIDToken: sealedIDToken,
+		CreatedAt:   now,
+		LastSeenAt:  now,
 	}
 	if err := s.sessionRepo.Create(context.Background(), rec); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create session failed", err)
@@ -296,6 +305,16 @@ func (s *Service) ValidateSession(ctx context.Context, sid string) (*Session, *m
 		return nil, nil, apperrors.Forbidden("user is disabled")
 	}
 	return sessionFromRecord(rec, now), user, nil
+}
+
+// BrowserSession 读取当前浏览器的登录方法与会话视图（不续期），供状态查询与
+// 登出 hint 读取；无效/过期返回 nil。
+func (s *Service) BrowserSession(ctx context.Context, id string) (*Session, error) {
+	row, err := s.browserSessionRow(ctx, id)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	return sessionFromRecord(row, row.LastSeenAt), nil
 }
 
 // RevokeSession 吊销会话（登出/服务端踢出）；幂等，未知 ID 静默成功。

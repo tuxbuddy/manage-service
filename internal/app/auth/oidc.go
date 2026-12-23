@@ -35,6 +35,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -178,6 +180,10 @@ func (s *Service) OIDCEnabled() bool {
 		strings.TrimSpace(s.oidc.ClientID) == "" || strings.TrimSpace(s.oidc.ClientSecret) == "" {
 		return false
 	}
+	// 授权范围必须显式含 openid（严格 OIDC 无默认 scope 补值）。
+	if !containsString(s.oidcScopes(), "openid") {
+		return false
+	}
 	issuer, err := url.Parse(strings.TrimSpace(s.oidc.IssuerURL))
 	if err != nil || issuer.RawQuery != "" || !validOIDCURL(issuer) {
 		return false
@@ -192,6 +198,21 @@ func (s *Service) OIDCEnabled() bool {
 		}
 	}
 	return false
+}
+
+// oidcScopes 返回生效授权范围（未配置时缺省 openid profile email；去空白项）。
+// 请求 scope 必须显式含 openid，不依赖 IdP 补值。
+func (s *Service) oidcScopes() []string {
+	if len(s.oidc.Scopes) == 0 {
+		return []string{"openid", "profile", "email"}
+	}
+	out := make([]string, 0, len(s.oidc.Scopes))
+	for _, sc := range s.oidc.Scopes {
+		if v := strings.TrimSpace(sc); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // OIDCLoginRedirect 登录成功后的浏览器跳转目标（hash 路由站内路径，缺省
@@ -215,6 +236,16 @@ func SanitizeReturnTo(raw string) string {
 		if r < 0x20 || r == 0x7f {
 			return ""
 		}
+	}
+	// 与前端 sanitizeReturnTo 同口径：排除登录与 SSO 过渡页，避免回跳重新发起授权。
+	path := v
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	lp := strings.ToLower(path)
+	if lp == "/login" || strings.HasPrefix(lp, "/login/") || lp == "/manage/login" || strings.HasPrefix(lp, "/manage/login/") ||
+		lp == "/manage/sso" || strings.HasPrefix(lp, "/manage/sso/") {
+		return ""
 	}
 	return v
 }
@@ -270,6 +301,86 @@ func (s *Service) resolveRedirectURI(requestOrigin string) (string, error) {
 	return "", apperrors.BadRequest("redirect origin not allowed")
 }
 
+// oidcSessionTokenAAD 会话内 id_token 密文的 AES-GCM AAD 域分隔。
+const oidcSessionTokenAAD = "manage-service/oidc-session-idtoken/v1"
+
+// oidcSessionTokenAEAD 由服务共享密钥派生会话 id_token 的加密密钥（多副本可解密）。
+func (s *Service) oidcSessionTokenAEAD() (cipher.AEAD, error) {
+	key := sha256.Sum256(append(append([]byte{}, s.secret...), []byte(oidcSessionTokenAAD)...))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+// sealSessionIDToken 加密会话关联的 id_token（AAD 绑定会话 ID，防跨会话挪用以伪造 hint）。
+func (s *Service) sealSessionIDToken(sessionID, raw string) (string, error) {
+	aead, err := s.oidcSessionTokenAEAD()
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	sealed := aead.Seal(nonce, nonce, []byte(raw), []byte(oidcSessionTokenAAD+"\x00"+sessionID))
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+// openSessionIDToken 解密会话关联的 id_token；缺失/篡改/跨会话一律返回空串。
+func (s *Service) openSessionIDToken(sessionID, sealed string) string {
+	if sessionID == "" || sealed == "" || len(sealed) > 16384 {
+		return ""
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(sealed)
+	if err != nil {
+		return ""
+	}
+	aead, err := s.oidcSessionTokenAEAD()
+	if err != nil || len(raw) < aead.NonceSize()+aead.Overhead() {
+		return ""
+	}
+	nonce, ct := raw[:aead.NonceSize()], raw[aead.NonceSize():]
+	plain, err := aead.Open(nil, nonce, ct, []byte(oidcSessionTokenAAD+"\x00"+sessionID))
+	if err != nil {
+		return ""
+	}
+	return string(plain)
+}
+
+// browserSessionRow 返回当前浏览器有效会话的数据库行（不续期）；不存在/超时返回 nil。
+func (s *Service) browserSessionRow(ctx context.Context, id string) (*model.UserSession, error) {
+	if !s.CookieSessionsEnabled() || id == "" {
+		return nil, nil
+	}
+	row, err := s.sessionRepo.Get(ctx, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	if row.ID != id || now.Sub(row.CreatedAt) > s.cookie.maxAbs || now.Sub(row.LastSeenAt) > s.cookie.idle {
+		return nil, nil
+	}
+	return row, nil
+}
+
+// OIDCLogoutIDToken 取出该浏览器 OIDC 会话保存的 id_token（RP-Initiated Logout 的
+// id_token_hint）。非 OIDC 会话、issuer 不符或密文不可解一律返回空串。
+func (s *Service) OIDCLogoutIDToken(ctx context.Context, id string) string {
+	row, err := s.browserSessionRow(ctx, id)
+	if err != nil || row == nil || row.Source != model.SessionSourceOIDC || row.OIDCIDToken == "" {
+		return ""
+	}
+	if !s.MatchesOIDCIssuer(row.OIDCIssuer) {
+		return ""
+	}
+	return s.openSessionIDToken(row.ID, row.OIDCIDToken)
+}
+
 // OIDCStatus 返回给前端的登录入口形态（GET /api/v1/auth/oidc/status）。
 func (s *Service) OIDCStatus(requestOrigin string) map[string]any {
 	enabled := s.OIDCEnabled()
@@ -300,10 +411,7 @@ func (s *Service) oidcStack(ctx context.Context) (*oidcRPProvider, *oauth2.Confi
 		return nil, nil, oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError,
 			"oidc discovery failed", err))
 	}
-	scopes := s.oidc.Scopes
-	if len(scopes) == 0 {
-		scopes = []string{"openid", "profile", "email"}
-	}
+	scopes := s.oidcScopes()
 	cfg = &oauth2.Config{
 		ClientID:     s.oidc.ClientID,
 		ClientSecret: s.oidc.ClientSecret,
@@ -375,6 +483,8 @@ type OIDCCallbackResult struct {
 	Token    string
 	Meta     TokenMeta
 	ReturnTo string
+	// OIDCIDToken IdP 签发的 id_token 原文，仅用于会话内加密保存作登出 hint。
+	OIDCIDToken string
 }
 
 // OIDCCallback 兼容包装：只返回 View/Token/TokenMeta（旧调用方与测试）。
@@ -442,6 +552,10 @@ func (s *Service) OIDCCallbackResult(ctx context.Context, code, state, sealedSta
 	if got, _ := claims["nonce"].(string); got == "" || got != rec.Nonce {
 		return res, oidcError(OIDCErrIDTokenInvalid, apperrors.Unauthorized("nonce mismatch"))
 	}
+	// zeus 对接标准 §4.1.5：用 UserInfo 核对 sub 与 ID Token 一致（令牌只留后端）。
+	if err := s.verifyUserInfoSub(ctx, provider.discovery.UserinfoEndpoint, token.AccessToken, verified.Subject); err != nil {
+		return res, err
+	}
 	issuer := verified.Issuer
 	if issuer == "" {
 		issuer, _ = claims["iss"].(string)
@@ -457,8 +571,42 @@ func (s *Service) OIDCCallbackResult(ctx context.Context, code, state, sealedSta
 		return res, oidcError(OIDCErrInternal, apperrors.New(apperrors.CodeInternalError, "issue token failed"))
 	}
 	meta.OIDCIssuer, meta.OIDCSub, meta.OIDCSID = issuer, verified.Subject, sid
-	res.View, res.Token, res.Meta = toView(user), tokenStr, meta
+	res.View, res.Token, res.Meta, res.OIDCIDToken = toView(user), tokenStr, meta, rawIDToken
 	return res, nil
+}
+
+// verifyUserInfoSub 调用 OIDC UserInfo（Bearer access_token）并核对 sub 与 ID Token 一致
+// （zeus 对接标准 §4.1 步骤 5）。网络/非 200/解析失败 → provider_unavailable；
+// sub 不一致 → id_token_invalid（不建立会话）。原始细节只进服务端日志，不外泄给浏览器。
+func (s *Service) verifyUserInfoSub(ctx context.Context, endpoint, accessToken, expectedSub string) error {
+	if strings.TrimSpace(accessToken) == "" {
+		return oidcError(OIDCErrExchangeFailed, apperrors.Unauthorized("oidc token response missing access_token"))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError, "oidc userinfo request build failed", err))
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Accept", "application/json")
+	resp, err := oidcHTTPClient.Do(req)
+	if err != nil {
+		return oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError, "oidc userinfo request failed", err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return oidcError(OIDCErrProviderUnavailable, apperrors.New(apperrors.CodeInternalError, "oidc userinfo unavailable"))
+	}
+	var info struct {
+		Sub string `json:"sub"`
+	}
+	if err := json.Unmarshal(body, &info); err != nil {
+		return oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError, "oidc userinfo decode failed", err))
+	}
+	if subtle.ConstantTimeCompare([]byte(info.Sub), []byte(expectedSub)) != 1 {
+		return oidcError(OIDCErrIDTokenInvalid, apperrors.Unauthorized("oidc userinfo sub mismatch"))
+	}
+	return nil
 }
 
 // OIDCStateReturnTo 从已验真的加密 state Cookie 中取出回跳路径（不改动 Cookie）；

@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -32,29 +31,26 @@ func TestOIDCStateCookieNameFor(t *testing.T) {
 	}
 }
 
-// TestOIDCLogoutStart zeus endsession 地址：带 client_id / state 与无 fragment
-// 的 post_logout_redirect_uri（同源推导为登出中转端点）。
+// TestOIDCLogoutStart RP-Initiated Logout：标准 POST 表单携带 id_token_hint
+// （旧会话无 hint 时回退 client_id）与无 fragment 的 post_logout_redirect_uri。
 func TestOIDCLogoutStart(t *testing.T) {
 	m := newMockOIDCProvider(t)
 	s := newOIDCTestService(t, m, nil)
 	ctx := context.Background()
 
-	raw, state, err := s.OIDCLogoutStart(ctx, "http://localhost")
+	// 无 hint（旧会话/本地口令会话）→ 回退 client_id。
+	p, err := s.OIDCLogoutStart(ctx, "http://localhost", "")
 	if err != nil {
 		t.Fatalf("logout start: %v", err)
 	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		t.Fatalf("parse logout url: %v", err)
+	if p.EndSessionEndpoint != m.issuer+"/endsession" {
+		t.Fatalf("logout endpoint = %q, want discovery end_session_endpoint", p.EndSessionEndpoint)
 	}
-	if !strings.HasSuffix(u.Path, "/endsession") {
-		t.Fatalf("logout endpoint = %q, want discovery end_session_endpoint", raw)
+	if p.Form.Get("client_id") != mockClientID || p.Form.Get("id_token_hint") != "" ||
+		p.State == "" || p.Form.Get("state") != p.State {
+		t.Fatalf("logout form = %v, want client_id + state", p.Form)
 	}
-	q := u.Query()
-	if q.Get("client_id") != mockClientID || q.Get("state") == "" || q.Get("state") != state {
-		t.Fatalf("logout query = %v, want client_id + state", q)
-	}
-	postLogout := q.Get("post_logout_redirect_uri")
+	postLogout := p.Form.Get("post_logout_redirect_uri")
 	want := "http://localhost/api/v1/auth/oidc/logout/callback"
 	if postLogout != want {
 		t.Fatalf("post_logout_redirect_uri = %q, want %q", postLogout, want)
@@ -62,25 +58,61 @@ func TestOIDCLogoutStart(t *testing.T) {
 	if strings.Contains(postLogout, "#") {
 		t.Fatal("post_logout_redirect_uri must not contain fragment")
 	}
-	if q.Get("id_token_hint") != "" {
-		t.Fatal("current flow has no id_token_hint; must not put one in URL")
+
+	// 有 hint（会话内保存的 id_token）→ 只提交 id_token_hint（标准 §4.3，不进 URL）。
+	p2, err := s.OIDCLogoutStart(ctx, "http://localhost", "header.payload.sig")
+	if err != nil {
+		t.Fatalf("logout start with hint: %v", err)
+	}
+	if p2.Form.Get("id_token_hint") != "header.payload.sig" || p2.Form.Get("client_id") != "" {
+		t.Fatalf("logout form with hint = %v", p2.Form)
 	}
 
 	// 显式配置优先。
 	s.oidc.PostLogoutRedirectURL = "https://console.example.com/custom/logout-cb"
-	raw2, _, err := s.OIDCLogoutStart(ctx, "http://localhost")
+	p3, err := s.OIDCLogoutStart(ctx, "http://localhost", "")
 	if err != nil {
 		t.Fatalf("logout start explicit: %v", err)
 	}
-	u2, _ := url.Parse(raw2)
-	if got := u2.Query().Get("post_logout_redirect_uri"); got != "https://console.example.com/custom/logout-cb" {
+	if got := p3.Form.Get("post_logout_redirect_uri"); got != "https://console.example.com/custom/logout-cb" {
 		t.Fatalf("explicit post_logout_redirect_uri = %q", got)
 	}
 
 	// 带 fragment 的配置被拒绝（zeus 不接受 `#`）。
 	s.oidc.PostLogoutRedirectURL = "http://localhost/#/manage/login"
-	if _, _, err := s.OIDCLogoutStart(ctx, "http://localhost"); err == nil {
+	if _, err := s.OIDCLogoutStart(ctx, "http://localhost", ""); err == nil {
 		t.Fatal("fragment-bearing post_logout_redirect_uri must be rejected")
+	}
+}
+
+// TestOIDCLogoutStateCookieNameFor 并发退出隔离：不同 state 派生不同 Cookie 名。
+func TestOIDCLogoutStateCookieNameFor(t *testing.T) {
+	a, b := OIDCLogoutStateCookieNameFor("st-a"), OIDCLogoutStateCookieNameFor("st-b")
+	if a == b || !strings.HasPrefix(a, OIDCLogoutStateCookieName+"_") {
+		t.Fatalf("cookie names must derive from state: %q %q", a, b)
+	}
+	if OIDCLogoutStateCookieNameFor("") != OIDCLogoutStateCookieName {
+		t.Fatal("empty state falls back to legacy cookie name")
+	}
+}
+
+// TestOIDCSessionIDTokenEncrypted：id_token 落库为密文（AAD 绑定会话 ID），
+// 跨会话挪用的密文解密失败。
+func TestOIDCSessionIDTokenEncrypted(t *testing.T) {
+	m := newMockOIDCProvider(t)
+	s := newOIDCTestService(t, m, nil)
+	sealed, err := s.sealSessionIDToken("sess-a", "raw.id.token")
+	if err != nil || sealed == "" || strings.Contains(sealed, "raw.id.token") || strings.Contains(sealed, "eyJ") {
+		t.Fatalf("id_token must be sealed at rest: %q err=%v", sealed, err)
+	}
+	if got := s.openSessionIDToken("sess-a", sealed); got != "raw.id.token" {
+		t.Fatalf("open own sealed token = %q", got)
+	}
+	if got := s.openSessionIDToken("sess-b", sealed); got != "" {
+		t.Fatal("sealed token from another session must not open")
+	}
+	if got := s.openSessionIDToken("sess-a", sealed+"x"); got != "" {
+		t.Fatal("tampered ciphertext must not open")
 	}
 }
 
@@ -119,17 +151,16 @@ func TestOIDCLogoutUsesAllowedOrigin(t *testing.T) {
 	})
 	ctx := context.Background()
 	for _, origin := range s.oidc.PublicOrigins {
-		raw, _, err := s.OIDCLogoutStart(ctx, origin)
+		p, err := s.OIDCLogoutStart(ctx, origin, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		u, err := url.Parse(raw)
-		if err != nil || u.Query().Get("post_logout_redirect_uri") != origin+"/api/v1/auth/oidc/logout/callback" {
-			t.Fatalf("unexpected logout redirect: %s (%v)", raw, err)
+		if got := p.Form.Get("post_logout_redirect_uri"); got != origin+"/api/v1/auth/oidc/logout/callback" {
+			t.Fatalf("unexpected logout redirect form: %q", got)
 		}
 	}
 	for _, origin := range []string{"", "https://unregistered.example.test"} {
-		if _, _, err := s.OIDCLogoutStart(ctx, origin); err == nil {
+		if _, err := s.OIDCLogoutStart(ctx, origin, ""); err == nil {
 			t.Errorf("accepted origin %q", origin)
 		}
 	}
@@ -147,6 +178,7 @@ func TestOIDCIncompleteConfiguration(t *testing.T) {
 			c.RedirectURL = ""
 			c.PublicOrigins = []string{"https://example.org/path"}
 		},
+		"no openid scope": func(c *conf.AuthOIDCConfig) { c.Scopes = []string{"profile", "email"} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s.oidc = base
@@ -155,6 +187,60 @@ func TestOIDCIncompleteConfiguration(t *testing.T) {
 				t.Fatal("invalid configuration advertised as enabled")
 			}
 		})
+	}
+}
+
+// TestOIDCUserInfoSubChecked：UserInfo sub 与 id_token 不一致时拒绝登录（不建立会话）。
+func TestOIDCUserInfoSubChecked(t *testing.T) {
+	ctx := context.Background()
+	m := newMockOIDCProvider(t)
+	s := newOIDCTestService(t, m, nil)
+	m.userinfoSub = "other-user"
+	state, sealed := startOIDCFlow(t, s, m, nil)
+	res, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed)
+	if OIDCErrorCode(err) != OIDCErrIDTokenInvalid || res == nil || res.View != nil {
+		t.Fatalf("userinfo sub mismatch res=%v err=%v code=%q, want %q without session", res, err, OIDCErrorCode(err), OIDCErrIDTokenInvalid)
+	}
+	// 正常一致路径已在既有登录流程用例覆盖；显式断言 sub 一致可用。
+	m2 := newMockOIDCProvider(t)
+	s2 := newOIDCTestService(t, m2, nil)
+	state2, sealed2 := startOIDCFlow(t, s2, m2, nil)
+	if res2, err := s2.OIDCCallbackResult(ctx, "valid-code", state2, sealed2); err != nil || res2.View == nil {
+		t.Fatalf("userinfo sub match should pass: %v", err)
+	}
+}
+
+// TestOIDCDiscoveryRequiresStrictMetadata：discovery 缺 response_type=code / PKCE S256 /
+// RS256 / userinfo 端点时 fail-closed（provider_unavailable）。
+func TestOIDCDiscoveryRequiresStrictMetadata(t *testing.T) {
+	for name, mutate := range map[string]func(map[string]any){
+		"no code":     func(d map[string]any) { d["response_types_supported"] = []string{"token"} },
+		"no S256":     func(d map[string]any) { d["code_challenge_methods_supported"] = []string{"plain"} },
+		"no RS256":    func(d map[string]any) { d["id_token_signing_alg_values_supported"] = []string{"HS256"} },
+		"no userinfo": func(d map[string]any) { delete(d, "userinfo_endpoint") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMockOIDCProvider(t)
+			m.mutateDoc = mutate
+			s := newOIDCTestService(t, m, nil)
+			if _, _, _, err := s.OIDCAuthorizeURL(context.Background()); OIDCErrorCode(err) != OIDCErrProviderUnavailable {
+				t.Fatalf("err=%v code=%q, want provider_unavailable", err, OIDCErrorCode(err))
+			}
+		})
+	}
+}
+
+// TestSanitizeReturnToExcludesLoginAndSSO：后端与前端同口径排除登录与 SSO 过渡页。
+func TestSanitizeReturnToExcludesLoginAndSSO(t *testing.T) {
+	for _, in := range []string{"/manage/login", "/manage/login?redirect=x", "/manage/sso/redirect?redirect=/manage", "/manage/sso/callback", "/login"} {
+		if got := SanitizeReturnTo(in); got != "" {
+			t.Errorf("SanitizeReturnTo(%q) = %q, want empty", in, got)
+		}
+	}
+	for _, in := range []string{"/manage/workbench", "/manage/instances/1?tab=overview", "/manage/ssox"} {
+		if got := SanitizeReturnTo(in); got != in {
+			t.Errorf("SanitizeReturnTo(%q) = %q, want kept", in, got)
+		}
 	}
 }
 

@@ -25,7 +25,7 @@ func RegisterArkAccess(h *server.Hertz) {
 func ArkAccess(ctx context.Context, c *app.RequestContext) {
 	c.Header("Cache-Control", "no-store")
 	key := os.Getenv("ARK_ACCESS_TOKEN")
-	if len(key) < 32 || key == os.Getenv("ARK_CONTEXT_TOKEN") || key == os.Getenv("ARK_LOGOUT_KEY") ||
+	if len(key) < 32 || key == os.Getenv("ARK_CONTEXT_TOKEN") ||
 		subtle.ConstantTimeCompare(c.GetHeader("Authorization"), []byte("Bearer "+key)) != 1 {
 		c.AbortWithStatus(401)
 		return

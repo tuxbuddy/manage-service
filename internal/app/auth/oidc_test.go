@@ -42,6 +42,8 @@ type mockOIDCProvider struct {
 	sub          string
 	name         string
 	extra        map[string]any // 追加 claim
+	userinfoSub  string         // 非空时 userinfo 返回该 sub（校验不一致路径）
+	mutateDoc    func(map[string]any)
 }
 
 const mockClientID = "test-client"
@@ -56,18 +58,41 @@ func newMockOIDCProvider(t *testing.T) *mockOIDCProvider {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		doc := map[string]any{
 			"issuer":                                m.issuer,
 			"authorization_endpoint":                m.issuer + "/authorize",
 			"token_endpoint":                        m.issuer + "/token",
+			"userinfo_endpoint":                     m.issuer + "/userinfo",
 			"jwks_uri":                              m.issuer + "/jwks",
 			"end_session_endpoint":                  m.issuer + "/endsession",
 			"response_types_supported":              []string{"code"},
 			"subject_types_supported":               []string{"public"},
 			"id_token_signing_alg_values_supported": []string{"RS256"},
 			"code_challenge_methods_supported":      []string{"S256"},
+			"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post"},
 			"scopes_supported":                      []string{"openid", "profile", "email"},
-		})
+		}
+		m.mu.Lock()
+		mutate := m.mutateDoc
+		m.mu.Unlock()
+		if mutate != nil {
+			mutate(doc)
+		}
+		_ = json.NewEncoder(w).Encode(doc)
+	})
+	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer mock-access" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		m.mu.Lock()
+		sub := m.sub
+		if m.userinfoSub != "" {
+			sub = m.userinfoSub
+		}
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"sub": sub})
 	})
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -9456,7 +9456,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 402 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 106/203；GET query 参数 21/193；响应 data 逐字段声明 326/402。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 401 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 106/203；GET query 参数 21/192；响应 data 逐字段声明 326/401。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -9466,18 +9466,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         21,
-        193
+        192
       ],
-      "operations_total": 402,
+      "operations_total": 401,
       "request_body_typed": [
         106,
         203
       ],
       "response_data_typed": [
         326,
-        402
+        401
       ],
-      "routes_total": 402,
+      "routes_total": 401,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -16845,7 +16845,7 @@
     },
     "/api/v1/auth/oidc/logout": {
       "get": {
-        "description": "OIDCLogout 处理 GET /api/v1/auth/oidc/logout：先清本地会话（Cookie + Bearer），\n再生成 logout state 写入 HttpOnly Cookie 并 302 到 zeus endsession。",
+        "description": "OIDCLogout 处理 GET /api/v1/auth/oidc/logout（RP-Initiated Logout）：\n先清本地会话（Cookie + Bearer），按标准 §4.3 返回自动提交的 POST 表单页，\n表单携带 id_token_hint（登录时保存在服务端会话，不进入 URL）或 client_id 回退、\npost_logout_redirect_uri 与 state；state 写入按 state 派生的 HttpOnly Cookie。",
         "operationId": "get_api_v1_auth_oidc_logout",
         "responses": {
           "200": {
@@ -16877,7 +16877,7 @@
           }
         },
         "security": [],
-        "summary": "OIDCLogout 处理 GET /api/v1/auth/oidc/logout：先清本地会话（Cookie + Bearer），",
+        "summary": "OIDCLogout 处理 GET /api/v1/auth/oidc/logout（RP-Initiated Logout）：",
         "tags": [
           "oidc"
         ],
@@ -16889,7 +16889,7 @@
     },
     "/api/v1/auth/oidc/logout/callback": {
       "get": {
-        "description": "OIDCLogoutCallback 处理 GET /api/v1/auth/oidc/logout/callback：校验 logout\nstate → 302 控制台登录页。发起时已清会话，迟到的回调不能清掉后续新登录。",
+        "description": "OIDCLogoutCallback 处理 GET /api/v1/auth/oidc/logout/callback：校验 logout\nstate → 302 控制台登录页。发起时已清会话，迟到的回调不能清掉后续新登录。\nCookie 按 state 派生取名（并发退出互不覆盖），兼容读取旧固定名。",
         "operationId": "get_api_v1_auth_oidc_logout_callback",
         "responses": {
           "200": {
@@ -16927,50 +16927,6 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCLogoutCallback",
-        "x-risk": "read",
-        "x-source": "parity"
-      }
-    },
-    "/api/v1/auth/oidc/logout/peer": {
-      "get": {
-        "description": "OIDCPeerLogout only affects the matching OIDC session in this browser.",
-        "operationId": "get_api_v1_auth_oidc_logout_peer",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "code": {
-                      "type": "integer"
-                    },
-                    "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "成功"
-          }
-        },
-        "security": [],
-        "summary": "OIDCPeerLogout only affects the matching OIDC session in this browser",
-        "tags": [
-          "oidc"
-        ],
-        "x-contract": "manual",
-        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCPeerLogout",
         "x-risk": "read",
         "x-source": "parity"
       }

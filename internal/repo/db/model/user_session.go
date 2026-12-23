@@ -21,9 +21,12 @@ type UserSession struct {
 	OIDCSub    string `gorm:"size:255;column:oidc_sub;index:idx_user_sessions_oidc_identity,priority:2" json:"-"`
 	OIDCSID    string `gorm:"size:255;column:oidc_sid;index" json:"-"`
 	// TokenJTI 该会话登录时签发的 JWT jti（OIDC 登出联动按会话精确吊销）。
-	TokenJTI   string    `gorm:"size:64;column:token_jti" json:"-"`
-	CreatedAt  time.Time `gorm:"not null;index" json:"-"`
-	LastSeenAt time.Time `gorm:"not null;index" json:"-"`
+	TokenJTI string `gorm:"size:64;column:token_jti" json:"-"`
+	// OIDCIDToken 登录时 IdP 签发的 id_token（AES-GCM 密文，仅 Source=oidc）：
+	// 用于 RP-Initiated Logout 的 id_token_hint；令牌只留后端，不下发浏览器。
+	OIDCIDToken string    `gorm:"type:text;column:oidc_id_token" json:"-"`
+	CreatedAt   time.Time `gorm:"not null;index" json:"-"`
+	LastSeenAt  time.Time `gorm:"not null;index" json:"-"`
 }
 
 func (UserSession) TableName() string {

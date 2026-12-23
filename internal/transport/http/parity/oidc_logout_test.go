@@ -1,6 +1,6 @@
-// oidc_logout_test.go 登出中转端点：/logout 清本地会话并 302 zeus endsession
-// （post_logout_redirect_uri 无 fragment）；/logout/callback 校验 logout state
-// 后 302 回控制台 hash 登录页。
+// oidc_logout_test.go RP-Initiated Logout 端点：/logout 清本地会话并返回自动
+// 提交的 POST 表单页（id_token_hint 或 client_id + post_logout_redirect_uri +
+// state，均不进 URL）；/logout/callback 校验 logout state 后 302 回控制台登录页。
 package parity
 
 import (
@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -29,11 +28,15 @@ func newOIDCLogoutEnv(t *testing.T) (*server.Hertz, *httptest.Server) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":                 "http://" + r.Host,
-			"authorization_endpoint": "http://" + r.Host + "/authorize",
-			"token_endpoint":         "http://" + r.Host + "/token",
-			"jwks_uri":               "http://" + r.Host + "/jwks",
-			"end_session_endpoint":   "http://" + r.Host + "/endsession",
+			"issuer":                                "http://" + r.Host,
+			"authorization_endpoint":                "http://" + r.Host + "/authorize",
+			"token_endpoint":                        "http://" + r.Host + "/token",
+			"userinfo_endpoint":                     "http://" + r.Host + "/userinfo",
+			"jwks_uri":                              "http://" + r.Host + "/jwks",
+			"end_session_endpoint":                  "http://" + r.Host + "/endsession",
+			"response_types_supported":              []string{"code"},
+			"id_token_signing_alg_values_supported": []string{"RS256"},
+			"code_challenge_methods_supported":      []string{"S256"},
 		})
 	}))
 	t.Cleanup(idp.Close)
@@ -80,6 +83,22 @@ func parseParitySetCookies(t *testing.T, rec *ut.ResponseRecorder) map[string]st
 	return out
 }
 
+// hiddenInputValue 从自动提交表单页中取隐藏字段值（html/template 转义后的值）。
+func hiddenInputValue(t *testing.T, body, name string) string {
+	t.Helper()
+	marker := `name="` + name + `" value="`
+	i := strings.Index(body, marker)
+	if i < 0 {
+		return ""
+	}
+	rest := body[i+len(marker):]
+	j := strings.Index(rest, `"`)
+	if j < 0 {
+		return ""
+	}
+	return rest[:j]
+}
+
 func TestOIDCLogoutFlow(t *testing.T) {
 	h, idp := newOIDCLogoutEnv(t)
 	auth := authsvc.Default()
@@ -89,36 +108,45 @@ func TestOIDCLogoutFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
-	// 发起统一身份登出：清本地会话 + 302 zeus endsession（post_logout 无 #）。
+	// 发起统一身份登出：清本地会话 + 200 自动提交 POST 表单到 zeus endsession。
 	rec := ut.PerformRequest(h.Engine, http.MethodGet, "/api/v1/auth/oidc/logout", nil,
 		ut.Header{Key: "Cookie", Value: "manage_session=" + sess.ID})
-	if rec.Code != http.StatusFound {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("logout code=%d body=%s", rec.Code, rec.Body.String())
 	}
-	loc, err := url.Parse(rec.Header().Get("Location"))
-	if err != nil {
-		t.Fatalf("parse location: %v", err)
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("logout content-type=%q, want text/html", ct)
 	}
-	if loc.Scheme+"://"+loc.Host+loc.Path != idp.URL+"/endsession" {
-		t.Fatalf("location = %q, want zeus endsession", loc.String())
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "form-action "+idp.URL) {
+		t.Fatalf("logout CSP form-action missing: %q", csp)
 	}
-	q := loc.Query()
-	if q.Get("client_id") != "test-client" || q.Get("state") == "" {
-		t.Fatalf("endsession query = %v", q)
+	body := rec.Body.String()
+	if !strings.Contains(body, `method="post" action="`+idp.URL+`/endsession"`) {
+		t.Fatalf("logout form action missing: %s", body)
 	}
-	postLogout := q.Get("post_logout_redirect_uri")
-	if postLogout != "http://console.example.com/api/v1/auth/oidc/logout/callback" {
-		t.Fatalf("post_logout_redirect_uri = %q", postLogout)
+	state := hiddenInputValue(t, body, "state")
+	if state == "" {
+		t.Fatalf("logout form state missing: %s", body)
 	}
-	if strings.Contains(postLogout, "#") {
+	if got := hiddenInputValue(t, body, "client_id"); got != "test-client" {
+		t.Fatalf("client_id fallback = %q, want test-client", got)
+	}
+	if got := hiddenInputValue(t, body, "post_logout_redirect_uri"); got != "http://console.example.com/api/v1/auth/oidc/logout/callback" {
+		t.Fatalf("post_logout_redirect_uri = %q", got)
+	}
+	if strings.Contains(hiddenInputValue(t, body, "post_logout_redirect_uri"), "#") {
 		t.Fatal("post_logout_redirect_uri must not contain fragment")
 	}
+	if strings.Contains(strings.ToLower(rec.Header().Get("Location")), "state=") {
+		t.Fatal("logout must not 302 with state in URL")
+	}
 	if _, _, err := auth.ValidateSession(ctx, sess.ID); err == nil {
-		t.Fatal("local session must be revoked before redirecting to zeus")
+		t.Fatal("local session must be revoked before submitting logout form")
 	}
 	cookies := parseParitySetCookies(t, rec)
-	if cookies[authsvc.OIDCLogoutStateCookieName] != q.Get("state") {
-		t.Fatalf("logout state cookie = %q, want %q", cookies[authsvc.OIDCLogoutStateCookieName], q.Get("state"))
+	cookieName := authsvc.OIDCLogoutStateCookieNameFor(state)
+	if cookies[cookieName] != state {
+		t.Fatalf("logout state cookie %q = %q, want %q", cookieName, cookies[cookieName], state)
 	}
 	if _, ok := cookies["manage_session"]; !ok {
 		t.Fatal("local session cookie must be expired on logout")
@@ -132,7 +160,7 @@ func TestOIDCLogoutFlow(t *testing.T) {
 	rec = ut.PerformRequest(h.Engine, http.MethodGet,
 		"/api/v1/auth/oidc/logout/callback?state=wrong-state", nil,
 		ut.Header{Key: "Cookie", Value: "manage_session=" + active.ID + "; " +
-			authsvc.OIDCLogoutStateCookieName + "=" + q.Get("state")})
+			cookieName + "=" + state})
 	if rec.Code < 400 {
 		t.Fatalf("mismatched logout state code=%d, want 4xx", rec.Code)
 	}
@@ -142,9 +170,9 @@ func TestOIDCLogoutFlow(t *testing.T) {
 
 	// 回调：state 匹配 → 302 /#/manage/login，不影响另一个标签页的新会话。
 	rec = ut.PerformRequest(h.Engine, http.MethodGet,
-		"/api/v1/auth/oidc/logout/callback?state="+url.QueryEscape(q.Get("state")), nil,
+		"/api/v1/auth/oidc/logout/callback?state="+state, nil,
 		ut.Header{Key: "Cookie", Value: "manage_session=" + active.ID + "; " +
-			authsvc.OIDCLogoutStateCookieName + "=" + q.Get("state")})
+			cookieName + "=" + state})
 	if rec.Code != http.StatusFound {
 		t.Fatalf("logout callback code=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -158,13 +186,42 @@ func TestOIDCLogoutFlow(t *testing.T) {
 	if _, ok := cbCookies["manage_session"]; ok {
 		t.Fatal("delayed callback must not overwrite the new session cookie")
 	}
-	if _, ok := cbCookies[authsvc.OIDCLogoutStateCookieName]; !ok {
+	if _, ok := cbCookies[cookieName]; !ok {
 		t.Fatal("logout state cookie must be cleared on callback")
 	}
 }
 
+// TestOIDCLogoutSendsIDTokenHint OIDC 会话登录时加密保存 id_token；登出表单只提交
+// id_token_hint（标准 §4.3），不再回退 client_id，且 hint 不出现在 URL 中。
+func TestOIDCLogoutSendsIDTokenHint(t *testing.T) {
+	h, idp := newOIDCLogoutEnv(t)
+	auth := authsvc.Default()
+	sess, err := auth.CreateSession(1, authsvc.SessionMeta{
+		Source: authsvc.SessionSourceOIDC, OIDCIssuer: idp.URL, OIDCSub: "u-1", OIDCSID: "sid-1",
+		TokenJTI: "jti-1", OIDCIDToken: "header.payload.signature",
+	})
+	if err != nil {
+		t.Fatalf("create oidc session: %v", err)
+	}
+	rec := ut.PerformRequest(h.Engine, http.MethodGet, "/api/v1/auth/oidc/logout", nil,
+		ut.Header{Key: "Cookie", Value: "manage_session=" + sess.ID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("logout code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if got := hiddenInputValue(t, body, "id_token_hint"); got != "header.payload.signature" {
+		t.Fatalf("id_token_hint = %q, want stored id_token", got)
+	}
+	if got := hiddenInputValue(t, body, "client_id"); got != "" {
+		t.Fatalf("client_id must not be sent alongside id_token_hint: %q", got)
+	}
+	if strings.Contains(strings.ToLower(rec.Header().Get("Location")), "id_token_hint") {
+		t.Fatal("id_token_hint must not appear in URL")
+	}
+}
+
 func TestOIDCLogoutForwardedOrigin(t *testing.T) {
-	h, _ := newOIDCLogoutEnv(t)
+	h, idp := newOIDCLogoutEnv(t)
 	cfg := &conf.GlobalConfig.Auth.OIDC
 	cfg.RedirectURL = ""
 	cfg.PublicOrigins = []string{"https://console.example.com", "https://ops.example.com"}
@@ -174,9 +231,11 @@ func TestOIDCLogoutForwardedOrigin(t *testing.T) {
 			ut.Header{Key: "X-Forwarded-Proto", Value: "https, http"})
 	}
 	rec := req("logout", "ops.example.com")
-	u, err := url.Parse(rec.Header().Get("Location"))
-	if err != nil || rec.Code != 302 || u.Query().Get("post_logout_redirect_uri") != "https://ops.example.com/api/v1/auth/oidc/logout/callback" {
-		t.Fatalf("forwarded origin ignored: status=%d err=%v", rec.Code, err)
+	body := rec.Body.String()
+	got := hiddenInputValue(t, body, "post_logout_redirect_uri")
+	if rec.Code != http.StatusOK || got != "https://ops.example.com/api/v1/auth/oidc/logout/callback" ||
+		!strings.Contains(body, `action="`+idp.URL+`/endsession"`) {
+		t.Fatalf("forwarded origin ignored: status=%d post_logout=%q", rec.Code, got)
 	}
 	for _, path := range []string{"login", "logout"} {
 		if rec := req(path, "unregistered.example.com"); rec.Code != 400 {

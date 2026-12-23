@@ -260,7 +260,7 @@ func Run() error {
 				// （回调的安全性由 state 单次消费 + PKCE + nonce 保证）。
 				"/api/v1/auth/oidc/status", "/api/v1/auth/oidc/login",
 				"/api/v1/auth/oidc/callback", "/api/v1/auth/oidc/backchannel-logout",
-				"/api/v1/auth/oidc/logout", "/api/v1/auth/oidc/logout/callback", "/api/v1/auth/oidc/logout/peer",
+				"/api/v1/auth/oidc/logout", "/api/v1/auth/oidc/logout/callback",
 				// Ark 专用令牌由 handler 校验，控制台会话不能访问。
 				"/internal/v1/ark/access",
 				// 外部告警入站（issue #38）：Alertmanager / Prometheus 无控制台
