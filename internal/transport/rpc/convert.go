@@ -10,9 +10,6 @@ import (
 	"github.com/tuxbuddy/manage-service/kitex_gen/manageapi"
 )
 
-// agentOnlineYes 是领域层「在线」标记（领域服务用字符串而非 bool，见 agent.View.Online）。
-const agentOnlineYes = "yes"
-
 // toUint64Slice 把 thrift 的 i64 列表转成领域层用的 uint64 列表。
 func toUint64Slice(in []int64) []uint64 {
 	out := make([]uint64, 0, len(in))
@@ -54,7 +51,7 @@ func agentViewToRPC(v *agent.View) *manageapi.AgentView {
 		OsFamily:   v.OSFamily,
 		Arch:       v.Arch,
 		Status:     v.Status,
-		Online:     v.Online == agentOnlineYes,
+		Online:     v.Online == model.AgentOnline,
 		LastSeenAt: formatTime(v.LastSeenAt),
 		ProjectId:  int64(v.ProjectID),
 		Version:    v.AgentVersion,

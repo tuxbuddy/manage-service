@@ -17,6 +17,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/tuxbuddy/manage-service/internal/app/agent"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	repoapp "github.com/tuxbuddy/manage-service/internal/app/repository"
 	"github.com/tuxbuddy/manage-service/internal/app/services"
@@ -91,16 +92,20 @@ func (h *Handler) ListAgents(ctx context.Context, req *manageapi.ListAgentsReq) 
 	if req == nil {
 		return nil, apperrors.BadRequest("request is required")
 	}
-	views, total, _, _, err := h.svc.Agent.ListFor(ctx, serviceOperator(ctx, ""),
-		int(req.Page), int(req.PageSize), req.Status, req.Keyword)
+	if req.ProjectId < 0 {
+		return nil, apperrors.BadRequest("project_id must not be negative")
+	}
+	filter := agent.ListFilter{Status: req.Status, Keyword: req.Keyword}
+	if req.OnlineOnly {
+		filter.OnlineState = model.AgentOnline
+	}
+	views, total, _, _, err := h.svc.Agent.ListFilteredFor(ctx, serviceOperator(ctx, ""),
+		uint64(req.ProjectId), int(req.Page), int(req.PageSize), filter)
 	if err != nil {
 		return nil, err
 	}
 	items := make([]*manageapi.AgentView, 0, len(views))
 	for _, v := range views {
-		if req.OnlineOnly && v.Online != agentOnlineYes {
-			continue
-		}
 		items = append(items, agentViewToRPC(v))
 	}
 	return &manageapi.ListAgentsResp{Page: &manageapi.AgentPage{
