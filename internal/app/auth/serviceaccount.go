@@ -12,6 +12,8 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/oekit/pkg/stringx"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
@@ -41,6 +44,9 @@ const (
 
 // 服务账号权限范围（scope，issue #17 判据 2）。
 const (
+	// ScopeObserveAgents 只可按明确的项目和节点 ID 读取主机预检快照。
+	// 必须独占，不加入 read/write/admin 的继承链。
+	ScopeObserveAgents = "agents:observe"
 	// ScopeRead 只读：agents / repositories 等查询类端点（GET）。
 	ScopeRead = "read"
 	// ScopeWrite 写入：commands:run、distributions 等数据变更端点。
@@ -54,7 +60,7 @@ const (
 const TokenSourceAPIKey = "api-key"
 
 // validScopes 合法 scope 集合。
-var validScopes = map[string]bool{ScopeRead: true, ScopeWrite: true, ScopeAdmin: true}
+var validScopes = map[string]bool{ScopeRead: true, ScopeWrite: true, ScopeAdmin: true, ScopeObserveAgents: true}
 
 // ParseScopes 解析逗号分隔的 scope 串，去重保序；未知值忽略（宽容读取
 // 库里历史数据，写入侧一律经 NormalizeScopes 校验）。
@@ -93,7 +99,23 @@ func NormalizeScopes(in []string) ([]string, error) {
 	if len(out) == 0 {
 		return nil, apperrors.BadRequest("at least one scope is required (read, write, admin)")
 	}
+	if len(out) > 1 && slices.Contains(out, ScopeObserveAgents) {
+		return nil, apperrors.BadRequest("agents:observe cannot be combined with other scopes")
+	}
 	return out, nil
+}
+
+// AllowsServiceRequest 仅观察凭据可走的操作由两端传输层显式标记，不能只看 HTTP 风险等级。
+// 旧 read/write/admin 仍可读取快照，项目边界在领域层按服务账号再次校验。
+func AllowsServiceRequest(sa *model.ServiceAccount, risk string, observeAgents bool) bool {
+	if sa == nil {
+		return false
+	}
+	scopes := ParseScopes(sa.Scopes)
+	if slices.Contains(scopes, ScopeObserveAgents) {
+		return observeAgents && risk == modelRiskRead && sa.ProjectID > 0 && sa.Scopes == ScopeObserveAgents
+	}
+	return ScopeAllows(scopes, risk)
 }
 
 // ScopeAllows 判断 scope 集合是否覆盖端点风险级别（admin ⊇ write ⊇ read；
@@ -124,14 +146,13 @@ const (
 
 // ServiceAccountPrincipal 构造服务账号的合成用户主体：审计以服务身份记录
 // （username = svc:<name>），业务 handler 沿用既有 UserFrom(ctx) 口径。
-// IsSuperAdmin=true 表示「机器面不参与项目成员角色」——权限边界由中间件的
-// scope 校验（read/write/admin × 端点风险）承担，见 issue #17 判据 2。
+// 旧通用凭据沿用风险等级校验。仅观察凭据不具有超管身份。
 func ServiceAccountPrincipal(sa *model.ServiceAccount) (*model.User, TokenMeta) {
 	user := &model.User{
 		ID:           sa.ID,
 		Username:     "svc:" + sa.Name,
 		DisplayName:  "service account " + sa.Name,
-		IsSuperAdmin: true,
+		IsSuperAdmin: !slices.Contains(ParseScopes(sa.Scopes), ScopeObserveAgents),
 		Status:       model.UserStatusActive,
 		CreatedAt:    sa.CreatedAt,
 	}
@@ -244,6 +265,20 @@ func (s *Service) CreateServiceAccount(ctx context.Context, operator *model.User
 	scopes, err := NormalizeScopes(in.Scopes)
 	if err != nil {
 		return nil, "", err
+	}
+	if in.TTLHours < 0 || in.TTLHours > int(math.MaxInt64/time.Hour) {
+		return nil, "", apperrors.BadRequest("invalid ttl_hours")
+	}
+	if scopes[0] == ScopeObserveAgents {
+		if in.ProjectID == 0 || in.ProjectID > math.MaxInt64 {
+			return nil, "", apperrors.BadRequest("agents:observe requires a project_id")
+		}
+		if _, err := dao.NewProjectRepository().GetByID(ctx, in.ProjectID); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, "", apperrors.NotFound("project not found")
+			}
+			return nil, "", apperrors.Wrap(apperrors.CodeDBError, "load project failed", err)
+		}
 	}
 	plaintext, prefix, err := generateServiceAccountKey()
 	if err != nil {

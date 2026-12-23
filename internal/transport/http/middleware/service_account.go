@@ -26,6 +26,9 @@ import (
 // APIKeyHeader 服务账号密钥请求头。
 const APIKeyHeader = "X-API-Key"
 
+// AgentObservationPath 仅观察凭据可用的唯一 HTTP 业务路由。
+const AgentObservationPath = "/api/v1/agent-observations"
+
 // 服务账号限流参数：
 //   - 按 key（成功请求）：10 次/秒、突发 20 —— 与 agent 接入端点同口径；
 //   - 按来源 IP（全部尝试，含伪造）：20 次/秒、突发 20 —— 单 IP 的枚举
@@ -88,8 +91,9 @@ func authenticateServiceAccount(ctx context.Context, c *app.RequestContext,
 	// scope 校验（issue #17 判据 2）：admin ⊇ write ⊇ read，风险级别与
 	// docs/routes.json 的 risk 字段同源（middleware.RiskLevel）。
 	risk := RiskLevel(string(c.Method()), string(c.Path()))
-	scopes := authsvc.ParseScopes(sa.Scopes)
-	if !authsvc.ScopeAllows(scopes, risk) {
+	observe := string(c.Method()) == "GET" && c.FullPath() == AgentObservationPath
+	if !authsvc.AllowsServiceRequest(sa, risk, observe) {
+		scopes := authsvc.ParseScopes(sa.Scopes)
 		resp.Fail(ctx, c, apperrors.Forbidden(
 			"api key scope ["+strings.Join(scopes, ",")+"] does not allow "+risk+
 				" operations on this endpoint"))

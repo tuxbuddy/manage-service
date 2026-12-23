@@ -13,14 +13,14 @@ type ServiceAccount struct {
 	ID          uint64 `gorm:"primaryKey" json:"id"`
 	Name        string `gorm:"size:128;not null" json:"name"`
 	Description string `gorm:"size:512" json:"description"`
-	// ProjectID 期望的作用域项目（0 = 不限项目/全局）。当前为标注性字段：
-	// 鉴权与 scope 在中间件完成，按项目的逐 handler 过滤见 issue #17 缺口说明。
+	// ProjectID 对 agents:observe 必填，主机观察接口强制校验。
+	// 其他旧接口仍为标注性字段，不能视为通用项目隔离。
 	ProjectID uint64 `gorm:"index" json:"project_id"`
 	// KeyPrefix 密钥前缀（msk_ + 8 位随机 base64url，唯一索引）：查找与展示。
 	KeyPrefix string `gorm:"size:16;not null;uniqueIndex" json:"key_prefix"`
 	// KeyHash 密钥明文的 sha256 hex（64 字符）；永不出库、不可回推。
 	KeyHash string `gorm:"size:64;not null" json:"-"`
-	// Scopes 逗号分隔的权限范围：read / write / admin（admin ⊇ write ⊇ read）。
+	// Scopes 逗号分隔的权限范围：read / write / admin（admin ⊇ write ⊇ read）或独占的 agents:observe。
 	Scopes    string `gorm:"size:64;not null" json:"scopes"`
 	CreatedBy uint64 `gorm:"not null;index" json:"created_by"`
 	// ExpiresAt 过期时间；nil = 不过期（TTL 可选）。

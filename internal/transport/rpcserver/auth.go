@@ -103,7 +103,7 @@ func authenticateRPC(auth *authsvc.Service, ctx context.Context, method string) 
 		return nil, err
 	}
 	risk := methodRisk(method)
-	if !authsvc.ScopeAllows(authsvc.ParseScopes(sa.Scopes), risk) {
+	if !authsvc.AllowsServiceRequest(sa, risk, method == "ObserveAgents") {
 		return nil, apperrors.Forbidden(
 			"api key scope [" + strings.Join(authsvc.ParseScopes(sa.Scopes), ",") + "] does not allow " +
 				risk + " operations on this method")

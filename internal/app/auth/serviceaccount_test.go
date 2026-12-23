@@ -311,3 +311,49 @@ func TestServiceAccountPrincipal(t *testing.T) {
 		t.Fatal("无值时应 ok=false")
 	}
 }
+
+func TestAgentObserverScope(t *testing.T) {
+	s := newTestAuthService(t)
+	ctx := t.Context()
+	if _, err := s.EnsureAdmin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	admin := adminOperator(t, s)
+	project := &model.Project{Name: "delivery", OwnerID: admin.ID}
+	if err := dao.NewProjectRepository().Create(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []CreateServiceAccountInput{
+		{Scopes: []string{ScopeObserveAgents}},
+		{Scopes: []string{ScopeObserveAgents}, ProjectID: project.ID + 100},
+		{Scopes: []string{ScopeRead, ScopeObserveAgents}, ProjectID: project.ID},
+		{Scopes: []string{ScopeObserveAgents, ScopeAdmin}, ProjectID: project.ID},
+		{Scopes: []string{ScopeObserveAgents}, ProjectID: project.ID, TTLHours: -1},
+		{Scopes: []string{ScopeObserveAgents}, ProjectID: project.ID, TTLHours: 2600000},
+	} {
+		in.Name = "invalid"
+		if _, _, err := s.CreateServiceAccount(ctx, admin, in); err == nil {
+			t.Fatalf("unexpectedly accepted %+v", in)
+		}
+	}
+	_, key, err := s.CreateServiceAccount(ctx, admin, CreateServiceAccountInput{
+		Name: "delivery", ProjectID: project.ID, Scopes: []string{" AGENTS:OBSERVE "}, TTLHours: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := s.AuthenticateServiceAccount(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := ServiceAccountPrincipal(account)
+	if u.IsSuperAdmin || !AllowsServiceRequest(account, "read", true) ||
+		AllowsServiceRequest(account, "read", false) || AllowsServiceRequest(account, "write", true) ||
+		AllowsServiceRequest(account, "admin", true) {
+		t.Fatal("observer must only have read access to observations")
+	}
+	account.Scopes += ",read"
+	if AllowsServiceRequest(account, "read", true) || AllowsServiceRequest(account, "read", false) {
+		t.Fatal("malformed mixed scope must fail closed")
+	}
+}
