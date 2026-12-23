@@ -3,6 +3,24 @@
 > 本文件由 `scripts/gen-changelog.sh` 从 git tag + 提交信息自动生成，请勿手工编辑。
 > 发版流程见 docs/RELEASE.md：`--new vX.Y.Z` 生成待发版段 → 提交 → 立刻打 tag。
 
+## [v0.4.1] - 2026-12-23
+
+### 修复
+
+- 避免 MySQL 最新值批写死锁，保留各主机最新采样 (78f1c7c)
+
+### 测试
+
+- 用例结束后关闭连接池，隔离多轮 SQLite 共享内存测试 (2b90f66)
+
+### 杂项
+
+- oekit 直接依赖追平矩阵最新（pkg v0.88.1 等）并同步版本矩阵 (2fcfa06)
+
+### 其他
+
+- Merge pull request #119 from tuxbuddy/chore/dependency-upgrade-20261223 (829294c)
+
 ## [v0.4.0] - 2026-12-23
 
 ### 新增
