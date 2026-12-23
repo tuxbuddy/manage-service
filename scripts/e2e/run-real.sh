@@ -17,6 +17,7 @@ export CLICKHOUSE_TEST_TABLE=metrics_it
 
 echo "== MySQL AutoMigrate/CRUD =="
 go test ./internal/repo/db -run TestMySQLAutoMigrateIntegration -v
+go test ./internal/repo/db/dao -run '^TestLatestMySQLContention$' -count=1 -v
 
 echo "== ClickHouse store =="
 go test ./internal/app/metric -run TestClickHouseStoreIntegration -v
@@ -36,13 +37,16 @@ go test ./internal/app/bpftelemetry -run TestRollupRealEnvOccupancyAndQuantiles 
 
 echo "== rpmkeys signature =="
 bash scripts/e2e/make-rpm-fixture.sh
-rpm_file=$(ls deploy/e2e/rpm-fixture/*.rpm | head -1)
-export RPMKEYS_TEST_SIGNED_RPM="$(pwd)/$rpm_file"
-export RPMKEYS_TEST_PUBLIC_KEY="$(pwd)/deploy/e2e/rpm-fixture/RPM-GPG-KEY-manage-e2e"
+rpm_files=(deploy/e2e/rpm-fixture/*.rpm)
+rpm_file=${rpm_files[0]}
+if [[ ! -f "$rpm_file" ]]; then
+  echo "missing RPM fixture" >&2
+  exit 1
+fi
+export RPMKEYS_TEST_SIGNED_RPM="$PWD/$rpm_file"
+export RPMKEYS_TEST_PUBLIC_KEY="$PWD/deploy/e2e/rpm-fixture/RPM-GPG-KEY-manage-e2e"
 if command -v rpmkeys >/dev/null 2>&1; then
   go test ./internal/app/repository -run TestRPMSignatureIntegration -v
-  # 迁移元数据增强测试随 migrate-legacy 移除；RPM 签名校验仍在 repository 域（rpmkeys 容器内跑）。
-true
 else
   # macOS 没有 rpmkeys：把 Linux 测试二进制放进 rocky 容器执行真实校验。
   case "$(uname -m)" in
@@ -58,9 +62,4 @@ else
     -e RPMKEYS_TEST_SIGNED_RPM="/fixture/$(basename "$rpm_file")" \
     -e RPMKEYS_TEST_PUBLIC_KEY=/fixture/RPM-GPG-KEY-manage-e2e \
     rockylinux:9 bash -c 'dnf -y install rpm >/dev/null 2>&1 && /e2e/repository.test -test.run TestRPMSignatureIntegration -test.v'
-  # （迁移元数据增强测试已随 migrate-legacy 移除。）
-  GOOS=linux GOARCH="$goarch" CGO_ENABLED=0 go test -c -o "$testdir/migrate.test" ./cmd/migrate-legacy
-  docker run --rm -v "$testdir:/e2e:ro" -v "$(pwd)/deploy/e2e/rpm-fixture:/fixture:ro" \
-    -e RPMKEYS_TEST_SIGNED_RPM="/fixture/$(basename "$rpm_file")" \
-    rockylinux:9 /e2e/migrate.test -test.run TestEnrichedRPMMetadata -test.v
 fi

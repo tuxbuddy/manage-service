@@ -383,29 +383,36 @@ func (s *Service) Latest(ctx context.Context, operator *model.User, agentID uint
 
 // updateLatest 维护每节点×指标最新值缓存（关系库路径，Ingest 顺手写）。
 func (s *Service) updateLatest(ctx context.Context, rows []*model.MetricSample) error {
+	// 按缓存表唯一键去重。同一批可能包含多个节点，迟到的样本仍保留在原始表。
+	type series struct {
+		agent uint64
+		name  string
+	}
+	seen := make(map[series]*model.MetricLatest, len(rows))
 	latest := make([]*model.MetricLatest, 0, len(rows))
-	seen := make(map[string]struct{}, len(rows))
+	now := time.Now().UTC()
 	for _, row := range rows {
-		key := row.Metric
-		if _, ok := seen[key]; ok {
-			// 同批同指标重复：保留更晚样本。
-			for _, prev := range latest {
-				if prev.Metric == row.Metric && row.TSUnix > prev.TS {
-					prev.Value = row.Value
-					prev.TS = row.TSUnix
-				}
+		key := series{row.AgentID, row.Metric}
+		if prev := seen[key]; prev != nil {
+			if row.TSUnix > prev.TS {
+				prev.Value, prev.TS = row.Value, row.TSUnix
 			}
 			continue
 		}
-		seen[key] = struct{}{}
-		latest = append(latest, &model.MetricLatest{
+		item := &model.MetricLatest{
 			AgentID: row.AgentID, Metric: row.Metric,
-			Value: row.Value, TS: row.TSUnix, UpdatedAt: time.Now().UTC(),
-		})
+			Value: row.Value, TS: row.TSUnix, UpdatedAt: now,
+		}
+		seen[key] = item
+		latest = append(latest, item)
 	}
-	if len(latest) == 0 {
-		return nil
-	}
+	// 指标和插件并发上报时，按一致顺序获取唯一索引上的行锁。
+	sort.Slice(latest, func(i, j int) bool {
+		if latest[i].AgentID != latest[j].AgentID {
+			return latest[i].AgentID < latest[j].AgentID
+		}
+		return latest[i].Metric < latest[j].Metric
+	})
 	return s.metrics.LatestUpsert(ctx, latest)
 }
 

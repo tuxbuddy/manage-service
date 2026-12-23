@@ -562,18 +562,6 @@ func (r *MetricRepository) RollupPurgeBefore(ctx context.Context, stepSec int, c
 	return res.RowsAffected, res.Error
 }
 
-// LatestUpsert 批量覆盖写最新值缓存（Ingest 顺手维护）：
-// 单条批量 upsert（唯一键冲突按全列覆盖），2N 条语句收敛为 1 条。
-func (r *MetricRepository) LatestUpsert(ctx context.Context, rows []*model.MetricLatest) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "agent_id"}, {Name: "metric"}},
-		DoUpdates: clause.AssignmentColumns([]string{"value", "ts", "updated_at"}),
-	}).CreateInBatches(rows, 100).Error
-}
-
 // LatestFromTable 读最新值缓存表；返回 model.MetricSample 形态以对齐查询面契约。
 func (r *MetricRepository) LatestFromTable(ctx context.Context, agentID uint64,
 ) ([]*model.MetricSample, error) {
