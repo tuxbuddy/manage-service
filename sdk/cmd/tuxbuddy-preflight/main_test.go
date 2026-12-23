@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -118,5 +119,36 @@ func TestCLIHelpAndErrors(t *testing.T) {
 		if got := category(err); got != want {
 			t.Errorf("%s / %s", got, want)
 		}
+	}
+}
+
+func TestCLIPrivateCA(t *testing.T) {
+	var hits atomic.Int32
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		now := time.Now().Unix()
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": tuxbuddy.Snapshot{
+			SchemaVersion: 1, ProjectID: 7, ObservedAt: now, Items: []tuxbuddy.Observation{{
+				ID: 41, ProjectID: 7, Status: "allowed", AgentInstalled: true, Online: true, LastSeenAt: now,
+			}},
+		}})
+	}))
+	defer s.Close()
+	file := filepath.Join(t.TempDir(), "private.pem")
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw})
+	if err := os.WriteFile(file, ca, 0600); err != nil {
+		t.Fatal(err)
+	}
+	vars := map[string]string{"TUXBUDDY_API_KEY": "msk_" + strings.Repeat("c", 43), "TUXBUDDY_URL": s.URL}
+	invoke := func() int {
+		var out bytes.Buffer
+		return run(t.Context(), []string{"-project", "7", "-agents", "41"}, func(k string) string { return vars[k] }, nil, &out)
+	}
+	if invoke() != 1 || hits.Load() != 0 {
+		t.Fatal("untrusted certificate reached application")
+	}
+	vars["TUXBUDDY_CA_FILE"] = file
+	if invoke() != 0 || hits.Load() != 1 {
+		t.Fatal("trusted CA did not enable HTTPS request")
 	}
 }

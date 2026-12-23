@@ -130,7 +130,7 @@ export FUXI_TARGET_ENV=dev
 tuxbuddy-preflight -fuxi examples/fuxi.json -unit worker
 ```
 
-`-plan -` 和 `-fuxi -` 可从标准输入读取一份 JSON。文件限制为 1 MiB，拒绝重复字段、未知字段和多份文档。服务地址和凭据只能从运行环境配置。密钥文件、`TUXBUDDY_API_KEY`、兼容变量 `TUXBUDDY_TOKEN` 三选一。后两项仅接受 `msk_` 服务密钥。需要私有 CA 时配置系统信任库或 `SSL_CERT_FILE`。仅本机端口转发可显式加 `-loopback-http` 并使用数字回环地址。
+`-plan -` 和 `-fuxi -` 可从标准输入读取一份 JSON。文件限制为 1 MiB，拒绝重复字段、未知字段和多份文档。服务地址和凭据只能从运行环境配置。密钥文件、`TUXBUDDY_API_KEY`、兼容变量 `TUXBUDDY_TOKEN` 三选一。后两项仅接受 `msk_` 服务密钥。默认使用系统信任库。使用私有 CA 时，设置 `TUXBUDDY_CA_FILE=/run/secrets/manage/ca.pem`（Go 客户端用 `tuxbuddy.WithCAFile(path)`）。该客户端只信任文件中的证书，仍校验服务端主机名和有效期。PEM 文件最多 1 MiB，变更后重建客户端。该选项和 `WithHTTPClient` 互斥。仅本机端口转发可显式加 `-loopback-http` 并使用数字回环地址。
 
 | 退出码 | 含义 | 调用方处理 |
 |---|---|---|
