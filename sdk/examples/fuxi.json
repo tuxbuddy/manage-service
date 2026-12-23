@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "environment": "dev",
+  "units": [
+    {
+      "name": "api",
+      "kind": "backend",
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "target": {"type": "k8s", "cluster": "lab", "namespace": "demo", "deployment": "api", "container": "api"}
+    },
+    {
+      "name": "worker",
+      "kind": "backend",
+      "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "target": {"type": "vm", "project": 7, "agent": 41, "service": "worker"}
+    },
+    {
+      "name": "web",
+      "kind": "frontend",
+      "after": ["worker", "api"],
+      "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "target": {"type": "baremetal", "project": 7, "agent": 42, "service": "web"}
+    }
+  ]
+}
