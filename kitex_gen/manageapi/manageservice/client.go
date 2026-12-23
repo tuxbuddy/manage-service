@@ -14,6 +14,7 @@ type Client interface {
 	Ping(ctx context.Context, callOptions ...callopt.Option) (r *manageapi.PingResult_, err error)
 	GetAgent(ctx context.Context, req *manageapi.GetAgentReq, callOptions ...callopt.Option) (r *manageapi.GetAgentResp, err error)
 	ListAgents(ctx context.Context, req *manageapi.ListAgentsReq, callOptions ...callopt.Option) (r *manageapi.ListAgentsResp, err error)
+	ObserveAgents(ctx context.Context, req *manageapi.ObserveAgentsReq, callOptions ...callopt.Option) (r *manageapi.ObserveAgentsResp, err error)
 	RunCommand(ctx context.Context, req *manageapi.RunCommandReq, callOptions ...callopt.Option) (r *manageapi.RunCommandResp, err error)
 	GetCommandAction(ctx context.Context, req *manageapi.GetCommandActionReq, callOptions ...callopt.Option) (r *manageapi.GetCommandActionResp, err error)
 	GetRepository(ctx context.Context, req *manageapi.GetRepositoryReq, callOptions ...callopt.Option) (r *manageapi.GetRepositoryResp, err error)
@@ -62,6 +63,11 @@ func (p *kManageServiceClient) GetAgent(ctx context.Context, req *manageapi.GetA
 func (p *kManageServiceClient) ListAgents(ctx context.Context, req *manageapi.ListAgentsReq, callOptions ...callopt.Option) (r *manageapi.ListAgentsResp, err error) {
 	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
 	return p.kClient.ListAgents(ctx, req)
+}
+
+func (p *kManageServiceClient) ObserveAgents(ctx context.Context, req *manageapi.ObserveAgentsReq, callOptions ...callopt.Option) (r *manageapi.ObserveAgentsResp, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.ObserveAgents(ctx, req)
 }
 
 func (p *kManageServiceClient) RunCommand(ctx context.Context, req *manageapi.RunCommandReq, callOptions ...callopt.Option) (r *manageapi.RunCommandResp, err error) {

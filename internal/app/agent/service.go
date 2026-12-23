@@ -1090,10 +1090,14 @@ func (s *Service) toView(agent *model.Agent) *View {
 
 // onlineOf 推导在线状态：非 allowed 恒离线；超过离线阈值未心跳判离线。
 func (s *Service) onlineOf(agent *model.Agent) string {
+	return s.onlineAt(agent, time.Now())
+}
+
+func (s *Service) onlineAt(agent *model.Agent, now time.Time) string {
 	if agent.Status != model.AgentStatusAllowed || !agent.AgentInstalled {
 		return model.AgentOffline
 	}
-	if time.Since(agent.LastSeenAt) > s.offlineThreshold {
+	if now.Sub(agent.LastSeenAt) > s.offlineThreshold {
 		return model.AgentOffline
 	}
 	return model.AgentOnline

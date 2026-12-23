@@ -159,6 +159,33 @@ struct PingResult {
     3: string service_name
 }
 
+// 预检只返回本项目且在请求中的节点。时间为 Unix 秒；缺失与跨项目均省略。
+// 该只读快照不能证明镜像已部署、服务健康或动作已执行。
+struct ObserveAgentsReq {
+    1: required i64 project_id
+    2: required list<i64> agent_ids  // 1..100 个不重复的正整数
+}
+
+struct AgentObservation {
+    1: required i64 id
+    2: required i64 project_id
+    3: required i64 cluster_id
+    4: required string agent_uuid
+    5: required string arch
+    6: required string agent_version
+    7: required string status
+    8: required bool agent_installed
+    9: required bool online
+    10: required i64 last_seen_at
+}
+
+struct ObserveAgentsResp {
+    1: required i32 schema_version
+    2: required i64 project_id
+    3: required i64 observed_at
+    4: required list<AgentObservation> items
+}
+
 // ==================== 服务定义 ====================
 
 service ManageService {
@@ -168,6 +195,7 @@ service ManageService {
     // 节点域
     GetAgentResp GetAgent(1: GetAgentReq req)
     ListAgentsResp ListAgents(1: ListAgentsReq req)
+    ObserveAgentsResp ObserveAgents(1: ObserveAgentsReq req)
 
     // 命令域
     RunCommandResp RunCommand(1: RunCommandReq req)

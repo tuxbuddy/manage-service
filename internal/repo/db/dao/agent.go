@@ -566,3 +566,15 @@ func (r *AgentRepository) DistinctValues(ctx context.Context, column string, pro
 	err := query.Where(column+" <> ''").Order(column).Pluck(column, &values).Error
 	return values, err
 }
+
+// ObserveByIDs 一条查询同时校验项目归属和目标集合。只加载观察所需的列，
+// 不读令牌、网络地址、负责人或体积较大的心跳扩展块。
+func (r *AgentRepository) ObserveByIDs(ctx context.Context, projectID uint64, ids []int64) ([]model.Agent, error) {
+	var rows []model.Agent
+	err := r.db.WithContext(ctx).
+		Select("id", "project_id", "cluster_id", "agent_uuid", "arch", "agent_version",
+			"agent_installed", "status", "last_seen_at").
+		Where("project_id = ? AND id IN ?", projectID, ids).
+		Order("id").Find(&rows).Error
+	return rows, err
+}

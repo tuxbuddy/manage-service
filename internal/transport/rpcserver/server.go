@@ -15,6 +15,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/cloudwego/kitex/pkg/transmeta"
 	"github.com/cloudwego/kitex/server"
 	"github.com/oekit/logx"
 	"github.com/oekit/nns"
@@ -86,6 +87,8 @@ func New(opts Options) (*Server, error) {
 		// 从 TTHeader 持久 metainfo 恢复 trace_id 进 ctx——缺了它，客户端
 		// ClientTraceMiddleware 下发的 trace_id 到边界即断，handler 拿不到。
 		server.WithMiddleware(rpcx.ServerTraceMiddleware()),
+		server.WithMetaHandler(transmeta.ServerTTHeaderHandler),
+		server.WithMiddleware(typedStatus),
 		// 服务身份校验（issue #19 判据 4）：x-api-key metadata → 服务账号库
 		// 常量时间比对 → 合成主体（svc:<name>）入 ctx；Ping 探活豁免。
 		server.WithMiddleware(ServiceAccountAuthMiddleware(opts.Auth)),

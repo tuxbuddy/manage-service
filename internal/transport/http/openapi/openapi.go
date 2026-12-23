@@ -142,6 +142,10 @@ func (g *generator) tags(inv *routeinv.Inventory) []any {
 // securitySchemes 凭据形态（与 bootstrap 中间件规则对齐）。
 func securitySchemes() map[string]any {
 	return map[string]any{
+		"serviceAccountAuth": map[string]any{
+			"type": "apiKey", "in": "header", "name": "X-API-Key",
+			"description": "服务账号密钥，主机预检建议使用单项目 agents:observe",
+		},
 		"bearerAuth": map[string]any{
 			"type": "http", "scheme": "bearer", "bearerFormat": "JWT",
 			"description": "控制台 JWT（POST /api/v1/auth/login 签发）；Cookie 会话等价可用",
@@ -175,6 +179,8 @@ func securityFor(auth string) []any {
 	switch auth {
 	case routeinv.AuthPublic:
 		return []any{}
+	case routeinv.AuthServiceAccount:
+		return []any{map[string]any{"serviceAccountAuth": []any{}}}
 	case routeinv.AuthAgentToken:
 		return []any{map[string]any{"agentTokenAuth": []any{}}}
 	case routeinv.AuthTokenNode:
@@ -314,6 +320,11 @@ func (g *generator) responses(r routeinv.Route, body *ast.BlockStmt) map[string]
 		responses["401"] = map[string]any{
 			"description": "未认证 / 令牌无效或已吊销",
 			"content":     map[string]any{"application/json": map[string]any{"schema": errorRef}},
+		}
+	}
+	if r.Auth == routeinv.AuthServiceAccount {
+		for code, desc := range map[string]string{"400": "参数无效", "403": "服务身份或项目范围不符", "429": "请求过多"} {
+			responses[code] = map[string]any{"description": desc, "content": map[string]any{"application/json": map[string]any{"schema": errorRef}}}
 		}
 	}
 	return responses
@@ -461,7 +472,7 @@ func bodyOf(node ast.Node) *ast.BlockStmt {
 
 // bindCalleeNames 收集「把请求绑定到 struct」的调用名（hz Bind / parity bindJSON 等）。
 var bindCalleeNames = map[string]bool{
-	"Bind": true, "BindAndValidate": true, "bind": true,
+	"Bind": true, "BindQuery": true, "BindAndValidate": true, "bind": true,
 	"bindJSON": true, "bindQuery": true, "bindForm": true,
 }
 
@@ -945,7 +956,7 @@ func (g *generator) queryParams(t types.Type) []any {
 		out = append(out, map[string]any{
 			"name":     name,
 			"in":       "query",
-			"required": false,
+			"required": strings.HasSuffix(lookupStructTag(st.Tag(i), "query"), ",required"),
 			"schema":   schema,
 		})
 	}

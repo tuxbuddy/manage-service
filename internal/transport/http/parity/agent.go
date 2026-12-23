@@ -13,6 +13,12 @@ package parity
 
 import (
 	"context"
+	"strconv"
+	"strings"
+
+	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/transport/http/middleware"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -24,6 +30,7 @@ import (
 // 查询端点带用户 JWT，与 selfupdate 的控制台查询端点同理不上 agent 监听器）。
 func RegisterAgentRuntime(h *server.Hertz) {
 	h.GET("/api/v1/agents/:agent_id/runtime-status", agentRuntimeStatus)
+	h.GET(middleware.AgentObservationPath, observeAgents)
 }
 
 // RegisterAgentToken 注册接入令牌生命周期路由（issue #34，仅主监听器）：
@@ -68,4 +75,36 @@ func agentRuntimeStatus(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, status)
+}
+
+// observeAgents 按项目和节点 ID 批量读取主机状态，仅限服务账号。
+// project_id 为正整数，agent_ids 为逗号分隔的 1..100 个不重复正整数。
+// 缺失或项目外的节点不返回。observed_at 和 last_seen_at 为 Unix 秒。
+func observeAgents(ctx context.Context, c *app.RequestContext) {
+	c.Header("Cache-Control", "private, no-store")
+	var q struct {
+		ProjectID int64  `query:"project_id,required"`
+		AgentIDs  string `query:"agent_ids,required"`
+	}
+	args := c.QueryArgs()
+	if args.Len() != 2 || len(args.PeekAll("agent_ids")) != 1 || len(args.PeekAll("project_id")) != 1 ||
+		c.BindQuery(&q) != nil || len(q.AgentIDs) > agentapp.MaxObservationAgents*20 {
+		resp.Fail(ctx, c, apperrors.BadRequest("project_id and comma-separated agent_ids are required"))
+		return
+	}
+	ids := make([]int64, 0, 8)
+	for raw := range strings.SplitSeq(q.AgentIDs, ",") {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 || len(ids) >= agentapp.MaxObservationAgents {
+			resp.Fail(ctx, c, apperrors.BadRequest("invalid agent_ids"))
+			return
+		}
+		ids = append(ids, id)
+	}
+	snap, err := S().Agent.ObserveAgents(ctx, q.ProjectID, ids)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, snap)
 }

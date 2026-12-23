@@ -1024,12 +1024,218 @@ var fieldIDToName_PingResult_ = map[int16]string{
 	3: "service_name",
 }
 
+type ObserveAgentsReq struct {
+	ProjectId int64   `thrift:"project_id,1,required" frugal:"1,required,i64" json:"project_id"`
+	AgentIds  []int64 `thrift:"agent_ids,2,required" frugal:"2,required,list<i64>" json:"agent_ids"`
+}
+
+func NewObserveAgentsReq() *ObserveAgentsReq {
+	return &ObserveAgentsReq{}
+}
+
+func (p *ObserveAgentsReq) InitDefault() {
+}
+
+func (p *ObserveAgentsReq) GetProjectId() (v int64) {
+	return p.ProjectId
+}
+
+func (p *ObserveAgentsReq) GetAgentIds() (v []int64) {
+	return p.AgentIds
+}
+func (p *ObserveAgentsReq) SetProjectId(val int64) {
+	p.ProjectId = val
+}
+func (p *ObserveAgentsReq) SetAgentIds(val []int64) {
+	p.AgentIds = val
+}
+
+func (p *ObserveAgentsReq) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("ObserveAgentsReq(%+v)", *p)
+}
+
+var fieldIDToName_ObserveAgentsReq = map[int16]string{
+	1: "project_id",
+	2: "agent_ids",
+}
+
+type AgentObservation struct {
+	Id             int64  `thrift:"id,1,required" frugal:"1,required,i64" json:"id"`
+	ProjectId      int64  `thrift:"project_id,2,required" frugal:"2,required,i64" json:"project_id"`
+	ClusterId      int64  `thrift:"cluster_id,3,required" frugal:"3,required,i64" json:"cluster_id"`
+	AgentUuid      string `thrift:"agent_uuid,4,required" frugal:"4,required,string" json:"agent_uuid"`
+	Arch           string `thrift:"arch,5,required" frugal:"5,required,string" json:"arch"`
+	AgentVersion   string `thrift:"agent_version,6,required" frugal:"6,required,string" json:"agent_version"`
+	Status         string `thrift:"status,7,required" frugal:"7,required,string" json:"status"`
+	AgentInstalled bool   `thrift:"agent_installed,8,required" frugal:"8,required,bool" json:"agent_installed"`
+	Online         bool   `thrift:"online,9,required" frugal:"9,required,bool" json:"online"`
+	LastSeenAt     int64  `thrift:"last_seen_at,10,required" frugal:"10,required,i64" json:"last_seen_at"`
+}
+
+func NewAgentObservation() *AgentObservation {
+	return &AgentObservation{}
+}
+
+func (p *AgentObservation) InitDefault() {
+}
+
+func (p *AgentObservation) GetId() (v int64) {
+	return p.Id
+}
+
+func (p *AgentObservation) GetProjectId() (v int64) {
+	return p.ProjectId
+}
+
+func (p *AgentObservation) GetClusterId() (v int64) {
+	return p.ClusterId
+}
+
+func (p *AgentObservation) GetAgentUuid() (v string) {
+	return p.AgentUuid
+}
+
+func (p *AgentObservation) GetArch() (v string) {
+	return p.Arch
+}
+
+func (p *AgentObservation) GetAgentVersion() (v string) {
+	return p.AgentVersion
+}
+
+func (p *AgentObservation) GetStatus() (v string) {
+	return p.Status
+}
+
+func (p *AgentObservation) GetAgentInstalled() (v bool) {
+	return p.AgentInstalled
+}
+
+func (p *AgentObservation) GetOnline() (v bool) {
+	return p.Online
+}
+
+func (p *AgentObservation) GetLastSeenAt() (v int64) {
+	return p.LastSeenAt
+}
+func (p *AgentObservation) SetId(val int64) {
+	p.Id = val
+}
+func (p *AgentObservation) SetProjectId(val int64) {
+	p.ProjectId = val
+}
+func (p *AgentObservation) SetClusterId(val int64) {
+	p.ClusterId = val
+}
+func (p *AgentObservation) SetAgentUuid(val string) {
+	p.AgentUuid = val
+}
+func (p *AgentObservation) SetArch(val string) {
+	p.Arch = val
+}
+func (p *AgentObservation) SetAgentVersion(val string) {
+	p.AgentVersion = val
+}
+func (p *AgentObservation) SetStatus(val string) {
+	p.Status = val
+}
+func (p *AgentObservation) SetAgentInstalled(val bool) {
+	p.AgentInstalled = val
+}
+func (p *AgentObservation) SetOnline(val bool) {
+	p.Online = val
+}
+func (p *AgentObservation) SetLastSeenAt(val int64) {
+	p.LastSeenAt = val
+}
+
+func (p *AgentObservation) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("AgentObservation(%+v)", *p)
+}
+
+var fieldIDToName_AgentObservation = map[int16]string{
+	1:  "id",
+	2:  "project_id",
+	3:  "cluster_id",
+	4:  "agent_uuid",
+	5:  "arch",
+	6:  "agent_version",
+	7:  "status",
+	8:  "agent_installed",
+	9:  "online",
+	10: "last_seen_at",
+}
+
+type ObserveAgentsResp struct {
+	SchemaVersion int32               `thrift:"schema_version,1,required" frugal:"1,required,i32" json:"schema_version"`
+	ProjectId     int64               `thrift:"project_id,2,required" frugal:"2,required,i64" json:"project_id"`
+	ObservedAt    int64               `thrift:"observed_at,3,required" frugal:"3,required,i64" json:"observed_at"`
+	Items         []*AgentObservation `thrift:"items,4,required" frugal:"4,required,list<AgentObservation>" json:"items"`
+}
+
+func NewObserveAgentsResp() *ObserveAgentsResp {
+	return &ObserveAgentsResp{}
+}
+
+func (p *ObserveAgentsResp) InitDefault() {
+}
+
+func (p *ObserveAgentsResp) GetSchemaVersion() (v int32) {
+	return p.SchemaVersion
+}
+
+func (p *ObserveAgentsResp) GetProjectId() (v int64) {
+	return p.ProjectId
+}
+
+func (p *ObserveAgentsResp) GetObservedAt() (v int64) {
+	return p.ObservedAt
+}
+
+func (p *ObserveAgentsResp) GetItems() (v []*AgentObservation) {
+	return p.Items
+}
+func (p *ObserveAgentsResp) SetSchemaVersion(val int32) {
+	p.SchemaVersion = val
+}
+func (p *ObserveAgentsResp) SetProjectId(val int64) {
+	p.ProjectId = val
+}
+func (p *ObserveAgentsResp) SetObservedAt(val int64) {
+	p.ObservedAt = val
+}
+func (p *ObserveAgentsResp) SetItems(val []*AgentObservation) {
+	p.Items = val
+}
+
+func (p *ObserveAgentsResp) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("ObserveAgentsResp(%+v)", *p)
+}
+
+var fieldIDToName_ObserveAgentsResp = map[int16]string{
+	1: "schema_version",
+	2: "project_id",
+	3: "observed_at",
+	4: "items",
+}
+
 type ManageService interface {
 	Ping(ctx context.Context) (r *PingResult_, err error)
 
 	GetAgent(ctx context.Context, req *GetAgentReq) (r *GetAgentResp, err error)
 
 	ListAgents(ctx context.Context, req *ListAgentsReq) (r *ListAgentsResp, err error)
+
+	ObserveAgents(ctx context.Context, req *ObserveAgentsReq) (r *ObserveAgentsResp, err error)
 
 	RunCommand(ctx context.Context, req *RunCommandReq) (r *RunCommandResp, err error)
 
@@ -1246,6 +1452,82 @@ func (p *ManageServiceListAgentsResult) String() string {
 }
 
 var fieldIDToName_ManageServiceListAgentsResult = map[int16]string{
+	0: "success",
+}
+
+type ManageServiceObserveAgentsArgs struct {
+	Req *ObserveAgentsReq `thrift:"req,1" frugal:"1,default,ObserveAgentsReq" json:"req"`
+}
+
+func NewManageServiceObserveAgentsArgs() *ManageServiceObserveAgentsArgs {
+	return &ManageServiceObserveAgentsArgs{}
+}
+
+func (p *ManageServiceObserveAgentsArgs) InitDefault() {
+}
+
+var ManageServiceObserveAgentsArgs_Req_DEFAULT *ObserveAgentsReq
+
+func (p *ManageServiceObserveAgentsArgs) GetReq() (v *ObserveAgentsReq) {
+	if !p.IsSetReq() {
+		return ManageServiceObserveAgentsArgs_Req_DEFAULT
+	}
+	return p.Req
+}
+func (p *ManageServiceObserveAgentsArgs) SetReq(val *ObserveAgentsReq) {
+	p.Req = val
+}
+
+func (p *ManageServiceObserveAgentsArgs) IsSetReq() bool {
+	return p.Req != nil
+}
+
+func (p *ManageServiceObserveAgentsArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("ManageServiceObserveAgentsArgs(%+v)", *p)
+}
+
+var fieldIDToName_ManageServiceObserveAgentsArgs = map[int16]string{
+	1: "req",
+}
+
+type ManageServiceObserveAgentsResult struct {
+	Success *ObserveAgentsResp `thrift:"success,0,optional" frugal:"0,optional,ObserveAgentsResp" json:"success,omitempty"`
+}
+
+func NewManageServiceObserveAgentsResult() *ManageServiceObserveAgentsResult {
+	return &ManageServiceObserveAgentsResult{}
+}
+
+func (p *ManageServiceObserveAgentsResult) InitDefault() {
+}
+
+var ManageServiceObserveAgentsResult_Success_DEFAULT *ObserveAgentsResp
+
+func (p *ManageServiceObserveAgentsResult) GetSuccess() (v *ObserveAgentsResp) {
+	if !p.IsSetSuccess() {
+		return ManageServiceObserveAgentsResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *ManageServiceObserveAgentsResult) SetSuccess(x interface{}) {
+	p.Success = x.(*ObserveAgentsResp)
+}
+
+func (p *ManageServiceObserveAgentsResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *ManageServiceObserveAgentsResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("ManageServiceObserveAgentsResult(%+v)", *p)
+}
+
+var fieldIDToName_ManageServiceObserveAgentsResult = map[int16]string{
 	0: "success",
 }
 

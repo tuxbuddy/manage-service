@@ -189,3 +189,26 @@ func (h *Handler) ListRepositoryTask(ctx context.Context, req *manageapi.ListRep
 	}
 	return &manageapi.ListRepositoryTaskResp{Total: total, Items: items}, nil
 }
+
+// ObserveAgents 按明确项目和节点清单批量取样，不对缺失 ID 另做跨项目查询。
+func (h *Handler) ObserveAgents(ctx context.Context, req *manageapi.ObserveAgentsReq) (*manageapi.ObserveAgentsResp, error) {
+	if req == nil {
+		return nil, apperrors.BadRequest("request is required")
+	}
+	snap, err := h.svc.Agent.ObserveAgents(ctx, req.ProjectId, req.AgentIds)
+	if err != nil {
+		return nil, err
+	}
+	out := &manageapi.ObserveAgentsResp{
+		SchemaVersion: snap.SchemaVersion, ProjectId: snap.ProjectID, ObservedAt: snap.ObservedAt,
+		Items: make([]*manageapi.AgentObservation, 0, len(snap.Items)),
+	}
+	for _, a := range snap.Items {
+		out.Items = append(out.Items, &manageapi.AgentObservation{
+			Id: a.ID, ProjectId: a.ProjectID, ClusterId: a.ClusterID, AgentUuid: a.AgentUUID,
+			Arch: a.Arch, AgentVersion: a.AgentVersion, Status: a.Status, AgentInstalled: a.AgentInstalled,
+			Online: a.Online, LastSeenAt: a.LastSeenAt,
+		})
+	}
+	return out, nil
+}
