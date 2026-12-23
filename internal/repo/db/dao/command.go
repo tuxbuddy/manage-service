@@ -235,7 +235,6 @@ func (r *ActionRepository) MarkResult(ctx context.Context, agentID, actionID uin
 // agent 的迟到回传落空、对账失去载体。
 var TerminalActionStatuses = []string{
 	model.CommandActionSuccess, model.CommandActionFailed, model.CommandActionTimeout,
-	model.CommandActionUnknown,
 }
 
 // ActionCleanupFilter 执行记录清理条件。
@@ -246,13 +245,12 @@ type ActionCleanupFilter struct {
 }
 
 func (r *ActionRepository) cleanupQuery(ctx context.Context, f ActionCleanupFilter) *gorm.DB {
-	statuses := f.Statuses
-	if len(statuses) == 0 {
-		statuses = TerminalActionStatuses
-	}
 	query := r.db.WithContext(ctx).Model(&model.CommandAction{}).
 		Where("project_id = ?", f.ProjectID).
-		Where("status IN ?", statuses)
+		Where("status IN ?", TerminalActionStatuses)
+	if len(f.Statuses) > 0 {
+		query = query.Where("status IN ?", f.Statuses)
+	}
 	if f.Before != nil {
 		query = query.Where("created_at < ?", *f.Before)
 	}

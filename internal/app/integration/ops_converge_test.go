@@ -172,8 +172,7 @@ func TestControlPlaneTimeoutReconcilesToSucceeded(t *testing.T) {
 		t.Fatalf("retry view status = %q, want success", retryView.Status)
 	}
 
-	// 反向对照：对账无法确认节点侧结果（维持 unknown）时，人工决策后的
-	// Retry 允许重放，且新任务携带递增 attempt（节点侧幂等去重键）。
+	// 对账后仍无法确认时不得重放，明确失败后才允许发起递增 attempt 的重试。
 	svc.NodeStateQuerier = func(ctx context.Context, agentID, taskID, targetID uint64) (tasksvc.NodeState, error) {
 		return tasksvc.NodeState{State: tasksvc.StateUnknown, Detail: "fake: cannot confirm"}, nil
 	}
@@ -191,6 +190,15 @@ func TestControlPlaneTimeoutReconcilesToSucceeded(t *testing.T) {
 		t.Fatalf("backdate lease #3: %v", err)
 	}
 	svc.ReapNow(ctx)
+	if _, err := svc.Retry(ctx, e.admin, task3.ID); err == nil {
+		t.Fatal("unconfirmed target must not be retried")
+	}
+	if items, err := svc.Pull(ctx, e.agent.ID, 10); err != nil || len(items) != 0 {
+		t.Fatalf("unexpected replay: %+v err %v", items, err)
+	}
+	svc.NodeStateQuerier = func(context.Context, uint64, uint64, uint64) (tasksvc.NodeState, error) {
+		return tasksvc.NodeState{State: tasksvc.StateFailed}, nil
+	}
 	retry3, retryErr3 := svc.Retry(ctx, e.admin, task3.ID)
 	if retryErr3 != nil {
 		t.Fatalf("retry #3: %v", retryErr3)
@@ -233,5 +241,119 @@ func TestOpsTaskHealsAlreadyStuckRow(t *testing.T) {
 	}
 	if view.Status == model.OpsTaskPending {
 		t.Fatal("stuck task was not healed")
+	}
+}
+
+// 已领取的目标对账返回 running，或查询期间回执先到，均不得创建第二条任务。
+func TestRetryPreservesActiveAndLateResults(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := opssvc.NewService()
+	for _, tc := range []struct {
+		name, node, expected string
+		late                 bool
+	}{
+		{"no node query", "", model.OpsTaskUnknown, false},
+		{"still running", tasksvc.StateRunning, model.OpsTaskRunning, false},
+		{"leased", tasksvc.StateLeased, model.OpsTaskRunning, false},
+		{"late success", tasksvc.StateFailed, model.OpsTaskSuccess, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original, err := svc.Create(ctx, e.admin, e.project.ID, "restart", []uint64{e.agent.ID}, json.RawMessage(`{}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			items, err := svc.Pull(ctx, e.agent.ID, 10)
+			if err != nil || len(items) != 1 {
+				t.Fatalf("pull: %+v, %v", items, err)
+			}
+			stale := time.Now().UTC().Add(-2 * time.Hour)
+			if err := db.GetDB().Model(&model.OpsTaskTarget{}).Where("id = ?", items[0].TargetID).
+				Updates(map[string]any{"leased_at": stale, "updated_at": stale}).Error; err != nil {
+				t.Fatal(err)
+			}
+			svc.ReapNow(ctx)
+			svc.NodeStateQuerier = nil
+			if tc.node != "" {
+				svc.NodeStateQuerier = func(ctx context.Context, agentID, taskID, targetID uint64) (tasksvc.NodeState, error) {
+					if tc.late {
+						if err := svc.Report(ctx, agentID, targetID, model.OpsTargetSuccess, "done", nil); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return tasksvc.NodeState{State: tc.node}, nil
+				}
+			}
+			retry, err := svc.Retry(ctx, e.admin, original.ID)
+			if err == nil && (retry.ID != original.ID || !tc.late) {
+				t.Fatalf("unexpected retry: %+v", retry)
+			}
+			svc.ReapNow(ctx)
+			view, err := svc.Get(ctx, e.admin, original.ID)
+			if err != nil || view.Status != tc.expected || view.Targets[0].Status != tc.expected {
+				t.Fatalf("original after retry: %+v, %v", view, err)
+			}
+			if tc.expected == model.OpsTaskRunning {
+				if view.FinishedAt != nil || view.Targets[0].FinishedAt != nil {
+					t.Fatal("running task still marked finished")
+				}
+				state, err := svc.QueryNodeState(ctx, tasksvc.TaskItem{Domain: tasksvc.DomainOps, TaskID: original.ID})
+				if err != nil || state.State != tasksvc.StateRunning {
+					t.Fatalf("reconciled state: %+v, %v", state, err)
+				}
+			}
+			if again, err := svc.Pull(ctx, e.agent.ID, 10); err != nil || len(again) != 0 {
+				t.Fatalf("unexpected replay: %+v, %v", again, err)
+			}
+		})
+	}
+}
+
+// 对账多台主机时，等最后一个节点响应的过程中，先前节点可能已经上报成功。
+func TestRetryOnlyConfirmedTargetsAfterAllQueries(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	svc := opssvc.NewService()
+	ids := []uint64{e.agent.ID}
+	for _, name := range []string{"node-2", "node-3"} {
+		agent := &model.Agent{ProjectID: e.project.ID, Hostname: name, AgentUUID: name,
+			Status: model.AgentStatusAllowed, AgentInstalled: true}
+		if err := db.GetDB().Create(agent).Error; err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, agent.ID)
+	}
+	original, err := svc.Create(ctx, e.admin, e.project.ID, "restart", ids, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.GetDB().Model(&model.OpsTaskTarget{}).Where("task_id = ?", original.ID).
+		Update("status", model.OpsTargetUnknown).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc.NodeStateQuerier = func(context.Context, uint64, uint64, uint64) (tasksvc.NodeState, error) {
+		return tasksvc.NodeState{}, context.DeadlineExceeded
+	}
+	if _, err := svc.Retry(ctx, e.admin, original.ID); err == nil {
+		t.Fatal("node query failure allowed a retry")
+	}
+	var firstAgent, firstTarget, failedAgent uint64
+	svc.NodeStateQuerier = func(ctx context.Context, agentID, taskID, targetID uint64) (tasksvc.NodeState, error) {
+		switch {
+		case firstTarget == 0:
+			firstAgent, firstTarget = agentID, targetID
+		case failedAgent == 0:
+			failedAgent = agentID
+			if err := svc.Report(ctx, firstAgent, firstTarget, model.OpsTargetSuccess, "done", nil); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			return tasksvc.NodeState{State: tasksvc.StateUnknown}, nil
+		}
+		return tasksvc.NodeState{State: tasksvc.StateFailed}, nil
+	}
+	retry, err := svc.Retry(ctx, e.admin, original.ID)
+	if err != nil || len(retry.Targets) != 1 || retry.Targets[0].AgentID != failedAgent || retry.AttemptID != 2 {
+		t.Fatalf("only the confirmed failed node should retry: %+v, %v", retry, err)
 	}
 }

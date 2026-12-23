@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -149,6 +150,12 @@ func (r *OpsTaskRepository) MarkTarget(ctx context.Context, targetID uint64, fie
 	return r.db.WithContext(ctx).Model(&model.OpsTaskTarget{}).Where("id = ?", targetID).Updates(fields).Error
 }
 
+// ReconcileTarget 不覆盖在节点状态查询期间已到达的回执。调用方以更新后的实际状态为准。
+func (r *OpsTaskRepository) ReconcileTarget(ctx context.Context, targetID uint64, previous string, fields map[string]any) error {
+	return r.db.WithContext(ctx).Model(&model.OpsTaskTarget{}).
+		Where("id = ? AND status = ?", targetID, previous).Updates(fields).Error
+}
+
 // TargetCounts 返回任务各状态数量。
 func (r *OpsTaskRepository) TargetCounts(ctx context.Context, taskID uint64) (map[string]int64, error) {
 	type row struct {
@@ -183,10 +190,9 @@ func (r *OpsTaskRepository) CancelTask(ctx context.Context, taskID uint64, now t
 }
 
 // TerminalTaskStatuses 运维任务的终态集合：只有终态允许被清理。
-// pending / running 保留——那是在途任务，删掉会让 agent 的回传落空。
+// pending / running / unknown 和含未核实目标的任务均保留，供节点迟到回传。
 var TerminalTaskStatuses = []string{
 	model.OpsTaskSuccess, model.OpsTaskPartialSuccess, model.OpsTaskFailed, model.OpsTaskCanceled,
-	model.OpsTaskUnknown,
 }
 
 // TaskCleanupFilter 运维任务清理条件。
@@ -197,13 +203,15 @@ type TaskCleanupFilter struct {
 }
 
 func (r *OpsTaskRepository) cleanupQuery(ctx context.Context, f TaskCleanupFilter) *gorm.DB {
-	statuses := f.Statuses
-	if len(statuses) == 0 {
-		statuses = TerminalTaskStatuses
-	}
 	query := r.db.WithContext(ctx).Model(&model.OpsTask{}).
 		Where("project_id = ?", f.ProjectID).
-		Where("status IN ?", statuses)
+		Where("status IN ?", TerminalTaskStatuses)
+	if len(f.Statuses) > 0 {
+		query = query.Where("status IN ?", f.Statuses)
+	}
+	// 任务聚合状态可能尚未刷新（如取消多目标任务时仍有 unknown），以目标为准。
+	query = query.Where("NOT EXISTS (SELECT 1 FROM ops_task_targets g WHERE g.task_id = ops_tasks.id AND g.status NOT IN ?)",
+		[]string{model.OpsTargetSuccess, model.OpsTargetFailed, model.OpsTargetTimeout, model.OpsTargetCanceled})
 	if f.Before != nil {
 		query = query.Where("created_at < ?", *f.Before)
 	}
@@ -229,13 +237,15 @@ func (r *OpsTaskRepository) DeleteTerminalTasks(ctx context.Context, f TaskClean
 	deleted := int64(0)
 	for {
 		var ids []uint64
-		if err := r.cleanupQuery(ctx, f).Order("id ASC").Limit(cleanupChunkSize).Pluck("id", &ids).Error; err != nil {
-			return deleted, err
-		}
-		if len(ids) == 0 {
-			return deleted, nil
-		}
 		err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			repo := OpsTaskRepository{db: tx}
+			if err := repo.cleanupQuery(ctx, f).Clauses(clause.Locking{Strength: "UPDATE"}).
+				Order("id ASC").Limit(cleanupChunkSize).Pluck("id", &ids).Error; err != nil {
+				return err
+			}
+			if len(ids) == 0 {
+				return nil
+			}
 			if err := tx.Where("task_id IN ?", ids).Delete(&model.OpsTaskTarget{}).Error; err != nil {
 				return err
 			}

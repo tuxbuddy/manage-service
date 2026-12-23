@@ -21,7 +21,8 @@
 | `canceled` | 取消 | `canceled` / `cancelled` / `cancel_requested` / diagnosis `canceled` |
 | `unknown` | **结果未知**：节点已领取但控制面丢失回执；节点可能已执行成功 | ops target/task `unknown`；command `unknown`；diagnosis `unknown`（探针可能仍在采样） |
 
-`unknown` 是「待对账终态」：可参与终态统计与清理，但重试前必须先对账。
+`unknown` 是「待对账终态」：参与待处理统计。命令和运维任务的清理会保留它，显式要求清理 unknown 会被拒绝。
+命令回执迟到时先核实结果，运维重试跳过所有在途及结果未知的目标。
 统一状态只是只读投影（`NormalizeState`），域内原始值保留在 `raw_status`，审计不丢信息。
 
 ## 状态转移表
@@ -46,14 +47,13 @@ unknown ──Reconcile 对账「节点失败」──────────�
 1. **对账先行（强制）**：`ops.Service.Retry` 对 failed/unknown 目标先执行
    `reconcileTarget`——节点侧查询（`NodeStateQuerier` 钩子，`manage-agent#3`
    Outbox 落地后接真实查询；缺省读控制面库的迟到回执）返回「已完成」时，
-   目标就地收敛 `success` 并从重试名单剔除；全部目标收敛时不创建重试任务。
+   目标就地收敛 `success`。节点仍在执行时恢复 `running` 并续租。两种情形均禁止重放。
 2. **迟到回传不丢**：`MarkResult`（command）与 ops `Report` 接受 unknown
    记录的真实结果，节点晚到的成功不会因为控制面先超时而被丢弃。
 3. **timeout 语义收窄**：只有「从未被领取」的 pending 超时才落 timeout
    （`ReapUnclaimed` / command pending TTL）——它断言「没有副作用」是安全的；
    已领取后的失联落 unknown（`ReapLeased` / command running 超时收割）。
-4. **对账无法确认时不臆造**：对账兜底实现返回 unknown（维持现状），由
-   人工/运维显式决策；统一入口 `POST /api/v1/tasks/:domain/:id/reconcile`。
+4. **对账无法确认时不臆造**：缺少节点查询时保留库里的真实状态。对账后仍为 unknown 的目标继续等待回执；统一入口 `POST /api/v1/tasks/:domain/:id/reconcile`。
 5. **诊断域的 unknown 收敛（issue #9）**：诊断任务的副作用是「探针仍在
    节点上采样」，对账必须先确认卸载——节点重连 Pull 时收到
    `unload_directives`，回传 `probe_unload` 后落 `unload_confirmed`；

@@ -200,3 +200,84 @@ func TestOpsTaskCleanupCascadesTargets(t *testing.T) {
 		t.Fatalf("pending task targets lost: %+v err %v", alive, err)
 	}
 }
+
+func TestCleanupPreservesUnknownAndLateReports(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	commands := commandsvc.NewService()
+	ops := opssvc.NewService()
+	cmd, err := commands.Create(ctx, e.admin, e.project.ID, commandsvc.CreateInput{Title: "late-report", Content: "echo done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions, err := commands.Run(ctx, e.admin, e.project.ID, cmd.ID, []uint64{e.agent.ID}, nil)
+	if err != nil || len(actions) != 1 {
+		t.Fatalf("run: %+v, %v", actions, err)
+	}
+	if items, err := commands.PullAgentTasks(ctx, e.agent.ID, 5); err != nil || len(items) != 1 {
+		t.Fatalf("pull: %+v, %v", items, err)
+	}
+	job, err := ops.Create(ctx, e.admin, e.project.ID, "restart", []uint64{e.agent.ID}, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets, err := ops.Pull(ctx, e.agent.ID, 5)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("ops pull: %+v, %v", targets, err)
+	}
+	stale := time.Now().UTC().Add(-24 * time.Hour)
+	if err := db.GetDB().Model(&model.CommandAction{}).Where("id = ?", actions[0].ID).Update("leased_at", stale).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.GetDB().Model(&model.OpsTaskTarget{}).Where("id = ?", targets[0].TargetID).Update("leased_at", stale).Error; err != nil {
+		t.Fatal(err)
+	}
+	commands.ReapNow(ctx)
+	ops.ReapNow(ctx)
+	if a, err := commands.GetAction(ctx, e.admin, actions[0].ID); err != nil || a.Status != model.CommandActionUnknown {
+		t.Fatalf("command: %+v err=%v", a, err)
+	}
+	if v, err := ops.Get(ctx, e.admin, job.ID); err != nil || v.Status != model.OpsTaskUnknown {
+		t.Fatalf("ops: %+v err=%v", v, err)
+	}
+	filter := commandsvc.ActionFilter{Status: model.CommandActionUnknown}
+	if list, total, _, _, err := commands.ListActions(ctx, e.admin, e.project.ID, filter); err != nil || total != 1 || len(list) != 1 || list[0].ID != actions[0].ID {
+		t.Fatalf("unknown filter: %+v, total=%d, err=%v", list, total, err)
+	}
+	for _, dry := range []bool{true, false} {
+		if res, err := commands.Cleanup(ctx, e.admin, e.project.ID, commandsvc.CleanupInput{DryRun: dry}); err != nil || res.Matched != 0 || res.Deleted != 0 {
+			t.Fatalf("command cleanup: %+v err=%v", res, err)
+		}
+		if m, d, _, err := ops.Cleanup(ctx, e.admin, e.project.ID, nil, nil, dry); err != nil || m != 0 || d != 0 {
+			t.Fatalf("ops cleanup: %d, %d, %v", m, d, err)
+		}
+	}
+	if _, err := commands.Cleanup(ctx, e.admin, e.project.ID, commandsvc.CleanupInput{Statuses: []string{"failed", "unknown"}}); err == nil {
+		t.Fatal("unknown action cleanup accepted")
+	}
+	if _, _, _, err := ops.Cleanup(ctx, e.admin, e.project.ID, nil, []string{"unknown"}, false); err == nil {
+		t.Fatal("unknown task cleanup accepted")
+	}
+	// 模拟聚合状态滞后或已取消的多目标任务，仍需保留 unknown 目标。
+	if err := db.GetDB().Model(&model.OpsTask{}).Where("id = ?", job.ID).Update("status", model.OpsTaskCanceled).Error; err != nil {
+		t.Fatal(err)
+	}
+	if m, d, _, err := ops.Cleanup(ctx, e.admin, e.project.ID, nil, nil, false); err != nil || m != 0 || d != 0 {
+		t.Fatalf("unconfirmed target deleted: %d, %d, %v", m, d, err)
+	}
+	if err := commands.ReportAgentTask(ctx, e.agent.ID, actions[0].ID, commandsvc.ReportInput{Status: model.CommandActionSuccess, Output: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.Report(ctx, e.agent.ID, targets[0].TargetID, model.OpsTargetSuccess, "done", nil); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := commands.GetAction(ctx, e.admin, actions[0].ID); err != nil || a.Status != model.CommandActionSuccess || a.Output != "done" {
+		t.Fatalf("late command: %+v err=%v", a, err)
+	}
+	if _, total, _, _, err := commands.ListActions(ctx, e.admin, e.project.ID, filter); err != nil || total != 0 {
+		t.Fatalf("late success still listed as unknown: %d, %v", total, err)
+	}
+	if v, err := ops.Get(ctx, e.admin, job.ID); err != nil || v.Status != model.OpsTaskSuccess {
+		t.Fatalf("late ops: %+v err=%v", v, err)
+	}
+}

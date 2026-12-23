@@ -914,7 +914,7 @@ func toActionView(action *model.CommandAction, withOutput bool) *ActionView {
 func validActionStatus(status string) bool {
 	switch status {
 	case model.CommandActionPending, model.CommandActionRunning, model.CommandActionSuccess,
-		model.CommandActionFailed, model.CommandActionTimeout:
+		model.CommandActionFailed, model.CommandActionTimeout, model.CommandActionUnknown:
 		return true
 	default:
 		return false

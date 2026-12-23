@@ -318,163 +318,154 @@ func (s *Service) Cancel(ctx context.Context, operator *model.User, taskID uint6
 	return s.Get(ctx, operator, taskID)
 }
 
-// Retry 把失败/超时的目标复制成一个新任务。
-//
-// 重试前强制对账（issue #3 验收第 3 条）：unknown 目标（节点可能已执行）
-// 先查节点侧真实状态——对账「已完成」的目标直接收敛 Succeeded 并从重试
-// 名单剔除，禁止盲目重放；只有确认未产生预期效果的目标才进入重试。
+// Retry 只重试已确认失败、超时或取消的目标。对账期间的迟到回执优先，
+// 仍在执行或结果未知的目标必须留在原任务中等待回传。
 func (s *Service) Retry(ctx context.Context, operator *model.User, taskID uint64) (*View, error) {
-	task, err := s.loadTask(ctx, taskID)
+	original, err := s.loadTask(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
-	targets, err := s.tasks.ListTargets(ctx, taskID)
+	if err := s.projects.RequireAdmin(ctx, operator, original.ProjectID); err != nil {
+		return nil, err
+	}
+	targets, changed, err := s.reconciledTargets(ctx, taskID)
 	if err != nil {
-		return nil, apperrors.Wrap(apperrors.CodeDBError, "list targets failed", err)
+		return nil, err
 	}
-	agentIDs := make([]uint64, 0)
-	converged := 0
+	var agentIDs []uint64
+	var awaiting bool
 	for _, target := range targets {
-		if target.Status != model.OpsTargetFailed && target.Status != model.OpsTargetTimeout &&
-			target.Status != model.OpsTargetUnknown && target.Status != model.OpsTargetCanceled {
-			continue
+		switch target.Status {
+		case model.OpsTargetFailed, model.OpsTargetTimeout, model.OpsTargetCanceled:
+			agentIDs = append(agentIDs, target.AgentID)
+		case model.OpsTargetSuccess:
+			// 已完成，不重放。
+		default:
+			awaiting = true
 		}
-		if target.Status == model.OpsTargetUnknown || target.Status == model.OpsTargetFailed {
-			// 先对账再决定是否重试；「已完成」就地收敛。
-			if state, summary := s.reconcileTarget(ctx, target); state == model.OpsTargetSuccess {
-				converged++
-				continue
-			} else if summary != "" {
-				_ = summary
-			}
-		}
-		agentIDs = append(agentIDs, target.AgentID)
-	}
-	if converged > 0 {
-		s.refreshTask(ctx, taskID)
 	}
 	if len(agentIDs) == 0 {
-		if converged > 0 {
-			// 全部目标对账已完成：无需要重放的对象，直接返回收敛后的视图。
+		if awaiting {
+			return nil, apperrors.Conflict("任务仍在执行或结果未知，请先核实执行结果")
+		}
+		if changed {
 			return s.Get(ctx, operator, taskID)
 		}
 		return nil, apperrors.BadRequest("no failed targets to retry")
 	}
-	return s.CreateWithAttempt(ctx, operator, task.ProjectID, task.Action, agentIDs,
-		json.RawMessage(task.PayloadJSON), task.AttemptID+1)
+	return s.CreateWithAttempt(ctx, operator, original.ProjectID, original.Action, agentIDs,
+		json.RawMessage(original.PayloadJSON), original.AttemptID+1)
 }
 
-// reconcileTarget 对单个 target 执行对账，返回收敛后的目标状态。
-// 节点侧查询走 NodeStateQuerier（未接入时读控制面库的迟到回执）；
-// 收敛结论写进 target.message，供审计追溯。
-func (s *Service) reconcileTarget(ctx context.Context, target *model.OpsTaskTarget) (string, string) {
-	// 迟到回执检查：target 行可能已被 late Report 收敛。
-	fresh, err := s.tasks.GetTarget(ctx, target.ID)
-	if err == nil {
-		target = fresh
+// reconciledTargets 让重试、显式对账和统一查询按同一状态判断。仅在目标变化时
+// 刷新任务，避免一次只读查询重写已完成任务的结束时间。
+func (s *Service) reconciledTargets(ctx context.Context, taskID uint64) ([]*model.OpsTaskTarget, bool, error) {
+	targets, err := s.tasks.ListTargets(ctx, taskID)
+	if err != nil {
+		return nil, false, apperrors.Wrap(apperrors.CodeDBError, "list targets failed", err)
+	}
+	if s.NodeStateQuerier == nil {
+		// 没有节点查询能力时，以控制面保存的真实回执为准。
+		return targets, false, nil
+	}
+	before := make(map[uint64]string)
+	var queryErr error
+	for _, target := range targets {
 		if target.Status != model.OpsTargetUnknown && target.Status != model.OpsTargetFailed {
-			return target.Status, ""
+			continue
+		}
+		before[target.ID] = target.Status
+		if queryErr = s.reconcileTarget(ctx, target); queryErr != nil {
+			break
 		}
 	}
-	node := task.NodeState{State: task.StateUnknown, Detail: "节点侧状态查询未接入；控制面无迟到回执"}
-	if s.NodeStateQuerier != nil {
-		if state, err := s.NodeStateQuerier(ctx, target.AgentID, target.TaskID, target.ID); err == nil {
-			node = state
+	if len(before) == 0 {
+		return targets, false, nil
+	}
+	// 查询后续节点时，前面节点的真实回执也可能到达。统一重读后再决定重试范围。
+	latest, err := s.tasks.ListTargets(ctx, taskID)
+	if err != nil {
+		return nil, false, apperrors.Wrap(apperrors.CodeDBError, "reload targets failed", err)
+	}
+	for _, target := range latest {
+		if old, ok := before[target.ID]; ok && old != target.Status {
+			s.refreshTask(ctx, taskID)
+			return latest, true, queryErr
 		}
 	}
-	// ConvergeState 返回统一状态；ops 域落库用域内原始值（success/…）。
-	converged := task.ConvergeState(node)
-	switch converged {
+	return latest, false, queryErr
+}
+
+// reconcileTarget 按查询前的状态条件更新，避免覆盖查询节点期间到达的真实回执。
+func (s *Service) reconcileTarget(ctx context.Context, target *model.OpsTaskTarget) error {
+	node, err := s.NodeStateQuerier(ctx, target.AgentID, target.TaskID, target.ID)
+	if err != nil {
+		return apperrors.Conflict("无法核实节点执行结果，请稍后重试")
+	}
+	var state string
+	switch task.ConvergeState(node) {
 	case task.StateSucceeded:
-		converged = model.OpsTargetSuccess
+		state = model.OpsTargetSuccess
 	case task.StateFailed:
-		converged = model.OpsTargetFailed
+		state = model.OpsTargetFailed
 	case task.StateRunning:
-		converged = model.OpsTargetRunning
+		state = model.OpsTargetRunning
+	default:
+		state = model.OpsTargetUnknown
 	}
-	if converged == target.Status {
-		return target.Status, ""
+	if state != target.Status {
+		now := time.Now().UTC()
+		fields := map[string]any{
+			"status": state, "message": truncate(task.ReconcileSummary(
+				task.TaskItem{Domain: task.DomainOps, TaskID: target.TaskID}, node), 500),
+			"updated_at": now, "finished_at": now,
+		}
+		if state == model.OpsTargetRunning {
+			fields["finished_at"] = nil
+			fields["leased_at"] = now
+		}
+		if err := s.tasks.ReconcileTarget(ctx, target.ID, target.Status, fields); err != nil {
+			return apperrors.Wrap(apperrors.CodeDBError, "reconcile target failed", err)
+		}
 	}
-	now := time.Now().UTC()
-	fields := map[string]any{
-		"status": converged, "message": truncate(task.ReconcileSummary(
-			task.TaskItem{Domain: task.DomainOps, TaskID: target.TaskID}, node), 500),
-		"updated_at": now,
-	}
-	if converged == model.OpsTargetSuccess || converged == model.OpsTargetFailed {
-		fields["finished_at"] = now
-	} else {
-		fields["finished_at"] = nil
-	}
-	if err := s.tasks.MarkTarget(ctx, target.ID, fields); err != nil {
-		return target.Status, ""
-	}
-	return converged, task.ReconcileSummary(
-		task.TaskItem{Domain: task.DomainOps, TaskID: target.TaskID}, node)
+	return nil
 }
 
 // Reconcile 显式对账动作（issue #3）：对任务内全部 unknown/failed 目标
 // 查询节点侧真实状态并收敛——「已完成」收敛 Succeeded，禁止盲目重放。
 // 需要项目管理员或超级管理员。
 func (s *Service) Reconcile(ctx context.Context, operator *model.User, taskID uint64) (*View, error) {
-	if _, err := s.loadTask(ctx, taskID); err != nil {
-		return nil, err
-	}
-	if _, err := s.Get(ctx, operator, taskID); err != nil {
-		return nil, err
-	}
-	role, err := s.projects.AccessRole(ctx, operator, s.mustProjectID(ctx, taskID))
+	original, err := s.loadTask(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
-	if role != projectsvc.GlobalRole && role != model.ProjectRoleAdmin {
-		return nil, apperrors.Forbidden("project admin required")
+	if err := s.projects.RequireAdmin(ctx, operator, original.ProjectID); err != nil {
+		return nil, err
 	}
-	targets, err := s.tasks.ListTargets(ctx, taskID)
-	if err != nil {
-		return nil, apperrors.Wrap(apperrors.CodeDBError, "list targets failed", err)
+	if _, _, err := s.reconciledTargets(ctx, taskID); err != nil {
+		return nil, err
 	}
-	for _, target := range targets {
-		if target.Status == model.OpsTargetUnknown || target.Status == model.OpsTargetFailed {
-			s.reconcileTarget(ctx, target)
-		}
-	}
-	s.refreshTask(ctx, taskID)
 	return s.Get(ctx, operator, taskID)
-}
-
-// mustProjectID 加载任务所属项目（Reconcile 的可见性校验用）。
-func (s *Service) mustProjectID(ctx context.Context, taskID uint64) uint64 {
-	if task, err := s.tasks.GetTask(ctx, taskID); err == nil {
-		return task.ProjectID
-	}
-	return 0
 }
 
 // QueryNodeState 实现 task.Reconciler（统一对账入口的 ops 域实现）：
 // 任务级对账 = 逐 target 对账后取聚合结论。
 func (s *Service) QueryNodeState(ctx context.Context, ref task.TaskItem) (task.NodeState, error) {
-	targets, err := s.tasks.ListTargets(ctx, ref.TaskID)
+	targets, _, err := s.reconciledTargets(ctx, ref.TaskID)
 	if err != nil {
 		return task.NodeState{}, err
 	}
-	unknownCount, successCount := 0, 0
+	successCount := 0
 	for _, target := range targets {
 		switch target.Status {
-		case model.OpsTargetUnknown, model.OpsTargetFailed:
-			if state, _ := s.reconcileTarget(ctx, target); state == model.OpsTargetSuccess {
-				successCount++
-			} else {
-				unknownCount++
-			}
 		case model.OpsTargetSuccess:
 			successCount++
-		default:
-			unknownCount++
+		case model.OpsTargetRunning, model.OpsTargetSent:
+			return task.NodeState{State: task.StateRunning, Detail: "节点仍在执行，等待回执"}, nil
 		}
 	}
 	switch {
-	case unknownCount == 0 && successCount > 0:
+	case len(targets) > 0 && successCount == len(targets):
 		return task.NodeState{State: task.StateSucceeded, Detail: "对账后全部目标已完成"}, nil
 	case successCount > 0:
 		return task.NodeState{State: task.StateUnknown, Detail: "对账后部分目标仍未确认"}, nil
@@ -743,7 +734,7 @@ func (s *Service) refreshTask(ctx context.Context, taskID uint64) {
 		if counts[model.OpsTargetPending] == total {
 			status = model.OpsTaskPending
 		}
-		_ = s.tasks.UpdateTask(ctx, taskID, map[string]any{"status": status})
+		_ = s.tasks.UpdateTask(ctx, taskID, map[string]any{"status": status, "finished_at": nil})
 		return
 	}
 	status := model.OpsTaskPartialSuccess
