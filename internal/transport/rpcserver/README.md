@@ -52,4 +52,4 @@ oekitkitex.RunServer(app, "kitex-rpc", rpcSrv.Server(),
 | `NNS_DEP_SERVICES` | 空 | 依赖服务名列表（CSV） |
 | `NNS_STATIC_INSTANCES` | 空 | 静态实例兜底（`svc=ip:port,ip:port;svc2=ip:port`） |
 
-完整形态见 `configs/config.yaml.example` 的 `rpc:` / `nns:` 两段。
+完整形态见 `etc/config.yaml.example` 的 `rpc:` / `nns:` 两段。

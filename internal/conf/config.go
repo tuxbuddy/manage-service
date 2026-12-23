@@ -1,4 +1,5 @@
-// Package conf 加载服务配置：env 优先（oekit/core/config），支持 CONFIG_PATH YAML 叠加。
+// Package conf 加载服务配置：env 优先（oekit/core/config），本地 YAML 底走
+// etc/ 约定（LoadBootstrap）或显式 CONFIG_PATH（LoadFile）。
 package conf
 
 import (
@@ -14,8 +15,8 @@ import (
 // Config 是服务配置的运行时形态：env + 本地 YAML 构建，启用 Nacos 配置面
 // （NACOS_CONFIG_ENABLED，issue #21）后再叠加远程 dataId。
 //
-// yaml 标签定义远程 dataId 的 schema（snake_case，与 configs/config.yaml 同形，
-// 见 configs/nacos-config.yaml.example 模板）。敏感字段打 `yaml:"-"`：远程
+// yaml 标签定义远程 dataId 的 schema（snake_case，与 etc/config.yaml 同形，
+// 见 etc/nacos-config.yaml.example 模板）。敏感字段打 `yaml:"-"`：远程
 // 配置结构性无法覆盖密码/密钥（敏感值只走 env/本地，对齐平台
 // check-nacos-configs 门禁判据）。优先级：启用时 Nacos 非零值 > env > 本地
 // YAML；未启用时 env > 本地 YAML（与接入前一致，零行为变化）。
@@ -820,7 +821,13 @@ type CoordinationConfig struct {
 }
 
 // Load 读取并校验配置；env 覆盖 YAML（12-factor）。
-// CONFIG_PATH 指向的 YAML 作为本地开发底，环境变量始终优先（core/config ApplyEnvOverlay 口径）。
+//
+// 本地 YAML 底按以下顺序确定（环境变量始终优先，YAML 仅作缺省底）：
+//   - 显式 CONFIG_PATH：以 oekit/core/config.LoadFile 读取该路径（文件不存在则跳过）；
+//   - 未设 CONFIG_PATH：按 etc/ 约定调用 config.LoadBootstrap[fileConfig](env)，
+//     依次尝试 etc/config.yaml、etc/config-{env}.yaml，env 取自 CONFIG_ENV
+//     （缺省 local）；候选文件均不存在时视为可选，继续纯 env 启动。
+//
 // GlobalConfig 供 CLI/测试/框架读取（Init 后有效）。
 var GlobalConfig *Config
 
@@ -842,26 +849,45 @@ func Init(configPaths ...string) error {
 	return nil
 }
 
-// loadYAMLExpanded 读取 YAML 并解码（${VAR} / ${VAR:default} 展开、YAML 注入
-// 防护与解码由 oekit/core/config.LoadFile 单点实现）。
-func loadYAMLExpanded(path string, dst any) error {
-	return config.LoadFile(path, dst)
+// anyConfigFileExists 报告 etc/ 约定下的任一候选配置文件是否存在。
+// 候选与 oekit config.LoadBootstrap 的查找顺序一致：etc/config.yaml 优先，
+// 其次 etc/config-{env}.yaml。
+func anyConfigFileExists(env string) bool {
+	for _, p := range []string{"etc/config.yaml", fmt.Sprintf("etc/config-%s.yaml", env)} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func Load() (*Config, error) {
-	// 本地 YAML 底（可选）：存在才读，失败不阻断（纯 env 部署）
+	// 本地 YAML 底（可选）：存在才读；文件不存在时继续纯 env 启动。
 	if path := config.Get("CONFIG_PATH"); path != "" {
 		if _, err := os.Stat(path); err == nil {
 			var fileCfg fileConfig
-			if err := loadYAMLExpanded(path, &fileCfg); err != nil {
+			if err := config.LoadFile(path, &fileCfg); err != nil {
 				return nil, fmt.Errorf("load config file %s: %w", path, err)
 			}
 			applyFileDefaults(&fileCfg)
 		}
-	} else if _, err := os.Stat("configs/config.yaml"); err == nil {
-		var fileCfg fileConfig
-		if err := loadYAMLExpanded("configs/config.yaml", &fileCfg); err == nil {
-			applyFileDefaults(&fileCfg)
+	} else {
+		env := strings.TrimSpace(config.Get("CONFIG_ENV"))
+		if env == "" {
+			env = "local"
+		}
+		// 未启用 config.WithStrict()：fileConfig 只映射 env 缺省底字段，
+		// etc/config.yaml 里的 server.mode / read_timeout / write_timeout 与
+		// log.* 等键不在其中，严格模式会拒载现有配置。
+		fileCfg, err := config.LoadBootstrap[fileConfig](env)
+		if err != nil {
+			// 仅当所有候选文件都不存在时才视为可选（纯 env 部署）；
+			// 文件存在但解析失败必须启动即报错，不能静默降级。
+			if anyConfigFileExists(env) {
+				return nil, fmt.Errorf("load config file for env %s: %w", env, err)
+			}
+		} else {
+			applyFileDefaults(fileCfg)
 		}
 	}
 
@@ -1281,7 +1307,7 @@ func validateProduction(cfg *Config) error {
 	return nil
 }
 
-// fileConfig 是 configs/config.yaml 的结构（仅作 env 缺省底）。
+// fileConfig 是 etc/config.yaml（或显式 CONFIG_PATH）的结构（仅作 env 缺省底）。
 type fileConfig struct {
 	Server struct {
 		Host string `yaml:"host"`

@@ -9,12 +9,12 @@
 - `hotreload.go` - Nacos 热更白名单 applier（issue #21）
 - `nns_test.go` - NNS 静态实例兜底解析（issue #19/#35 注册发现面）
 
-## 与 configs/ 的区别
+## 与 etc/ 的区别
 
 | 目录 | 内容 | 说明 |
 |------|------|------|
 | `internal/conf/` | Go 代码 | 配置结构体、加载逻辑 |
-| `configs/` | YAML/TOML/JSON | 配置文件 |
+| `etc/` | YAML | 配置文件 |
 
 ## 配置结构
 
@@ -37,8 +37,8 @@ type ServerConfig struct {
 ## 使用方式
 
 ```go
-// 初始化配置
-conf.Init("configs/config.yaml")
+// 初始化配置（显式路径；未传时按 etc/ 约定读取）
+conf.Init("etc/config.yaml")
 
 // 使用全局配置
 cfg := conf.GlobalConfig
@@ -47,7 +47,10 @@ addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 
 ## 注意
 
-- 配置文件放在 `configs/` 目录
+- 配置文件放在 `etc/` 目录
+- 默认（未设 `CONFIG_PATH`）由 oekit `config.LoadBootstrap` 按 `CONFIG_ENV`
+  （缺省 `local`）读取 `etc/config.yaml` / `etc/config-{env}.yaml`，文件不存在时
+  继续纯 env 启动；显式 `CONFIG_PATH` / `Init(path)` 走 `config.LoadFile`
 - 敏感信息（密码等）应通过环境变量覆盖
 - 支持默认配置 InitWithDefault()
 
@@ -68,16 +71,16 @@ addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 - 缺省按 `APP_NAME` 推导：`<svc>.yaml` / `<svc>-prod.yaml`（`NACOS_CONFIG_DATA_ID` 显式覆盖）；
 - **prod 环境 dataId 不以 `-prod` 结尾 → 启动 fail-fast**（对齐 fuxi
   `internal/config/config.go` 的强校验，防止 prod 误拉 dev 配置）；
-- 模板入库：`configs/nacos-config.yaml.example`（照抄即得完整 schema，且不含任何敏感键）。
+- 模板入库：`etc/nacos-config.yaml.example`（照抄即得完整 schema，且不含任何敏感键）。
 
 ### 两层优先级
 
 | 开启状态 | 优先级（高 → 低） |
 |----------|------------------|
-| `NACOS_CONFIG_ENABLED=true` | Nacos 远程非零值 > 环境变量 > 本地 `CONFIG_PATH` YAML |
-| `NACOS_CONFIG_ENABLED=false`（缺省） | 环境变量 > 本地 `CONFIG_PATH` YAML（与接入前一致） |
+| `NACOS_CONFIG_ENABLED=true` | Nacos 远程非零值 > 环境变量 > 本地 YAML（`etc/` 约定或 `CONFIG_PATH`） |
+| `NACOS_CONFIG_ENABLED=false`（缺省） | 环境变量 > 本地 YAML（`etc/` 约定或 `CONFIG_PATH`）（与接入前一致） |
 
-- 本地 env / `CONFIG_PATH` 永远保留为开发回落；**首读/监听失败回落本地配置并
+- 本地 env / YAML 永远保留为开发回落；**首读/监听失败回落本地配置并
   warn，不阻断启动**（对齐 fuxi 行为）；
 - 连接参数只走环境变量——远程配置不能改「从哪读配置」：
   `NACOS_CONFIG_ENABLED` / `NACOS_CONFIG_ADDR` / `NACOS_CONFIG_NAMESPACE` /

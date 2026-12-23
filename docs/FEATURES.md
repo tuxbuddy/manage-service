@@ -6,7 +6,7 @@
 
 ### 切换到 MySQL/PostgreSQL
 
-编辑 `configs/config.yaml`：
+编辑 `etc/config.yaml`：
 
 ```yaml
 database:
@@ -28,7 +28,7 @@ Redis 默认**关闭**，如需启用：
 
 ### 1. 编辑配置文件
 
-在 `configs/config.yaml` 中添加：
+在 `etc/config.yaml` 中添加：
 
 ```yaml
 redis:
@@ -60,7 +60,7 @@ curl http://localhost:8888/health
 ### 开发环境（默认）
 
 ```yaml
-# configs/config.yaml
+# etc/config.yaml
 database:
   driver: "sqlite"
   db_name: "./data/app.db"
@@ -71,7 +71,7 @@ database:
 ### 生产环境
 
 ```yaml
-# configs/config.yaml
+# etc/config.yaml
 database:
   driver: "mysql"
   host: "mysql.example.com"
@@ -102,7 +102,7 @@ go run cmd/server/main.go
 ## 配置优先级
 
 1. 环境变量（最高）
-2. `configs/config.yaml`
+2. `etc/config.yaml`
 3. 代码默认值（最低）
 
 ---
@@ -111,7 +111,7 @@ go run cmd/server/main.go
 
 ```bash
 # 查看当前配置
-cat configs/config.yaml
+cat etc/config.yaml
 
 # 测试数据库连接
 go run cmd/server/main.go

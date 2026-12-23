@@ -15,7 +15,7 @@
 |------|-----------|
 | HTTP | Hertz `server.New` + 手写 Recovery/Logger/CORS 中间件 |
 | RPC | Kitex IDL 生成位（`gen/rpc` / `scripts/gen.sh`） |
-| 配置 | `spf13/viper` + `configs/config.yaml` |
+| 配置 | `spf13/viper` + `etc/config.yaml` |
 | 日志 | `go.uber.org/zap` 封装 `internal/pkg/logger` |
 | 错误 | 自研 `AppError` + 业务码表 `internal/pkg/errors` |
 | 响应 | 自研信封 `internal/pkg/resp`（code/message/data） |
@@ -29,7 +29,7 @@
 ```
 cloudwego-template/
 ├── cmd/server/          # 入口 + bootstrap（手写组件装配）
-├── configs/             # config.yaml(.example)
+├── etc/                 # config.yaml(.example)
 ├── gen/http|rpc/        # hz / kitex 生成物
 ├── idl/                 # proto 契约
 ├── internal/

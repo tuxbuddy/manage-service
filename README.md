@@ -107,7 +107,7 @@ GET /repo/<repository_id>/revisions/<revision_key>/<path>   # 不可变版本
 ```
 manage-service/
 ├── cmd/server/                 # 入口 + bootstrap（oekit 组合根：日志/指标/追踪/DB/优雅关停）
-├── configs/                    # 本地配置（env 优先，CONFIG_PATH 可覆盖）
+├── etc/                        # 本地配置（env 优先，etc/config-{env}.yaml / CONFIG_PATH 可覆盖）
 ├── idl/                        # API 定义（hz 注解）
 │   ├── api/api.proto           # hz 的 HTTP 注解扩展
 │   ├── http/                   # 业务 API（agent.proto / health.proto / common.proto）
@@ -172,7 +172,7 @@ NNS 开启后按发现名发现实例（降级链：静态 → mock → 缓存 �
 ## 快速开始
 
 ```bash
-cp configs/config.yaml.example configs/config.yaml   # 按需改端口/DB
+cp etc/config.yaml.example etc/config.yaml   # 按需改端口/DB
 make build          # => bin/manage-service
 make run            # 默认 0.0.0.0:18080，SQLite ./data/app.db
 ```
@@ -259,7 +259,8 @@ curl -s -X PATCH http://127.0.0.1:18080/api/v1/agents/1/status -H 'Content-Type:
 | `command.max_output_bytes` | `COMMAND_MAX_OUTPUT_BYTES` | `262144` | 单节点回传输出上限（超出截断） |
 | `command.pending_ttl_minutes` | `COMMAND_PENDING_TTL_MINUTES` | `60` | pending 等待 agent 拉取的最长时间 |
 | `log.level` | `LOG_LEVEL` | `info` | 日志级别 |
-| — | `CONFIG_PATH` | — | 指定 YAML 路径（默认读 `configs/config.yaml`） |
+| — | `CONFIG_ENV` | `local` | 未设 `CONFIG_PATH` 时读取 `etc/config-{env}.yaml`（`etc/config.yaml` 优先） |
+| — | `CONFIG_PATH` | — | 显式指定 YAML 路径（默认读 `etc/config.yaml` / `etc/config-{env}.yaml`） |
 
 ## 代码生成与测试
 
