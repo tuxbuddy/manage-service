@@ -697,7 +697,7 @@ func TestRetentionKnob(t *testing.T) {
 // TestOutputLongPollWakeOnAppend output 长轮询（#95 子项 6）：空轮询挂起后
 // agent 回传输出立即唤醒返回；会话关闭同样唤醒；wait_ms=0 保持立即返回。
 func TestOutputLongPollWakeOnAppend(t *testing.T) {
-	svc, admin, agent := setup(t)
+	svc, admin, agent := setupNamed(t, filepath.Join(t.TempDir(), "terminal-output.db"))
 	ctx := context.Background()
 	svc.longPollEnabled = true
 
@@ -707,15 +707,20 @@ func TestOutputLongPollWakeOnAppend(t *testing.T) {
 	}
 	sid := view.ID
 
+	// 等待完整的 AgentOutput 调用结束，避免 touch 写入与下一次关闭会话并发。
+	appended := make(chan error, 1)
 	start := time.Now()
 	go func() {
 		time.Sleep(150 * time.Millisecond)
-		svc.AgentOutput(ctx, agent.ID, AgentOutput{
+		appended <- svc.AgentOutput(ctx, agent.ID, AgentOutput{
 			SessionID: sid, Data: "hello from agent",
 		})
 	}()
 	out, err := svc.Output(ctx, admin, sid, 0, 100, 2000)
 	elapsed := time.Since(start)
+	if appendErr := <-appended; appendErr != nil {
+		t.Fatalf("agent output: %v", appendErr)
+	}
 	if err != nil {
 		t.Fatalf("output: %v", err)
 	}
@@ -726,22 +731,24 @@ func TestOutputLongPollWakeOnAppend(t *testing.T) {
 		t.Fatalf("wake did not fire: waited %s", elapsed.Round(time.Millisecond))
 	}
 
-	// 会话关闭唤醒：挂起中的空轮询立即带 closed 返回。
-	svc.AgentOutput(ctx, agent.ID, AgentOutput{SessionID: sid, Exited: true})
-	start = time.Now()
-	go func() {
-		time.Sleep(150 * time.Millisecond)
-		svc.AgentOutput(ctx, agent.ID, AgentOutput{SessionID: sid})
-	}()
-	out, err = svc.Output(ctx, admin, sid, 0, 100, 2000)
-	elapsed = time.Since(start)
+	// 单独验证退出信号和按游标续读，不能让旧输出或额外回传触发提前返回。
+	ch := svc.sessionWakes.register(sid)
+	defer svc.sessionWakes.deregister(sid, ch)
+	if err := svc.AgentOutput(ctx, agent.ID, AgentOutput{SessionID: sid, Exited: true}); err != nil {
+		t.Fatalf("agent exit: %v", err)
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("session wake missing on agent exit")
+	}
+	out, err = svc.Output(ctx, admin, sid, out.List[0].ID, 100, 2000)
 	if err != nil {
 		t.Fatalf("output after exit: %v", err)
 	}
-	if out.State != model.TerminalStateClosed {
-		t.Fatalf("state = %s, want closed", out.State)
+	if out.State != model.TerminalStateClosed || len(out.List) != 0 {
+		t.Fatalf("output after exit = %+v, want closed without replay", out)
 	}
-	_ = elapsed
 
 	// wait_ms=0：无输出时立即返回（旧行为）。
 	view2, err := svc.CreateSession(ctx, admin, agent.ID)

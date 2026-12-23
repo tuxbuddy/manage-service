@@ -40,7 +40,7 @@ func (r *MetricRepository) LatestUpsert(ctx context.Context, rows []*model.Metri
 		return nil
 	}
 	const batchSize = 100
-	dialect := r.db.Dialector.Name()
+	dialect := r.db.Name()
 	query := r.db.WithContext(ctx).Clauses(latestConflict(dialect))
 	if dialect != "mysql" {
 		return query.CreateInBatches(rows, batchSize).Error
