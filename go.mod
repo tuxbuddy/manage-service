@@ -14,27 +14,27 @@ require (
 	github.com/hashicorp/yamux v0.1.2
 	github.com/hertz-contrib/cors v0.1.0
 	github.com/klauspost/compress v1.21.0
-	github.com/oekit/authx v0.23.0
+	github.com/oekit/authx v0.24.0
 	github.com/oekit/bootstrap v0.9.2
-	github.com/oekit/concurrency v0.54.0
-	github.com/oekit/core v0.24.0
-	github.com/oekit/gormx v0.21.1
-	github.com/oekit/hertz v0.22.0
+	github.com/oekit/concurrency v0.55.0
+	github.com/oekit/core v0.25.0
+	github.com/oekit/gormx v0.22.0
+	github.com/oekit/hertz v0.22.1
 	github.com/oekit/hertz/hertzotel v0.1.3
-	github.com/oekit/httpx v0.18.0
+	github.com/oekit/httpx v0.19.0
 	github.com/oekit/kitex v0.13.0
 	github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel v0.7.19
-	github.com/oekit/logx v0.18.0
-	github.com/oekit/metrics v0.7.0
-	github.com/oekit/middleware v0.34.0
-	github.com/oekit/nns v0.17.0
-	github.com/oekit/nns-endpoint v0.6.0
+	github.com/oekit/logx v0.19.0
+	github.com/oekit/metrics v0.8.0
+	github.com/oekit/middleware v0.34.1
+	github.com/oekit/nns v0.18.0
+	github.com/oekit/nns-endpoint v0.7.0
 	github.com/oekit/nns/nacos v0.3.0
-	github.com/oekit/pkg v0.87.0
-	github.com/oekit/redisx v0.26.0
-	github.com/oekit/registry v0.12.0
+	github.com/oekit/pkg v0.88.1
+	github.com/oekit/redisx v0.27.1
+	github.com/oekit/registry v0.12.1
 	github.com/oekit/registry/nacos v0.4.2
-	github.com/oekit/tracing v0.10.0
+	github.com/oekit/tracing v0.11.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/ulikunitz/xz v0.5.18
 	go.opentelemetry.io/otel/trace v1.48.0
@@ -123,7 +123,7 @@ require (
 	github.com/nacos-group/nacos-sdk-go/v2 v2.3.6 // indirect
 	github.com/ncruces/go-strftime v1.2.2 // indirect
 	github.com/oekit/core/transport/hertzbridge v0.1.2 // indirect
-	github.com/oekit/registry/nacosimpl v0.3.4 // indirect
+	github.com/oekit/registry/nacosimpl v0.3.5 // indirect
 	github.com/opentracing/opentracing-go v1.2.1-0.20220228012449-10b1cf09e00b // indirect
 	github.com/orcaman/concurrent-map v1.0.0 // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
