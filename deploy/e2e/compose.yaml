@@ -5,7 +5,7 @@ name: manage-e2e
 
 services:
   mysql:
-    image: mysql:8.0
+    image: mysql:8.4
     environment:
       MYSQL_ROOT_PASSWORD: manage
       MYSQL_DATABASE: manage_e2e
@@ -18,7 +18,7 @@ services:
       retries: 30
 
   clickhouse:
-    image: clickhouse/clickhouse-server:24.8
+    image: clickhouse/clickhouse-server:26.8
     environment:
       CLICKHOUSE_SKIP_USER_SETUP: "1"
     ports:

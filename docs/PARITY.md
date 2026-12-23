@@ -97,7 +97,7 @@
 |---|---|---|
 | 浏览器 E2E | `manage-frontend: npm run test:e2e` | Playwright 拉起 SQLite 服务 + Vite，覆盖登录、实例详情页签、插件页；默认使用本机 Chrome |
 | 旧 TCP agent E2E | `make e2e-legacy-tcp` | 生成 CA/服务端证书，启动兼容网关，`cmd/legacy-tcp-probe` 完成 REGISTER+HEARTBEAT 并校验落库 |
-| 真实 MySQL/ClickHouse | `make e2e-real` | docker compose 启动 mysql:8.0 / clickhouse:24.8，跑 AutoMigrate、指标写入/查询/最新值 |
+| 真实 MySQL/ClickHouse | `make e2e-real` | docker compose 启动 mysql:8.4 / clickhouse:26.8，跑 AutoMigrate、指标写入/查询/最新值 |
 | 真实 rpmkeys | `make e2e-real` | 容器内构建签名 RPM 与公钥；本机无 rpmkeys 时把 Linux 测试二进制放进 Rocky 容器执行 |
 | 压测 | `make loadtest` / `go run ./cmd/loadtest` | 读（实例列表）或写（指标上报）模式，输出 QPS 与 p50/p95/p99 |
 

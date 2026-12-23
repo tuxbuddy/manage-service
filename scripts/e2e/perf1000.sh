@@ -9,7 +9,7 @@
 #   scripts/e2e/perf1000.sh -json-out /tmp/perf1000.json
 #
 # 数据库：默认 SQLite（每跑一个临时库）。要打 MySQL：先按
-# deploy/e2e/compose.yaml 起 mysql:8.0，再设 DB_DRIVER=mysql DB_HOST=...
+# deploy/e2e/compose.yaml 起 mysql:8.4，再设 DB_DRIVER=mysql DB_HOST=...
 # （脚本只在未设置时写默认值，不覆盖已有 DB_*）。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
