@@ -61,7 +61,7 @@ func TestMetadataDoesNotPropagateCallerCredentials(t *testing.T) {
 		ctx = metainfo.WithValue(ctx, k, "old")
 	}
 	ctx = metainfo.WithPersistentValue(ctx, "tenant", "trace-tenant")
-	out := metadata(tuxbuddy.WithRequestID(ctx, "correlation.19"), fakeKey())
+	out := metadata(tuxbuddy.WithRequestID(ctx, "correlation-19"), fakeKey())
 	for _, k := range []string{"Authorization", "X-API-Key", "cookie", "proxy-authorization", "x-manage-biz-status", "x-api-key"} {
 		if _, ok := metainfo.GetPersistentValue(out, k); ok {
 			t.Errorf("leaked persistent %s", k)
@@ -76,7 +76,7 @@ func TestMetadataDoesNotPropagateCallerCredentials(t *testing.T) {
 	if v, _ := metainfo.GetValue(out, "x-manage-biz-status"); v != "1" {
 		t.Fatal("status opt in missing")
 	}
-	if v, _ := metainfo.GetPersistentValue(out, "x-trace-id"); v != "correlation.19" {
+	if v, _ := metainfo.GetPersistentValue(out, "x-trace-id"); v != "correlation-19" {
 		t.Fatal("missing correlation")
 	}
 	if v, _ := metainfo.GetPersistentValue(out, "tenant"); v != "trace-tenant" {

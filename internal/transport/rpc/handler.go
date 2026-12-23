@@ -47,8 +47,8 @@ func NewHandler(svc *services.Services) (*Handler, error) {
 //     保证审计里非空可追。
 //
 // 回落路径给超管数据范围（否则平台服务账号看不到任何节点 —— 领域服务的
-// scopeFor 按 operator 的项目成员关系过滤）；服务身份本身 IsSuperAdmin=true
-// （权限边界由中间件的 scope 校验承担，issue #17 判据 2）。
+// scopeFor 按 operator 的项目成员关系过滤）。仅观察凭据不具备超管身份，
+// ObserveAgents 直接校验服务账号和项目，不经过此回落。
 func serviceOperator(ctx context.Context, fallback string) *model.User {
 	if u, ok := authsvc.UserFrom(ctx); ok && u != nil {
 		return u

@@ -10446,6 +10446,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "serviceAccountAuth": []
           }
         ],
         "summary": "ListAgents",
@@ -10649,6 +10652,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "serviceAccountAuth": []
           }
         ],
         "summary": "GetAgent",
@@ -17797,6 +17803,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "serviceAccountAuth": []
           }
         ],
         "summary": "GetCommandAction",
@@ -28468,6 +28477,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "serviceAccountAuth": []
           }
         ],
         "summary": "GetRepository",
@@ -33328,6 +33340,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "serviceAccountAuth": []
           }
         ],
         "summary": "ListTasks",

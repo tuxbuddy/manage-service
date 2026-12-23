@@ -7,7 +7,7 @@
 //   - 凭据校验走同一个 auth.AuthenticateServiceAccount（前缀点查 +
 //     sha256 常量时间比对 + 吊销/过期判定 + last_used 节流刷新），
 //     拒绝文案与 HTTP 面逐字一致（invalid / revoked / expired）；
-//   - scope 比对走同一个 authsvc.ScopeAllows（admin ⊇ write ⊇ read），
+//   - scope 比对走 authsvc.AllowsServiceRequest，agents:observe 仅限 ObserveAgents。
 //     方法风险级别口径与 HTTP 端点风险一致：RunCommand = write，其余业务
 //     方法 = read；
 //   - 成功装载同一套合成主体（svc:<name> + TokenMeta{api-key, 前缀} +
@@ -115,8 +115,7 @@ func authenticateRPC(auth *authsvc.Service, ctx context.Context, method string) 
 		authsvc.WithServiceAccount(authsvc.WithUser(ctx, user), sa), meta), nil
 }
 
-// apiKeyFromMeta 读 x-api-key metadata：持久头优先（本包客户端的注入口径），
-// 瞬时头兜底（手写客户端/其它 SDK 可能走瞬时段）。
+// apiKeyFromMeta 兼容旧 rpcx 的持久头和独立 SDK 的单跳瞬时头。
 func apiKeyFromMeta(ctx context.Context) (string, bool) {
 	return kitexmeta.Meta(ctx, rpcx.APIKeyMetaKey)
 }

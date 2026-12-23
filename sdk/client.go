@@ -136,8 +136,11 @@ func NewClient(baseURL string, opts ...Option) (*Client, error) {
 type requestIDKey struct{}
 
 // WithRequestID propagates an optional correlation ID to either transport.
-// Only 1..128 ASCII letters, digits, '.', '_' and '-' are forwarded.
+// Only 1..64 ASCII letters, digits and '-' match the server audit ID format.
 func WithRequestID(ctx context.Context, id string) context.Context {
+	if len(id) > 64 || strings.ContainsAny(id, "._") {
+		id = ""
+	}
 	return context.WithValue(ctx, requestIDKey{}, safeID(id))
 }
 
@@ -239,6 +242,9 @@ func (c *Client) attempt(ctx context.Context, op, endpoint string, out any) erro
 		code = *envelope.Code
 	}
 	trace := safeID(resp.Header.Get("X-Request-Id"))
+	if trace == "" {
+		trace = safeID(resp.Header.Get("X-Trace-Id"))
+	}
 	if trace == "" && valid {
 		trace = safeID(envelope.TraceID)
 	}

@@ -166,7 +166,11 @@ func metadata(ctx context.Context, key string) context.Context {
 	ctx = metainfo.WithValue(ctx, "x-manage-biz-status", "1")
 	id := tuxbuddy.RequestID(ctx)
 	if id == "" {
-		id = tuxbuddy.RequestID(tuxbuddy.WithRequestID(ctx, traceid.FromContext(ctx)))
+		id = traceid.FromContext(ctx)
+		if id == "" {
+			id, _ = traceid.SpanTraceFromContext(ctx)
+		}
+		id = tuxbuddy.RequestID(tuxbuddy.WithRequestID(ctx, id))
 	}
 	if id != "" {
 		ctx = metainfo.WithPersistentValue(ctx, "x-trace-id", id)

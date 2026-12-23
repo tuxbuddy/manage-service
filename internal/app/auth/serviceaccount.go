@@ -88,7 +88,7 @@ func NormalizeScopes(in []string) ([]string, error) {
 			continue
 		}
 		if !validScopes[s] {
-			return nil, apperrors.BadRequest("invalid scope " + s + " (allowed: read, write, admin)")
+			return nil, apperrors.BadRequest("invalid scope " + s + " (allowed: agents:observe, read, write, admin)")
 		}
 		if seen[s] {
 			continue
@@ -97,7 +97,7 @@ func NormalizeScopes(in []string) ([]string, error) {
 		out = append(out, s)
 	}
 	if len(out) == 0 {
-		return nil, apperrors.BadRequest("at least one scope is required (read, write, admin)")
+		return nil, apperrors.BadRequest("at least one scope is required (agents:observe, read, write, admin)")
 	}
 	if len(out) > 1 && slices.Contains(out, ScopeObserveAgents) {
 		return nil, apperrors.BadRequest("agents:observe cannot be combined with other scopes")

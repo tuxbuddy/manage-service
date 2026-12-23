@@ -175,8 +175,16 @@ func securitySchemes() map[string]any {
 }
 
 // securityFor 按清单 auth 字段给出操作级 security（public 为空数组）。
-func securityFor(auth string) []any {
-	switch auth {
+func securityFor(r routeinv.Route) []any {
+	// 这些只读操作已用真实服务账号联调。管理凭据等仅限人类的路由保留原要求。
+	if r.Auth == routeinv.AuthUser && r.Method == "GET" {
+		switch r.Path {
+		case "/api/v1/agents", "/api/v1/agents/:agent_id", "/api/v1/command-actions/:action_id",
+			"/api/v1/repositories/:repository_id", "/api/v1/repositories/:repository_id/tasks":
+			return []any{map[string]any{"bearerAuth": []any{}}, map[string]any{"serviceAccountAuth": []any{}}}
+		}
+	}
+	switch r.Auth {
 	case routeinv.AuthPublic:
 		return []any{}
 	case routeinv.AuthServiceAccount:
@@ -233,7 +241,7 @@ func (g *generator) operation(r routeinv.Route) map[string]any {
 	op := map[string]any{
 		"operationId": operationID(r.Method, r.Path),
 		"tags":        []string{r.Domain},
-		"security":    securityFor(r.Auth),
+		"security":    securityFor(r),
 		"x-handler":   r.Handler,
 		"x-source":    r.Source,
 		"x-contract":  r.Contract,
