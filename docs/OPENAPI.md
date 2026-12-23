@@ -15,6 +15,12 @@
 `GET /version`（构建期注入）。消费方按**仓库 tag** 拉取 `docs/openapi.json`
 pin 契约版本。
 
+## 外部主机预检
+
+`GET /api/v1/agent-observations?project_id=7&agent_ids=41,42` 使用 `serviceAccountAuth`（请求头 `X-API-Key`）。`agents:observe` 账号只能查询签发时绑定的一个项目。一次查询 1 至 100 个不重复的正整数 ID。缺失与项目外记录不会出现在 `data.items` 中，调用方必须逐一核对请求的 ID 和快照时效。返回 `Cache-Control: private, no-store`。
+
+[SDK 接入指南](../sdk/README.md) 包含服务账号、心跳和快照有效期、Fuxi 清单和命令行说明。服务间使用 [Kitex 契约](../idl/manage_rpc.thrift) 的 `ObserveAgents`。现有五个通用只读接口在 OpenAPI 中同时列明用户身份及服务身份，预检专用凭据不能访问这些接口。
+
 ## 生成方式（无第二份手抄件）
 
 - **路径/方法/鉴权/风险/tag**：与 [`routes.json`](routes.json) 同源——

@@ -29,6 +29,7 @@ DOCS=(
     "internal/transport/rpc/README.md"
     "internal/transport/rpcserver/README.md"
     "rpcx/README.md"
+    "sdk/README.md"
 )
 
 # 仓内顶层目录白名单：只有首段在此列表里的 token 才按「仓库相对路径」判存在性。
