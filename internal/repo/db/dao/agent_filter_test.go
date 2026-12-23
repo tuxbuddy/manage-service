@@ -14,7 +14,7 @@ import (
 // 其它工具可能写 '2026-12-11 05:00:31+00:00'）。
 // 若直接用字符串比大小，格式不同的行会被误判成离线，列表与统计卡就对不上。
 func TestListScopedOnlineStateAcrossTimeFormats(t *testing.T) {
-	gormDB, err := openTestSQLite(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()))
+	gormDB, err := openTestSQLite(t, fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()))
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

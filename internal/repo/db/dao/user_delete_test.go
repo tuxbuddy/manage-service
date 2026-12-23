@@ -10,7 +10,7 @@ import (
 
 // 删除用户必须级联清理部门成员与路径级权限，否则会留下「幽灵成员」。
 func TestDeleteUserCascadesMembershipAndPermissions(t *testing.T) {
-	gormDB, err := openTestSQLite(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()))
+	gormDB, err := openTestSQLite(t, fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()))
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

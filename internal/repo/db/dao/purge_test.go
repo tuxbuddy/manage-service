@@ -15,7 +15,7 @@ import (
 
 func purgeTestDB(t *testing.T, models ...any) *gorm.DB {
 	t.Helper()
-	gormDB, err := openTestSQLite("file:" + t.Name() + "?mode=memory&cache=shared")
+	gormDB, err := openTestSQLite(t, "file:" + t.Name() + "?mode=memory&cache=shared")
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

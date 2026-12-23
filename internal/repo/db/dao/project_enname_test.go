@@ -10,7 +10,7 @@ import (
 
 // 部门标识是区分同名部门的唯一依据，必须大小写不敏感地判重，且更新时排除自身。
 func TestEnNameTaken(t *testing.T) {
-	gormDB, err := openTestSQLite(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()))
+	gormDB, err := openTestSQLite(t, fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()))
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

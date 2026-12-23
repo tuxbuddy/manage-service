@@ -13,7 +13,7 @@ import (
 func newOpsTestRepo(t *testing.T) *OpsTaskRepository {
 	t.Helper()
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())
-	gormDB, err := openTestSQLite(dsn)
+	gormDB, err := openTestSQLite(t, dsn)
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

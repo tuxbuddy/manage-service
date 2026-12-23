@@ -16,7 +16,7 @@ func newLeasePair(t *testing.T) (replicaA, replicaB *RepositoryControlLeaseRepos
 	t.Helper()
 	dsn := "file:" + t.TempDir() + "/lease.db"
 	open := func() *RepositoryControlLeaseRepository {
-		gormDB, err := openTestSQLite(dsn + "?_pragma=busy_timeout(5000)")
+		gormDB, err := openTestSQLite(t, dsn + "?_pragma=busy_timeout(5000)")
 		if err != nil {
 			t.Fatalf("open sqlite: %v", err)
 		}
