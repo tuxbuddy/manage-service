@@ -21,6 +21,8 @@ export GOTOOLCHAIN
   fi
   go vet ./...
   go test -count=1 -race -cover ./...
+  go build -mod=readonly -o "$work/consumer" ./testdata/consumer
+  go build -mod=readonly -o "$work/tuxbuddy-preflight" ./cmd/tuxbuddy-preflight
 )
 # Same Kitex output, only the private generated import prefix differs.
 mkdir -p "$work/contract/manageservice"
@@ -29,4 +31,5 @@ for name in kitex_gen/manageapi/*.go kitex_gen/manageapi/manageservice/*.go; do
 done
 diff -ru "$work/contract" sdk/rpc/internal/manageapi
 (cd "$work" && go work init "$root" "$root/sdk")
+export SDK_CONSUMER_BIN="$work/consumer" SDK_PREFLIGHT_BIN="$work/tuxbuddy-preflight"
 GOWORK="$work/go.work" go test -count=1 -coverpkg=github.com/tuxbuddy/manage-service/sdk,github.com/tuxbuddy/manage-service/sdk/rpc ./scripts/ci/testdata/sdkcontract

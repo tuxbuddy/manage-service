@@ -7,8 +7,11 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -149,6 +152,7 @@ func TestSDKContract(t *testing.T) {
 		}
 	}
 	check(nil)
+	verifyIndependentBinaries(t, keyFile, port, httpListener.Addr().String(), p.ID, a.ID)
 	readers := []reader{hc, rc, fixed}
 	for _, c := range readers {
 		if _, err := c.GetAgent(ctx, int64(p.ID), int64(a.ID)); !errors.Is(err, tuxbuddy.ErrForbidden) {
@@ -176,4 +180,27 @@ func TestSDKContract(t *testing.T) {
 	must(t, os.WriteFile(keyFile, []byte(readKey), 0600))
 	check(nil)
 	verifyReads(t, readers, a)
+}
+
+// The workspace selects server dependencies, so also exercise both released
+// client paths with separate binaries built from the SDK module alone.
+func verifyIndependentBinaries(t *testing.T, keyFile string, port int, httpAddr string, projectID, agentID uint64) {
+	t.Helper()
+	project, agent := strconv.FormatUint(projectID, 10), strconv.FormatUint(agentID, 10)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	consumer, cli := os.Getenv("SDK_CONSUMER_BIN"), os.Getenv("SDK_PREFLIGHT_BIN")
+	if consumer == "" || cli == "" {
+		t.Fatal("run using scripts/ci/check-sdk.sh")
+	}
+	cmd := exec.CommandContext(ctx, consumer, strconv.Itoa(port), keyFile, project, agent)
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("independent NNS client failed: %v", err)
+	}
+	cmd = exec.CommandContext(ctx, cli, "-loopback-http", "-project", project, "-agents", agent)
+	cmd.Env = []string{"TUXBUDDY_URL=http://" + httpAddr, "TUXBUDDY_API_KEY_FILE=" + keyFile}
+	data, err := cmd.Output()
+	if err != nil || !strings.Contains(string(data), `"ready":true`) {
+		t.Fatalf("independent command failed: %v", err)
+	}
 }
