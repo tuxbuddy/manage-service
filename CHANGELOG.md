@@ -3,6 +3,76 @@
 > 本文件由 `scripts/gen-changelog.sh` 从 git tag + 提交信息自动生成，请勿手工编辑。
 > 发版流程见 docs/RELEASE.md：`--new vX.Y.Z` 生成待发版段 → 提交 → 立刻打 tag。
 
+## [v0.4.0] - 2026-12-23
+
+### 新增
+
+- 为 Ark 提供实时部门授权并支持同浏览器统一退出 (1cb3342)
+- authorize project asset context queries through Ark (09b4330)
+- back-channel logout 合并 ApplyLogout 原子吊销流程（RecordLogoutJTI+按 sid/identity 删会话，适配 v0.3.0 会话域演进） (a4e9805)
+- 内置上游模板补全版本清单并支持种子升级传播 (1916a3c)
+- 安全基线域——data_type=45 摄入+引擎范围对账+parity API+默认关调度（TuxBuddy#35 一期, manage-service#116） (69b478f)
+- 去 OpenCloudOS 缺省假设——产品定位通用多发行版管理平台 (20c172c)
+
+### 修复
+
+- 保留未知结果，防止并发重跑重复派发和清理误删 (d6b2a1c)
+- 上游错误、失败摘要与插件文件名按 UTF-8 边界截断 (a8efcb0)
+- 一次性旧数据修复记账跳过，避免大库每次启动全表扫描 (4ab1721)
+- default to workbench while preserving explicit dashboard links (8c82258)
+- 投递重试改条件更新，避免并发送达后被覆盖回 pending (8f00423)
+- 节点任务完成/取消改 CAS 状态转换，阻止迟到上报覆盖取消或重派任务 (a883ae9)
+- 上传暂停/恢复加状态守卫，不再覆盖合并中会话 (5b099b9)
+- 统一校验时间窗与 agent_id/project_id 查询参数，非法值返回 400 (e3ff091)
+- 存储节点 base_url 校验并在探测失败时兜底，避免非法地址导致 panic (6060feb)
+- 仓库包分片合并原子抢占会话，失败退回允许重试 (1b021c7)
+- 事件列表分页统一归一并回显实际分页 (3e2bb94)
+- 分片合并原子抢占会话，失败退回允许重试 (c506445)
+- 订阅读取瞬时错误保留重试，不再误标 dead (3123e13)
+- 仓库源/安装源/事件订阅统一校验 http(s) 绝对地址 (15f986f)
+- 漏洞发现对账按来源隔离，避免 OSV/OCSA/插件互相误清 (ef87846)
+- 唤醒池保留等待者、关闭会话即时唤醒，输出截断按 UTF-8 边界 (b16f633)
+- 分片上传合并后校验实际大小并拒绝 .. 文件名 (0d27305)
+- 事件/验证/中继审计列表统一分页归一并回显实际分页 (36dbdb7)
+- 内容去重限定项目作用域，跨项目共享 CAS 但各自建行 (4e196d4)
+- 单任务采样失败不再中断整轮 worker，避免队头阻塞 (5fa835e)
+- PDF 提取持续排空管道避免大输出阻塞，截断回退到 UTF-8 边界 (c7c9ceb)
+- 跨副本登录节流与缓存代际改为事务/原子更新，补并发回归 (fe8289f)
+- 归一严重度与分页，修复列表按语义严重度排序 (312624d)
+- 终端输入回执回填改用布尔 TRUE，兼容 PostgreSQL 启动迁移 (1d64db6)
+- check body close and register asset context biz tool (be9944c)
+- golangci-lint-action 用精确 tag v10.0.0（上游无 v10 浮动 tag） (1793184)
+- run 终态回填补 ops_task_id——finish 字段表漏项导致任务关联恒为 0（20 集群联调实证） (121ba31)
+- BaselineConfig env 双胞胎漏绑——BASELINE_SCAN_ENABLED/INTERVAL 不生效（#116 部署联调实证） (54c2bad)
+
+### 性能
+
+- rollup 追赶整段桶一条聚合 SQL、upsert 收敛为范围 SELECT+逐行 ON CONFLICT、latest 单条批量 upsert (17357b2)
+
+### 文档
+
+- 台账补充制品合并中会话清理与事件瞬时错误重试语义 (a86c17b)
+- 补齐多副本周期入口协调台账（rollup/扫描/事件/中继等） (5d67626)
+- 明确 Ark 资产数据来源、Manage 职责及接入范围 (feb3fe5)
+
+### 测试
+
+- 并发种子回归改用 WAL 文件库，去掉内存库重试掩盖 (168c70e)
+- 假 SMTP 夹具改 mutex+快照——消除 send on closed channel 竞态（CI test 偶发红） (37824e7)
+
+### 杂项
+
+- 升级 GitHub Actions 运行版本（checkout v7 / setup-go v7 / artifact v7·v8 / golangci-lint v10 / gh-release v3） (4c900d4)
+- oekit direct deps 追到最新（pkg v0.85.0、gormx v0.19.0、logx v0.16.0、metrics v0.5.0、redisx v0.24.0、tracing v0.8.0）、x/crypto v0.61.0→v0.62.0，同步钉版矩阵 (3615feb)
+
+### 其他
+
+- Merge pull request #115 from tuxbuddy/chore/dependency-upgrade-20261220 (3bd6752)
+
+### 其他
+
+- gofmt service.go——修复并行提交未格式化导致的 lint gate 红点 (10b94a4)
+
 ## [v0.3.0] - 2026-12-20
 
 ### 新增
