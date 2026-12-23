@@ -53,9 +53,22 @@ func Call(ctx context.Context, b breaker.Breaker, client *http.Client, limit int
 			return doErr
 		}
 		defer resp.Body.Close()
-		raw, doErr = io.ReadAll(io.LimitReader(resp.Body, limit))
+		var reader io.Reader = resp.Body
+		if limit > 0 {
+			// 多读 1 字节用于识别超限，避免静默截断后把残缺内容当作成功响应。
+			reader = io.LimitReader(resp.Body, limit+1)
+		}
+		raw, doErr = io.ReadAll(reader)
 		if doErr != nil {
 			return doErr
+		}
+		if limit > 0 && int64(len(raw)) > limit {
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				body, _ := stringx.TruncBytes(string(raw), errBodyLimit)
+				return &StatusError{Kind: kind, Code: resp.StatusCode, Body: body}
+			}
+			raw = nil
+			return fmt.Errorf("upstream response exceeds %d bytes", limit)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			body, _ := stringx.TruncBytes(string(raw), errBodyLimit)
