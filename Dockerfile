@@ -26,9 +26,9 @@ WORKDIR /app
 RUN apk --no-cache add ca-certificates tzdata
 
 COPY --from=builder /app/bin/server .
-COPY --from=builder /app/configs ./configs
+COPY --from=builder /app/etc ./etc
 
-# 环境变量优先（oekit/core/config）；CONFIG_PATH 可选指向 YAML
+# 环境变量优先（oekit/core/config）；默认读 etc/config.yaml / etc/config-{env}.yaml，CONFIG_PATH 可选指向 YAML
 ENV SERVER_HOST=0.0.0.0 \
     SERVER_PORT=18080 \
     LOG_LEVEL=info \

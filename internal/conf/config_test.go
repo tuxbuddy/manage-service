@@ -447,3 +447,90 @@ auth:
 		t.Fatalf("env OIDC override wrong: %+v", got)
 	}
 }
+
+// etc/ 约定：未设 CONFIG_PATH 时由 oekit LoadBootstrap 按 CONFIG_ENV（缺省
+// local）读取 etc/config.yaml 或 etc/config-{env}.yaml；候选缺失继续纯 env
+// 启动，env 仍优先于 YAML，文件存在但解析失败则启动即报错。
+func TestLoadEtcConvention(t *testing.T) {
+	t.Setenv("CONFIG_PATH", "")
+	t.Setenv("DB_NAME", "")
+	t.Setenv("SERVER_PORT", "")
+	t.Setenv("CONFIG_ENV", "missing-env")
+	t.Setenv("SERVER_PORT", "18181")
+	chdirForConfTest(t, t.TempDir())
+
+	// 所有候选文件缺失：视为可选，继续纯 env 启动。
+	if err := Init(); err != nil {
+		t.Fatalf("Init(missing etc) 失败: %v", err)
+	}
+	if GlobalConfig.Server.Port != 18181 {
+		t.Fatalf("env-only port = %d, want 18181", GlobalConfig.Server.Port)
+	}
+
+	// 准备 etc/config.yaml 与 etc/config-prod.yaml：LoadBootstrap 优先 config.yaml。
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeEtcFile(t, dir, "config.yaml", "server:\n  port: 19090\ndatabase:\n  db_name: from-config\n")
+	writeEtcFile(t, dir, "config-prod.yaml", "server:\n  port: 19091\ndatabase:\n  db_name: from-prod\n")
+	chdirForConfTest(t, dir)
+	t.Setenv("SERVER_PORT", "")
+	t.Setenv("CONFIG_ENV", "prod")
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init(etc/config.yaml) 失败: %v", err)
+	}
+	if GlobalConfig.Server.Port != 19090 || GlobalConfig.Database.DBName != "from-config" {
+		t.Fatalf("etc/config.yaml 未生效: port=%d db=%q",
+			GlobalConfig.Server.Port, GlobalConfig.Database.DBName)
+	}
+
+	// 无 etc/config.yaml 时回落 etc/config-{env}.yaml。
+	if err := os.Remove(filepath.Join(dir, "etc", "config.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(); err != nil {
+		t.Fatalf("Init(etc/config-prod.yaml) 失败: %v", err)
+	}
+	if GlobalConfig.Server.Port != 19091 || GlobalConfig.Database.DBName != "from-prod" {
+		t.Fatalf("etc/config-prod.yaml 未生效: port=%d db=%q",
+			GlobalConfig.Server.Port, GlobalConfig.Database.DBName)
+	}
+
+	// env 覆盖 YAML。
+	t.Setenv("SERVER_PORT", "19099")
+	if err := Init(); err != nil {
+		t.Fatalf("Init(env override) 失败: %v", err)
+	}
+	if GlobalConfig.Server.Port != 19099 || GlobalConfig.Database.DBName != "from-prod" {
+		t.Fatalf("env 未覆盖 YAML: port=%d db=%q",
+			GlobalConfig.Server.Port, GlobalConfig.Database.DBName)
+	}
+
+	// 文件存在但内容非法：启动即报错，不静默降级。
+	writeEtcFile(t, dir, "config-bad.yaml", "server:\n  port: [\n")
+	t.Setenv("CONFIG_ENV", "bad")
+	if err := Init(); err == nil {
+		t.Fatal("非法 etc/config-bad.yaml 应返回错误")
+	}
+}
+
+func writeEtcFile(t *testing.T, root, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(root, "etc", name), []byte(content), 0o644); err != nil {
+		t.Fatalf("写 etc/%s 失败: %v", name, err)
+	}
+}
+
+func chdirForConfTest(t *testing.T, dir string) {
+	t.Helper()
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(old) })
+}

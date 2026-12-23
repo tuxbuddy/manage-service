@@ -49,7 +49,7 @@ AGENT_ONETIME_TOKEN_ONLY=
 AGENT_TOKEN_TTL_HOURS=0
 ```
 
-YAML 等价写法见 `configs/config.yaml.example` 的 `agent:` 段。
+YAML 等价写法见 `etc/config.yaml.example` 的 `agent:` 段。
 
 ## 接入令牌生命周期与限流（issue #34）
 

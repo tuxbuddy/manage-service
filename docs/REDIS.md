@@ -2,7 +2,7 @@
 
 ## 启用 Redis
 
-在 `configs/config.yaml` 中添加 Redis 配置：
+在 `etc/config.yaml` 中添加 Redis 配置：
 
 ```yaml
 redis:
@@ -24,7 +24,7 @@ redis:
 
 **方式1：删除 Redis 配置**
 
-直接删除或注释掉 `configs/config.yaml` 中的 `redis` 部分：
+直接删除或注释掉 `etc/config.yaml` 中的 `redis` 部分：
 
 ```yaml
 # redis:

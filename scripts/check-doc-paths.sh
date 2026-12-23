@@ -32,7 +32,7 @@ DOCS=(
 )
 
 # 仓内顶层目录白名单：只有首段在此列表里的 token 才按「仓库相对路径」判存在性。
-TOP_DIRS="internal cmd rpcx kitex_gen gen scripts configs idl deploy docs"
+TOP_DIRS="internal cmd rpcx kitex_gen gen scripts etc idl deploy docs"
 
 fail=0
 

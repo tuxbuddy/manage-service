@@ -181,7 +181,7 @@ func redisPassword(c *RedisConfig) string {
 // 配置模板入库（issue #21 交付）：必须能整体解析进 Config，且模板自身
 // 不含任何敏感键——防止模板被当成「往 Nacos 里抄什么」的错误示范。
 func TestNacosConfigExampleTemplate(t *testing.T) {
-	data, err := os.ReadFile("../../configs/nacos-config.yaml.example")
+	data, err := os.ReadFile("../../etc/nacos-config.yaml.example")
 	if err != nil {
 		t.Fatalf("读取模板失败: %v", err)
 	}

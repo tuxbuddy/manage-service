@@ -34,8 +34,8 @@
 APP_NAME=my-service SERVER_PORT=8888 DB_DRIVER=sqlite ./server
 
 # 本地 YAML 底（可选）
-CONFIG_PATH=configs/config.yaml ./server
-# 或默认读取 configs/config.yaml 中未被 env 覆盖的键
+CONFIG_PATH=etc/config.yaml ./server
+# 或默认读取 etc/config.yaml / etc/config-{env}.yaml 中未被 env 覆盖的键
 ```
 
 新增 env：`SERVER_*` / `DB_*` / `REDIS_*` / `LOG_LEVEL` / `APP_NAME` /

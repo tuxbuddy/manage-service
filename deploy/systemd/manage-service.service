@@ -9,6 +9,7 @@ Type=simple
 User=manage-service
 Group=manage-service
 EnvironmentFile=-/etc/manage-service/manage-service.env
+Environment=CONFIG_PATH=/etc/manage-service/config.yaml
 ExecStart=/usr/local/bin/manage-service
 WorkingDirectory=/var/lib/manage-service
 Restart=on-failure

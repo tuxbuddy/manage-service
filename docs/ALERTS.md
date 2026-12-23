@@ -99,7 +99,7 @@
 9. **保留期**：终态告警记录按 `ALERT_RETENTION_DAYS`（缺省 180，0 = 关闭）
    由评估引擎每小时清理一次；开口告警永不因保留期丢失。
 
-## 配置（env，YAML 走 CONFIG_PATH 的 env 覆盖口径）
+## 配置（env，YAML 走 `etc/config-{env}.yaml` / CONFIG_PATH 的 env 覆盖口径）
 
 | 变量 | 缺省 | 说明 |
 |---|---|---|

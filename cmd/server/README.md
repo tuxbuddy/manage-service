@@ -42,6 +42,9 @@ go run cmd/server/main.go
 go build -o server cmd/server/main.go
 ./server
 
+# 按环境读取 etc/config-{env}.yaml（缺省 etc/config.yaml / etc/config-local.yaml）
+CONFIG_ENV=prod ./server
+
 # 指定配置文件
-CONFIG_PATH=configs/config.prod.yaml ./server
+CONFIG_PATH=etc/config-prod.yaml ./server
 ```
