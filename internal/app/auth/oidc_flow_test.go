@@ -173,7 +173,11 @@ func TestOIDCCallbackErrorCodes(t *testing.T) {
 
 	// 禁用账号 → account_disabled。
 	state, sealed = startOIDCFlow(t, s, m, nil)
-	view, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed)
+	res, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed)
+	var view *View
+	if res != nil {
+		view = res.View
+	}
 	if err != nil {
 		t.Fatalf("first login: %v", err)
 	}

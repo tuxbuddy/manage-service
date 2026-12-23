@@ -23,8 +23,20 @@ import (
 
 const oidcDiscoveryTimeout = 10 * time.Second
 
-// oidcHTTPClient 统一 discovery / JWKS 拉取客户端（有界超时，避免 IdP 卡死登录面）。
-var oidcHTTPClient = &http.Client{Timeout: oidcDiscoveryTimeout}
+// oidcHTTPClient 统一 discovery / token / JWKS / UserInfo 客户端：有界超时 +
+// 调优连接池（复用 TLS 连接减少每次登录/回调的握手开销，避免 IdP 卡死登录面）。
+var oidcHTTPClient = &http.Client{
+	Timeout: oidcDiscoveryTimeout,
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	},
+}
 
 // oidcDiscoveryDocument 是 OIDC discovery 文档中本服务实际消费的字段。
 type oidcDiscoveryDocument struct {
@@ -70,6 +82,7 @@ type oidcVerifiedClaims struct {
 	Subject   string
 	ExpiresAt time.Time
 	IssuedAt  time.Time
+	Header    map[string]any
 	Claims    map[string]any
 }
 
@@ -104,14 +117,14 @@ func newOIDCProvider(ctx context.Context, issuerURL string) (*oidcRPProvider, er
 	if doc.Issuer != issuer {
 		return nil, fmt.Errorf("oidc discovery issuer mismatch: configured %q, discovered %q", issuer, doc.Issuer)
 	}
-	for name, ep := range map[string]string{
-		"authorization_endpoint": doc.AuthorizationEndpoint,
-		"token_endpoint":         doc.TokenEndpoint,
-		"userinfo_endpoint":      doc.UserinfoEndpoint,
-		"jwks_uri":               doc.JWKSURI,
+	for _, ep := range []struct{ name, value string }{
+		{"authorization_endpoint", doc.AuthorizationEndpoint},
+		{"token_endpoint", doc.TokenEndpoint},
+		{"userinfo_endpoint", doc.UserinfoEndpoint},
+		{"jwks_uri", doc.JWKSURI},
 	} {
-		if !validOIDCEndpoint(ep) {
-			return nil, fmt.Errorf("oidc discovery missing or invalid %s", name)
+		if !validOIDCEndpoint(ep.value) {
+			return nil, fmt.Errorf("oidc discovery missing or invalid %s", ep.name)
 		}
 	}
 	if doc.EndSessionEndpoint != "" && !validOIDCEndpoint(doc.EndSessionEndpoint) {
@@ -162,6 +175,7 @@ func (p *oidcRPProvider) verifyToken(ctx context.Context, rawToken, clientID str
 	out := &oidcVerifiedClaims{
 		Issuer:  claims.Issuer,
 		Subject: claims.Subject,
+		Header:  claims.Header,
 		Claims:  make(map[string]any, len(claims.Extra)+8),
 	}
 	for k, v := range claims.Extra {

@@ -104,7 +104,9 @@ func TestOIDCLogoutFlow(t *testing.T) {
 	auth := authsvc.Default()
 	ctx := context.Background()
 
-	sess, err := auth.CreateSession(1)
+	sess, err := auth.CreateSession(1, authsvc.SessionMeta{
+		Source: authsvc.SessionSourceOIDC, OIDCIssuer: idp.URL, OIDCSub: "u-1", OIDCIDToken: "header.payload.sig",
+	})
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
@@ -128,8 +130,11 @@ func TestOIDCLogoutFlow(t *testing.T) {
 	if state == "" {
 		t.Fatalf("logout form state missing: %s", body)
 	}
-	if got := hiddenInputValue(t, body, "client_id"); got != "test-client" {
-		t.Fatalf("client_id fallback = %q, want test-client", got)
+	if got := hiddenInputValue(t, body, "id_token_hint"); got != "header.payload.sig" {
+		t.Fatalf("id_token_hint = %q, want stored id_token", got)
+	}
+	if got := hiddenInputValue(t, body, "client_id"); got != "" {
+		t.Fatalf("client_id must not be sent: %q", got)
 	}
 	if got := hiddenInputValue(t, body, "post_logout_redirect_uri"); got != "http://console.example.com/api/v1/auth/oidc/logout/callback" {
 		t.Fatalf("post_logout_redirect_uri = %q", got)
@@ -220,15 +225,46 @@ func TestOIDCLogoutSendsIDTokenHint(t *testing.T) {
 	}
 }
 
+// TestOIDCLogoutWithoutIDTokenGoesLocal：会话没有保存 id_token（升级前旧会话）时
+// 不向 IdP 提交缺失 hint 的表单，只清本地会话并回本站登录页。
+func TestOIDCLogoutWithoutIDTokenGoesLocal(t *testing.T) {
+	h, _ := newOIDCLogoutEnv(t)
+	auth := authsvc.Default()
+	sess, err := auth.CreateSession(1)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	rec := ut.PerformRequest(h.Engine, http.MethodGet, "/api/v1/auth/oidc/logout", nil,
+		ut.Header{Key: "Cookie", Value: "manage_session=" + sess.ID})
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != authsvc.OIDCLogoutLandingURL {
+		t.Fatalf("no-hint logout code=%d location=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	if _, _, err := auth.ValidateSession(context.Background(), sess.ID); err == nil {
+		t.Fatal("local session must be revoked without id_token")
+	}
+	cookies := parseParitySetCookies(t, rec)
+	if _, ok := cookies["manage_session"]; !ok {
+		t.Fatal("session cookie must be expired on local logout")
+	}
+}
+
 func TestOIDCLogoutForwardedOrigin(t *testing.T) {
 	h, idp := newOIDCLogoutEnv(t)
 	cfg := &conf.GlobalConfig.Auth.OIDC
 	cfg.RedirectURL = ""
 	cfg.PublicOrigins = []string{"https://console.example.com", "https://ops.example.com"}
 	authsvc.ResetDefaultForTest()
+	auth := authsvc.Default()
+	sess, err := auth.CreateSession(1, authsvc.SessionMeta{
+		Source: authsvc.SessionSourceOIDC, OIDCIssuer: idp.URL, OIDCSub: "u-1", OIDCIDToken: "header.payload.sig",
+	})
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
 	req := func(path, host string) *ut.ResponseRecorder {
 		return ut.PerformRequest(h.Engine, http.MethodGet, "http://"+host+"/api/v1/auth/oidc/"+path, nil,
-			ut.Header{Key: "X-Forwarded-Proto", Value: "https, http"})
+			ut.Header{Key: "X-Forwarded-Proto", Value: "https, http"},
+			ut.Header{Key: "Cookie", Value: "manage_session=" + sess.ID})
 	}
 	rec := req("logout", "ops.example.com")
 	body := rec.Body.String()
@@ -237,9 +273,45 @@ func TestOIDCLogoutForwardedOrigin(t *testing.T) {
 		!strings.Contains(body, `action="`+idp.URL+`/endsession"`) {
 		t.Fatalf("forwarded origin ignored: status=%d post_logout=%q", rec.Code, got)
 	}
-	for _, path := range []string{"login", "logout"} {
-		if rec := req(path, "unregistered.example.com"); rec.Code != 400 {
-			t.Fatalf("unexpected %s status for disallowed origin: %d", path, rec.Code)
-		}
+	if rec := req("login", "unregistered.example.com"); rec.Code != 400 {
+		t.Fatalf("unexpected login status for disallowed origin: %d", rec.Code)
+	}
+	// 上一步登出已吊销首个会话：重新登录拿带 hint 的会话再验证 logout origin 拒绝。
+	sess2, err := auth.CreateSession(1, authsvc.SessionMeta{
+		Source: authsvc.SessionSourceOIDC, OIDCIssuer: idp.URL, OIDCSub: "u-1", OIDCIDToken: "header.payload.sig",
+	})
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if rec := ut.PerformRequest(h.Engine, http.MethodGet, "http://unregistered.example.com/api/v1/auth/oidc/logout", nil,
+		ut.Header{Key: "X-Forwarded-Proto", Value: "https, http"},
+		ut.Header{Key: "Cookie", Value: "manage_session=" + sess2.ID}); rec.Code != 400 {
+		t.Fatalf("unexpected logout status for disallowed origin: %d", rec.Code)
+	}
+}
+
+// TestOIDCNoLegacyCompat：旧固定名 state Cookie 不再被读取；无 id_token 的会话
+// 不再回退 client_id；back-channel 不再接收裸 body（RFC 4.1 表单字段）。
+func TestOIDCNoLegacyCompat(t *testing.T) {
+	h, _ := newOIDCLogoutEnv(t)
+
+	// 旧固定名登录 state Cookie 不被采用 → state_invalid。
+	rec := ut.PerformRequest(h.Engine, http.MethodGet, "/api/v1/auth/oidc/callback?code=x&state=legacy", nil,
+		ut.Header{Key: "Cookie", Value: authsvc.OIDCStateCookieName + "=legacy"})
+	if rec.Code != http.StatusFound || !strings.Contains(rec.Header().Get("Location"), "sso_error=state_invalid") {
+		t.Fatalf("legacy login state cookie accepted? code=%d location=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	// 旧固定名登出 state Cookie 不被采用 → 400。
+	rec = ut.PerformRequest(h.Engine, http.MethodGet, "/api/v1/auth/oidc/logout/callback?state=st", nil,
+		ut.Header{Key: "Cookie", Value: authsvc.OIDCLogoutStateCookieName + "=st"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("legacy logout state cookie accepted? code=%d", rec.Code)
+	}
+	// 裸 body 不再被解析为 logout_token → 400。
+	rec = ut.PerformRequest(h.Engine, http.MethodPost, "/api/v1/auth/oidc/backchannel-logout",
+		&ut.Body{Body: strings.NewReader("logout_token=raw"), Len: len("logout_token=raw")},
+		ut.Header{Key: "Content-Type", Value: "text/plain"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("raw body backchannel token accepted? code=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

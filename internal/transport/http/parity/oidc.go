@@ -148,18 +148,10 @@ func OIDCCallback(ctx context.Context, c *app.RequestContext) {
 	state := string(c.Query("state"))
 	cookieName := authsvc.OIDCStateCookieNameFor(state)
 	sealedState := strings.TrimSpace(string(c.Cookie(cookieName)))
-	if sealedState == "" && cookieName != authsvc.OIDCStateCookieName {
-		// 滚动发版兼容：旧版本写固定名 Cookie。
-		sealedState = strings.TrimSpace(string(c.Cookie(authsvc.OIDCStateCookieName)))
-	}
 	// state Cookie 一次性使用：无论成功失败都立即清除本 flow 的 Cookie。
 	secure := authmw.RequestIsHTTPS(c)
 	c.SetCookie(cookieName, "", -1,
 		authsvc.OIDCStateCookiePath, "", protocol.CookieSameSiteLaxMode, secure, true)
-	if cookieName != authsvc.OIDCStateCookieName {
-		c.SetCookie(authsvc.OIDCStateCookieName, "", -1,
-			authsvc.OIDCStateCookiePath, "", protocol.CookieSameSiteLaxMode, secure, true)
-	}
 	if !auth.OIDCEnabled() {
 		oidcErrorRedirect(c, authsvc.OIDCErrSSODisabled, "")
 		return
@@ -241,7 +233,7 @@ var oidcLogoutFormTmpl = template.Must(template.New("oidc-logout").Parse(`<!doct
 // renderOIDCLogoutForm 输出 200 text/html 自动提交表单页（无 store、无来源页、禁框）。
 func renderOIDCLogoutForm(c *app.RequestContext, p *authsvc.OIDCLogoutParams) {
 	page := oidcLogoutPage{Action: p.EndSessionEndpoint}
-	for _, name := range []string{"id_token_hint", "client_id", "post_logout_redirect_uri", "state"} {
+	for _, name := range []string{"id_token_hint", "post_logout_redirect_uri", "state"} {
 		if v := p.Form.Get(name); v != "" {
 			page.Fields = append(page.Fields, oidcLogoutField{Name: name, Value: v})
 		}
@@ -264,8 +256,9 @@ func renderOIDCLogoutForm(c *app.RequestContext, p *authsvc.OIDCLogoutParams) {
 
 // OIDCLogout 处理 GET /api/v1/auth/oidc/logout（RP-Initiated Logout）：
 // 先清本地会话（Cookie + Bearer），按标准 §4.3 返回自动提交的 POST 表单页，
-// 表单携带 id_token_hint（登录时保存在服务端会话，不进入 URL）或 client_id 回退、
+// 表单携带 id_token_hint（登录时保存在服务端会话，不进入 URL）、
 // post_logout_redirect_uri 与 state；state 写入按 state 派生的 HttpOnly Cookie。
+// 会话没有保存 id_token 时（升级前旧会话/非 OIDC 会话）只清本地并回到本站登录页。
 func OIDCLogout(ctx context.Context, c *app.RequestContext) {
 	auth := authsvc.Default()
 	if !auth.OIDCEnabled() {
@@ -287,6 +280,12 @@ func OIDCLogout(ctx context.Context, c *app.RequestContext) {
 	if token, ok := authmw.BearerToken(string(c.GetHeader("Authorization"))); ok {
 		_ = auth.RevokeToken(ctx, token)
 	}
+	if hint == "" {
+		// 无 id_token_hint 不能发起标准 RP-Initiated Logout：本地会话已吊销，
+		// 直接回本站登录页（不向 IdP 发送缺失 hint 的表单）。
+		c.Redirect(consts.StatusFound, []byte(authsvc.OIDCLogoutLandingURL))
+		return
+	}
 	params, err := auth.OIDCLogoutStart(ctx, oidcRequestOrigin(c), hint)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -299,29 +298,21 @@ func OIDCLogout(ctx context.Context, c *app.RequestContext) {
 
 // OIDCLogoutCallback 处理 GET /api/v1/auth/oidc/logout/callback：校验 logout
 // state → 302 控制台登录页。发起时已清会话，迟到的回调不能清掉后续新登录。
-// Cookie 按 state 派生取名（并发退出互不覆盖），兼容读取旧固定名。
+// Cookie 按 state 派生取名（并发退出互不覆盖）。
 func OIDCLogoutCallback(ctx context.Context, c *app.RequestContext) {
 	auth := authsvc.Default()
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
 	secure := authmw.RequestIsHTTPS(c)
-	legacyState := strings.TrimSpace(string(c.Cookie(authsvc.OIDCLogoutStateCookieName)))
 	if oidcParamCount(c, "state") != 1 {
-		c.SetCookie(authsvc.OIDCLogoutStateCookieName, "", -1,
-			authsvc.OIDCLogoutStateCookiePath, "", protocol.CookieSameSiteLaxMode, secure, true)
 		c.AbortWithStatus(400)
 		return
 	}
 	state := string(c.Query("state"))
 	cookieName := authsvc.OIDCLogoutStateCookieNameFor(state)
 	cookieState := strings.TrimSpace(string(c.Cookie(cookieName)))
-	if cookieState == "" {
-		cookieState = legacyState
-	}
-	// logout state Cookie 一次性使用：无论校验结果都清除（派生名 + 旧固定名兼容）。
+	// logout state Cookie 一次性使用：无论校验结果都清除。
 	c.SetCookie(cookieName, "", -1,
-		authsvc.OIDCLogoutStateCookiePath, "", protocol.CookieSameSiteLaxMode, secure, true)
-	c.SetCookie(authsvc.OIDCLogoutStateCookieName, "", -1,
 		authsvc.OIDCLogoutStateCookiePath, "", protocol.CookieSameSiteLaxMode, secure, true)
 	if err := auth.OIDCLogoutCallback(state, cookieState); err != nil {
 		resp.Fail(ctx, c, err)
@@ -331,17 +322,11 @@ func OIDCLogoutCallback(ctx context.Context, c *app.RequestContext) {
 }
 
 // OIDCBackChannelLogout 处理 POST /api/v1/auth/oidc/backchannel-logout：
-// 接收 IdP 的 logout token（RFC 4.1 表单 logout_token=...，兼容裸 body），
+// 按 RFC 4.1 只接收 application/x-www-form-urlencoded 表单字段 logout_token；
 // 验签 + typ/aud/iat/jti/nonce/events 校验后按 sid 精确吊销 OIDC 会话。
 // 未启用 OIDC 时返回 403（不暴露端点语义）。
 func OIDCBackChannelLogout(ctx context.Context, c *app.RequestContext) {
 	logoutToken := strings.TrimSpace(string(c.FormValue("logout_token")))
-	if logoutToken == "" {
-		body, err := c.Body()
-		if err == nil {
-			logoutToken = strings.TrimSpace(string(body))
-		}
-	}
 	if logoutToken == "" {
 		resp.BadRequest(c, "logout_token is required")
 		return

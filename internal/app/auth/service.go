@@ -3,6 +3,7 @@ package auth
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/sha512"
 	"encoding/hex"
 	"errors"
@@ -83,10 +84,15 @@ type Service struct {
 	// 轮换与请求鉴权共用同一句柄（见 serviceaccount.go）。
 	serviceAccounts *dao.ServiceAccountRepository
 	// oidc OIDC RP 登录配置与 discovery 缓存（issue #23，见 oidc.go）。
-	oidc         conf.AuthOIDCConfig
-	oidcMu       sync.Mutex
-	oidcProvider *oidcRPProvider // 惰性 discovery 缓存（见 oidcStack）
-	oidcOAuth    *oauth2.Config  // provider.Endpoint 推导的交换配置
+	oidc              conf.AuthOIDCConfig
+	oidcMu            sync.Mutex
+	oidcProvider      *oidcRPProvider // 惰性 discovery 缓存（见 oidcStack）
+	oidcOAuth         *oauth2.Config  // provider.Endpoint 推导的交换配置
+	oidcFetching      chan struct{}   // 首次 discovery 进行中的合并通道
+	oidcStateCipher   cipher.AEAD     // state Cookie AES-256-GCM（NewService 派生一次）
+	oidcSessionCipher cipher.AEAD     // 会话 id_token AES-256-GCM（NewService 派生一次）
+	// oidcCleanupAt 上次清理过期 logout_token jti 的 unix 秒（节流，避免每通知一次全表 DELETE）。
+	oidcCleanupAt atomic.Int64
 }
 
 // NewService 构造服务；密钥与有效期来自 conf.GlobalConfig.Auth。
@@ -146,6 +152,9 @@ func NewService() *Service {
 		audit:   auditsvc.NewService(),
 	}
 	svc.lockout.store = throttleDB{repo: dao.NewAuthThrottleRepository()}
+	// OIDC 加密上下文在构造期派生一次（state Cookie / 会话 id_token 热路径不再每次 SHA-256+AES 初始化）。
+	svc.oidcStateCipher, _ = deriveDomainAEAD(svc.secret, oidcStateAAD)
+	svc.oidcSessionCipher, _ = deriveDomainAEAD(svc.secret, oidcSessionTokenAAD)
 	svc.userCache = cache.NewSingleFlightCache(cache.NewLocalCache(cache.LocalConfig[authUserEntry]{
 		TTL:     authCacheTTL,
 		MaxSize: 4096,

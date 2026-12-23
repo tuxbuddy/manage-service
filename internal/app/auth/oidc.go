@@ -42,7 +42,6 @@ import (
 	"time"
 
 	"github.com/oekit/logx"
-	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/oauth2"
 	"gorm.io/gorm"
 
@@ -76,6 +75,9 @@ const (
 	OIDCSSORedirectURL = "/#/manage/sso/redirect"
 )
 
+// oidcPasswordSentinel 是 OIDC JIT 用户的占位口令哈希（非合法 bcrypt，无法本地登录）。
+const oidcPasswordSentinel = "!oidc-sso-only"
+
 // oidcState 一次授权请求的临时凭据（加密写入 HttpOnly Cookie，回调解封）。
 type oidcState struct {
 	State       string    `json:"state"`
@@ -90,22 +92,46 @@ type oidcState struct {
 // （hash 前 8 字节 = 16 hex）使并发登录各自独立：每个标签页的 state Cookie
 // 互不覆盖，旧回调也只清除自己的 Cookie，不会清掉新登录的 state。
 func OIDCStateCookieNameFor(state string) string {
-	if strings.TrimSpace(state) == "" {
-		return OIDCStateCookieName
-	}
 	sum := sha256.Sum256([]byte(oidcStateAAD + "\x00" + state))
 	return OIDCStateCookieName + "_" + hex.EncodeToString(sum[:8])
 }
 
-// oidcStateAEAD 由服务级共享密钥派生 AES-256-GCM：同一 AUTH_JWT_SECRET 的
-// 多副本可互相解封；密钥轮换后旧 state Cookie 立即失效（fail-closed）。
-func (s *Service) oidcStateAEAD() (cipher.AEAD, error) {
-	key := sha256.Sum256(append(append([]byte{}, s.secret...), []byte(oidcStateAAD)...))
+// deriveDomainAEAD 由共享密钥与用途域派生 AES-256-GCM（同密钥多副本可互相解封；
+// 密钥轮换后旧密文立即失效，fail-closed）。用 hash.Write 拼接避免每次构造切片。
+func deriveDomainAEAD(secret []byte, domain string) (cipher.AEAD, error) {
+	h := sha256.New()
+	_, _ = h.Write(secret)
+	_, _ = h.Write([]byte(domain))
+	var key [32]byte
+	h.Sum(key[:0])
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return nil, err
 	}
 	return cipher.NewGCM(block)
+}
+
+// oidcStateAADBytes / oidcSessionAADPrefix 预计算 AAD 字节，避免热路径重复转换。
+var (
+	oidcStateAADBytes    = []byte(oidcStateAAD)
+	oidcSessionAADPrefix = oidcSessionTokenAAD + "\x00"
+)
+
+// oidcSessionAAD 构造会话级 AAD（绑定会话 ID，防跨会话挪用以伪造 id_token_hint）。
+func oidcSessionAAD(sessionID string) []byte {
+	buf := make([]byte, 0, len(oidcSessionAADPrefix)+len(sessionID))
+	buf = append(buf, oidcSessionAADPrefix...)
+	buf = append(buf, sessionID...)
+	return buf
+}
+
+// oidcStateAEAD 返回构造期缓存的 state Cookie AEAD；直接构造的测试 Service 回落惰性派生。
+// 同一 AUTH_JWT_SECRET 的多副本可互相解封；密钥轮换后旧 state Cookie 立即失效（fail-closed）。
+func (s *Service) oidcStateAEAD() (cipher.AEAD, error) {
+	if s.oidcStateCipher != nil {
+		return s.oidcStateCipher, nil
+	}
+	return deriveDomainAEAD(s.secret, oidcStateAAD)
 }
 
 // sealOIDCState 加密认证 state 上下文，输出 base64url(nonce||ciphertext)。
@@ -122,7 +148,7 @@ func (s *Service) sealOIDCState(rec oidcState) (string, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	sealed := aead.Seal(nonce, nonce, plain, []byte(oidcStateAAD))
+	sealed := aead.Seal(nonce, nonce, plain, oidcStateAADBytes)
 	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
@@ -145,7 +171,7 @@ func (s *Service) openOIDCState(sealed string) (oidcState, error) {
 		return rec, errors.New("state cookie too short")
 	}
 	nonce, ciphertext := raw[:aead.NonceSize()], raw[aead.NonceSize():]
-	plain, err := aead.Open(nil, nonce, ciphertext, []byte(oidcStateAAD))
+	plain, err := aead.Open(nil, nonce, ciphertext, oidcStateAADBytes)
 	if err != nil {
 		return rec, err
 	}
@@ -181,7 +207,7 @@ func (s *Service) OIDCEnabled() bool {
 		return false
 	}
 	// 授权范围必须显式含 openid（严格 OIDC 无默认 scope 补值）。
-	if !containsString(s.oidcScopes(), "openid") {
+	if !s.oidcHasOpenID() {
 		return false
 	}
 	issuer, err := url.Parse(strings.TrimSpace(s.oidc.IssuerURL))
@@ -194,6 +220,20 @@ func (s *Service) OIDCEnabled() bool {
 	}
 	for _, origin := range s.oidc.PublicOrigins {
 		if normalizeOrigin(origin) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// oidcHasOpenID 报告生效授权范围是否含 openid（未配置 scopes 时缺省含 openid）。
+// 无切片分配：OIDCEnabled 在状态查询与跨应用 issuer 比对热路径上被频繁调用。
+func (s *Service) oidcHasOpenID() bool {
+	if len(s.oidc.Scopes) == 0 {
+		return true
+	}
+	for _, sc := range s.oidc.Scopes {
+		if strings.TrimSpace(sc) == "openid" {
 			return true
 		}
 	}
@@ -304,14 +344,12 @@ func (s *Service) resolveRedirectURI(requestOrigin string) (string, error) {
 // oidcSessionTokenAAD 会话内 id_token 密文的 AES-GCM AAD 域分隔。
 const oidcSessionTokenAAD = "manage-service/oidc-session-idtoken/v1"
 
-// oidcSessionTokenAEAD 由服务共享密钥派生会话 id_token 的加密密钥（多副本可解密）。
+// oidcSessionTokenAEAD 返回构造期缓存的会话 id_token AEAD；直接构造的测试 Service 回落惰性派生。
 func (s *Service) oidcSessionTokenAEAD() (cipher.AEAD, error) {
-	key := sha256.Sum256(append(append([]byte{}, s.secret...), []byte(oidcSessionTokenAAD)...))
-	block, err := aes.NewCipher(key[:])
-	if err != nil {
-		return nil, err
+	if s.oidcSessionCipher != nil {
+		return s.oidcSessionCipher, nil
 	}
-	return cipher.NewGCM(block)
+	return deriveDomainAEAD(s.secret, oidcSessionTokenAAD)
 }
 
 // sealSessionIDToken 加密会话关联的 id_token（AAD 绑定会话 ID，防跨会话挪用以伪造 hint）。
@@ -324,7 +362,7 @@ func (s *Service) sealSessionIDToken(sessionID, raw string) (string, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	sealed := aead.Seal(nonce, nonce, []byte(raw), []byte(oidcSessionTokenAAD+"\x00"+sessionID))
+	sealed := aead.Seal(nonce, nonce, []byte(raw), oidcSessionAAD(sessionID))
 	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
@@ -342,7 +380,7 @@ func (s *Service) openSessionIDToken(sessionID, sealed string) string {
 		return ""
 	}
 	nonce, ct := raw[:aead.NonceSize()], raw[aead.NonceSize():]
-	plain, err := aead.Open(nil, nonce, ct, []byte(oidcSessionTokenAAD+"\x00"+sessionID))
+	plain, err := aead.Open(nil, nonce, ct, oidcSessionAAD(sessionID))
 	if err != nil {
 		return ""
 	}
@@ -396,33 +434,60 @@ func (s *Service) OIDCStatus(requestOrigin string) map[string]any {
 
 // oidcStack 惰性构造 discovery provider + oauth2 配置（成功才缓存——
 // IdP 暂时不可用时不把失败固化，下次请求重试发现）。
+// 并发首次登录只允许一个协程拉取 discovery，其余等待同一结果（合并惊群）；
+// 等待方支持 ctx 取消；发现请求用独立超时上下文，单个调用方取消不毒化其他等待者。
 func (s *Service) oidcStack(ctx context.Context) (*oidcRPProvider, *oauth2.Config, error) {
 	if !s.OIDCEnabled() {
 		return nil, nil, oidcError(OIDCErrSSODisabled, apperrors.Forbidden("OIDC login is disabled"))
 	}
-	s.oidcMu.Lock()
-	provider, cfg := s.oidcProvider, s.oidcOAuth
-	s.oidcMu.Unlock()
-	if provider != nil {
+	for {
+		s.oidcMu.Lock()
+		if s.oidcProvider != nil {
+			provider, cfg := s.oidcProvider, s.oidcOAuth
+			s.oidcMu.Unlock()
+			return provider, cfg, nil
+		}
+		if wait := s.oidcFetching; wait != nil {
+			s.oidcMu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, nil, oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError,
+					"oidc discovery wait canceled", ctx.Err()))
+			}
+		}
+		fetch := make(chan struct{})
+		s.oidcFetching = fetch
+		s.oidcMu.Unlock()
+
+		discoveryCtx, cancel := context.WithTimeout(context.Background(), oidcDiscoveryTimeout)
+		provider, err := newOIDCProvider(discoveryCtx, s.oidc.IssuerURL)
+		cancel()
+
+		var cfg *oauth2.Config
+		if err == nil {
+			cfg = &oauth2.Config{
+				ClientID:     s.oidc.ClientID,
+				ClientSecret: s.oidc.ClientSecret,
+				Endpoint:     provider.Endpoint(),
+				RedirectURL:  s.oidc.RedirectURL,
+				Scopes:       s.oidcScopes(),
+			}
+		}
+		s.oidcMu.Lock()
+		if err == nil {
+			s.oidcProvider, s.oidcOAuth = provider, cfg
+		}
+		s.oidcFetching = nil
+		close(fetch)
+		s.oidcMu.Unlock()
+		if err != nil {
+			return nil, nil, oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError,
+				"oidc discovery failed", err))
+		}
 		return provider, cfg, nil
 	}
-	provider, err := newOIDCProvider(ctx, s.oidc.IssuerURL)
-	if err != nil {
-		return nil, nil, oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError,
-			"oidc discovery failed", err))
-	}
-	scopes := s.oidcScopes()
-	cfg = &oauth2.Config{
-		ClientID:     s.oidc.ClientID,
-		ClientSecret: s.oidc.ClientSecret,
-		Endpoint:     provider.Endpoint(),
-		RedirectURL:  s.oidc.RedirectURL,
-		Scopes:       scopes,
-	}
-	s.oidcMu.Lock()
-	s.oidcProvider, s.oidcOAuth = provider, cfg
-	s.oidcMu.Unlock()
-	return provider, cfg, nil
 }
 
 // OIDCAuthorizeURL 生成跳转 IdP 的授权地址、待写入浏览器 Cookie 的 state
@@ -487,15 +552,6 @@ type OIDCCallbackResult struct {
 	OIDCIDToken string
 }
 
-// OIDCCallback 兼容包装：只返回 View/Token/TokenMeta（旧调用方与测试）。
-func (s *Service) OIDCCallback(ctx context.Context, code, state, sealedState string) (*View, string, TokenMeta, error) {
-	res, err := s.OIDCCallbackResult(ctx, code, state, sealedState)
-	if err != nil {
-		return nil, "", TokenMeta{}, err
-	}
-	return res.View, res.Token, res.Meta, nil
-}
-
 // OIDCCallbackResult 解封并校验 state Cookie（与 query state 比对、TTL、篡改拒绝）→
 // PKCE 换 token（redirect_uri 只用 state 内保存值）→ 验签 + nonce 比对 → 用户映射
 // → 签发 JWT（Src=oidc，入 jti 吊销索引）。sealedState 来自回调请求携带的
@@ -524,10 +580,6 @@ func (s *Service) OIDCCallbackResult(ctx context.Context, code, state, sealedSta
 		return res, err
 	}
 	redirectURI := strings.TrimSpace(rec.RedirectURI)
-	if redirectURI == "" {
-		// 滚动发版兼容：旧 state Cookie 无 redirect_uri 字段，回落静态配置。
-		redirectURI = strings.TrimSpace(s.oidc.RedirectURL)
-	}
 	if redirectURI == "" {
 		return res, oidcError(OIDCErrInternal, apperrors.New(apperrors.CodeInternalError, "oidc redirect_uri missing in state"))
 	}
@@ -593,8 +645,9 @@ func (s *Service) verifyUserInfoSub(ctx context.Context, endpoint, accessToken, 
 		return oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError, "oidc userinfo request failed", err))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil || resp.StatusCode != http.StatusOK {
+	const maxUserInfoBody = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxUserInfoBody+1))
+	if err != nil || resp.StatusCode != http.StatusOK || len(body) > maxUserInfoBody {
 		return oidcError(OIDCErrProviderUnavailable, apperrors.New(apperrors.CodeInternalError, "oidc userinfo unavailable"))
 	}
 	var info struct {
@@ -713,14 +766,6 @@ func (s *Service) upsertOIDCUser(ctx context.Context, issuer, sub string, claims
 		username = "oidc-" + truncateRunes(sub, 12)
 	}
 	username = s.uniqueOIDCUsername(ctx, username)
-	secret, err := oidcRandomToken()
-	if err != nil {
-		return nil, apperrors.New(apperrors.CodeInternalError, "generate placeholder password failed")
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(secret), bcrypt.DefaultCost)
-	if err != nil {
-		return nil, apperrors.New(apperrors.CodeInternalError, "hash placeholder password failed")
-	}
 	displayName := profileName
 	if displayName == "" {
 		name, _ := claims["name"].(string) // 兼容其他 IdP
@@ -733,9 +778,11 @@ func (s *Service) upsertOIDCUser(ctx context.Context, issuer, sub string, claims
 		displayName = username
 	}
 	displayName = truncateRunes(displayName, 128)
+	// OIDC 用户没有本地口令：存非 bcrypt 哨兵值，本地口令登录路径对非法哈希
+	// 快速拒绝（不做无谓的 bcrypt 计算），JIT 建户也不再付出一次 bcrypt 成本。
 	created := &model.User{
 		Username:     username,
-		PasswordHash: string(hash),
+		PasswordHash: oidcPasswordSentinel,
 		Email:        truncateRunes(email, 255),
 		DisplayName:  displayName,
 		IsSuperAdmin: false,
@@ -799,26 +846,6 @@ func (s *Service) uniqueOIDCUsername(ctx context.Context, want string) string {
 	return truncateRunes(base, maxLen-len(suffix)) + suffix
 }
 
-// jwtHeaderTyp 读取 JWT 头部的 typ（不验签，仅用于拒绝非 logout 分型的 token；
-// 验签/claims 校验随后由 go-oidc Verifier 完成）。
-func jwtHeaderTyp(raw string) (string, error) {
-	parts := strings.Split(raw, ".")
-	if len(parts) != 3 {
-		return "", errors.New("malformed jwt")
-	}
-	head, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return "", err
-	}
-	var h struct {
-		Typ string `json:"typ"`
-	}
-	if err := json.Unmarshal(head, &h); err != nil {
-		return "", err
-	}
-	return h.Typ, nil
-}
-
 // OIDCBackChannelLogout 处理 IdP 发来的 back-channel logout token：
 // 校验 typ=logout+jwt、RS256 签名、iss、aud 含本 client_id、exp/iat、events、
 // 禁 nonce、jti 去重（跨副本账本，重放幂等无副作用）。吊销作用域按 sid 精确
@@ -828,19 +855,18 @@ func (s *Service) OIDCBackChannelLogout(ctx context.Context, rawToken string) er
 	if !s.OIDCEnabled() {
 		return apperrors.Forbidden("OIDC login is disabled")
 	}
-	typ, err := jwtHeaderTyp(rawToken)
-	if err != nil || typ != "logout+jwt" {
-		return apperrors.Unauthorized("invalid logout token type")
-	}
 	provider, _, err := s.oidcStack(ctx)
 	if err != nil {
 		return err
 	}
 	// aud 必须指向本 client（OIDC Back-Channel Logout §2.6）；iss/exp/签名
-	// 仍由 Verifier 强制。
+	// 仍由 Verifier 强制。typ 从验签后的 header 读取（去掉验签前的重复解析）。
 	verified, err := provider.verifyToken(ctx, rawToken, s.oidc.ClientID)
 	if err != nil {
 		return apperrors.Unauthorized("invalid logout token: " + err.Error())
+	}
+	if typ, _ := verified.Header["typ"].(string); typ != "logout+jwt" {
+		return apperrors.Unauthorized("invalid logout token type")
 	}
 	if verified.IssuedAt.IsZero() {
 		return apperrors.Unauthorized("logout token missing iat")
@@ -879,7 +905,11 @@ func (s *Service) OIDCBackChannelLogout(ctx context.Context, rawToken string) er
 		return apperrors.Wrap(apperrors.CodeDBError, "apply oidc logout failed", err)
 	}
 	s.invalidateSessionTokens(ctx, rows)
-	_ = s.oidcRepo.CleanupLogoutJTI(ctx, time.Now())
+	// 过期 jti 清理按分钟节流（每次通知都全表 DELETE 属于写放大）。
+	now := time.Now()
+	if last := s.oidcCleanupAt.Load(); now.Unix()-last >= 60 && s.oidcCleanupAt.CompareAndSwap(last, now.Unix()) {
+		_ = s.oidcRepo.CleanupLogoutJTI(ctx, now)
+	}
 	return nil
 }
 

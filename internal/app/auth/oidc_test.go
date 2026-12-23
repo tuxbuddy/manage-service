@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,17 +34,19 @@ type mockOIDCProvider struct {
 	key    *rsa.PrivateKey
 	issuer string
 
-	mu           sync.Mutex
-	nonce        string          // 下一枚 id_token 应带的 nonce
-	challenge    string          // PKCE challenge（token 端点校验 code_verifier）
-	wantRedirect string          // 非空时校验 token 交换表单的 redirect_uri
-	used         map[string]bool // 已换票的 challenge（授权码一次性）
-	email        string
-	sub          string
-	name         string
-	extra        map[string]any // 追加 claim
-	userinfoSub  string         // 非空时 userinfo 返回该 sub（校验不一致路径）
-	mutateDoc    func(map[string]any)
+	mu            sync.Mutex
+	nonce         string          // 下一枚 id_token 应带的 nonce
+	challenge     string          // PKCE challenge（token 端点校验 code_verifier）
+	wantRedirect  string          // 非空时校验 token 交换表单的 redirect_uri
+	used          map[string]bool // 已换票的 challenge（授权码一次性）
+	email         string
+	sub           string
+	name          string
+	extra         map[string]any // 追加 claim
+	userinfoSub   string         // 非空时 userinfo 返回该 sub（校验不一致路径）
+	mutateDoc     func(map[string]any)
+	discoveryHits atomic.Int32
+	discoveryGate chan struct{}
 }
 
 const mockClientID = "test-client"
@@ -57,6 +60,10 @@ func newMockOIDCProvider(t *testing.T) *mockOIDCProvider {
 	m := &mockOIDCProvider{key: key, sub: "sub-1", email: "alice@example.com", name: "Alice", used: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		m.discoveryHits.Add(1)
+		if gate := m.discoveryGate; gate != nil {
+			<-gate
+		}
 		w.Header().Set("Content-Type", "application/json")
 		doc := map[string]any{
 			"issuer":                                m.issuer,
@@ -264,7 +271,7 @@ func TestOIDCDisabledByDefault(t *testing.T) {
 	if _, _, _, err := s.OIDCAuthorizeURL(context.Background()); err == nil {
 		t.Fatal("关闭时 login 应报错")
 	}
-	if _, _, _, err := s.OIDCCallback(context.Background(), "code", "state", "sealed"); err == nil {
+	if _, err := s.OIDCCallbackResult(context.Background(), "code", "state", "sealed"); err == nil {
 		t.Fatal("关闭时 callback 应报错")
 	}
 	if err := s.OIDCBackChannelLogout(context.Background(), "token"); err == nil {
@@ -287,7 +294,15 @@ func TestOIDCLoginFlow(t *testing.T) {
 	ctx := context.Background()
 
 	state, sealed := startOIDCFlow(t, s, m, nil)
-	view, token, meta, err := s.OIDCCallback(ctx, "valid-code", state, sealed)
+	res, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed)
+	var view *View
+	var token string
+	var meta TokenMeta
+	if res != nil {
+		view = res.View
+		token = res.Token
+		meta = res.Meta
+	}
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}
@@ -340,7 +355,11 @@ func TestOIDCNoEmailLinkByDefault(t *testing.T) {
 
 	state, sealed := startOIDCFlow(t, s, m, nil)
 	m.setFlow(m.nonce, m.challenge, "bob@example.com", "sub-bob", nil)
-	view, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed)
+	res, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed)
+	var view *View
+	if res != nil {
+		view = res.View
+	}
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}
@@ -389,7 +408,11 @@ func TestOIDCLinkByEmailOptInAndGuards(t *testing.T) {
 	}
 	state, sealed := startOIDCFlow(t, s, m, nil)
 	m.setFlow(m.nonce, m.challenge, "bob@example.com", "sub-bob", nil)
-	view, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed)
+	res, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed)
+	var view *View
+	if res != nil {
+		view = res.View
+	}
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}
@@ -404,7 +427,7 @@ func TestOIDCLinkByEmailOptInAndGuards(t *testing.T) {
 	// 已绑定其他 sub 的同邮箱账号 → 拒绝（防身份劫持）。
 	state, sealed = startOIDCFlow(t, s, m, nil)
 	m.setFlow(m.nonce, m.challenge, "bob@example.com", "sub-other", nil)
-	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed); err == nil {
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed); err == nil {
 		t.Fatal("已绑定其他 sub 的账号不应被重新绑定")
 	}
 
@@ -418,7 +441,7 @@ func TestOIDCLinkByEmailOptInAndGuards(t *testing.T) {
 	}
 	state, sealed = startOIDCFlow(t, s, m, nil)
 	m.setFlow(m.nonce, m.challenge, "admin@example.com", "sub-admin", nil)
-	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed); err == nil {
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed); err == nil {
 		t.Fatal("超管账号不应被 email 自动绑定")
 	}
 	admin, err = repo.GetByUsername(ctx, "admin")
@@ -441,7 +464,7 @@ func TestOIDCLinkByEmailOptInAndGuards(t *testing.T) {
 	}
 	state, sealed = startOIDCFlow(t, s, m, nil)
 	m.setFlow(m.nonce, m.challenge, "off@example.com", "sub-off", nil)
-	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed); err == nil {
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed); err == nil {
 		t.Fatal("禁用账号应拒绝")
 	}
 }
@@ -456,7 +479,11 @@ func TestOIDCClaimsDoNotElevate(t *testing.T) {
 	state, sealed := startOIDCFlow(t, s, m, map[string]any{
 		"groups": []any{"admins", "users"}, "role": "admin", "is_admin": true,
 	})
-	view, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed)
+	res, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed)
+	var view *View
+	if res != nil {
+		view = res.View
+	}
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}
@@ -464,7 +491,11 @@ func TestOIDCClaimsDoNotElevate(t *testing.T) {
 		t.Fatal("任何 claim 都不应将 OIDC 用户提升为超管")
 	}
 	state, sealed = startOIDCFlow(t, s, m, nil)
-	view2, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed)
+	res, err = s.OIDCCallbackResult(ctx, "valid-code", state, sealed)
+	var view2 *View
+	if res != nil {
+		view2 = res.View
+	}
 	if err != nil {
 		t.Fatalf("callback #2: %v", err)
 	}
@@ -481,7 +512,11 @@ func TestOIDCJITTruncatesLongClaims(t *testing.T) {
 	longEmail := strings.Repeat("a", 60) + "@" + strings.Repeat("b", 20) + ".example.com"
 	longName := strings.Repeat("名", 200)
 	state, sealed := startOIDCFlow(t, s, m, map[string]any{"email": longEmail, "name": longName})
-	view, _, _, err := s.OIDCCallback(context.Background(), "valid-code", state, sealed)
+	res, err := s.OIDCCallbackResult(context.Background(), "valid-code", state, sealed)
+	var view *View
+	if res != nil {
+		view = res.View
+	}
 	if err != nil {
 		t.Fatalf("callback long claims: %v", err)
 	}
@@ -511,13 +546,13 @@ func TestOIDCStateCookieAndReplay(t *testing.T) {
 	ctx := context.Background()
 
 	state, sealed := startOIDCFlow(t, s, m, nil)
-	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", state, ""); err == nil {
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", state, ""); err == nil {
 		t.Fatal("缺 state Cookie 应拒绝")
 	}
-	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", "forged-state", "forged-cookie"); err == nil {
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", "forged-state", "forged-cookie"); err == nil {
 		t.Fatal("伪造 state/Cookie 应拒绝")
 	}
-	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", state, strings.Repeat("A", 5000)); err == nil {
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", state, strings.Repeat("A", 5000)); err == nil {
 		t.Fatal("超大 state Cookie 应拒绝")
 	}
 	// 篡改密文（翻一个字符）必须认证失败。
@@ -527,10 +562,10 @@ func TestOIDCStateCookieAndReplay(t *testing.T) {
 	} else {
 		tampered[5] = 'A'
 	}
-	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", state, string(tampered)); err == nil {
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", state, string(tampered)); err == nil {
 		t.Fatal("篡改 state Cookie 应拒绝")
 	}
-	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", "other-state", sealed); err == nil {
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", "other-state", sealed); err == nil {
 		t.Fatal("query state 与 Cookie 不一致应拒绝")
 	}
 	expired, err := s.sealOIDCState(oidcState{
@@ -540,29 +575,29 @@ func TestOIDCStateCookieAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seal expired: %v", err)
 	}
-	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", state, expired); err == nil {
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", state, expired); err == nil {
 		t.Fatal("过期 state Cookie 应拒绝")
 	}
 
 	// 正常一次 → 成功；同 state+Cookie 重放 → 拒绝（Cookie 清除 + 授权码一次性）。
-	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed); err != nil {
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed); err != nil {
 		t.Fatalf("首次 callback: %v", err)
 	}
-	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed); err == nil {
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed); err == nil {
 		t.Fatal("state 重放应拒绝")
 	}
 
 	// nonce 不匹配（mock 签发的 id_token 带错 nonce）→ 拒绝。
 	state, sealed = startOIDCFlow(t, s, m, nil)
 	m.setFlow("wrong-nonce", m.challenge, "", "", nil)
-	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed); err == nil {
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed); err == nil {
 		t.Fatal("nonce 不匹配应拒绝")
 	}
 
 	// PKCE 不匹配（mock 期望的 challenge 与真实不符）→ 换 token 失败。
 	state, sealed = startOIDCFlow(t, s, m, nil)
 	m.setFlow(m.nonce, "mismatched-challenge", "", "", nil)
-	if _, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed); err == nil {
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed); err == nil {
 		t.Fatal("PKCE 校验失败应拒绝")
 	}
 }
@@ -579,7 +614,7 @@ func TestOIDCMultiReplicaStateCookie(t *testing.T) {
 		t.Fatal("s2 应为独立实例")
 	}
 	state, sealed := startOIDCFlow(t, s, m, nil)
-	if _, _, _, err := s2.OIDCCallback(ctx, "valid-code", state, sealed); err != nil {
+	if _, err := s2.OIDCCallbackResult(ctx, "valid-code", state, sealed); err != nil {
 		t.Fatalf("副本 A 发起的 state Cookie 应能在副本 B 完成回调: %v", err)
 	}
 
@@ -587,7 +622,7 @@ func TestOIDCMultiReplicaStateCookie(t *testing.T) {
 	conf.GlobalConfig.Auth.JWTSecret = "rotated-secret"
 	s3 := NewService()
 	state, sealed = startOIDCFlow(t, s, m, nil)
-	if _, _, _, err := s3.OIDCCallback(ctx, "valid-code", state, sealed); err == nil {
+	if _, err := s3.OIDCCallbackResult(ctx, "valid-code", state, sealed); err == nil {
 		t.Fatal("密钥不一致的副本应拒绝 state Cookie")
 	}
 }
@@ -633,7 +668,11 @@ func TestOIDCIdentityKeyIncludesIssuer(t *testing.T) {
 		t.Fatalf("create existing: %v", err)
 	}
 	state, sealed := startOIDCFlow(t, s, m, nil)
-	view, _, _, err := s.OIDCCallback(ctx, "valid-code", state, sealed)
+	res, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed)
+	var view *View
+	if res != nil {
+		view = res.View
+	}
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}
@@ -661,7 +700,15 @@ func TestOIDCBackChannelLogout(t *testing.T) {
 
 	// 第一次 OIDC 登录（sid-1）→ 会话 + JWT。
 	state, sealed := startOIDCFlow(t, s, m, map[string]any{"sid": "sid-1"})
-	view, token, meta, err := s.OIDCCallback(ctx, "valid-code", state, sealed)
+	res, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed)
+	var view *View
+	var token string
+	var meta TokenMeta
+	if res != nil {
+		view = res.View
+		token = res.Token
+		meta = res.Meta
+	}
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}
@@ -677,7 +724,13 @@ func TestOIDCBackChannelLogout(t *testing.T) {
 	}
 	// 第二次 OIDC 登录（同一用户，sid-2）→ 另一会话 + JWT。
 	state2, sealed2 := startOIDCFlow(t, s, m, map[string]any{"sid": "sid-2"})
-	_, token2, meta2, err := s.OIDCCallback(ctx, "valid-code", state2, sealed2)
+	res, err = s.OIDCCallbackResult(ctx, "valid-code", state2, sealed2)
+	var token2 string
+	var meta2 TokenMeta
+	if res != nil {
+		token2 = res.Token
+		meta2 = res.Meta
+	}
 	if err != nil {
 		t.Fatalf("callback 2: %v", err)
 	}

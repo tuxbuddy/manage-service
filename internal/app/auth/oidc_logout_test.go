@@ -26,29 +26,32 @@ func TestOIDCStateCookieNameFor(t *testing.T) {
 	if OIDCStateCookieNameFor("state-a") != a {
 		t.Fatal("cookie name derivation must be deterministic")
 	}
-	if OIDCStateCookieNameFor("") != OIDCStateCookieName {
-		t.Fatal("empty state falls back to legacy cookie name")
+	if empty := OIDCStateCookieNameFor(""); empty == OIDCStateCookieName || !strings.HasPrefix(empty, OIDCStateCookieName+"_") {
+		t.Fatalf("cookie name must always be state-derived: %q", empty)
 	}
 }
 
-// TestOIDCLogoutStart RP-Initiated Logout：标准 POST 表单携带 id_token_hint
-// （旧会话无 hint 时回退 client_id）与无 fragment 的 post_logout_redirect_uri。
+// TestOIDCLogoutStart RP-Initiated Logout：标准 POST 表单必须携带 id_token_hint
+// 与无 fragment 的 post_logout_redirect_uri；无 hint 直接拒绝（无兼容回退）。
 func TestOIDCLogoutStart(t *testing.T) {
 	m := newMockOIDCProvider(t)
 	s := newOIDCTestService(t, m, nil)
 	ctx := context.Background()
 
-	// 无 hint（旧会话/本地口令会话）→ 回退 client_id。
-	p, err := s.OIDCLogoutStart(ctx, "http://localhost", "")
+	if _, err := s.OIDCLogoutStart(ctx, "http://localhost", ""); err == nil {
+		t.Fatal("logout without id_token_hint must be rejected")
+	}
+
+	p, err := s.OIDCLogoutStart(ctx, "http://localhost", "header.payload.sig")
 	if err != nil {
 		t.Fatalf("logout start: %v", err)
 	}
 	if p.EndSessionEndpoint != m.issuer+"/endsession" {
 		t.Fatalf("logout endpoint = %q, want discovery end_session_endpoint", p.EndSessionEndpoint)
 	}
-	if p.Form.Get("client_id") != mockClientID || p.Form.Get("id_token_hint") != "" ||
+	if p.Form.Get("id_token_hint") != "header.payload.sig" || p.Form.Get("client_id") != "" ||
 		p.State == "" || p.Form.Get("state") != p.State {
-		t.Fatalf("logout form = %v, want client_id + state", p.Form)
+		t.Fatalf("logout form = %v", p.Form)
 	}
 	postLogout := p.Form.Get("post_logout_redirect_uri")
 	want := "http://localhost/api/v1/auth/oidc/logout/callback"
@@ -59,18 +62,9 @@ func TestOIDCLogoutStart(t *testing.T) {
 		t.Fatal("post_logout_redirect_uri must not contain fragment")
 	}
 
-	// 有 hint（会话内保存的 id_token）→ 只提交 id_token_hint（标准 §4.3，不进 URL）。
-	p2, err := s.OIDCLogoutStart(ctx, "http://localhost", "header.payload.sig")
-	if err != nil {
-		t.Fatalf("logout start with hint: %v", err)
-	}
-	if p2.Form.Get("id_token_hint") != "header.payload.sig" || p2.Form.Get("client_id") != "" {
-		t.Fatalf("logout form with hint = %v", p2.Form)
-	}
-
 	// 显式配置优先。
 	s.oidc.PostLogoutRedirectURL = "https://console.example.com/custom/logout-cb"
-	p3, err := s.OIDCLogoutStart(ctx, "http://localhost", "")
+	p3, err := s.OIDCLogoutStart(ctx, "http://localhost", "header.payload.sig")
 	if err != nil {
 		t.Fatalf("logout start explicit: %v", err)
 	}
@@ -80,7 +74,7 @@ func TestOIDCLogoutStart(t *testing.T) {
 
 	// 带 fragment 的配置被拒绝（zeus 不接受 `#`）。
 	s.oidc.PostLogoutRedirectURL = "http://localhost/#/manage/login"
-	if _, err := s.OIDCLogoutStart(ctx, "http://localhost", ""); err == nil {
+	if _, err := s.OIDCLogoutStart(ctx, "http://localhost", "header.payload.sig"); err == nil {
 		t.Fatal("fragment-bearing post_logout_redirect_uri must be rejected")
 	}
 }
@@ -91,8 +85,8 @@ func TestOIDCLogoutStateCookieNameFor(t *testing.T) {
 	if a == b || !strings.HasPrefix(a, OIDCLogoutStateCookieName+"_") {
 		t.Fatalf("cookie names must derive from state: %q %q", a, b)
 	}
-	if OIDCLogoutStateCookieNameFor("") != OIDCLogoutStateCookieName {
-		t.Fatal("empty state falls back to legacy cookie name")
+	if empty := OIDCLogoutStateCookieNameFor(""); empty == OIDCLogoutStateCookieName || !strings.HasPrefix(empty, OIDCLogoutStateCookieName+"_") {
+		t.Fatalf("logout cookie name must always be state-derived: %q", empty)
 	}
 }
 
@@ -151,7 +145,7 @@ func TestOIDCLogoutUsesAllowedOrigin(t *testing.T) {
 	})
 	ctx := context.Background()
 	for _, origin := range s.oidc.PublicOrigins {
-		p, err := s.OIDCLogoutStart(ctx, origin, "")
+		p, err := s.OIDCLogoutStart(ctx, origin, "header.payload.sig")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +154,7 @@ func TestOIDCLogoutUsesAllowedOrigin(t *testing.T) {
 		}
 	}
 	for _, origin := range []string{"", "https://unregistered.example.test"} {
-		if _, err := s.OIDCLogoutStart(ctx, origin, ""); err == nil {
+		if _, err := s.OIDCLogoutStart(ctx, origin, "header.payload.sig"); err == nil {
 			t.Errorf("accepted origin %q", origin)
 		}
 	}
@@ -250,7 +244,13 @@ func TestOIDCBackChannelRollbackAndRetryAcrossReplicas(t *testing.T) {
 	a := newOIDCTestService(t, m, nil)
 	b := NewService()
 	state, sealed := startOIDCFlow(t, a, m, map[string]any{"sid": "session-x"})
-	view, _, meta, err := b.OIDCCallback(ctx, "valid-code", state, sealed)
+	res, err := b.OIDCCallbackResult(ctx, "valid-code", state, sealed)
+	var view *View
+	var meta TokenMeta
+	if res != nil {
+		view = res.View
+		meta = res.Meta
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

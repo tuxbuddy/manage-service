@@ -16710,7 +16710,7 @@
     },
     "/api/v1/auth/oidc/backchannel-logout": {
       "post": {
-        "description": "OIDCBackChannelLogout 处理 POST /api/v1/auth/oidc/backchannel-logout：\n接收 IdP 的 logout token（RFC 4.1 表单 logout_token=...，兼容裸 body），\n验签 + typ/aud/iat/jti/nonce/events 校验后按 sid 精确吊销 OIDC 会话。\n未启用 OIDC 时返回 403（不暴露端点语义）。",
+        "description": "OIDCBackChannelLogout 处理 POST /api/v1/auth/oidc/backchannel-logout：\n按 RFC 4.1 只接收 application/x-www-form-urlencoded 表单字段 logout_token；\n验签 + typ/aud/iat/jti/nonce/events 校验后按 sid 精确吊销 OIDC 会话。\n未启用 OIDC 时返回 403（不暴露端点语义）。",
         "operationId": "post_api_v1_auth_oidc_backchannel_logout",
         "responses": {
           "200": {
@@ -16845,7 +16845,7 @@
     },
     "/api/v1/auth/oidc/logout": {
       "get": {
-        "description": "OIDCLogout 处理 GET /api/v1/auth/oidc/logout（RP-Initiated Logout）：\n先清本地会话（Cookie + Bearer），按标准 §4.3 返回自动提交的 POST 表单页，\n表单携带 id_token_hint（登录时保存在服务端会话，不进入 URL）或 client_id 回退、\npost_logout_redirect_uri 与 state；state 写入按 state 派生的 HttpOnly Cookie。",
+        "description": "OIDCLogout 处理 GET /api/v1/auth/oidc/logout（RP-Initiated Logout）：\n先清本地会话（Cookie + Bearer），按标准 §4.3 返回自动提交的 POST 表单页，\n表单携带 id_token_hint（登录时保存在服务端会话，不进入 URL）、\npost_logout_redirect_uri 与 state；state 写入按 state 派生的 HttpOnly Cookie。\n会话没有保存 id_token 时（升级前旧会话/非 OIDC 会话）只清本地并回到本站登录页。",
         "operationId": "get_api_v1_auth_oidc_logout",
         "responses": {
           "200": {
@@ -16889,7 +16889,7 @@
     },
     "/api/v1/auth/oidc/logout/callback": {
       "get": {
-        "description": "OIDCLogoutCallback 处理 GET /api/v1/auth/oidc/logout/callback：校验 logout\nstate → 302 控制台登录页。发起时已清会话，迟到的回调不能清掉后续新登录。\nCookie 按 state 派生取名（并发退出互不覆盖），兼容读取旧固定名。",
+        "description": "OIDCLogoutCallback 处理 GET /api/v1/auth/oidc/logout/callback：校验 logout\nstate → 302 控制台登录页。发起时已清会话，迟到的回调不能清掉后续新登录。\nCookie 按 state 派生取名（并发退出互不覆盖）。",
         "operationId": "get_api_v1_auth_oidc_logout_callback",
         "responses": {
           "200": {

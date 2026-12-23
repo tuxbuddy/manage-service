@@ -8,8 +8,8 @@
 //
 // zeus endsession 校验 post_logout_redirect_uri 拒绝带 fragment 的地址（ValidRedirect
 // 禁止 #），因此回跳地址使用无 fragment 的中转端点 /api/v1/auth/oidc/logout/callback。
-// 登录时加密保存在服务端会话的 id_token 只通过 POST 表单提交，不进入 URL；旧会话
-// 没有保存 id_token 时回退提交 client_id（zeus 支持无 hint 时按 client_id 解析 client）。
+// 登录时加密保存在服务端会话的 id_token 只通过 POST 表单提交，不进入 URL。
+// 会话没有保存 id_token 时不发起 Zeus 登出（无兼容回退字段），由调用方直接回本站登录页。
 package auth
 
 import (
@@ -28,7 +28,7 @@ import (
 const (
 	// OIDCLogoutStateCookieName 登出 state Cookie 名前缀（HttpOnly，短 TTL）。
 	// 实际写入按 state 派生独立名称（见 OIDCLogoutStateCookieNameFor），并发退出
-	// 互不覆盖；固定名仅作滚动发版期间旧 Cookie 的读取/清理兼容。
+	// 互不覆盖。
 	OIDCLogoutStateCookieName = "manage_oidc_logout_state"
 	// OIDCLogoutStateCookiePath 只在 OIDC 端点下发送/清除。
 	OIDCLogoutStateCookiePath = "/api/v1/auth/oidc"
@@ -42,11 +42,8 @@ const (
 )
 
 // OIDCLogoutStateCookieNameFor 返回该 logout state 对应的 Cookie 名（按 state 派生
-// 16 hex），并发退出互不覆盖；空 state 回落固定名。
+// 16 hex），并发退出互不覆盖。
 func OIDCLogoutStateCookieNameFor(state string) string {
-	if strings.TrimSpace(state) == "" {
-		return OIDCLogoutStateCookieName
-	}
 	sum := sha256.Sum256([]byte(oidcLogoutStateAAD + "\x00" + state))
 	return OIDCLogoutStateCookieName + "_" + hex.EncodeToString(sum[:8])
 }
@@ -55,8 +52,7 @@ func OIDCLogoutStateCookieNameFor(state string) string {
 type OIDCLogoutParams struct {
 	// EndSessionEndpoint discovery 返回的 zeus endsession 地址（表单 action）。
 	EndSessionEndpoint string
-	// Form 提交给 endsession 的表单字段：id_token_hint（或 client_id）、
-	// post_logout_redirect_uri、state。
+	// Form 提交给 endsession 的表单字段：id_token_hint、post_logout_redirect_uri、state。
 	Form url.Values
 	// State 本次登出的 state（待写入浏览器 Cookie，回调时比对）。
 	State string
@@ -94,9 +90,12 @@ func validatePostLogoutURI(raw string) (string, error) {
 }
 
 // OIDCLogoutStart 生成登出 state 与 zeus endsession 的 POST 表单参数。
-// id_token_hint 非空时按标准优先提交 hint（不放进 URL）；为空（旧会话或本地口令会话）
-// 时回退提交 client_id，由 zeus 按 client_id 解析客户端与回跳白名单。
+// 必须提供会话内保存的 id_token_hint（标准 RP-Initiated Logout §2；不放进 URL）。
 func (s *Service) OIDCLogoutStart(ctx context.Context, requestOrigin, idTokenHint string) (*OIDCLogoutParams, error) {
+	hint := strings.TrimSpace(idTokenHint)
+	if hint == "" {
+		return nil, apperrors.Unauthorized("oidc session has no id_token_hint")
+	}
 	if !s.OIDCEnabled() {
 		return nil, apperrors.Forbidden("OIDC login is disabled")
 	}
@@ -122,11 +121,7 @@ func (s *Service) OIDCLogoutStart(ctx context.Context, requestOrigin, idTokenHin
 	form := url.Values{}
 	form.Set("post_logout_redirect_uri", postLogout)
 	form.Set("state", state)
-	if hint := strings.TrimSpace(idTokenHint); hint != "" {
-		form.Set("id_token_hint", hint)
-	} else {
-		form.Set("client_id", s.oidc.ClientID)
-	}
+	form.Set("id_token_hint", hint)
 	return &OIDCLogoutParams{EndSessionEndpoint: endSession, Form: form, State: state}, nil
 }
 
