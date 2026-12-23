@@ -42,10 +42,22 @@ func purgeBatchSettings() (int, time.Duration) {
 	return purgeBatchRows, purgeBatchPause
 }
 
-// deleteBatched 分批删除 table 中 condSQL 命中的行，返回总删除行数。
-// `id IN (子查询 LIMIT)` 的写法兼容 SQLite/MySQL（SQLite 不保证开启
-// DELETE ... LIMIT 编译开关），单批一个隐式事务，批间让出写锁。
-// condSQL 里的时间列必须有可用索引（见各 model 的 index 标签）。
+// deleteBatch 在单条语句内选取并删除至多 batch 行。表名、列名和条件均为
+// DAO 内部常量，所有外部值使用占位符。时间列需要索引以避免整表扫描。
+func deleteBatch(ctx context.Context, db *gorm.DB, table, idColumn, condSQL string,
+	batch int, args ...any,
+) *gorm.DB {
+	// MySQL 不允许 IN 子查询中出现 LIMIT（错误 1235），单表 DELETE 原生支持 LIMIT。
+	query := "DELETE FROM " + table + " WHERE " + condSQL + " LIMIT ?"
+	if db.Name() != "mysql" {
+		// SQLite 未必启用 DELETE LIMIT，PostgreSQL 也需要先按主键选取一批。
+		query = "DELETE FROM " + table + " WHERE " + idColumn + " IN (SELECT " +
+			idColumn + " FROM " + table + " WHERE " + condSQL + " LIMIT ?)"
+	}
+	return db.WithContext(ctx).Exec(query, append(append([]any{}, args...), batch)...)
+}
+
+// deleteBatched 分批删除 table 中 condSQL 命中的行，批间让出写锁。
 func deleteBatched(ctx context.Context, db *gorm.DB, table, idColumn, condSQL string,
 	args ...any,
 ) (int64, error) {
@@ -55,10 +67,7 @@ func deleteBatched(ctx context.Context, db *gorm.DB, table, idColumn, condSQL st
 	}
 	var total int64
 	for {
-		result := db.WithContext(ctx).Exec(
-			"DELETE FROM "+table+" WHERE "+idColumn+" IN (SELECT "+idColumn+" FROM "+table+" WHERE "+condSQL+" LIMIT ?)",
-			append(append([]any{}, args...), batch)...,
-		)
+		result := deleteBatch(ctx, db, table, idColumn, condSQL, batch, args...)
 		if result.Error != nil {
 			return total, result.Error
 		}

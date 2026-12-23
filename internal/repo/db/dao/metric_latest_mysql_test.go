@@ -2,15 +2,9 @@ package dao
 
 import (
 	"fmt"
-	"net"
-	"os"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/go-sql-driver/mysql"
-	"github.com/oekit/gormx"
-	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -18,33 +12,7 @@ import (
 // TestLatestMySQLContention 仅在明确指定的临时测试库中建立独立表。
 // 同时覆盖并发批量 upsert、同键乱序补报、超过单批上限及同秒更正。
 func TestLatestMySQLContention(t *testing.T) {
-	host := os.Getenv("MYSQL_TEST_HOST")
-	if host == "" {
-		t.Skip("set MYSQL_TEST_HOST to run the MySQL integration test")
-	}
-	cfg := mysql.NewConfig()
-	cfg.User, cfg.Passwd = os.Getenv("MYSQL_TEST_USER"), os.Getenv("MYSQL_TEST_PASSWORD")
-	cfg.DBName, cfg.ParseTime = os.Getenv("MYSQL_TEST_DATABASE"), true
-	if cfg.DBName != "manage_e2e" && cfg.DBName != "tuxbuddy_metric_test" {
-		t.Fatal("expected a dedicated MySQL test database")
-	}
-	port := os.Getenv("MYSQL_TEST_PORT")
-	if port == "" {
-		port = "3306"
-	}
-	cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(host, port)
-	if host[0] == '/' {
-		cfg.Net, cfg.Addr = "unix", host
-	}
-	db, err := gormx.OpenMySQLDSN(cfg.FormatDSN(), gormx.WithLogger(gormlogger.Discard))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pool.Close() })
+	db := openTestMySQL(t)
 	table := fmt.Sprintf("metric_latest_test_%d", time.Now().UnixNano())
 	if err := db.Table(table).Migrator().CreateTable(&model.MetricLatest{}); err != nil {
 		t.Fatalf("create test table: %v", err)
