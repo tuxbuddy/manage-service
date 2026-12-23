@@ -340,7 +340,7 @@ func (r *MetricRepository) bucketExpr() string {
 	}
 	switch name {
 	case "mysql":
-		return "CAST(FLOOR(m.ts_unix / ?) AS SIGNED) * ?"
+		return "CAST((m.ts_unix DIV ?) * ? AS SIGNED)"
 	case "postgres":
 		return "CAST(FLOOR(m.ts_unix::numeric / ?) AS bigint) * ?"
 	default:
@@ -400,98 +400,6 @@ func (r *MetricRepository) Aggregate(ctx context.Context, projectID, agentID uin
 
 // ---- 轻量分层（简易监控去 ClickHouse）：rollup / latest / 分批清理 ----
 
-// AggregateRawBucketRange 对原始样本按 [start, end) epoch 秒窗口内的 step 桶
-// 做 (bucket, agent_id, metric) 粒度聚合——rollup worker 的批量来源：
-// 一轮追赶的整段桶从「每桶一条查询」收敛为整段一条 GROUP BY。
-func (r *MetricRepository) AggregateRawBucketRange(ctx context.Context, start, end, step int64,
-) ([]*model.MetricRollup, error) {
-	if step <= 0 {
-		return nil, fmt.Errorf("metric rollup range aggregate: step must be > 0")
-	}
-	var rows []*model.MetricRollup
-	err := r.db.WithContext(ctx).Table("metric_samples").
-		Select("(ts_unix / ? * ?) AS bucket, agent_id, metric, "+
-			"AVG(value) AS avg, MIN(value) AS min, MAX(value) AS max, "+
-			"SUM(value) AS sum, COUNT(*) AS cnt", step, step).
-		Where("ts_unix >= ? AND ts_unix < ?", start, end).
-		Group("bucket, agent_id, metric").Scan(&rows).Error
-	return rows, err
-}
-
-// UpsertRollups 幂等合并 rollup 行（同桶跨轮可能重复处理）：
-// 先一条范围 SELECT 取回受影响桶的现有行，在 Go 侧合并（sum/cnt 累加、
-// min/max 收敛、avg 重算），再逐行按唯一键 ON CONFLICT 覆盖写
-// （plain 赋值由 gorm 按方言翻译，不经 excluded./VALUES() 语法差异）。
-// 相比旧实现（每行 First + FirstOrCreate = 3 条语句），语句数收敛为
-// 「1 + 每行 1 条」。
-func (r *MetricRepository) UpsertRollups(ctx context.Context, rows []*model.MetricRollup) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	step := rows[0].StepSec
-	minBucket, maxBucket := rows[0].Bucket, rows[0].Bucket
-	for _, row := range rows {
-		if row.StepSec != step {
-			return fmt.Errorf("upsert rollups: mixed step_sec in one batch")
-		}
-		if row.Bucket < minBucket {
-			minBucket = row.Bucket
-		}
-		if row.Bucket > maxBucket {
-			maxBucket = row.Bucket
-		}
-	}
-	var olds []*model.MetricRollup
-	if err := r.db.WithContext(ctx).
-		Where("step_sec = ? AND bucket BETWEEN ? AND ?", step, minBucket, maxBucket).
-		Find(&olds).Error; err != nil {
-		return err
-	}
-	type rollupKey struct {
-		agentID uint64
-		metric  string
-		bucket  int64
-	}
-	oldByKey := make(map[rollupKey]*model.MetricRollup, len(olds))
-	for _, old := range olds {
-		oldByKey[rollupKey{old.AgentID, old.Metric, old.Bucket}] = old
-	}
-	now := time.Now().UTC()
-	conflictColumns := []clause.Column{
-		{Name: "agent_id"}, {Name: "metric"}, {Name: "step_sec"}, {Name: "bucket"},
-	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, row := range rows {
-			if old, ok := oldByKey[rollupKey{row.AgentID, row.Metric, row.Bucket}]; ok {
-				row.Sum += old.Sum
-				row.Cnt += old.Cnt
-				if old.Min < row.Min {
-					row.Min = old.Min
-				}
-				if old.Max > row.Max {
-					row.Max = old.Max
-				}
-				if row.Cnt > 0 {
-					row.Avg = row.Sum / float64(row.Cnt)
-				}
-			}
-			row.UpdatedAt = now
-			// plain 赋值（字面量）由 gorm 按方言翻译 upsert，避开
-			// excluded./VALUES() 的语法差异；每行赋值不同故逐行 Create。
-			if err := tx.Clauses(clause.OnConflict{
-				Columns: conflictColumns,
-				DoUpdates: clause.Assignments(map[string]any{
-					"avg": row.Avg, "min": row.Min, "max": row.Max, "sum": row.Sum,
-					"cnt": row.Cnt, "updated_at": row.UpdatedAt,
-				}),
-			}).Create(row).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
 // RollupStateGet 读游标（无行返回 nil，不视为错误）。
 func (r *MetricRepository) RollupStateGet(ctx context.Context, stepSec int) (*model.MetricRollupState, error) {
 	var row model.MetricRollupState
@@ -543,7 +451,8 @@ func (r *MetricRepository) AggregateRollup(ctx context.Context, agentIDs []uint6
 		query = query.Where("r.metric = ?", metric)
 	}
 	var rows []AggregateRow
-	if err := query.Group("bucket").Order("bucket DESC").Limit(limit).
+	// 源表也有 bucket 列，直接用别名分组会按原始粒度拆成多行。
+	if err := query.Group(outer).Order(outer + " DESC").Limit(limit).
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}

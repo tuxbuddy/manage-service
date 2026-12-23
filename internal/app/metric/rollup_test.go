@@ -240,3 +240,50 @@ func TestPurgeBatches(t *testing.T) {
 		t.Fatalf("fresh sample should survive, got %d rows", remain)
 	}
 }
+
+// TestRollupWaitsForGraceAndReplays 重放完整桶时按原始数据覆盖，不能累加旧结果。
+func TestRollupWaitsForGraceAndReplays(t *testing.T) {
+	svc, _, _, agent := setup(t)
+	ctx := t.Context()
+	const start int64 = 1800000000
+	if err := svc.metrics.RollupStateSet(ctx, 300, start-300); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(ts int64, val float64) {
+		t.Helper()
+		if err := svc.metrics.Insert(ctx, []*model.MetricSample{{
+			AgentID: agent.ID, Metric: "test.replay", TS: time.Unix(ts, 0).UTC(), Value: val,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(start+10, 2)
+	sealAt := start + 300 + int64(rollupLateGraceSec)
+	if err := svc.rollupAt(ctx, 300, sealAt-1); err != nil {
+		t.Fatal(err)
+	}
+	state, err := svc.metrics.RollupStateGet(ctx, 300)
+	if err != nil || state == nil || state.LastBucket != start-300 {
+		t.Fatalf("cursor advanced before the grace period ended: %+v, %v", state, err)
+	}
+	insert(start+299, 6)
+	insert(start+300, 100)
+	if err := svc.rollupAt(ctx, 300, sealAt); err != nil {
+		t.Fatal(err)
+	}
+	for pass := range 2 {
+		if pass == 1 {
+			if err := svc.metrics.StoreRollupRange(ctx, start, start+300, 300); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var rows []model.MetricRollup
+		if err := db.GetDB().Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Bucket != start || rows[0].Cnt != 2 ||
+			rows[0].Sum != 8 || rows[0].Avg != 4 || rows[0].Min != 2 || rows[0].Max != 6 {
+			t.Fatalf("incorrect snapshot on pass %d: %+v", pass+1, rows)
+		}
+	}
+}

@@ -1,7 +1,7 @@
 // rollup.go 轻量分层（简易监控去 ClickHouse）：后台 worker 与选层判定。
 //
 //   - 关系库路径下，把原始样本按 5m（300s）/ 1h（3600s）两个粒度增量汇总进
-//     metric_rollups（游标推进 + 幂等合并，见 dao.UpsertRollups）；
+//     metric_rollups（按完整桶覆盖，见 dao.StoreRollupRange）；
 //   - 原始样本按 METRIC_RAW_RETENTION_HOURS（缺省 48h）短保留，更早的数据只留
 //     汇总行；长窗口查询/聚合由 Aggregate 按窗口自动选层；
 //   - 同时清理过期 rollup（5m 缺省保留 7 天；1h 跟随 METRIC_RETENTION_HOURS）。
@@ -12,6 +12,7 @@ package metric
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"time"
 
@@ -108,7 +109,13 @@ func (s *Service) RunRollup(ctx context.Context, logger interface {
 
 // rollupOnce 把游标推进到最近一个已完整封口的桶（单轮最多回放 max 桶数）。
 func (s *Service) rollupOnce(ctx context.Context, step int) error {
-	now := time.Now().UTC().Unix()
+	return s.rollupAt(ctx, step, time.Now().UTC().Unix())
+}
+
+func (s *Service) rollupAt(ctx context.Context, step int, now int64) error {
+	if step <= 0 {
+		return fmt.Errorf("metric rollup: step must be > 0")
+	}
 	state, err := s.metrics.RollupStateGet(ctx, step)
 	if err != nil {
 		return err
@@ -126,35 +133,15 @@ func (s *Service) rollupOnce(ctx context.Context, step int) error {
 		first := now - backTo
 		last = first/int64(step)*int64(step) - int64(step)
 	}
-	// 追赶循环：整段桶（≤ 预算）一条范围聚合 SQL 处理——单桶逐条查询在
-	// 首轮回放/大幅落后时一轮最多 240 条查询，这里收敛为 1 条聚合 + 批量
-	// upsert（语句数见 dao.UpsertRollups 注释）。
-	budget := int64(rollupMaxBucketsPerCycle)
-	alignedSeal := (now - int64(rollupLateGraceSec)) / int64(step) * int64(step)
-	for last < alignedSeal && budget > 0 {
-		start := last + int64(step)
-		remaining := alignedSeal/int64(step) - start/int64(step) + 1
-		if remaining > budget {
-			remaining = budget
-		}
-		end := start + remaining*int64(step)
-		rows, err := s.metrics.AggregateRawBucketRange(ctx, start, end, int64(step))
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			row.StepSec = step
-		}
-		if err := s.metrics.UpsertRollups(ctx, rows); err != nil {
-			return err
-		}
-		if err := s.metrics.RollupStateSet(ctx, step, end-int64(step)); err != nil {
-			return err
-		}
-		last = end - int64(step)
-		budget -= remaining
+	// seal 是右开边界。当前尚未结束或处于宽限期的桶留到下轮，避免提前推进游标。
+	width := int64(step)
+	seal := (now - int64(rollupLateGraceSec)) / width * width
+	start := last + width
+	end := min(seal, start+int64(rollupMaxBucketsPerCycle)*width)
+	if start >= end {
+		return nil
 	}
-	return nil
+	return s.metrics.StoreRollupRange(ctx, start, end, step)
 }
 
 // rollupPurge 清理过期 rollup 行（5m 按固定 7 天；1h 跟随 METRIC_RETENTION_HOURS）。

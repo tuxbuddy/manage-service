@@ -17,7 +17,7 @@ export CLICKHOUSE_TEST_TABLE=metrics_it
 
 echo "== MySQL AutoMigrate/CRUD =="
 go test ./internal/repo/db -run TestMySQLAutoMigrateIntegration -v
-go test ./internal/repo/db/dao -run '^Test(LatestMySQLContention|PurgeMySQLBatches)$' -count=1 -v
+go test ./internal/repo/db/dao -run '^Test(LatestMySQLContention|PurgeMySQLBatches|RollupMySQLBuckets)$' -count=1 -v
 
 echo "== ClickHouse store =="
 go test ./internal/app/metric -run TestClickHouseStoreIntegration -v

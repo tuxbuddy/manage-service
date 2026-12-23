@@ -1,0 +1,111 @@
+package dao
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+)
+
+func (r *MetricRepository) rawBuckets(ctx context.Context, start, end, step int64) *gorm.DB {
+	query := r.db.WithContext(ctx).Table("metric_samples AS m").
+		Select(r.bucketExpr()+" AS bucket, m.agent_id, m.metric, "+
+			"AVG(m.value) AS avg, MIN(m.value) AS min, MAX(m.value) AS max, "+
+			"SUM(m.value) AS sum, COUNT(*) AS cnt", step, step).
+		Where("m.ts_unix >= ? AND m.ts_unix < ?", start, end)
+	if r.db.Name() == "mysql" {
+		// ts_unix 在覆盖索引的第三列，全主机汇总要靠独立 ts 索引限制扫描量。
+		// DATETIME 存储可能舍入到下一秒，边界留余量，仍用整数秒精确过滤。
+		query = query.Where("m.ts >= ? AND m.ts < ?", time.Unix(start-1, 0).UTC(), time.Unix(end+1, 0).UTC())
+	}
+	return query.Group("bucket, m.agent_id, m.metric")
+}
+
+// AggregateRawBucketRange 汇总 [start, end) 内各主机的指标，与查询端共用整数分桶。
+func (r *MetricRepository) AggregateRawBucketRange(ctx context.Context, start, end, step int64,
+) ([]*model.MetricRollup, error) {
+	if step <= 0 {
+		return nil, fmt.Errorf("metric rollup range aggregate: step must be > 0")
+	}
+	var rows []*model.MetricRollup
+	err := r.rawBuckets(ctx, start, end, step).Scan(&rows).Error
+	return rows, err
+}
+
+// StoreRollupRange 只处理完整桶。失败后重跑同一时间段，以整桶统计值覆盖，绝不重复累加。
+func (r *MetricRepository) StoreRollupRange(ctx context.Context, start, end int64, step int) error {
+	width := int64(step)
+	if step <= 0 || start >= end || start%width != 0 || end%width != 0 {
+		return fmt.Errorf("invalid rollup range [%d, %d) for step %d", start, end, step)
+	}
+	if r.db.Name() == "mysql" {
+		// 首次追赶时一次至多读一小时，每段独立提交，避免长事务和跨网传输原始序列。
+		span := max(1, 3600/width) * width
+		for start < end {
+			next := min(end, start+span)
+			if err := r.storeMySQLRollups(ctx, start, next, step); err != nil {
+				return err
+			}
+			start = next
+		}
+		return nil
+	}
+	rows, err := r.AggregateRawBucketRange(ctx, start, end, width)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		row.StepSec = step
+	}
+	if err := r.UpsertRollups(ctx, rows); err != nil {
+		return err
+	}
+	return r.RollupStateSet(ctx, step, end-width)
+}
+
+func (r *MetricRepository) storeMySQLRollups(ctx context.Context, start, end int64, step int) error {
+	// READ COMMITTED 只用于此 INSERT SELECT，避免对原始采样范围加共享间隙锁。
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		agg := r.rawBuckets(ctx, start, end, int64(step))
+		now := time.Now().UTC()
+		err := tx.Exec(`INSERT INTO metric_rollups
+			(agent_id, metric, step_sec, bucket, avg, min, max, sum, cnt, updated_at)
+			SELECT b.agent_id, b.metric, ?, b.bucket, b.avg, b.min, b.max, b.sum, b.cnt, ?
+			FROM (?) AS b
+			ON DUPLICATE KEY UPDATE avg=b.avg, min=b.min, max=b.max, sum=b.sum, cnt=b.cnt, updated_at=?`,
+			step, now, agg, now).Error
+		if err != nil {
+			return err
+		}
+		// 游标与本批数据同事务提交，读到旧游标的副本不能回退进度。
+		return tx.Exec(`INSERT INTO metric_rollup_states (step_sec, last_bucket, updated_at)
+			VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE last_bucket=GREATEST(last_bucket, ?), updated_at=?`,
+			step, end-int64(step), now, end-int64(step), now).Error
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+}
+
+// UpsertRollups 批量保存完整桶的统计快照。重复提交同一桶不改变样本数量。
+func (r *MetricRepository) UpsertRollups(ctx context.Context, rows []*model.MetricRollup) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	batch := make([]model.MetricRollup, len(rows))
+	for i, row := range rows {
+		if row.StepSec != rows[0].StepSec {
+			return fmt.Errorf("upsert rollups: mixed step_sec in one batch")
+		}
+		batch[i] = *row
+		batch[i].ID = 0
+		batch[i].UpdatedAt = now
+	}
+	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "agent_id"}, {Name: "metric"}, {Name: "step_sec"}, {Name: "bucket"}},
+		DoUpdates: clause.AssignmentColumns([]string{"avg", "min", "max", "sum", "cnt", "updated_at"}),
+	}).CreateInBatches(batch, 90).Error
+}
