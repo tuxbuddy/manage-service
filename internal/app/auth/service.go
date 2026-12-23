@@ -121,6 +121,11 @@ func NewService() *Service {
 	if cfg.LoginLockoutDurationMinutes > 0 {
 		duration = time.Duration(cfg.LoginLockoutDurationMinutes) * time.Minute
 	}
+	// OIDC issuer 归一化（去首尾空白与尾部斜杠）：discovery 校验、验签 iss、
+	// 会话身份 (iss, sub)、Ark 授权请求的 issuer 比对与跨应用登出票据 AAD
+	// 必须共用同一口径，否则配置带尾斜杠时登录成功但后续比对/解票全部失配。
+	oidcCfg := cfg.OIDC
+	oidcCfg.IssuerURL = strings.TrimRight(strings.TrimSpace(oidcCfg.IssuerURL), "/")
 	svc := &Service{
 		users:           dao.NewUserRepository(),
 		secret:          []byte(secret),
@@ -133,7 +138,7 @@ func NewService() *Service {
 		oidcRepo:        dao.NewOIDCRepository(),
 		revocations:     newRevocationStore(),
 		serviceAccounts: dao.NewServiceAccountRepository(),
-		oidc:            cfg.OIDC,
+		oidc:            oidcCfg,
 		// 分层节流（issue #71）：duration为首回合锁定时长，后续回合按
 		// 60s→5m→15m 阶梯升级（见 lockout.go）；状态落 DB 跨副本共享
 		// （issue #111，单副本行为不变）。

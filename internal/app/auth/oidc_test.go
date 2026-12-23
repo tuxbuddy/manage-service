@@ -153,6 +153,24 @@ func (m *mockOIDCProvider) setFlow(nonce, challenge, email, sub string, extra ma
 	m.extra = extra
 }
 
+// TestOIDCIssuerTrailingSlashNormalized：issuer 带尾斜杠时登录仍可用，且会话
+// 身份、跨应用 issuer 比对与登出票据 AAD 统一使用归一化后的 issuer。
+func TestOIDCIssuerTrailingSlashNormalized(t *testing.T) {
+	m := newMockOIDCProvider(t)
+	s := newOIDCTestService(t, m, func(c *conf.AuthOIDCConfig) {
+		c.IssuerURL = m.issuer + "/"
+	})
+	if !s.OIDCEnabled() {
+		t.Fatal("带尾斜杠的 issuer 归一化后应保持启用")
+	}
+	if s.oidc.IssuerURL != m.issuer {
+		t.Fatalf("issuer 未归一化: %q", s.oidc.IssuerURL)
+	}
+	if !s.MatchesOIDCIssuer(m.issuer) {
+		t.Fatal("归一化后的 issuer 应与会话/对端 issuer 匹配")
+	}
+}
+
 // newOIDCTestService 内存库 + 指向 mock IdP 的 OIDC 配置。
 // mutate 可覆盖 OIDC 配置（disabled 等场景传 nil 即默认启用形态）。
 func newOIDCTestService(t *testing.T, m *mockOIDCProvider, mutate func(*conf.AuthOIDCConfig)) *Service {
