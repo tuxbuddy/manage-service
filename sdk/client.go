@@ -21,12 +21,14 @@ const maxBody = 2 << 20
 // Client is a concurrency-safe, read-only HTTPS client. It has no SDK-level
 // cache and never follows redirects, even on the same origin.
 type Client struct {
-	base     string
-	http     http.Client
-	keys     APIKeySource
-	timeout  time.Duration
-	attempts int
-	loopback bool
+	base         string
+	http         http.Client
+	keys         APIKeySource
+	timeout      time.Duration
+	attempts     int
+	loopback     bool
+	transportSet bool
+	customCA     bool
 }
 
 // Option customizes NewClient.
@@ -58,9 +60,10 @@ func WithAPIKeySource(s APIKeySource) Option {
 // The caller's cookie jar and redirect policy are never used.
 func WithHTTPClient(h *http.Client) Option {
 	return func(c *Client) error {
-		if h == nil {
+		if h == nil || c.transportSet {
 			return ErrInvalidArgument
 		}
+		c.transportSet = true
 		c.http.Transport = h.Transport
 		c.http.Timeout = h.Timeout
 		return nil
@@ -117,7 +120,7 @@ func NewClient(baseURL string, opts ...Option) (*Client, error) {
 	if u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || u.User != nil || u.Opaque != "" || u.RawPath != "" ||
 		strings.ContainsAny(baseURL, "?#\\") || strings.Contains(u.Path, "//") ||
 		(u.Path != "" && path.Clean(u.Path) != strings.TrimSuffix(u.Path, "/") && u.Path != "/") ||
-		(u.Scheme != "https" && !allowedLocal) {
+		(u.Scheme != "https" && (!allowedLocal || c.customCA)) {
 		return nil, fmt.Errorf("%w: expected an HTTPS service root", ErrInvalidArgument)
 	}
 	if port := u.Port(); port != "" {

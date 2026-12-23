@@ -40,7 +40,8 @@ tuxbuddy-preflight -fuxi delivery.json [-unit worker]
 Read JSON from stdin with -plan - or -fuxi -. Use -version for build information.
 Set TUXBUDDY_URL and one of TUXBUDDY_API_KEY_FILE or TUXBUDDY_API_KEY.
 A legacy TUXBUDDY_TOKEN must be a Manage service API key. Fuxi mode also
-requires FUXI_TARGET_ENV. Only use -loopback-http for a local port forward.
+requires FUXI_TARGET_ENV. TUXBUDDY_CA_FILE selects a private PEM trust bundle.
+Only use -loopback-http for a local port forward.
 Exit 0 = hosts ready, 2 = hosts blocked, 1 = input, authentication or service error.
 This check excludes Kubernetes, image verification and deployment receipts.
 `
@@ -126,6 +127,9 @@ func (o options) hosts(in io.Reader, env envFunc) (fuxi.HostPlan, error) {
 
 func client(o options, env envFunc) (*tuxbuddy.Client, error) {
 	opts := []tuxbuddy.Option{tuxbuddy.WithMaxAttempts(2)}
+	if file := env("TUXBUDDY_CA_FILE"); file != "" {
+		opts = append(opts, tuxbuddy.WithCAFile(file))
+	}
 	if o.loopback {
 		opts = append(opts, tuxbuddy.WithLoopbackHTTP())
 	}
