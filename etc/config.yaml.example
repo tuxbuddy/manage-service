@@ -186,12 +186,12 @@ vuln:
 
 
 # 原生 AI（OpenAI 兼容）
-ai:
+# AI 能力已收敛到上游 ai-service（docs/AI_CONVERGENCE.md）；模型上游、
+# 系统提示词与按用户限流都在 ai-service 侧配置。本服务只保留下游接入参数：
+ai_service:
   base_url: ""
-  api_key: ""
-  model: "gpt-4o-mini"
-  system_prompt: "你是通用 Linux 智能运维助手。回答要简洁、可执行，涉及命令时说明风险；不假设具体发行版，按受管节点的包管理器（dnf/yum/apt）给出对应命令。"
-  timeout_sec: 120
-  # 按用户限流（保护上游 LLM 预算）；rate_qps <=0 关闭
-  rate_qps: 1
-  rate_burst: 10
+  # 敏感值建议走 env AI_SERVICE_TOKEN；本地文件仅供离线/单机部署
+  token: ""
+  timeout_sec: 300
+  # 展示用模型名（/api/v1/ai/config 兼容视图）；真实模型由 ai-service 决定
+  model: ""

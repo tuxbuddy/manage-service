@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/oekit/core/config"
 )
 
 func writeConfig(t *testing.T, content string) string {
@@ -127,6 +129,8 @@ database:
 
 // InitWithDefault 同样要走环境变量覆盖链（bootstrap 的兜底路径）。
 func TestInitWithDefaultEnvOverride(t *testing.T) {
+	// 隔离早前测试经 Init(path) 残留的 CONFIG_PATH（#133 fail-fast 会拒载已删的临时文件）。
+	t.Setenv("CONFIG_PATH", "")
 	t.Setenv("DB_PASSWORD", "default-path-secret")
 	if err := InitWithDefault(); err != nil {
 		t.Fatalf("InitWithDefault 失败: %v", err)
@@ -184,6 +188,7 @@ func TestValidateProductionOnetimeTokenOnly(t *testing.T) {
 
 // OnetimeTokenOnly 默认值：release 开、debug 关；AGENT_ONETIME_TOKEN_ONLY 显式覆盖。
 func TestLoadOnetimeTokenOnlyDefaultByMode(t *testing.T) {
+	t.Setenv("CONFIG_PATH", "")
 	_ = os.Unsetenv("AGENT_ONETIME_TOKEN_ONLY")
 	_ = os.Unsetenv("AGENT_REGISTER_TOKEN")
 	t.Setenv("SERVER_MODE", "release")
@@ -229,6 +234,7 @@ func TestLoadOnetimeTokenOnlyDefaultByMode(t *testing.T) {
 // Cookie 会话（issue #3 / manage-frontend#3）：默认关闭；YAML cookie 块与
 // env 均可开启，csrf_enabled 未配置时缺省 true，豁免清单支持 CSV 覆盖。
 func TestLoadAuthCookieConfig(t *testing.T) {
+	t.Setenv("CONFIG_PATH", "")
 	_ = os.Unsetenv("AUTH_COOKIE_ENABLED")
 	_ = os.Unsetenv("AUTH_COOKIE_SECURE")
 	_ = os.Unsetenv("AUTH_COOKIE_SAMESITE")
@@ -331,6 +337,7 @@ agent:
 // OTel 语义导出（issue #39）：**缺省关闭**（Enabled=false，零行为变化）；
 // OTEL_EXPORT_* env 显式开启并覆盖参数，缺省值齐全。
 func TestLoadOTelExportConfig(t *testing.T) {
+	t.Setenv("CONFIG_PATH", "")
 	_ = os.Unsetenv("OTEL_EXPORT_ENABLED")
 	_ = os.Unsetenv("OTEL_EXPORT_ENDPOINT")
 	_ = os.Unsetenv("OTEL_EXPORT_INTERVAL_SEC")
@@ -379,6 +386,7 @@ func TestLoadOTelExportConfig(t *testing.T) {
 // TestLoadAuthOIDCConfig OIDC 配置 YAML 兜底 + env 覆盖（此前仅 env 接线，
 // YAML auth.oidc 段会被静默忽略）。ClientSecret 仅 env（yaml:"-"）。
 func TestLoadAuthOIDCConfig(t *testing.T) {
+	t.Setenv("CONFIG_PATH", "")
 	for _, k := range []string{
 		"AUTH_OIDC_ENABLED", "AUTH_OIDC_ISSUER_URL", "AUTH_OIDC_CLIENT_ID",
 		"AUTH_OIDC_CLIENT_SECRET", "AUTH_OIDC_REDIRECT_URL", "AUTH_OIDC_PUBLIC_ORIGINS",
@@ -539,6 +547,7 @@ func chdirForConfTest(t *testing.T, dir string) {
 // issue #133：显式 CONFIG_PATH 指向不存在文件必须启动即报错（fail-fast），
 // 不允许静默降级为 env/默认值；未设置 CONFIG_PATH 时 etc/ 约定仍允许可选缺失。
 func TestLoadExplicitConfigPathMissingFailsFast(t *testing.T) {
+	resetFileDefaultsForTest(t)
 	chdirForConfTest(t, t.TempDir())
 	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "not-exist.yaml"))
 	t.Setenv("DB_DRIVER", "sqlite")
@@ -551,6 +560,7 @@ func TestLoadExplicitConfigPathMissingFailsFast(t *testing.T) {
 }
 
 func TestLoadUnsetConfigPathMissingOptional(t *testing.T) {
+	resetFileDefaultsForTest(t)
 	chdirForConfTest(t, t.TempDir())
 	t.Setenv("CONFIG_PATH", "")
 	t.Setenv("CONFIG_ENV", "missing-env")
@@ -558,5 +568,123 @@ func TestLoadUnsetConfigPathMissingOptional(t *testing.T) {
 	t.Setenv("APP_NAME", "manage-service")
 	if err := Init(); err != nil {
 		t.Fatalf("未设 CONFIG_PATH 且候选文件缺失应视为可选: %v", err)
+	}
+}
+
+// resetFileDefaultsForTest 快照/恢复包级 fileDefaults：Init 会把 YAML 值写进
+// 全局缺省底，不隔离会泄漏到同包后续测试（如 mode=release 触发 release 校验）。
+func resetFileDefaultsForTest(t *testing.T) {
+	t.Helper()
+	old := fileDefaults
+	t.Cleanup(func() { fileDefaults = old })
+}
+
+// issue #127：fileConfig 已覆盖随仓分发的配置键，Load 开启 WithStrict()
+// 后，etc/config.yaml 与 etc/config.yaml.example 必须能整文件通过
+// （未知键直接拒载，拼错的键不再静默失效）。
+func TestStrictLoadShippedConfigFiles(t *testing.T) {
+	for _, name := range []string{"config.yaml", "config.yaml.example"} {
+		p := filepath.Join("..", "..", "etc", name)
+		var fc fileConfig
+		if err := config.LoadFile(p, &fc, config.WithStrict()); err != nil {
+			t.Fatalf("strict 加载 etc/%s 失败: %v", name, err)
+		}
+	}
+}
+
+// issue #127：YAML-only（不设对应 env）下发的 server.mode / read_timeout /
+// write_timeout 与 log.* 必须实际生效；env 仍优先于 YAML。
+func TestLoadYAMLServerModeAndLogRotation(t *testing.T) {
+	resetFileDefaultsForTest(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeEtcFile(t, dir, "config.yaml", `server:
+  host: "0.0.0.0"
+  port: 18080
+  mode: release
+  read_timeout: 240
+  write_timeout: 360
+database:
+  driver: sqlite
+  db_name: ./data/app.db
+log:
+  level: info
+  filename: ./data/logs/app.log
+  max_size: 200
+  max_backups: 20
+  max_age: 60
+  compress: false
+app:
+  name: manage-service
+auth:
+  jwt_secret: strict-test-secret
+  admin_initial_password: strict-test-pass
+agent:
+  onetime_token_only: true
+`)
+	chdirForConfTest(t, dir)
+	t.Setenv("CONFIG_PATH", "")
+	t.Setenv("CONFIG_ENV", "local")
+	for _, k := range []string{"SERVER_MODE", "SERVER_READ_TIMEOUT", "SERVER_WRITE_TIMEOUT",
+		"LOG_FILENAME", "LOG_MAX_SIZE", "LOG_MAX_BACKUPS", "LOG_MAX_AGE", "LOG_LEVEL"} {
+		t.Setenv(k, "")
+	}
+	if err := Init(); err != nil {
+		t.Fatalf("Init(YAML-only) 失败: %v", err)
+	}
+	if GlobalConfig.Server.Mode != "release" {
+		t.Fatalf("YAML server.mode 未生效: %q", GlobalConfig.Server.Mode)
+	}
+	if GlobalConfig.Server.ReadTimeout != 240 || GlobalConfig.Server.WriteTimeout != 360 {
+		t.Fatalf("YAML server 超时未生效: read=%d write=%d",
+			GlobalConfig.Server.ReadTimeout, GlobalConfig.Server.WriteTimeout)
+	}
+	if GlobalConfig.Log.Filename != "./data/logs/app.log" ||
+		GlobalConfig.Log.MaxSize != 200 || GlobalConfig.Log.MaxBackups != 20 ||
+		GlobalConfig.Log.MaxAge != 60 || GlobalConfig.Log.Compress {
+		t.Fatalf("YAML log.* 未生效: %+v", GlobalConfig.Log)
+	}
+	// YAML mode=release 时 OnetimeTokenOnly 推导与安全校验联动。
+	if !GlobalConfig.Agent.OnetimeTokenOnly {
+		t.Fatal("YAML mode=release 应推导 OnetimeTokenOnly=true")
+	}
+
+	// env 仍优先于 YAML。
+	t.Setenv("SERVER_MODE", "debug")
+	t.Setenv("LOG_MAX_SIZE", "111")
+	if err := Init(); err != nil {
+		t.Fatalf("Init(env override) 失败: %v", err)
+	}
+	if GlobalConfig.Server.Mode != "debug" || GlobalConfig.Log.MaxSize != 111 {
+		t.Fatalf("env 未覆盖 YAML: mode=%q max_size=%d",
+			GlobalConfig.Server.Mode, GlobalConfig.Log.MaxSize)
+	}
+}
+
+// issue #127 同族：VULN_REMEDIATION_ENABLED 此前在 Load 中漏接线，开关恒为
+// false；接线后 env 与 YAML 都要能驱动它。
+func TestLoadVulnRemediationEnabledWiring(t *testing.T) {
+	resetFileDefaultsForTest(t)
+	dir := t.TempDir()
+	chdirForConfTest(t, dir)
+	t.Setenv("CONFIG_PATH", "")
+	t.Setenv("CONFIG_ENV", "missing-env")
+	t.Setenv("DB_DRIVER", "sqlite")
+	t.Setenv("APP_NAME", "manage-service")
+	t.Setenv("VULN_REMEDIATION_ENABLED", "")
+	if err := Init(); err != nil {
+		t.Fatalf("Init 失败: %v", err)
+	}
+	if GlobalConfig.Vuln.RemediationEnabled {
+		t.Fatal("未开启时 RemediationEnabled 应为 false")
+	}
+	t.Setenv("VULN_REMEDIATION_ENABLED", "true")
+	if err := Init(); err != nil {
+		t.Fatalf("Init 失败: %v", err)
+	}
+	if !GlobalConfig.Vuln.RemediationEnabled {
+		t.Fatal("VULN_REMEDIATION_ENABLED=true 未生效")
 	}
 }

@@ -872,7 +872,10 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("config: CONFIG_PATH=%s 不可读: %w（显式指定即要求存在，请检查挂载/路径）", path, err)
 		}
 		var fileCfg fileConfig
-		if err := config.LoadFile(path, &fileCfg); err != nil {
+		// 严格模式（issue #127）：fileConfig 已覆盖随仓分发的全部配置键
+		// （etc/、deploy ConfigMap、样例），未知键直接拒载——拼错的键不再
+		// 静默失效。
+		if err := config.LoadFile(path, &fileCfg, config.WithStrict()); err != nil {
 			return nil, fmt.Errorf("load config file %s: %w", path, err)
 		}
 		applyFileDefaults(&fileCfg)
@@ -881,10 +884,8 @@ func Load() (*Config, error) {
 		if env == "" {
 			env = "local"
 		}
-		// 未启用 config.WithStrict()：fileConfig 只映射 env 缺省底字段，
-		// etc/config.yaml 里的 server.mode / read_timeout / write_timeout 与
-		// log.* 等键不在其中，严格模式会拒载现有配置。
-		fileCfg, err := config.LoadBootstrap[fileConfig](env)
+		// 严格模式（issue #127）：同上，未知键直接拒载。
+		fileCfg, err := config.LoadBootstrap[fileConfig](env, config.WithStrict())
 		if err != nil {
 			// 仅当所有候选文件都不存在时才视为可选（纯 env 部署）；
 			// 文件存在但解析失败必须启动即报错，不能静默降级。
@@ -921,11 +922,14 @@ func Load() (*Config, error) {
 		Server: ServerConfig{
 			Host: config.GetStringWithDefault("SERVER_HOST", fileDefaults.serverHost),
 			Port: config.GetIntWithDefault("SERVER_PORT", fileDefaults.serverPort),
-			Mode: config.GetStringWithDefault("SERVER_MODE", "debug"),
+			// mode / read_timeout / write_timeout：YAML 缺省底（issue #127）。
+			// mode 走 YAML 后，release 安全硬校验与 AGENT_ONETIME_TOKEN_ONLY
+			// 推导对 YAML-only 部署同样生效。
+			Mode: config.GetStringWithDefault("SERVER_MODE", firstNonEmpty(fileDefaults.serverMode, "debug")),
 			// 读窗口需覆盖物料分片上传（默认 8MiB/片，弱网下 30s 不够）；
 			// 写窗口需覆盖大文件下载与 AI SSE（最长 120s），0 = 不限制。
-			ReadTimeout:  config.GetIntWithDefault("SERVER_READ_TIMEOUT", 120),
-			WriteTimeout: config.GetIntWithDefault("SERVER_WRITE_TIMEOUT", 300),
+			ReadTimeout:  config.GetIntWithDefault("SERVER_READ_TIMEOUT", fileDefaults.serverReadTimeout),
+			WriteTimeout: config.GetIntWithDefault("SERVER_WRITE_TIMEOUT", fileDefaults.serverWriteTimeout),
 			// 可信代理网段（manage-service#64）：逗号分隔 CIDR 列表（如
 			// ingress/nginx Pod 网段），env 优先、yaml server.trusted_proxy_cidrs
 			// 兜底。空 = 不信任任何代理。
@@ -960,11 +964,11 @@ func Load() (*Config, error) {
 		},
 		Log: LogConfig{
 			Level:      config.GetStringWithDefault("LOG_LEVEL", fileDefaults.logLevel),
-			Filename:   config.Get("LOG_FILENAME"),
-			MaxSize:    config.GetIntWithDefault("LOG_MAX_SIZE", 100),
-			MaxBackups: config.GetIntWithDefault("LOG_MAX_BACKUPS", 10),
-			MaxAge:     config.GetIntWithDefault("LOG_MAX_AGE", 30),
-			Compress:   true,
+			Filename:   config.GetStringWithDefault("LOG_FILENAME", fileDefaults.logFilename),
+			MaxSize:    config.GetIntWithDefault("LOG_MAX_SIZE", fileDefaults.logMaxSize),
+			MaxBackups: config.GetIntWithDefault("LOG_MAX_BACKUPS", fileDefaults.logMaxBackups),
+			MaxAge:     config.GetIntWithDefault("LOG_MAX_AGE", fileDefaults.logMaxAge),
+			Compress:   fileDefaults.logCompress,
 		},
 		App: AppConfig{
 			Name:    config.GetStringWithDefault("APP_NAME", fileDefaults.appName),
@@ -1042,9 +1046,9 @@ func Load() (*Config, error) {
 			LocalWorkers:           config.GetIntWithDefault("REPOSITORY_LOCAL_WORKERS", fileDefaults.repoLocalWorkers),
 		},
 		Artifact: ArtifactConfig{
-			Root:             config.GetStringWithDefault("ARTIFACT_ROOT", "./data/artifacts"),
-			MaxBytes:         parseInt64Default("ARTIFACT_MAX_BYTES", 2<<30),
-			ChunkBytes:       parseInt64Default("ARTIFACT_CHUNK_BYTES", 8<<20),
+			Root:             config.GetStringWithDefault("ARTIFACT_ROOT", fileDefaults.artifactRoot),
+			MaxBytes:         parseInt64Default("ARTIFACT_MAX_BYTES", fileDefaults.artifactMaxBytes),
+			ChunkBytes:       parseInt64Default("ARTIFACT_CHUNK_BYTES", fileDefaults.artifactChunkBytes),
 			RetentionHours:   config.GetIntWithDefault("ARTIFACT_RETENTION_HOURS", 168),
 			UploadGraceHours: config.GetIntWithDefault("ARTIFACT_UPLOAD_GRACE_HOURS", 24),
 		},
@@ -1146,10 +1150,10 @@ func Load() (*Config, error) {
 			AttachmentTTLHours:       config.GetIntWithDefault("AI_ATTACHMENT_TTL_HOURS", 24),
 		},
 		AIService: AIServiceConfig{
-			BaseURL:    strings.TrimRight(config.Get("AI_SERVICE_BASE_URL"), "/"),
-			Token:      config.Get("AI_SERVICE_TOKEN"),
-			TimeoutSec: config.GetIntWithDefault("AI_SERVICE_TIMEOUT_SEC", 300),
-			Model:      config.GetStringWithDefault("AI_SERVICE_MODEL", ""),
+			BaseURL:    strings.TrimRight(config.GetStringWithDefault("AI_SERVICE_BASE_URL", fileDefaults.aiServiceBaseURL), "/"),
+			Token:      config.GetStringWithDefault("AI_SERVICE_TOKEN", fileDefaults.aiServiceToken),
+			TimeoutSec: config.GetIntWithDefault("AI_SERVICE_TIMEOUT_SEC", fileDefaults.aiServiceTimeoutSec),
+			Model:      config.GetStringWithDefault("AI_SERVICE_MODEL", fileDefaults.aiServiceModel),
 		},
 		Diagnosis: DiagnosisConfig{
 			DefaultDurationSec: config.GetIntWithDefault("DIAGNOSIS_DEFAULT_DURATION_SEC", 60),
@@ -1173,25 +1177,27 @@ func Load() (*Config, error) {
 			InboundProjectID:  uint64(config.GetIntWithDefault("ALERT_INBOUND_PROJECT_ID", 0)),
 		},
 		Vuln: VulnConfig{
-			ScanEnabled:         parseBoolDefault("VULN_SCAN_ENABLED", false),
-			ScanIntervalHours:   config.GetIntWithDefault("VULN_SCAN_INTERVAL_HOURS", 0),
-			OSVAPIURL:           strings.TrimRight(config.Get("VULN_OSV_API_URL"), "/"),
-			RequestTimeoutSec:   config.GetIntWithDefault("VULN_REQUEST_TIMEOUT_SEC", 30),
-			MaxPackagesPerAgent: config.GetIntWithDefault("VULN_MAX_PACKAGES_PER_AGENT", 2000),
-			QueryBatchSize:      config.GetIntWithDefault("VULN_QUERY_BATCH_SIZE", 500),
-			OcsaEnabled:         parseBoolDefault("VULN_OCSA_ENABLED", false),
-			OcsaAPIURL:          strings.TrimRight(config.Get("VULN_OCSA_API_URL"), "/"),
+			ScanEnabled:         parseBoolDefault("VULN_SCAN_ENABLED", fileDefaults.vulnScanEnabled),
+			ScanIntervalHours:   config.GetIntWithDefault("VULN_SCAN_INTERVAL_HOURS", fileDefaults.vulnScanIntervalHours),
+			OSVAPIURL:           strings.TrimRight(config.GetStringWithDefault("VULN_OSV_API_URL", fileDefaults.vulnOSVAPIURL), "/"),
+			RequestTimeoutSec:   config.GetIntWithDefault("VULN_REQUEST_TIMEOUT_SEC", fileDefaults.vulnRequestTimeoutSec),
+			MaxPackagesPerAgent: config.GetIntWithDefault("VULN_MAX_PACKAGES_PER_AGENT", fileDefaults.vulnMaxPackagesPerAgent),
+			QueryBatchSize:      config.GetIntWithDefault("VULN_QUERY_BATCH_SIZE", fileDefaults.vulnQueryBatchSize),
+			// 此前 env 键漏接线，开关恒为 false（issue #127 同族）。
+			RemediationEnabled: parseBoolDefault("VULN_REMEDIATION_ENABLED", fileDefaults.vulnRemediationEnabled),
+			OcsaEnabled:        parseBoolDefault("VULN_OCSA_ENABLED", fileDefaults.vulnOcsaEnabled),
+			OcsaAPIURL:         strings.TrimRight(config.GetStringWithDefault("VULN_OCSA_API_URL", fileDefaults.vulnOcsaAPIURL), "/"),
 		},
 		Baseline: BaselineConfig{
-			ScanEnabled:       parseBoolDefault("BASELINE_SCAN_ENABLED", false),
-			ScanIntervalHours: config.GetIntWithDefault("BASELINE_SCAN_INTERVAL_HOURS", 0),
+			ScanEnabled:       parseBoolDefault("BASELINE_SCAN_ENABLED", fileDefaults.baselineScanEnabled),
+			ScanIntervalHours: config.GetIntWithDefault("BASELINE_SCAN_INTERVAL_HOURS", fileDefaults.baselineScanIntervalHours),
 		},
 		ClickHouse: ClickHouseConfig{
-			URL:      strings.TrimRight(config.Get("CLICKHOUSE_URL"), "/"),
-			Database: config.GetStringWithDefault("CLICKHOUSE_DATABASE", "msg_etl"),
-			Table:    config.GetStringWithDefault("CLICKHOUSE_TABLE", "manage_metrics"),
-			User:     config.GetStringWithDefault("CLICKHOUSE_USER", "default"),
-			Password: config.Get("CLICKHOUSE_PASSWORD"),
+			URL:      strings.TrimRight(config.GetStringWithDefault("CLICKHOUSE_URL", fileDefaults.clickhouseURL), "/"),
+			Database: config.GetStringWithDefault("CLICKHOUSE_DATABASE", fileDefaults.clickhouseDatabase),
+			Table:    config.GetStringWithDefault("CLICKHOUSE_TABLE", fileDefaults.clickhouseTable),
+			User:     config.GetStringWithDefault("CLICKHOUSE_USER", fileDefaults.clickhouseUser),
+			Password: config.GetStringWithDefault("CLICKHOUSE_PASSWORD", fileDefaults.clickhousePassword),
 		},
 		AgentRelease: AgentReleaseConfig{
 			ManifestPath: strings.TrimSpace(config.Get("AGENT_RELEASE_MANIFEST_PATH")),
@@ -1317,6 +1323,11 @@ type fileConfig struct {
 	Server struct {
 		Host string `yaml:"host"`
 		Port int    `yaml:"port"`
+		// Mode / ReadTimeout / WriteTimeout（issue #127）：此前不在
+		// fileConfig 中，YAML 下发的这三个键被静默忽略。
+		Mode         string `yaml:"mode"`
+		ReadTimeout  int    `yaml:"read_timeout"`
+		WriteTimeout int    `yaml:"write_timeout"`
 		// TrustedProxyCIDRs 可信代理网段（manage-service#64，env
 		// SERVER_TRUSTED_PROXY_CIDRS 优先）。
 		TrustedProxyCIDRs []string `yaml:"trusted_proxy_cidrs"`
@@ -1354,6 +1365,13 @@ type fileConfig struct {
 	} `yaml:"redis"`
 	Log struct {
 		Level string `yaml:"level"`
+		// 轮转参数（issue #127）：此前不在 fileConfig 中，YAML 键被静默忽略。
+		// Compress 三态指针：缺省 true（与旧硬编码一致），显式 false 才关闭。
+		Filename   string `yaml:"filename"`
+		MaxSize    int    `yaml:"max_size"`
+		MaxBackups int    `yaml:"max_backups"`
+		MaxAge     int    `yaml:"max_age"`
+		Compress   *bool  `yaml:"compress"`
 	} `yaml:"log"`
 	App struct {
 		Name    string `yaml:"name"`
@@ -1445,6 +1463,42 @@ type fileConfig struct {
 		MaxOutputBytes    int64 `yaml:"max_output_bytes"`
 		PendingTTLMinutes int   `yaml:"pending_ttl_minutes"`
 	} `yaml:"command"`
+	// 以下段落（issue #127）：随仓分发的配置样例与部署 ConfigMap 已在
+	// 使用这些键，但此前不在 fileConfig 中被静默忽略；补齐后 Load 开启
+	// WithStrict()，未知键直接拒载。
+	Artifact struct {
+		Root       string `yaml:"root"`
+		MaxBytes   int64  `yaml:"max_bytes"`
+		ChunkBytes int64  `yaml:"chunk_bytes"`
+	} `yaml:"artifact"`
+	ClickHouse struct {
+		URL      string `yaml:"url"`
+		Database string `yaml:"database"`
+		Table    string `yaml:"table"`
+		User     string `yaml:"user"`
+		Password string `yaml:"password"`
+	} `yaml:"clickhouse"`
+	Vuln struct {
+		ScanEnabled         bool   `yaml:"scan_enabled"`
+		ScanIntervalHours   int    `yaml:"scan_interval_hours"`
+		OSVAPIURL           string `yaml:"osv_api_url"`
+		RequestTimeoutSec   int    `yaml:"request_timeout_sec"`
+		MaxPackagesPerAgent int    `yaml:"max_packages_per_agent"`
+		QueryBatchSize      int    `yaml:"query_batch_size"`
+		RemediationEnabled  bool   `yaml:"remediation_enabled"`
+		OcsaEnabled         bool   `yaml:"ocsa_enabled"`
+		OcsaAPIURL          string `yaml:"ocsa_api_url"`
+	} `yaml:"vuln"`
+	Baseline struct {
+		ScanEnabled       bool `yaml:"scan_enabled"`
+		ScanIntervalHours int  `yaml:"scan_interval_hours"`
+	} `yaml:"baseline"`
+	AIService struct {
+		BaseURL    string `yaml:"base_url"`
+		Token      string `yaml:"token"`
+		TimeoutSec int    `yaml:"timeout_sec"`
+		Model      string `yaml:"model"`
+	} `yaml:"ai_service"`
 }
 
 var fileDefaults struct {
@@ -1546,6 +1600,40 @@ var fileDefaults struct {
 	commandMaxTimeoutSec       int
 	commandMaxOutputBytes      int64
 	commandPendingTTLMinutes   int
+	// server mode/timeout 与 log 轮转（issue #127）：env 优先，YAML 兜底。
+	serverMode         string
+	serverReadTimeout  int
+	serverWriteTimeout int
+	logFilename        string
+	logMaxSize         int
+	logMaxBackups      int
+	logMaxAge          int
+	logCompress        bool
+	// artifact / clickhouse / vuln / baseline / ai_service（issue #127）：
+	// 随仓配置样例与部署 ConfigMap 已在下发这些键，补齐缺省底。
+	artifactRoot              string
+	artifactMaxBytes          int64
+	artifactChunkBytes        int64
+	clickhouseURL             string
+	clickhouseDatabase        string
+	clickhouseTable           string
+	clickhouseUser            string
+	clickhousePassword        string
+	vulnScanEnabled           bool
+	vulnScanIntervalHours     int
+	vulnOSVAPIURL             string
+	vulnRequestTimeoutSec     int
+	vulnMaxPackagesPerAgent   int
+	vulnQueryBatchSize        int
+	vulnRemediationEnabled    bool
+	vulnOcsaEnabled           bool
+	vulnOcsaAPIURL            string
+	baselineScanEnabled       bool
+	baselineScanIntervalHours int
+	aiServiceBaseURL          string
+	aiServiceToken            string
+	aiServiceTimeoutSec       int
+	aiServiceModel            string
 }
 
 func applyFileDefaults(f *fileConfig) {
@@ -1806,6 +1894,98 @@ func applyFileDefaults(f *fileConfig) {
 	if f.Command.PendingTTLMinutes > 0 {
 		fileDefaults.commandPendingTTLMinutes = f.Command.PendingTTLMinutes
 	}
+	// server mode / 读写超时与 log 轮转（issue #127）：YAML 里有值才覆盖，
+	// env 仍可覆盖。
+	if f.Server.Mode != "" {
+		fileDefaults.serverMode = f.Server.Mode
+	}
+	if f.Server.ReadTimeout > 0 {
+		fileDefaults.serverReadTimeout = f.Server.ReadTimeout
+	}
+	if f.Server.WriteTimeout > 0 {
+		fileDefaults.serverWriteTimeout = f.Server.WriteTimeout
+	}
+	if f.Log.Filename != "" {
+		fileDefaults.logFilename = f.Log.Filename
+	}
+	if f.Log.MaxSize > 0 {
+		fileDefaults.logMaxSize = f.Log.MaxSize
+	}
+	if f.Log.MaxBackups > 0 {
+		fileDefaults.logMaxBackups = f.Log.MaxBackups
+	}
+	if f.Log.MaxAge > 0 {
+		fileDefaults.logMaxAge = f.Log.MaxAge
+	}
+	if f.Log.Compress != nil {
+		fileDefaults.logCompress = *f.Log.Compress
+	}
+	// artifact / clickhouse / vuln / baseline / ai_service（issue #127）。
+	if f.Artifact.Root != "" {
+		fileDefaults.artifactRoot = f.Artifact.Root
+	}
+	if f.Artifact.MaxBytes > 0 {
+		fileDefaults.artifactMaxBytes = f.Artifact.MaxBytes
+	}
+	if f.Artifact.ChunkBytes > 0 {
+		fileDefaults.artifactChunkBytes = f.Artifact.ChunkBytes
+	}
+	if v := strings.TrimSpace(f.ClickHouse.URL); v != "" {
+		fileDefaults.clickhouseURL = v
+	}
+	if f.ClickHouse.Database != "" {
+		fileDefaults.clickhouseDatabase = f.ClickHouse.Database
+	}
+	if f.ClickHouse.Table != "" {
+		fileDefaults.clickhouseTable = f.ClickHouse.Table
+	}
+	if f.ClickHouse.User != "" {
+		fileDefaults.clickhouseUser = f.ClickHouse.User
+	}
+	fileDefaults.clickhousePassword = f.ClickHouse.Password
+	if f.Vuln.ScanEnabled {
+		fileDefaults.vulnScanEnabled = true
+	}
+	if f.Vuln.ScanIntervalHours > 0 {
+		fileDefaults.vulnScanIntervalHours = f.Vuln.ScanIntervalHours
+	}
+	if v := strings.TrimSpace(f.Vuln.OSVAPIURL); v != "" {
+		fileDefaults.vulnOSVAPIURL = v
+	}
+	if f.Vuln.RequestTimeoutSec > 0 {
+		fileDefaults.vulnRequestTimeoutSec = f.Vuln.RequestTimeoutSec
+	}
+	if f.Vuln.MaxPackagesPerAgent > 0 {
+		fileDefaults.vulnMaxPackagesPerAgent = f.Vuln.MaxPackagesPerAgent
+	}
+	if f.Vuln.QueryBatchSize > 0 {
+		fileDefaults.vulnQueryBatchSize = f.Vuln.QueryBatchSize
+	}
+	if f.Vuln.RemediationEnabled {
+		fileDefaults.vulnRemediationEnabled = true
+	}
+	if f.Vuln.OcsaEnabled {
+		fileDefaults.vulnOcsaEnabled = true
+	}
+	if v := strings.TrimSpace(f.Vuln.OcsaAPIURL); v != "" {
+		fileDefaults.vulnOcsaAPIURL = v
+	}
+	if f.Baseline.ScanEnabled {
+		fileDefaults.baselineScanEnabled = true
+	}
+	if f.Baseline.ScanIntervalHours > 0 {
+		fileDefaults.baselineScanIntervalHours = f.Baseline.ScanIntervalHours
+	}
+	if v := strings.TrimSpace(f.AIService.BaseURL); v != "" {
+		fileDefaults.aiServiceBaseURL = v
+	}
+	fileDefaults.aiServiceToken = f.AIService.Token
+	if f.AIService.TimeoutSec > 0 {
+		fileDefaults.aiServiceTimeoutSec = f.AIService.TimeoutSec
+	}
+	if f.AIService.Model != "" {
+		fileDefaults.aiServiceModel = f.AIService.Model
+	}
 }
 
 func init() {
@@ -1834,6 +2014,24 @@ func init() {
 	fileDefaults.commandMaxTimeoutSec = 900
 	fileDefaults.commandMaxOutputBytes = 256 << 10
 	fileDefaults.commandPendingTTLMinutes = 60
+	// server mode/timeout 与 log 轮转硬默认（issue #127，与旧 Load 内联默认一致）。
+	fileDefaults.serverReadTimeout = 120
+	fileDefaults.serverWriteTimeout = 300
+	fileDefaults.logMaxSize = 100
+	fileDefaults.logMaxBackups = 10
+	fileDefaults.logMaxAge = 30
+	fileDefaults.logCompress = true
+	// artifact / clickhouse / vuln / baseline / ai_service 硬默认（同上）。
+	fileDefaults.artifactRoot = "./data/artifacts"
+	fileDefaults.artifactMaxBytes = 2 << 30
+	fileDefaults.artifactChunkBytes = 8 << 20
+	fileDefaults.clickhouseDatabase = "msg_etl"
+	fileDefaults.clickhouseTable = "manage_metrics"
+	fileDefaults.clickhouseUser = "default"
+	fileDefaults.vulnRequestTimeoutSec = 30
+	fileDefaults.vulnMaxPackagesPerAgent = 2000
+	fileDefaults.vulnQueryBatchSize = 500
+	fileDefaults.aiServiceTimeoutSec = 300
 	// Cookie 会话缺省（issue #3 / manage-frontend#3）：功能默认关闭，参数对齐
 	// 前端 docs/auth-cookie-migration.md 的建议值（30 分钟滑动 + 12 小时绝对）。
 	fileDefaults.authCookieSecureMode = "auto"
