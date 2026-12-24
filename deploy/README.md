@@ -109,16 +109,16 @@ curl -sI http://127.0.0.1:18080/ping \
 
 ## 4. Agent 能力矩阵
 
-| 能力 | HTTP 模式（`control_plane.enabled`） | 旧 TCP 帧网关 |
-|---|---|---|
-| 注册/心跳 | ✅ | ✅ |
-| 仓库配置下发/ack | ✅ | ✅ |
-| 命令助手 | ✅ | 需 agent 自己拉取（旧实现不支持则不可用） |
-| 运维任务（restart/config/upgrade/run_artifact/file_pull/package_install） | ✅ | ✅（plugin_action 除外） |
-| 指标/清单上报 | ✅ 基础指标 + 插件数据 socket | DataSmall ✅；large-data（>64KB）✅；清单 ❌ |
-| 旧插件数据（sysinfo_collector/os_monitor） | ✅（chan.sock → HTTP） | ✅（DATA_SMALL + large-data 0x10–0x17） |
-| 插件管理（list/run/enable/disable/install/uninstall） | ✅ | ❌（返回 TypeError） |
-| 大数据/文件分片 | 走 artifact 分片接口 | 旧 artfact 帧 ✅ |
+| 能力 | HTTP 模式（`control_plane.enabled`） |
+|---|---|
+| 注册/心跳 | ✅ |
+| 仓库配置下发/ack | ✅ |
+| 命令助手 | ✅ |
+| 运维任务（restart/config/upgrade/run_artifact/package_install） | ✅（`plugin_action` 需 `allow_plugin_management`） |
+| 指标/清单上报 | ✅ 基础指标 + 插件数据 socket |
+| 插件数据（sysinfo_collector / os_monitor） | ✅（chan.sock → HTTP） |
+| 插件管理（list/run/enable/disable/install/uninstall） | ✅ |
+| 大数据/文件分片 | 走 artifact 分片接口 |
 
 插件安装/卸载会写入 `<plugins_conf_dir>` 与 `<data_dir>/plugins/bin`，并重启 agent 让插件管理器重新加载；需显式开启
 `control_plane.enable_ops` 与 `control_plane.allow_plugin_management`。
@@ -172,22 +172,17 @@ worker 每 5 秒 claim `sync/publish/distribute` 任务，执行后 commit 结�
 ## 5. 端到端与压测
 
 ```bash
-make e2e-legacy-tcp      # 旧 TCP 帧协议
+make e2e                 # 浏览器 E2E（前端仓库 Playwright）
 make e2e-real            # 真实 MySQL/ClickHouse/rpmkeys（Docker）
 make loadtest ARGS='-mode metrics -duration 30s -concurrency 20'
 ```
 
 浏览器 E2E 在前端仓库：`cd ../manage-frontend && npm run test:e2e`。
 
-## 6. 数据迁移
+## 6. 数据库 schema 迁移
 
 ```bash
-go run ./cmd/migrate-legacy \
-  -source 'user:pass@tcp(127.0.0.1:3306)/footstone?parseTime=true' \
-  -mirror-root /var/lib/旧系统/repository-mirrors \
-  -task-db /var/lib/task-manager/tasks.db \
-  -dry-run
+make migrate             # 或 go run ./cmd/migrate
 ```
 
-去掉 `-dry-run` 执行。迁移会覆盖用户/项目/集群/实例/IP 映射/仓库/包体/GPG/计划/存储节点/隔离/仓库任务/指标元数据/旧命令历史。
-存储节点迁移后状态为 `legacy`，需要在新 worker 上重新注册；旧 install source 与 enrollment 是旧节点专属凭据，需重建。
+`cmd/migrate` 与启动路径共用 `db.Migrate`：跨副本迁移锁 + schema 阶段（DDL）+ 数据修复阶段（DML），幂等可重跑，中断后再次执行即可续上。生产部署 `SERVER_MODE=release` 启动期不跑迁移（`MIGRATION_MODE=skip`，只做只读 schema 校验），schema 变更由运维显式执行本命令。旧版控制面数据转换工具已随 2026-12-20 兼容面下线移除，不再提供。
