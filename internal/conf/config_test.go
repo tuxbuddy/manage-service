@@ -1,8 +1,13 @@
 package conf
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -818,5 +823,433 @@ func TestLoadIsReentrant(t *testing.T) {
 	if second.Auth.Cookie.Enabled || second.Auth.OIDC.Enabled {
 		t.Fatalf("上一次 Load 的值渗透到下一次: cookie=%v oidc=%v",
 			second.Auth.Cookie.Enabled, second.Auth.OIDC.Enabled)
+	}
+}
+
+// ---- 本地 YAML 键面与 Config 声明一致（fileConfig ⊇ Config yaml 键）----
+
+// yamlKeyPaths 递归收集结构体 yaml 标签定义的键路径（a.b.c）。yaml:"-" 跳过；
+// 其他包的类型（time.Time 等）、切片、map、标量视为叶子。
+// confPkgPath 本包路径：本包定义的命名结构体（ServerConfig 等）与匿名
+// 结构体都要递归；其他包的类型（time.Time 等）视为叶子。
+const confPkgPath = "github.com/tuxbuddy/manage-service/internal/conf"
+
+func yamlKeyPaths(t reflect.Type) map[string]bool {
+	out := map[string]bool{}
+	var walk func(t reflect.Type, prefix string)
+	walk = func(t reflect.Type, prefix string) {
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			tag := strings.Split(f.Tag.Get("yaml"), ",")[0]
+			if tag == "-" {
+				continue
+			}
+			if tag == "" {
+				tag = strings.ToLower(f.Name)
+			}
+			path := prefix + tag
+			ft := f.Type
+			if ft.Kind() == reflect.Ptr {
+				ft = ft.Elem()
+			}
+			if ft.Kind() == reflect.Struct && (ft.PkgPath() == "" || ft.PkgPath() == confPkgPath) {
+				walk(ft, path+".")
+				continue
+			}
+			out[path] = true
+		}
+	}
+	walk(t, "")
+	return out
+}
+
+// TestFileConfigCoversConfigYAMLKeys 本地 YAML 键面守护：Config 对外声明的
+// 每个 yaml 键（远程 dataId schema 与文档的键面）都必须被 fileConfig 接受。
+// Load 已开启 WithStrict()——缺了就是「文档说能配、本地一配启动失败」。
+// 修复前缺 74 个键（alert/diagnosis/verify/terminal/event/tracing/security/
+// otel_export/bpf_telemetry 等整段只能走 env）。
+func TestFileConfigCoversConfigYAMLKeys(t *testing.T) {
+	want := yamlKeyPaths(reflect.TypeOf(Config{}))
+	got := yamlKeyPaths(reflect.TypeOf(fileConfig{}))
+	var missing []string
+	for k := range want {
+		if !got[k] {
+			missing = append(missing, k)
+		}
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 {
+		t.Fatalf("Config 声明了 yaml 标签、但本地 YAML 加载器（fileConfig）不认 %d 个键"+
+			"（严格模式下写了即启动失败）：\n  %s\n→ 在 fileConfig 补同名字段并在 Load 接线；"+
+			"确属只走 env 的键，把 Config 字段标成 yaml:\"-\" 并注明原因",
+			len(missing), strings.Join(missing, "\n  "))
+	}
+	if len(want) < 180 {
+		t.Fatalf("Config yaml 键数 = %d，异常缩水（守护测试自身失效）", len(want))
+	}
+}
+
+// unsetEnvForTest 临时移除环境变量（t.Cleanup 恢复原值）。布尔开关的「未
+// 设置」只能靠真正 unset 表达——设成空串在部分读取路径上并不等价。
+func unsetEnvForTest(t *testing.T, keys ...string) {
+	t.Helper()
+	for _, k := range keys {
+		k := k
+		if v, set := os.LookupEnv(k); set {
+			t.Cleanup(func() { _ = os.Setenv(k, v) })
+		} else {
+			t.Cleanup(func() { _ = os.Unsetenv(k) })
+		}
+		_ = os.Unsetenv(k)
+	}
+}
+
+// parityEnvKeys 后补段落对应的 env 键（YAML-only 用例必须全部清空）。
+var parityEnvKeys = []string{
+	"APP_VERSION", "DB_SSL_MODE", "DATABASE_SSL_MODE", "SSL_MODE", "REDIS_DB",
+	"AGENT_TCP_REQUIRE_CERT", "AGENT_TOKEN_CACHE_TTL_SEC", "AGENT_HTTP_MAX_BODY_BYTES",
+	"AUTH_SESSION_TOUCH_INTERVAL_SEC",
+	"ARTIFACT_RETENTION_HOURS", "ARTIFACT_UPLOAD_GRACE_HOURS",
+	"RELEASE_DIR", "RELEASE_MAX_ARTIFACT_BYTES", "RELEASE_MAX_MANIFEST_BYTES",
+	"TERMINAL_LONG_POLL_ENABLED", "TERMINAL_RETENTION_DAYS", "TERMINAL_IDLE_TIMEOUT_MIN",
+	"TERMINAL_LEGACY_AUTHZ", "METRICS_TOKEN",
+	"BPF_HISTORY_WINDOW_HOURS", "BPF_RETENTION_HOURS", "BPF_MAX_ITEMS_PER_PAYLOAD",
+	"BPF_ROLLUP_ENABLED", "BPF_ROLLUP_1M_RETENTION_HOURS", "BPF_ROLLUP_5M_RETENTION_HOURS",
+	"BPF_ROLLUP_1H_RETENTION_HOURS",
+	"EVENT_DISPATCH_INTERVAL_SEC", "EVENT_MAX_ATTEMPTS", "EVENT_RETRY_BASE_SEC",
+	"EVENT_WEBHOOK_TIMEOUT_SEC", "EVENT_AGENT_WATCH_INTERVAL_SEC", "EVENT_TASK_WATCH_INTERVAL_SEC",
+	"IDEMPOTENCY_RETENTION_HOURS", "COORDINATION_ENABLED",
+	"VERIFY_WORKER_INTERVAL_SEC", "VERIFY_BASELINE_WINDOW_SEC", "VERIFY_WINDOW_SEC", "VERIFY_AFTER_SEC",
+	"CORS_ALLOW_ORIGINS", "SECURITY_HEADERS_ENABLED", "SECURITY_CSP_MODE", "SECURITY_HSTS_ENABLED",
+	"TRACING_ENDPOINT", "TRACING_PROTOCOL", "TRACING_INSECURE", "TRACING_SAMPLE_RATE",
+	"OTEL_EXPORT_ENABLED", "OTEL_EXPORT_ENDPOINT", "OTEL_EXPORT_INTERVAL_SEC",
+	"OTEL_EXPORT_BATCH_SIZE", "OTEL_EXPORT_QUEUE_SIZE", "OTEL_EXPORT_TIMEOUT_SEC",
+	"AI_ATTACHMENT_DIR", "AI_MAX_ATTACHMENT_BYTES", "AI_MAX_ATTACHMENTS",
+	"AI_ATTACHMENT_TEXT_BYTES", "AI_ATTACHMENT_TTL_HOURS",
+	"DIAGNOSIS_DEFAULT_DURATION_SEC", "DIAGNOSIS_MAX_DURATION_SEC", "DIAGNOSIS_MAX_EVIDENCE_BYTES",
+	"DIAGNOSIS_RESULT_TTL_HOURS", "DIAGNOSIS_LEASE_GRACE_SEC", "DIAGNOSIS_PENDING_TTL_MINUTES",
+	"ALERT_EVAL_INTERVAL_SEC", "ALERT_AUTODIAG_ENABLED", "ALERT_COOLDOWN_SEC",
+	"ALERT_NODE_CONCURRENCY", "ALERT_GLOBAL_CONCURRENCY", "ALERT_WEBHOOK_URL",
+	"ALERT_WEBHOOK_TIMEOUT_SEC", "ALERT_RETENTION_DAYS", "ALERT_INBOUND_TOKEN",
+	"ALERT_INBOUND_AUTODIAG", "ALERT_INBOUND_PROJECT_ID",
+	"AGENT_RELEASE_MANIFEST_PATH", "AGENT_RELEASE_MANIFEST_URL", "AGENT_RELEASE_CACHE_TTL_SEC",
+}
+
+// TestLoadYAMLParityNewKeys 后补键面逐键生效：此前只能走 env 的每个键，
+// YAML-only 写入后都必须落到对应字段——含三态键的显式 0 与缺省为 true 的
+// 开关被显式关闭。
+func TestLoadYAMLParityNewKeys(t *testing.T) {
+	unsetEnvForTest(t, parityEnvKeys...)
+	cfg := loadYAMLOnly(t, `database:
+  driver: sqlite
+  db_name: ./data/app.db
+  ssl_mode: require
+app:
+  name: manage-service
+  version: 9.8.7
+alert:
+  eval_interval_sec: 30
+  autodiag_enabled: true
+  cooldown_sec: 600
+  node_concurrency: 2
+  global_concurrency: 20
+  webhook_url: https://hook.example/x
+  webhook_timeout_sec: 4
+  retention_days: 0
+  inbound_token: yaml-inbound
+  inbound_autodiag: true
+  inbound_project_id: 7
+terminal:
+  long_poll_enabled: true
+  retention_days: 3
+  idle_timeout_min: 12
+  legacy_authz: true
+metrics:
+  token: yaml-metrics-token
+bpf_telemetry:
+  history_window_hours: 12
+  retention_hours: 0
+  max_items_per_payload: 250
+  rollup_enabled: false
+  rollup_1m_retention_hours: 0
+  rollup_5m_retention_hours: 100
+  rollup_1h_retention_hours: 0
+event:
+  dispatch_interval_sec: 2
+  max_attempts: 3
+  retry_base_sec: 9
+  webhook_timeout_sec: 6
+  agent_watch_interval_sec: 11
+  task_watch_interval_sec: 13
+tracing:
+  endpoint: tempo:4317
+  protocol: http
+  insecure: false
+  sample_rate: 0.25
+idempotency:
+  retention_hours: 5
+coordination:
+  enabled: false
+verify:
+  worker_interval_sec: 5
+  baseline_window_sec: 300
+  verify_window_sec: 120
+  verify_after_sec: 60
+security:
+  enabled: false
+  csp_mode: enforce
+  hsts: true
+otel_export:
+  enabled: true
+  endpoint: http://otel:4318
+  interval_sec: 15
+  batch_size: 100
+  queue_size: 4
+  timeout_sec: 5
+ai:
+  attachment_dir: /tmp/att
+  max_attachment_bytes: 1048576
+  max_attachments_per_message: 2
+  attachment_text_bytes: 2048
+  attachment_ttl_hours: 1
+release:
+  dir: /tmp/rel
+  max_artifact_bytes: 1048576
+  max_manifest_bytes: 2048
+agent_release:
+  manifest_path: /etc/manifest.json
+  manifest_url: https://rel.example/m.json
+  cache_ttl_sec: 120
+diagnosis:
+  default_duration_sec: 30
+  max_duration_sec: 300
+  max_evidence_bytes: 1024
+  result_ttl_hours: 24
+  lease_grace_sec: 60
+  pending_ttl_minutes: 20
+artifact:
+  retention_hours: 0
+  upload_grace_hours: 0
+cors_allow_origins: ["https://a.example", "https://b.example"]
+redis:
+  host: 127.0.0.1
+  db: 3
+agent:
+  tcp_require_cert: true
+  token_cache_ttl_sec: 45
+  http_max_body_bytes: 33554432
+auth:
+  cookie:
+    touch_interval_sec: 0
+`)
+	type kv struct {
+		name string
+		got  any
+		want any
+	}
+	for _, c := range []kv{
+		{"app.version", cfg.App.Version, "9.8.7"},
+		{"database.ssl_mode", cfg.Database.SSLMode, "require"},
+		{"redis.db", cfg.Redis.DB, 3},
+		{"agent.tcp_require_cert", cfg.Agent.TCPRequireCert, true},
+		{"agent.token_cache_ttl_sec", cfg.Agent.TokenCacheTTLSec, 45},
+		{"agent.http_max_body_bytes", cfg.Agent.HTTPMaxBodyBytes, int64(33554432)},
+		{"auth.cookie.touch_interval_sec", cfg.Auth.Cookie.TouchIntervalSec, 0},
+		{"alert.eval_interval_sec", cfg.Alert.EvalIntervalSec, 30},
+		{"alert.autodiag_enabled", cfg.Alert.AutoDiagEnabled, true},
+		{"alert.cooldown_sec", cfg.Alert.CooldownSec, 600},
+		{"alert.node_concurrency", cfg.Alert.NodeConcurrency, 2},
+		{"alert.global_concurrency", cfg.Alert.GlobalConcurrency, 20},
+		{"alert.webhook_url", cfg.Alert.WebhookURL, "https://hook.example/x"},
+		{"alert.webhook_timeout_sec", cfg.Alert.WebhookTimeoutSec, 4},
+		{"alert.retention_days", cfg.Alert.RetentionDays, 0},
+		{"alert.inbound_token", cfg.Alert.InboundToken, "yaml-inbound"},
+		{"alert.inbound_autodiag", cfg.Alert.InboundAutoDiag, true},
+		{"alert.inbound_project_id", cfg.Alert.InboundProjectID, uint64(7)},
+		{"terminal.long_poll_enabled", cfg.Terminal.LongPollEnabled, true},
+		{"terminal.retention_days", cfg.Terminal.RetentionDays, 3},
+		{"terminal.idle_timeout_min", cfg.Terminal.IdleTimeoutMin, 12},
+		{"terminal.legacy_authz", cfg.Terminal.LegacyAuthz, true},
+		{"metrics.token", cfg.Metrics.Token, "yaml-metrics-token"},
+		{"bpf_telemetry.history_window_hours", cfg.BPFTelemetry.HistoryWindowHours, 12},
+		{"bpf_telemetry.retention_hours", cfg.BPFTelemetry.RetentionHours, 0},
+		{"bpf_telemetry.max_items_per_payload", cfg.BPFTelemetry.MaxItemsPerPayload, 250},
+		{"bpf_telemetry.rollup_enabled", cfg.BPFTelemetry.RollupEnabled, false},
+		{"bpf_telemetry.rollup_1m_retention_hours", cfg.BPFTelemetry.Rollup1mRetentionHours, 0},
+		{"bpf_telemetry.rollup_5m_retention_hours", cfg.BPFTelemetry.Rollup5mRetentionHours, 100},
+		{"bpf_telemetry.rollup_1h_retention_hours", cfg.BPFTelemetry.Rollup1hRetentionHours, 0},
+		{"event.dispatch_interval_sec", cfg.Event.DispatchIntervalSec, 2},
+		{"event.max_attempts", cfg.Event.MaxAttempts, 3},
+		{"event.retry_base_sec", cfg.Event.RetryBaseSec, 9},
+		{"event.webhook_timeout_sec", cfg.Event.WebhookTimeoutSec, 6},
+		{"event.agent_watch_interval_sec", cfg.Event.AgentWatchIntervalSec, 11},
+		{"event.task_watch_interval_sec", cfg.Event.TaskWatchIntervalSec, 13},
+		{"tracing.endpoint", cfg.Tracing.Endpoint, "tempo:4317"},
+		{"tracing.protocol", cfg.Tracing.Protocol, "http"},
+		{"tracing.insecure", cfg.Tracing.Insecure, false},
+		{"tracing.sample_rate", cfg.Tracing.SampleRate, 0.25},
+		{"idempotency.retention_hours", cfg.Idempotency.RetentionHours, 5},
+		{"coordination.enabled", cfg.Coordination.Enabled, false},
+		{"verify.worker_interval_sec", cfg.Verify.WorkerIntervalSec, 5},
+		{"verify.baseline_window_sec", cfg.Verify.BaselineWindowSec, 300},
+		{"verify.verify_window_sec", cfg.Verify.VerifyWindowSec, 120},
+		{"verify.verify_after_sec", cfg.Verify.VerifyAfterSec, 60},
+		{"security.enabled", cfg.Security.Enabled, false},
+		{"security.csp_mode", cfg.Security.CSPMode, "enforce"},
+		{"security.hsts", cfg.Security.HSTS, true},
+		{"otel_export.enabled", cfg.OTelExport.Enabled, true},
+		{"otel_export.endpoint", cfg.OTelExport.Endpoint, "http://otel:4318"},
+		{"otel_export.interval_sec", cfg.OTelExport.IntervalSec, 15},
+		{"otel_export.batch_size", cfg.OTelExport.BatchSize, 100},
+		{"otel_export.queue_size", cfg.OTelExport.QueueSize, 4},
+		{"otel_export.timeout_sec", cfg.OTelExport.TimeoutSec, 5},
+		{"ai.attachment_dir", cfg.AI.AttachmentDir, "/tmp/att"},
+		{"ai.max_attachment_bytes", cfg.AI.MaxAttachmentBytes, int64(1048576)},
+		{"ai.max_attachments_per_message", cfg.AI.MaxAttachmentsPerMessage, 2},
+		{"ai.attachment_text_bytes", cfg.AI.AttachmentTextBytes, int64(2048)},
+		{"ai.attachment_ttl_hours", cfg.AI.AttachmentTTLHours, 1},
+		{"release.dir", cfg.Release.Dir, "/tmp/rel"},
+		{"release.max_artifact_bytes", cfg.Release.MaxArtifactBytes, int64(1048576)},
+		{"release.max_manifest_bytes", cfg.Release.MaxManifestBytes, int64(2048)},
+		{"agent_release.manifest_path", cfg.AgentRelease.ManifestPath, "/etc/manifest.json"},
+		{"agent_release.manifest_url", cfg.AgentRelease.ManifestURL, "https://rel.example/m.json"},
+		{"agent_release.cache_ttl_sec", cfg.AgentRelease.CacheTTLSec, 120},
+		{"diagnosis.default_duration_sec", cfg.Diagnosis.DefaultDurationSec, 30},
+		{"diagnosis.max_duration_sec", cfg.Diagnosis.MaxDurationSec, 300},
+		{"diagnosis.max_evidence_bytes", cfg.Diagnosis.MaxEvidenceBytes, int64(1024)},
+		{"diagnosis.result_ttl_hours", cfg.Diagnosis.ResultTTLHours, 24},
+		{"diagnosis.lease_grace_sec", cfg.Diagnosis.LeaseGraceSec, 60},
+		{"diagnosis.pending_ttl_minutes", cfg.Diagnosis.PendingTTLMinutes, 20},
+		{"artifact.retention_hours", cfg.Artifact.RetentionHours, 0},
+		{"artifact.upload_grace_hours", cfg.Artifact.UploadGraceHours, 0},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %v, want %v", c.name, c.got, c.want)
+		}
+	}
+	if got := strings.Join(cfg.CORSAllowOrigins, ","); got != "https://a.example,https://b.example" {
+		t.Errorf("cors_allow_origins = %q", got)
+	}
+}
+
+// TestLoadYAMLParityDefaultsUnchanged 后补段落一个键都不写时，生效值必须与
+// 接线前逐值一致（纯 env 路径的硬缺省，零行为变化）。
+func TestLoadYAMLParityDefaultsUnchanged(t *testing.T) {
+	unsetEnvForTest(t, parityEnvKeys...)
+	cfg := loadYAMLOnly(t, yamlOnlyBase)
+	for _, c := range []struct {
+		name string
+		got  any
+		want any
+	}{
+		{"app.version", cfg.App.Version, "1.0.0"},
+		{"database.ssl_mode", cfg.Database.SSLMode, "disable"},
+		{"redis", cfg.Redis, (*RedisConfig)(nil)},
+		{"agent.tcp_require_cert", cfg.Agent.TCPRequireCert, false},
+		{"agent.token_cache_ttl_sec", cfg.Agent.TokenCacheTTLSec, 0},
+		{"auth.cookie.touch_interval_sec", cfg.Auth.Cookie.TouchIntervalSec, 60},
+		{"alert.eval_interval_sec", cfg.Alert.EvalIntervalSec, 60},
+		{"alert.autodiag_enabled", cfg.Alert.AutoDiagEnabled, false},
+		{"alert.cooldown_sec", cfg.Alert.CooldownSec, 1800},
+		{"alert.retention_days", cfg.Alert.RetentionDays, 180},
+		{"terminal.long_poll_enabled", cfg.Terminal.LongPollEnabled, false},
+		{"terminal.retention_days", cfg.Terminal.RetentionDays, 7},
+		{"terminal.idle_timeout_min", cfg.Terminal.IdleTimeoutMin, 30},
+		{"metrics.token", cfg.Metrics.Token, ""},
+		{"bpf_telemetry.retention_hours", cfg.BPFTelemetry.RetentionHours, 720},
+		{"bpf_telemetry.rollup_enabled", cfg.BPFTelemetry.RollupEnabled, true},
+		{"bpf_telemetry.rollup_5m_retention_hours", cfg.BPFTelemetry.Rollup5mRetentionHours, 2160},
+		{"event.dispatch_interval_sec", cfg.Event.DispatchIntervalSec, 5},
+		{"idempotency.retention_hours", cfg.Idempotency.RetentionHours, 24},
+		{"coordination.enabled", cfg.Coordination.Enabled, true},
+		{"verify.verify_after_sec", cfg.Verify.VerifyAfterSec, 300},
+		{"cors_allow_origins", len(cfg.CORSAllowOrigins), 0},
+		{"security.enabled", cfg.Security.Enabled, true},
+		{"security.csp_mode", cfg.Security.CSPMode, "report-only"},
+		{"tracing.insecure", cfg.Tracing.Insecure, true},
+		{"tracing.protocol", cfg.Tracing.Protocol, "grpc"},
+		{"otel_export.enabled", cfg.OTelExport.Enabled, false},
+		{"otel_export.endpoint", cfg.OTelExport.Endpoint, "http://127.0.0.1:4318"},
+		{"diagnosis.max_duration_sec", cfg.Diagnosis.MaxDurationSec, 600},
+		{"artifact.retention_hours", cfg.Artifact.RetentionHours, 168},
+		{"artifact.upload_grace_hours", cfg.Artifact.UploadGraceHours, 24},
+		{"release.dir", cfg.Release.Dir, "./data/releases"},
+		{"agent_release.cache_ttl_sec", cfg.AgentRelease.CacheTTLSec, 60},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %v, want %v（缺省被接线改动）", c.name, c.got, c.want)
+		}
+	}
+}
+
+// TestLoadYAMLParityEnvStillWins 后补段落 env 仍优先于 YAML。
+func TestLoadYAMLParityEnvStillWins(t *testing.T) {
+	unsetEnvForTest(t, parityEnvKeys...)
+	loadYAMLOnly(t, yamlOnlyBase+"otel_export:\n  interval_sec: 15\nsecurity:\n  enabled: false\n")
+	for k, v := range map[string]string{
+		"OTEL_EXPORT_INTERVAL_SEC":   "99",
+		"SECURITY_HEADERS_ENABLED":   "true",
+		"VERIFY_AFTER_SEC":           "77",
+		"DIAGNOSIS_MAX_DURATION_SEC": "123",
+	} {
+		t.Setenv(k, v)
+	}
+	if err := Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if GlobalConfig.OTelExport.IntervalSec != 99 || !GlobalConfig.Security.Enabled ||
+		GlobalConfig.Verify.VerifyAfterSec != 77 || GlobalConfig.Diagnosis.MaxDurationSec != 123 {
+		t.Fatalf("env 未覆盖 YAML: otel=%d security=%v verify_after=%d diag_max=%d",
+			GlobalConfig.OTelExport.IntervalSec, GlobalConfig.Security.Enabled,
+			GlobalConfig.Verify.VerifyAfterSec, GlobalConfig.Diagnosis.MaxDurationSec)
+	}
+}
+
+// TestParityEnvKeysStillReadFromEnv 源码级守护：后补段落对应的每个 env 键
+// 必须仍由 env 访问器读取。接线 YAML 缺省时最容易犯的错是把
+// `config.GetIntWithDefault("KEY", 缺省)` 整个换成裸的 YAML 取值表达式——
+// YAML 生效了，env 反而失效（本测试就是在这个错误被既有用例抓住之后加的）。
+func TestParityEnvKeysStillReadFromEnv(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "config.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse config.go: %v", err)
+	}
+	accessors := map[string]bool{
+		"Get": true, "GetIntWithDefault": true, "GetStringWithDefault": true,
+		"GetBool": true, "parseBoolDefault": true, "parseInt64Default": true,
+		"parseFloatDefault": true, "splitCSVDefault": true,
+		"Getenv": true, // 文档别名（DATABASE_SSL_MODE / SSL_MODE 等）直接读进程 env
+	}
+	read := map[string]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		var name string
+		switch fn := call.Fun.(type) {
+		case *ast.SelectorExpr:
+			name = fn.Sel.Name
+		case *ast.Ident:
+			name = fn.Name
+		}
+		if !accessors[name] || len(call.Args) == 0 {
+			return true
+		}
+		if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			read[lit.Value[1:len(lit.Value)-1]] = true // BasicLit 含首尾引号
+		}
+		return true
+	})
+	var missing []string
+	for _, k := range parityEnvKeys {
+		if !read[k] {
+			missing = append(missing, k)
+		}
+	}
+	if len(missing) > 0 {
+		t.Fatalf("这些 env 键在 config.go 里已不被任何 env 访问器读取（env 覆盖失效）：\n  %s",
+			strings.Join(missing, "\n  "))
 	}
 }

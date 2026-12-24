@@ -867,35 +867,39 @@ func anyConfigFileExists(env string) bool {
 func Load() (*Config, error) {
 	// 每次加载都从硬默认出发，再叠加本次 YAML：多次 Load 互不渗透。
 	fileDefaults = pristineFileDefaults
+	// fc 是本次实际加载的 YAML（候选文件缺失时为零值）。存量段落经
+	// applyFileDefaults 写入 fileDefaults 缺省底；后补段落（fileConfig 尾部）
+	// 在下方直接读 fc。
+	var fc fileConfig
 	// 本地 YAML 底：显式 CONFIG_PATH 缺失/不可读即报错（issue #133）；
 	// 未设置时走 etc/ 约定，候选文件缺失仍视为可选。
 	if path := config.Get("CONFIG_PATH"); path != "" {
 		if _, err := os.Stat(path); err != nil {
 			return nil, fmt.Errorf("config: CONFIG_PATH=%s 不可读: %w（显式指定即要求存在，请检查挂载/路径）", path, err)
 		}
-		var fileCfg fileConfig
 		// 严格模式（issue #127）：fileConfig 已覆盖随仓分发的全部配置键
 		// （etc/、deploy ConfigMap、样例），未知键直接拒载——拼错的键不再
 		// 静默失效。
-		if err := config.LoadFile(path, &fileCfg, config.WithStrict()); err != nil {
+		if err := config.LoadFile(path, &fc, config.WithStrict()); err != nil {
 			return nil, fmt.Errorf("load config file %s: %w", path, err)
 		}
-		applyFileDefaults(&fileCfg)
+		applyFileDefaults(&fc)
 	} else {
 		env := strings.TrimSpace(config.Get("CONFIG_ENV"))
 		if env == "" {
 			env = "local"
 		}
 		// 严格模式（issue #127）：同上，未知键直接拒载。
-		fileCfg, err := config.LoadBootstrap[fileConfig](env, config.WithStrict())
+		loaded, err := config.LoadBootstrap[fileConfig](env, config.WithStrict())
 		if err != nil {
 			// 仅当所有候选文件都不存在时才视为可选（纯 env 部署）；
 			// 文件存在但解析失败必须启动即报错，不能静默降级。
 			if anyConfigFileExists(env) {
 				return nil, fmt.Errorf("load config file for env %s: %w", env, err)
 			}
-		} else {
-			applyFileDefaults(fileCfg)
+		} else if loaded != nil {
+			fc = *loaded
+			applyFileDefaults(&fc)
 		}
 	}
 
@@ -914,12 +918,15 @@ func Load() (*Config, error) {
 		staticInstances = fileDefaults.nnsStatic
 	}
 
-	// 存储层降采样开关（issue #44）：缺省开启，env 可显式关闭。
-	rollupEnabled := true
-	if v, ok := config.GetBool("BPF_ROLLUP_ENABLED"); ok {
-		rollupEnabled = v
-	}
+	// 存储层降采样开关（issue #44）：缺省开启，env 或 YAML
+	// bpf_telemetry.rollup_enabled: false 均可显式关闭。
+	rollupEnabled := parseBoolDefault("BPF_ROLLUP_ENABLED", yamlBool(fc.BPFTelemetry.RollupEnabled, true))
 
+	// YAML redis 段缺失时 db 取 0（与原 env 缺省一致）。
+	var redisDB int
+	if fc.Redis != nil {
+		redisDB = fc.Redis.DB
+	}
 	cfg := &Config{
 		Server: ServerConfig{
 			Host: config.GetStringWithDefault("SERVER_HOST", fileDefaults.serverHost),
@@ -962,7 +969,7 @@ func Load() (*Config, error) {
 			User:     config.GetStringWithDefault("DB_USER", fileDefaults.dbUser),
 			Password: config.GetStringWithDefault("DB_PASSWORD", fileDefaults.dbPassword),
 			DBName:   config.GetStringWithDefault("DB_NAME", fileDefaults.dbName),
-			SSLMode:  config.GetStringWithDefault("DB_SSL_MODE", "disable"),
+			SSLMode:  config.GetStringWithDefault("DB_SSL_MODE", yamlString(fc.Database.SSLMode, "disable")),
 		},
 		Log: LogConfig{
 			Level:      config.GetStringWithDefault("LOG_LEVEL", fileDefaults.logLevel),
@@ -974,7 +981,7 @@ func Load() (*Config, error) {
 		},
 		App: AppConfig{
 			Name:    config.GetStringWithDefault("APP_NAME", fileDefaults.appName),
-			Version: config.GetStringWithDefault("APP_VERSION", "1.0.0"),
+			Version: config.GetStringWithDefault("APP_VERSION", yamlString(fc.App.Version, "1.0.0")),
 		},
 		Agent: AgentConfig{
 			OfflineThresholdSec: config.GetIntWithDefault("AGENT_OFFLINE_THRESHOLD_SEC", fileDefaults.agentOfflineThresholdSec),
@@ -984,13 +991,13 @@ func Load() (*Config, error) {
 			TLSKeyFile:          config.GetStringWithDefault("AGENT_TLS_KEY_FILE", fileDefaults.agentTLSKeyFile),
 			ClientCAFile:        config.GetStringWithDefault("AGENT_CLIENT_CA_FILE", fileDefaults.agentClientCAFile),
 			RequireClientCert:   parseBoolDefault("AGENT_REQUIRE_CLIENT_CERT", fileDefaults.agentRequireClientCert),
-			TCPRequireCert:      parseBoolDefault("AGENT_TCP_REQUIRE_CERT", false),
+			TCPRequireCert:      parseBoolDefault("AGENT_TCP_REQUIRE_CERT", fc.Agent.TCPRequireCert),
 			MTLSCAFile:          config.GetStringWithDefault("AGENT_MTLS_CA_FILE", fileDefaults.agentMTLSCAFile),
 			MTLSCAKeyFile:       config.GetStringWithDefault("AGENT_MTLS_CA_KEY_FILE", fileDefaults.agentMTLSCAKeyFile),
 			MTLSCertTTLHours:    config.GetIntWithDefault("AGENT_MTLS_CERT_TTL_HOURS", fileDefaults.agentMTLSCertTTLHours),
 			TokenTTLHours:       config.GetIntWithDefault("AGENT_TOKEN_TTL_HOURS", fileDefaults.agentTokenTTLHours),
-			TokenCacheTTLSec:    config.GetIntWithDefault("AGENT_TOKEN_CACHE_TTL_SEC", 0),
-			HTTPMaxBodyBytes:    parseInt64Default("AGENT_HTTP_MAX_BODY_BYTES", 0),
+			TokenCacheTTLSec:    config.GetIntWithDefault("AGENT_TOKEN_CACHE_TTL_SEC", fc.Agent.TokenCacheTTLSec),
+			HTTPMaxBodyBytes:    parseInt64Default("AGENT_HTTP_MAX_BODY_BYTES", fc.Agent.HTTPMaxBodyBytes),
 		},
 		Relay: RelayConfig{
 			CertIssuanceEnabled: parseBoolDefault("RELAY_CA_ISSUE_ENABLED", fileDefaults.relayCertIssuanceEnabled),
@@ -1013,7 +1020,7 @@ func Load() (*Config, error) {
 				SameSite:         config.GetStringWithDefault("AUTH_COOKIE_SAMESITE", fileDefaults.authCookieSameSite),
 				IdleMinutes:      config.GetIntWithDefault("AUTH_COOKIE_IDLE_MINUTES", fileDefaults.authCookieIdleMinutes),
 				MaxHours:         config.GetIntWithDefault("AUTH_COOKIE_MAX_HOURS", fileDefaults.authCookieMaxHours),
-				TouchIntervalSec: config.GetIntWithDefault("AUTH_SESSION_TOUCH_INTERVAL_SEC", 60),
+				TouchIntervalSec: config.GetIntWithDefault("AUTH_SESSION_TOUCH_INTERVAL_SEC", yamlInt(fc.Auth.Cookie.TouchIntervalSec, 60)),
 				CSRFEnabled:      parseBoolDefault("AUTH_COOKIE_CSRF_ENABLED", fileDefaults.authCookieCSRFEnabled),
 				CSRFExemptPaths:  splitCSVDefault("AUTH_COOKIE_CSRF_EXEMPT", fileDefaults.authCookieCSRFExempt),
 			},
@@ -1051,13 +1058,13 @@ func Load() (*Config, error) {
 			Root:             config.GetStringWithDefault("ARTIFACT_ROOT", fileDefaults.artifactRoot),
 			MaxBytes:         parseInt64Default("ARTIFACT_MAX_BYTES", fileDefaults.artifactMaxBytes),
 			ChunkBytes:       parseInt64Default("ARTIFACT_CHUNK_BYTES", fileDefaults.artifactChunkBytes),
-			RetentionHours:   config.GetIntWithDefault("ARTIFACT_RETENTION_HOURS", 168),
-			UploadGraceHours: config.GetIntWithDefault("ARTIFACT_UPLOAD_GRACE_HOURS", 24),
+			RetentionHours:   config.GetIntWithDefault("ARTIFACT_RETENTION_HOURS", yamlInt(fc.Artifact.RetentionHours, 168)),
+			UploadGraceHours: config.GetIntWithDefault("ARTIFACT_UPLOAD_GRACE_HOURS", yamlInt(fc.Artifact.UploadGraceHours, 24)),
 		},
 		Release: ReleaseConfig{
-			Dir:              config.GetStringWithDefault("RELEASE_DIR", "./data/releases"),
-			MaxArtifactBytes: parseInt64Default("RELEASE_MAX_ARTIFACT_BYTES", 512<<20),
-			MaxManifestBytes: parseInt64Default("RELEASE_MAX_MANIFEST_BYTES", 1<<20),
+			Dir:              config.GetStringWithDefault("RELEASE_DIR", yamlString(fc.Release.Dir, "./data/releases")),
+			MaxArtifactBytes: parseInt64Default("RELEASE_MAX_ARTIFACT_BYTES", yamlInt64NonZero(fc.Release.MaxArtifactBytes, 512<<20)),
+			MaxManifestBytes: parseInt64Default("RELEASE_MAX_MANIFEST_BYTES", yamlInt64NonZero(fc.Release.MaxManifestBytes, 1<<20)),
 		},
 		Command: CommandConfig{
 			DefaultTimeoutSec: config.GetIntWithDefault("COMMAND_DEFAULT_TIMEOUT_SEC", fileDefaults.commandDefaultTimeoutSec),
@@ -1074,82 +1081,82 @@ func Load() (*Config, error) {
 		// 原常量一致（7 天 / 30 分钟），只是把常量做成配置；会话鉴权缺省
 		// 收紧为属主口径（TERMINAL_LEGACY_AUTHZ=true 显式回退）。
 		Terminal: TerminalConfig{
-			LongPollEnabled: parseBoolDefault("TERMINAL_LONG_POLL_ENABLED", false),
-			RetentionDays:   config.GetIntWithDefault("TERMINAL_RETENTION_DAYS", 7),
-			IdleTimeoutMin:  config.GetIntWithDefault("TERMINAL_IDLE_TIMEOUT_MIN", 30),
-			LegacyAuthz:     parseBoolDefault("TERMINAL_LEGACY_AUTHZ", false),
+			LongPollEnabled: parseBoolDefault("TERMINAL_LONG_POLL_ENABLED", fc.Terminal.LongPollEnabled),
+			RetentionDays:   config.GetIntWithDefault("TERMINAL_RETENTION_DAYS", yamlIntNonZero(fc.Terminal.RetentionDays, 7)),
+			IdleTimeoutMin:  config.GetIntWithDefault("TERMINAL_IDLE_TIMEOUT_MIN", yamlIntNonZero(fc.Terminal.IdleTimeoutMin, 30)),
+			LegacyAuthz:     parseBoolDefault("TERMINAL_LEGACY_AUTHZ", fc.Terminal.LegacyAuthz),
 		},
 		// issue #66：/metrics 抓取令牌，缺省空 = 端点关闭。
 		Metrics: MetricsConfig{
-			Token: config.Get("METRICS_TOKEN"),
+			Token: config.GetStringWithDefault("METRICS_TOKEN", fc.Metrics.Token),
 		},
 		PluginData: PluginDataConfig{
 			RetentionHours:  config.GetIntWithDefault("PLUGIN_DATA_RETENTION_HOURS", fileDefaults.pluginDataRetentionHours),
 			MaxPayloadBytes: parseInt64Default("PLUGIN_DATA_MAX_BYTES", fileDefaults.pluginDataMaxBytes),
 		},
 		BPFTelemetry: BPFTelemetryConfig{
-			HistoryWindowHours:     config.GetIntWithDefault("BPF_HISTORY_WINDOW_HOURS", 24),
-			RetentionHours:         config.GetIntWithDefault("BPF_RETENTION_HOURS", 720),
-			MaxItemsPerPayload:     config.GetIntWithDefault("BPF_MAX_ITEMS_PER_PAYLOAD", 1000),
+			HistoryWindowHours:     config.GetIntWithDefault("BPF_HISTORY_WINDOW_HOURS", yamlIntNonZero(fc.BPFTelemetry.HistoryWindowHours, 24)),
+			RetentionHours:         config.GetIntWithDefault("BPF_RETENTION_HOURS", yamlInt(fc.BPFTelemetry.RetentionHours, 720)),
+			MaxItemsPerPayload:     config.GetIntWithDefault("BPF_MAX_ITEMS_PER_PAYLOAD", yamlIntNonZero(fc.BPFTelemetry.MaxItemsPerPayload, 1000)),
 			RollupEnabled:          rollupEnabled,
-			Rollup1mRetentionHours: config.GetIntWithDefault("BPF_ROLLUP_1M_RETENTION_HOURS", 720),
-			Rollup5mRetentionHours: config.GetIntWithDefault("BPF_ROLLUP_5M_RETENTION_HOURS", 2160),
-			Rollup1hRetentionHours: config.GetIntWithDefault("BPF_ROLLUP_1H_RETENTION_HOURS", 4320),
+			Rollup1mRetentionHours: config.GetIntWithDefault("BPF_ROLLUP_1M_RETENTION_HOURS", yamlInt(fc.BPFTelemetry.Rollup1mRetentionHours, 720)),
+			Rollup5mRetentionHours: config.GetIntWithDefault("BPF_ROLLUP_5M_RETENTION_HOURS", yamlInt(fc.BPFTelemetry.Rollup5mRetentionHours, 2160)),
+			Rollup1hRetentionHours: config.GetIntWithDefault("BPF_ROLLUP_1H_RETENTION_HOURS", yamlInt(fc.BPFTelemetry.Rollup1hRetentionHours, 4320)),
 		},
 		Audit: AuditConfig{
 			ReadEnabled:   parseBoolDefault("AUDIT_READ_ENABLED", fileDefaults.auditReadEnabled),
 			RetentionDays: config.GetIntWithDefault("AUDIT_RETENTION_DAYS", fileDefaults.auditRetentionDays),
 		},
 		Event: EventConfig{
-			DispatchIntervalSec:   config.GetIntWithDefault("EVENT_DISPATCH_INTERVAL_SEC", 5),
-			MaxAttempts:           config.GetIntWithDefault("EVENT_MAX_ATTEMPTS", 8),
-			RetryBaseSec:          config.GetIntWithDefault("EVENT_RETRY_BASE_SEC", 5),
-			WebhookTimeoutSec:     config.GetIntWithDefault("EVENT_WEBHOOK_TIMEOUT_SEC", 10),
-			AgentWatchIntervalSec: config.GetIntWithDefault("EVENT_AGENT_WATCH_INTERVAL_SEC", 30),
-			TaskWatchIntervalSec:  config.GetIntWithDefault("EVENT_TASK_WATCH_INTERVAL_SEC", 15),
+			DispatchIntervalSec:   config.GetIntWithDefault("EVENT_DISPATCH_INTERVAL_SEC", yamlIntNonZero(fc.Event.DispatchIntervalSec, 5)),
+			MaxAttempts:           config.GetIntWithDefault("EVENT_MAX_ATTEMPTS", yamlIntNonZero(fc.Event.MaxAttempts, 8)),
+			RetryBaseSec:          config.GetIntWithDefault("EVENT_RETRY_BASE_SEC", yamlIntNonZero(fc.Event.RetryBaseSec, 5)),
+			WebhookTimeoutSec:     config.GetIntWithDefault("EVENT_WEBHOOK_TIMEOUT_SEC", yamlIntNonZero(fc.Event.WebhookTimeoutSec, 10)),
+			AgentWatchIntervalSec: config.GetIntWithDefault("EVENT_AGENT_WATCH_INTERVAL_SEC", yamlIntNonZero(fc.Event.AgentWatchIntervalSec, 30)),
+			TaskWatchIntervalSec:  config.GetIntWithDefault("EVENT_TASK_WATCH_INTERVAL_SEC", yamlIntNonZero(fc.Event.TaskWatchIntervalSec, 15)),
 		},
 		Idempotency: IdempotencyConfig{
-			RetentionHours: config.GetIntWithDefault("IDEMPOTENCY_RETENTION_HOURS", 24),
+			RetentionHours: config.GetIntWithDefault("IDEMPOTENCY_RETENTION_HOURS", yamlIntNonZero(fc.Idempotency.RetentionHours, 24)),
 		},
 		Coordination: CoordinationConfig{
-			Enabled: parseBoolDefault("COORDINATION_ENABLED", true),
+			Enabled: parseBoolDefault("COORDINATION_ENABLED", yamlBool(fc.Coordination.Enabled, true)),
 		},
 		Verify: VerifyConfig{
-			WorkerIntervalSec: config.GetIntWithDefault("VERIFY_WORKER_INTERVAL_SEC", 15),
-			BaselineWindowSec: config.GetIntWithDefault("VERIFY_BASELINE_WINDOW_SEC", 600),
-			VerifyWindowSec:   config.GetIntWithDefault("VERIFY_WINDOW_SEC", 600),
-			VerifyAfterSec:    config.GetIntWithDefault("VERIFY_AFTER_SEC", 300),
+			WorkerIntervalSec: config.GetIntWithDefault("VERIFY_WORKER_INTERVAL_SEC", yamlIntNonZero(fc.Verify.WorkerIntervalSec, 15)),
+			BaselineWindowSec: config.GetIntWithDefault("VERIFY_BASELINE_WINDOW_SEC", yamlIntNonZero(fc.Verify.BaselineWindowSec, 600)),
+			VerifyWindowSec:   config.GetIntWithDefault("VERIFY_WINDOW_SEC", yamlIntNonZero(fc.Verify.VerifyWindowSec, 600)),
+			VerifyAfterSec:    config.GetIntWithDefault("VERIFY_AFTER_SEC", yamlIntNonZero(fc.Verify.VerifyAfterSec, 300)),
 		},
 		ShutdownTimeout:  config.ParseDuration(config.Get("SHUTDOWN_TIMEOUT"), 10*time.Second),
-		CORSAllowOrigins: splitCSV(config.Get("CORS_ALLOW_ORIGINS")),
+		CORSAllowOrigins: splitCSVDefault("CORS_ALLOW_ORIGINS", strings.Join(fc.CORSAllowOrigins, ",")),
 		// issue #73：安全头缺省开启、CSP 先 Report-Only 观察。
 		Security: SecurityConfig{
-			Enabled: parseBoolDefault("SECURITY_HEADERS_ENABLED", true),
-			CSPMode: config.GetStringWithDefault("SECURITY_CSP_MODE", "report-only"),
-			HSTS:    parseBoolDefault("SECURITY_HSTS_ENABLED", false),
+			Enabled: parseBoolDefault("SECURITY_HEADERS_ENABLED", yamlBool(fc.Security.Enabled, true)),
+			CSPMode: config.GetStringWithDefault("SECURITY_CSP_MODE", yamlString(fc.Security.CSPMode, "report-only")),
+			HSTS:    parseBoolDefault("SECURITY_HSTS_ENABLED", fc.Security.HSTS),
 		},
 		Tracing: TracingConfig{
-			Endpoint:   config.Get("TRACING_ENDPOINT"),
-			Protocol:   config.GetStringWithDefault("TRACING_PROTOCOL", "grpc"),
-			Insecure:   parseBoolDefault("TRACING_INSECURE", true),
-			SampleRate: parseFloatDefault("TRACING_SAMPLE_RATE", 1.0),
+			Endpoint:   config.GetStringWithDefault("TRACING_ENDPOINT", strings.TrimSpace(fc.Tracing.Endpoint)),
+			Protocol:   config.GetStringWithDefault("TRACING_PROTOCOL", yamlString(fc.Tracing.Protocol, "grpc")),
+			Insecure:   parseBoolDefault("TRACING_INSECURE", yamlBool(fc.Tracing.Insecure, true)),
+			SampleRate: parseFloatDefault("TRACING_SAMPLE_RATE", yamlFloatNonZero(fc.Tracing.SampleRate, 1.0)),
 		},
 		// OTel 语义导出（issue #39）：缺省关闭（Enabled=false），显式
 		// OTEL_EXPORT_ENABLED=true 才生效。
 		OTelExport: OTelExportConfig{
-			Enabled:     parseBoolDefault("OTEL_EXPORT_ENABLED", false),
-			Endpoint:    config.GetStringWithDefault("OTEL_EXPORT_ENDPOINT", "http://127.0.0.1:4318"),
-			IntervalSec: config.GetIntWithDefault("OTEL_EXPORT_INTERVAL_SEC", 30),
-			BatchSize:   config.GetIntWithDefault("OTEL_EXPORT_BATCH_SIZE", 500),
-			QueueSize:   config.GetIntWithDefault("OTEL_EXPORT_QUEUE_SIZE", 8),
-			TimeoutSec:  config.GetIntWithDefault("OTEL_EXPORT_TIMEOUT_SEC", 10),
+			Enabled:     parseBoolDefault("OTEL_EXPORT_ENABLED", fc.OTelExport.Enabled),
+			Endpoint:    config.GetStringWithDefault("OTEL_EXPORT_ENDPOINT", yamlString(fc.OTelExport.Endpoint, "http://127.0.0.1:4318")),
+			IntervalSec: config.GetIntWithDefault("OTEL_EXPORT_INTERVAL_SEC", yamlIntNonZero(fc.OTelExport.IntervalSec, 30)),
+			BatchSize:   config.GetIntWithDefault("OTEL_EXPORT_BATCH_SIZE", yamlIntNonZero(fc.OTelExport.BatchSize, 500)),
+			QueueSize:   config.GetIntWithDefault("OTEL_EXPORT_QUEUE_SIZE", yamlIntNonZero(fc.OTelExport.QueueSize, 8)),
+			TimeoutSec:  config.GetIntWithDefault("OTEL_EXPORT_TIMEOUT_SEC", yamlIntNonZero(fc.OTelExport.TimeoutSec, 10)),
 		},
 		AI: AIConfig{
-			AttachmentDir:            config.GetStringWithDefault("AI_ATTACHMENT_DIR", "./data/ai-attachments"),
-			MaxAttachmentBytes:       parseInt64Default("AI_MAX_ATTACHMENT_BYTES", 20<<20),
-			MaxAttachmentsPerMessage: config.GetIntWithDefault("AI_MAX_ATTACHMENTS", 5),
-			AttachmentTextBytes:      parseInt64Default("AI_ATTACHMENT_TEXT_BYTES", 64<<10),
-			AttachmentTTLHours:       config.GetIntWithDefault("AI_ATTACHMENT_TTL_HOURS", 24),
+			AttachmentDir:            config.GetStringWithDefault("AI_ATTACHMENT_DIR", yamlString(fc.AI.AttachmentDir, "./data/ai-attachments")),
+			MaxAttachmentBytes:       parseInt64Default("AI_MAX_ATTACHMENT_BYTES", yamlInt64NonZero(fc.AI.MaxAttachmentBytes, 20<<20)),
+			MaxAttachmentsPerMessage: config.GetIntWithDefault("AI_MAX_ATTACHMENTS", yamlIntNonZero(fc.AI.MaxAttachmentsPerMessage, 5)),
+			AttachmentTextBytes:      parseInt64Default("AI_ATTACHMENT_TEXT_BYTES", yamlInt64NonZero(fc.AI.AttachmentTextBytes, 64<<10)),
+			AttachmentTTLHours:       config.GetIntWithDefault("AI_ATTACHMENT_TTL_HOURS", yamlIntNonZero(fc.AI.AttachmentTTLHours, 24)),
 		},
 		AIService: AIServiceConfig{
 			BaseURL:    strings.TrimRight(config.GetStringWithDefault("AI_SERVICE_BASE_URL", fileDefaults.aiServiceBaseURL), "/"),
@@ -1158,25 +1165,25 @@ func Load() (*Config, error) {
 			Model:      config.GetStringWithDefault("AI_SERVICE_MODEL", fileDefaults.aiServiceModel),
 		},
 		Diagnosis: DiagnosisConfig{
-			DefaultDurationSec: config.GetIntWithDefault("DIAGNOSIS_DEFAULT_DURATION_SEC", 60),
-			MaxDurationSec:     config.GetIntWithDefault("DIAGNOSIS_MAX_DURATION_SEC", 600),
-			MaxEvidenceBytes:   parseInt64Default("DIAGNOSIS_MAX_EVIDENCE_BYTES", 256<<10),
-			ResultTTLHours:     config.GetIntWithDefault("DIAGNOSIS_RESULT_TTL_HOURS", 72),
-			LeaseGraceSec:      config.GetIntWithDefault("DIAGNOSIS_LEASE_GRACE_SEC", 120),
-			PendingTTLMinutes:  config.GetIntWithDefault("DIAGNOSIS_PENDING_TTL_MINUTES", 60),
+			DefaultDurationSec: config.GetIntWithDefault("DIAGNOSIS_DEFAULT_DURATION_SEC", yamlIntNonZero(fc.Diagnosis.DefaultDurationSec, 60)),
+			MaxDurationSec:     config.GetIntWithDefault("DIAGNOSIS_MAX_DURATION_SEC", yamlIntNonZero(fc.Diagnosis.MaxDurationSec, 600)),
+			MaxEvidenceBytes:   parseInt64Default("DIAGNOSIS_MAX_EVIDENCE_BYTES", yamlInt64NonZero(fc.Diagnosis.MaxEvidenceBytes, 256<<10)),
+			ResultTTLHours:     config.GetIntWithDefault("DIAGNOSIS_RESULT_TTL_HOURS", yamlIntNonZero(fc.Diagnosis.ResultTTLHours, 72)),
+			LeaseGraceSec:      config.GetIntWithDefault("DIAGNOSIS_LEASE_GRACE_SEC", yamlIntNonZero(fc.Diagnosis.LeaseGraceSec, 120)),
+			PendingTTLMinutes:  config.GetIntWithDefault("DIAGNOSIS_PENDING_TTL_MINUTES", yamlIntNonZero(fc.Diagnosis.PendingTTLMinutes, 60)),
 		},
 		Alert: AlertConfig{
-			EvalIntervalSec:   config.GetIntWithDefault("ALERT_EVAL_INTERVAL_SEC", 60),
-			AutoDiagEnabled:   parseBoolDefault("ALERT_AUTODIAG_ENABLED", false),
-			CooldownSec:       config.GetIntWithDefault("ALERT_COOLDOWN_SEC", 1800),
-			NodeConcurrency:   config.GetIntWithDefault("ALERT_NODE_CONCURRENCY", 1),
-			GlobalConcurrency: config.GetIntWithDefault("ALERT_GLOBAL_CONCURRENCY", 10),
-			WebhookURL:        strings.TrimRight(config.Get("ALERT_WEBHOOK_URL"), " "),
-			WebhookTimeoutSec: config.GetIntWithDefault("ALERT_WEBHOOK_TIMEOUT_SEC", 10),
-			RetentionDays:     config.GetIntWithDefault("ALERT_RETENTION_DAYS", 180),
-			InboundToken:      strings.TrimSpace(config.Get("ALERT_INBOUND_TOKEN")),
-			InboundAutoDiag:   parseBoolDefault("ALERT_INBOUND_AUTODIAG", false),
-			InboundProjectID:  uint64(config.GetIntWithDefault("ALERT_INBOUND_PROJECT_ID", 0)),
+			EvalIntervalSec:   config.GetIntWithDefault("ALERT_EVAL_INTERVAL_SEC", yamlIntNonZero(fc.Alert.EvalIntervalSec, 60)),
+			AutoDiagEnabled:   parseBoolDefault("ALERT_AUTODIAG_ENABLED", fc.Alert.AutoDiagEnabled),
+			CooldownSec:       config.GetIntWithDefault("ALERT_COOLDOWN_SEC", yamlIntNonZero(fc.Alert.CooldownSec, 1800)),
+			NodeConcurrency:   config.GetIntWithDefault("ALERT_NODE_CONCURRENCY", yamlIntNonZero(fc.Alert.NodeConcurrency, 1)),
+			GlobalConcurrency: config.GetIntWithDefault("ALERT_GLOBAL_CONCURRENCY", yamlIntNonZero(fc.Alert.GlobalConcurrency, 10)),
+			WebhookURL:        strings.TrimRight(config.GetStringWithDefault("ALERT_WEBHOOK_URL", fc.Alert.WebhookURL), " "),
+			WebhookTimeoutSec: config.GetIntWithDefault("ALERT_WEBHOOK_TIMEOUT_SEC", yamlIntNonZero(fc.Alert.WebhookTimeoutSec, 10)),
+			RetentionDays:     config.GetIntWithDefault("ALERT_RETENTION_DAYS", yamlInt(fc.Alert.RetentionDays, 180)),
+			InboundToken:      strings.TrimSpace(config.GetStringWithDefault("ALERT_INBOUND_TOKEN", fc.Alert.InboundToken)),
+			InboundAutoDiag:   parseBoolDefault("ALERT_INBOUND_AUTODIAG", fc.Alert.InboundAutoDiag),
+			InboundProjectID:  uint64(config.GetIntWithDefault("ALERT_INBOUND_PROJECT_ID", int(fc.Alert.InboundProjectID))),
 		},
 		Vuln: VulnConfig{
 			ScanEnabled:         parseBoolDefault("VULN_SCAN_ENABLED", fileDefaults.vulnScanEnabled),
@@ -1202,9 +1209,9 @@ func Load() (*Config, error) {
 			Password: config.GetStringWithDefault("CLICKHOUSE_PASSWORD", fileDefaults.clickhousePassword),
 		},
 		AgentRelease: AgentReleaseConfig{
-			ManifestPath: strings.TrimSpace(config.Get("AGENT_RELEASE_MANIFEST_PATH")),
-			ManifestURL:  strings.TrimSpace(config.Get("AGENT_RELEASE_MANIFEST_URL")),
-			CacheTTLSec:  config.GetIntWithDefault("AGENT_RELEASE_CACHE_TTL_SEC", 60),
+			ManifestPath: strings.TrimSpace(config.GetStringWithDefault("AGENT_RELEASE_MANIFEST_PATH", fc.AgentRelease.ManifestPath)),
+			ManifestURL:  strings.TrimSpace(config.GetStringWithDefault("AGENT_RELEASE_MANIFEST_URL", fc.AgentRelease.ManifestURL)),
+			CacheTTLSec:  config.GetIntWithDefault("AGENT_RELEASE_CACHE_TTL_SEC", yamlIntNonZero(fc.AgentRelease.CacheTTLSec, 60)),
 		},
 		Nacos: NacosConfig{
 			// 配置面开关与 dataId（issue #21）：缺省关闭 = 零行为变化。
@@ -1257,7 +1264,7 @@ func Load() (*Config, error) {
 			Host:     host,
 			Port:     port,
 			Password: config.GetStringWithDefault("REDIS_PASSWORD", fileDefaults.redisPassword),
-			DB:       config.GetIntWithDefault("REDIS_DB", 0),
+			DB:       config.GetIntWithDefault("REDIS_DB", redisDB),
 		}
 	}
 
@@ -1359,11 +1366,13 @@ type fileConfig struct {
 		User     string `yaml:"user"`
 		Password string `yaml:"password"`
 		DBName   string `yaml:"db_name"`
+		SSLMode  string `yaml:"ssl_mode"`
 	} `yaml:"database"`
 	Redis *struct {
 		Host     string `yaml:"host"`
 		Port     int    `yaml:"port"`
 		Password string `yaml:"password"`
+		DB       int    `yaml:"db"`
 	} `yaml:"redis"`
 	Log struct {
 		Level string `yaml:"level"`
@@ -1392,6 +1401,11 @@ type fileConfig struct {
 		MTLSCAKeyFile       string `yaml:"mtls_ca_key_file"`
 		MTLSCertTTLHours    int    `yaml:"mtls_cert_ttl_hours"`
 		TokenTTLHours       int    `yaml:"token_ttl_hours"`
+		// TCPRequireCert / TokenCacheTTLSec / HTTPMaxBodyBytes：缺省即零值，
+		// 直接以零值承接（0 = 不强制 / 不缓存 / 沿用全局上限）。
+		TCPRequireCert   bool  `yaml:"tcp_require_cert"`
+		TokenCacheTTLSec int   `yaml:"token_cache_ttl_sec"`
+		HTTPMaxBodyBytes int64 `yaml:"http_max_body_bytes"`
 	} `yaml:"agent"`
 	Relay struct {
 		CertIssuanceEnabled bool `yaml:"cert_issuance_enabled"`
@@ -1409,13 +1423,16 @@ type fileConfig struct {
 		LoginLockoutWindowMinutes   int    `yaml:"login_lockout_window_minutes"`
 		LoginLockoutDurationMinutes int    `yaml:"login_lockout_duration_minutes"`
 		Cookie                      struct {
-			Enabled         bool     `yaml:"enabled"`
-			SecureMode      string   `yaml:"secure"`
-			SameSite        string   `yaml:"same_site"`
-			IdleMinutes     int      `yaml:"idle_minutes"`
-			MaxHours        int      `yaml:"max_hours"`
-			CSRFEnabled     *bool    `yaml:"csrf_enabled"`
-			CSRFExemptPaths []string `yaml:"csrf_exempt_paths"`
+			Enabled     bool   `yaml:"enabled"`
+			SecureMode  string `yaml:"secure"`
+			SameSite    string `yaml:"same_site"`
+			IdleMinutes int    `yaml:"idle_minutes"`
+			MaxHours    int    `yaml:"max_hours"`
+			// TouchIntervalSec 三态指针：nil = 未配置（硬缺省 60），显式 <=0 =
+			// 每请求续期的旧行为。
+			TouchIntervalSec *int     `yaml:"touch_interval_sec"`
+			CSRFEnabled      *bool    `yaml:"csrf_enabled"`
+			CSRFExemptPaths  []string `yaml:"csrf_exempt_paths"`
 		} `yaml:"cookie"`
 		OIDC struct {
 			Enabled               bool     `yaml:"enabled"`
@@ -1480,6 +1497,9 @@ type fileConfig struct {
 		Root       string `yaml:"root"`
 		MaxBytes   int64  `yaml:"max_bytes"`
 		ChunkBytes int64  `yaml:"chunk_bytes"`
+		// RetentionHours / UploadGraceHours 三态指针：显式 0 = 不自动清理。
+		RetentionHours   *int `yaml:"retention_hours"`
+		UploadGraceHours *int `yaml:"upload_grace_hours"`
 	} `yaml:"artifact"`
 	ClickHouse struct {
 		URL      string `yaml:"url"`
@@ -1509,6 +1529,111 @@ type fileConfig struct {
 		TimeoutSec int    `yaml:"timeout_sec"`
 		Model      string `yaml:"model"`
 	} `yaml:"ai_service"`
+
+	// ---- 以下段落由 Load 直接读「本次 YAML」（不经 fileDefaults 全局）----
+	// 键面与 Config 的 yaml 标签逐键一致（TestFileConfigCoversConfigYAMLKeys
+	// 守护）。此前这些段落只能走 env：本地 YAML 写了要么被静默忽略，要么被
+	// 严格解码拒载。0 是合法值的键用指针区分「未配置」与「显式 0」（#147）；
+	// 缺省为 true 的开关用 *bool 才能被显式关闭。
+	Alert struct {
+		EvalIntervalSec   int    `yaml:"eval_interval_sec"`
+		AutoDiagEnabled   bool   `yaml:"autodiag_enabled"`
+		CooldownSec       int    `yaml:"cooldown_sec"`
+		NodeConcurrency   int    `yaml:"node_concurrency"`
+		GlobalConcurrency int    `yaml:"global_concurrency"`
+		WebhookURL        string `yaml:"webhook_url"`
+		WebhookTimeoutSec int    `yaml:"webhook_timeout_sec"`
+		// RetentionDays 0 = 不自动清理。
+		RetentionDays    *int   `yaml:"retention_days"`
+		InboundToken     string `yaml:"inbound_token"`
+		InboundAutoDiag  bool   `yaml:"inbound_autodiag"`
+		InboundProjectID uint64 `yaml:"inbound_project_id"`
+	} `yaml:"alert"`
+	Terminal struct {
+		LongPollEnabled bool `yaml:"long_poll_enabled"`
+		RetentionDays   int  `yaml:"retention_days"`
+		IdleTimeoutMin  int  `yaml:"idle_timeout_min"`
+		LegacyAuthz     bool `yaml:"legacy_authz"`
+	} `yaml:"terminal"`
+	Metrics struct {
+		Token string `yaml:"token"`
+	} `yaml:"metrics"`
+	BPFTelemetry struct {
+		HistoryWindowHours int `yaml:"history_window_hours"`
+		// RetentionHours / Rollup*RetentionHours 0 = 不自动清理；
+		// RollupEnabled 缺省 true。
+		RetentionHours         *int  `yaml:"retention_hours"`
+		MaxItemsPerPayload     int   `yaml:"max_items_per_payload"`
+		RollupEnabled          *bool `yaml:"rollup_enabled"`
+		Rollup1mRetentionHours *int  `yaml:"rollup_1m_retention_hours"`
+		Rollup5mRetentionHours *int  `yaml:"rollup_5m_retention_hours"`
+		Rollup1hRetentionHours *int  `yaml:"rollup_1h_retention_hours"`
+	} `yaml:"bpf_telemetry"`
+	Event struct {
+		DispatchIntervalSec   int `yaml:"dispatch_interval_sec"`
+		MaxAttempts           int `yaml:"max_attempts"`
+		RetryBaseSec          int `yaml:"retry_base_sec"`
+		WebhookTimeoutSec     int `yaml:"webhook_timeout_sec"`
+		AgentWatchIntervalSec int `yaml:"agent_watch_interval_sec"`
+		TaskWatchIntervalSec  int `yaml:"task_watch_interval_sec"`
+	} `yaml:"event"`
+	Tracing struct {
+		Endpoint   string  `yaml:"endpoint"`
+		Protocol   string  `yaml:"protocol"`
+		Insecure   *bool   `yaml:"insecure"` // 缺省 true
+		SampleRate float64 `yaml:"sample_rate"`
+	} `yaml:"tracing"`
+	Idempotency struct {
+		RetentionHours int `yaml:"retention_hours"`
+	} `yaml:"idempotency"`
+	Coordination struct {
+		Enabled *bool `yaml:"enabled"` // 缺省 true
+	} `yaml:"coordination"`
+	Verify struct {
+		WorkerIntervalSec int `yaml:"worker_interval_sec"`
+		BaselineWindowSec int `yaml:"baseline_window_sec"`
+		VerifyWindowSec   int `yaml:"verify_window_sec"`
+		VerifyAfterSec    int `yaml:"verify_after_sec"`
+	} `yaml:"verify"`
+	Security struct {
+		Enabled *bool  `yaml:"enabled"` // 缺省 true
+		CSPMode string `yaml:"csp_mode"`
+		HSTS    bool   `yaml:"hsts"`
+	} `yaml:"security"`
+	OTelExport struct {
+		Enabled     bool   `yaml:"enabled"`
+		Endpoint    string `yaml:"endpoint"`
+		IntervalSec int    `yaml:"interval_sec"`
+		BatchSize   int    `yaml:"batch_size"`
+		QueueSize   int    `yaml:"queue_size"`
+		TimeoutSec  int    `yaml:"timeout_sec"`
+	} `yaml:"otel_export"`
+	AI struct {
+		AttachmentDir            string `yaml:"attachment_dir"`
+		MaxAttachmentBytes       int64  `yaml:"max_attachment_bytes"`
+		MaxAttachmentsPerMessage int    `yaml:"max_attachments_per_message"`
+		AttachmentTextBytes      int64  `yaml:"attachment_text_bytes"`
+		AttachmentTTLHours       int    `yaml:"attachment_ttl_hours"`
+	} `yaml:"ai"`
+	Release struct {
+		Dir              string `yaml:"dir"`
+		MaxArtifactBytes int64  `yaml:"max_artifact_bytes"`
+		MaxManifestBytes int64  `yaml:"max_manifest_bytes"`
+	} `yaml:"release"`
+	AgentRelease struct {
+		ManifestPath string `yaml:"manifest_path"`
+		ManifestURL  string `yaml:"manifest_url"`
+		CacheTTLSec  int    `yaml:"cache_ttl_sec"`
+	} `yaml:"agent_release"`
+	Diagnosis struct {
+		DefaultDurationSec int   `yaml:"default_duration_sec"`
+		MaxDurationSec     int   `yaml:"max_duration_sec"`
+		MaxEvidenceBytes   int64 `yaml:"max_evidence_bytes"`
+		ResultTTLHours     int   `yaml:"result_ttl_hours"`
+		LeaseGraceSec      int   `yaml:"lease_grace_sec"`
+		PendingTTLMinutes  int   `yaml:"pending_ttl_minutes"`
+	} `yaml:"diagnosis"`
+	CORSAllowOrigins []string `yaml:"cors_allow_origins"`
 }
 
 type fileDefaultsType struct {
@@ -2188,4 +2313,59 @@ func parseInt64Default(key string, def int64) int64 {
 		return def
 	}
 	return v
+}
+
+// ---- YAML 缺省取值辅助（fileConfig 尾部后补段落用，#127 / #147）----
+//
+// Load 的取值次序恒为 env > 本次 YAML > 硬缺省。下面这些函数只负责
+// 「本次 YAML → 硬缺省」这一步，其返回值再作为 oekit GetXxxWithDefault 的
+// 缺省参数，所以 env 仍然优先。
+
+// yamlInt 三态整数：YAML 写了就采用（含显式 0），否则取硬缺省。只用于 0 有
+// 独立语义的键（不自动清理 / 关闭回收 / 禁用分层 / 每请求续期）。
+func yamlInt(v *int, def int) int {
+	if v != nil {
+		return *v
+	}
+	return def
+}
+
+// yamlIntNonZero 非零整数：仅用于 0 没有独立语义的键（0 与缺失等价）。
+func yamlIntNonZero(v, def int) int {
+	if v > 0 {
+		return v
+	}
+	return def
+}
+
+// yamlInt64NonZero 同 yamlIntNonZero（int64，字节上限类）。
+func yamlInt64NonZero(v, def int64) int64 {
+	if v > 0 {
+		return v
+	}
+	return def
+}
+
+// yamlString 非空字符串才覆盖。
+func yamlString(v, def string) string {
+	if v != "" {
+		return v
+	}
+	return def
+}
+
+// yamlBool 三态布尔：缺省为 true 的开关必须能被 YAML 显式写成 false。
+func yamlBool(v *bool, def bool) bool {
+	if v != nil {
+		return *v
+	}
+	return def
+}
+
+// yamlFloatNonZero 非零浮点（0 与缺失等价）。
+func yamlFloatNonZero(v, def float64) float64 {
+	if v != 0 {
+		return v
+	}
+	return def
 }

@@ -53,6 +53,19 @@ addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
   继续纯 env 启动；显式 `CONFIG_PATH` / `Init(path)` 走 `config.LoadFile`，
   **文件不存在或不可读时启动即报错**（issue #133：卷挂载失败 / 路径拼错必须
   fail-fast，不允许静默降级为默认配置）
+- **未知键直接拒载**（issue #127，`config.WithStrict()`）：拼错的键启动即报错，
+  不再静默失效
+- **本地 YAML 的键面与 `Config` 的 yaml 标签逐键一致**：`alert` / `diagnosis` /
+  `verify` / `terminal` / `event` / `tracing` / `security` / `otel_export` /
+  `bpf_telemetry` / `ai` / `release` / `agent_release` 等全部段落都可走 YAML，
+  env 仍优先。新增带 yaml 标签的 `Config` 字段时**必须同步补 `fileConfig` 并在
+  `Load` 接线**，否则严格模式下该键一写就启动失败：
+  - `TestFileConfigCoversConfigYAMLKeys`：缺键即红；
+  - `TestParityEnvKeysStillReadFromEnv`：接线时不得把 `config.GetXxxWithDefault`
+    整个换成裸的 YAML 取值（YAML 生效、env 反而失效）。
+- **0 有独立语义的键**（不自动清理 / 关闭回收 / 禁用分层 / 每请求续期）在
+  `fileConfig` 里用 `*int` 区分「未配置」与「显式 0」（issue #147）；**缺省为
+  true 的开关**用 `*bool` 才能被 YAML 显式关闭。
 - 敏感信息（密码等）应通过环境变量覆盖
 - 支持默认配置 InitWithDefault()
 
