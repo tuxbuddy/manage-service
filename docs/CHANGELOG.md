@@ -1,5 +1,27 @@
 # v1.4 更新说明（oekit / oagentkit 演进）
 
+## 升级注意：YAML 缺省层「0 值二义」修复（#147）
+
+本地 YAML 缺省层此前用零值比较判断「键是否已写」，对 **0 本身是合法值** 的
+保留/回收键两个方向都会错。自 #147 起改为三态（缺失 = 保留硬缺省，显式 0
+= 照常生效），env 仍优先于 YAML。
+
+**升级后的行为变化**：此前只要部署带了任意一份 YAML 且没写
+`metric.raw_retention_hours`（仓内全部部署配置都是这种情况），该值就被
+静默当成 `0`——指标分层（原始样本 48h + 5m/1h rollup）实际处于**禁用态**。
+修复后按文档缺省 **48 小时生效**：
+
+- 早于 48 小时的原始指标样本开始被清理（更早的数据由 rollup 汇总承载）；
+- 3d/7d 长窗口查询改走 5m/1h rollup 层。
+
+要保持升级前的全量保留行为，显式配置 `metric.raw_retention_hours: 0` 或
+环境变量 `METRIC_RAW_RETENTION_HOURS=0`。
+
+同批修复：`metric.retention_hours` / `audit.retention_days` /
+`plugin_data.retention_hours` 的显式 0（不自动清理）此前被当成没写；
+`repository.revision_keep` 缺失时被当成 0（关闭自动回收）；
+`auth.login_lockout_*` 此前仅在同文件写了 `token_ttl_hours` 时才生效。
+
 ## 主要变更
 
 ### 1. 接入 oekit 生产基线

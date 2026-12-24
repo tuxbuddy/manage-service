@@ -547,7 +547,6 @@ func chdirForConfTest(t *testing.T, dir string) {
 // issue #133：显式 CONFIG_PATH 指向不存在文件必须启动即报错（fail-fast），
 // 不允许静默降级为 env/默认值；未设置 CONFIG_PATH 时 etc/ 约定仍允许可选缺失。
 func TestLoadExplicitConfigPathMissingFailsFast(t *testing.T) {
-	resetFileDefaultsForTest(t)
 	chdirForConfTest(t, t.TempDir())
 	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "not-exist.yaml"))
 	t.Setenv("DB_DRIVER", "sqlite")
@@ -560,7 +559,6 @@ func TestLoadExplicitConfigPathMissingFailsFast(t *testing.T) {
 }
 
 func TestLoadUnsetConfigPathMissingOptional(t *testing.T) {
-	resetFileDefaultsForTest(t)
 	chdirForConfTest(t, t.TempDir())
 	t.Setenv("CONFIG_PATH", "")
 	t.Setenv("CONFIG_ENV", "missing-env")
@@ -569,14 +567,6 @@ func TestLoadUnsetConfigPathMissingOptional(t *testing.T) {
 	if err := Init(); err != nil {
 		t.Fatalf("未设 CONFIG_PATH 且候选文件缺失应视为可选: %v", err)
 	}
-}
-
-// resetFileDefaultsForTest 快照/恢复包级 fileDefaults：Init 会把 YAML 值写进
-// 全局缺省底，不隔离会泄漏到同包后续测试（如 mode=release 触发 release 校验）。
-func resetFileDefaultsForTest(t *testing.T) {
-	t.Helper()
-	old := fileDefaults
-	t.Cleanup(func() { fileDefaults = old })
 }
 
 // issue #127：fileConfig 已覆盖随仓分发的配置键，Load 开启 WithStrict()
@@ -595,7 +585,6 @@ func TestStrictLoadShippedConfigFiles(t *testing.T) {
 // issue #127：YAML-only（不设对应 env）下发的 server.mode / read_timeout /
 // write_timeout 与 log.* 必须实际生效；env 仍优先于 YAML。
 func TestLoadYAMLServerModeAndLogRotation(t *testing.T) {
-	resetFileDefaultsForTest(t)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "etc"), 0o755); err != nil {
 		t.Fatal(err)
@@ -666,7 +655,6 @@ agent:
 // issue #127 同族：VULN_REMEDIATION_ENABLED 此前在 Load 中漏接线，开关恒为
 // false；接线后 env 与 YAML 都要能驱动它。
 func TestLoadVulnRemediationEnabledWiring(t *testing.T) {
-	resetFileDefaultsForTest(t)
 	dir := t.TempDir()
 	chdirForConfTest(t, dir)
 	t.Setenv("CONFIG_PATH", "")
@@ -686,5 +674,149 @@ func TestLoadVulnRemediationEnabledWiring(t *testing.T) {
 	}
 	if !GlobalConfig.Vuln.RemediationEnabled {
 		t.Fatal("VULN_REMEDIATION_ENABLED=true 未生效")
+	}
+}
+
+// ---- YAML 缺省层「0 值二义」回归 ----
+
+// loadYAMLOnly 以给定 etc/config.yaml（纯 YAML，相关 env 全部清空）加载。
+func loadYAMLOnly(t *testing.T, yaml string) *Config {
+	t.Helper()
+	for _, k := range []string{
+		"METRIC_RETENTION_HOURS", "METRIC_RAW_RETENTION_HOURS",
+		"AUDIT_RETENTION_DAYS", "PLUGIN_DATA_RETENTION_HOURS",
+		"REPOSITORY_REVISION_KEEP",
+		"AUTH_LOGIN_LOCKOUT_THRESHOLD", "AUTH_LOGIN_LOCKOUT_WINDOW_MIN",
+		"AUTH_LOGIN_LOCKOUT_DURATION_MIN", "AUTH_TOKEN_TTL_HOURS",
+	} {
+		t.Setenv(k, "")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeEtcFile(t, dir, "config.yaml", yaml)
+	chdirForConfTest(t, dir)
+	t.Setenv("CONFIG_PATH", "")
+	t.Setenv("CONFIG_ENV", "local")
+	if err := Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	return GlobalConfig
+}
+
+const yamlOnlyBase = `database:
+  driver: sqlite
+  db_name: ./data/app.db
+app:
+  name: manage-service
+`
+
+// 键缺失时硬缺省必须保留。旧实现用 `>= 0` 判断「已设置」：键缺失解出
+// 的 0 也满足条件，任何不带这两个键的 YAML 都会把缺省静默覆盖成 0——
+// metric.raw_retention_hours 文档缺省 48，现网只要带 YAML 就变成
+// 「0 = 禁用分层」。
+func TestYAMLAbsentZeroMeaningfulKeysKeepDefaults(t *testing.T) {
+	cfg := loadYAMLOnly(t, yamlOnlyBase)
+	if cfg.Metric.RawRetentionHours != 48 {
+		t.Fatalf("metric.raw_retention_hours 缺省 = %d, want 48", cfg.Metric.RawRetentionHours)
+	}
+	if cfg.Repository.RevisionKeep != 10 {
+		t.Fatalf("repository.revision_keep 缺省 = %d, want 10", cfg.Repository.RevisionKeep)
+	}
+	if cfg.Metric.RetentionHours != 720 || cfg.Audit.RetentionDays != 180 ||
+		cfg.PluginData.RetentionHours != 168 {
+		t.Fatalf("保留期缺省被改写: metric=%d audit=%d plugin_data=%d",
+			cfg.Metric.RetentionHours, cfg.Audit.RetentionDays, cfg.PluginData.RetentionHours)
+	}
+}
+
+// 显式 0 必须生效：这些键的 0 是有文档语义的合法值（不自动清理 / 关闭
+// 回收 / 禁用分层）。旧实现用 `!= 0` / `> 0` 判断「已设置」，YAML 写 0
+// 等同没写。
+func TestYAMLExplicitZeroIsHonored(t *testing.T) {
+	cfg := loadYAMLOnly(t, yamlOnlyBase+`metric:
+  retention_hours: 0
+  raw_retention_hours: 0
+audit:
+  retention_days: 0
+plugin_data:
+  retention_hours: 0
+repository:
+  revision_keep: 0
+`)
+	if cfg.Metric.RetentionHours != 0 || cfg.Metric.RawRetentionHours != 0 ||
+		cfg.Audit.RetentionDays != 0 || cfg.PluginData.RetentionHours != 0 ||
+		cfg.Repository.RevisionKeep != 0 {
+		t.Fatalf("显式 0 未生效: metric=%d raw=%d audit=%d plugin_data=%d revision_keep=%d",
+			cfg.Metric.RetentionHours, cfg.Metric.RawRetentionHours,
+			cfg.Audit.RetentionDays, cfg.PluginData.RetentionHours, cfg.Repository.RevisionKeep)
+	}
+}
+
+// 非零值照常生效（三态化不改变正常路径）。
+func TestYAMLNonZeroRetentionValues(t *testing.T) {
+	cfg := loadYAMLOnly(t, yamlOnlyBase+`metric:
+  retention_hours: 100
+  raw_retention_hours: 24
+audit:
+  retention_days: 30
+plugin_data:
+  retention_hours: 72
+repository:
+  revision_keep: 3
+`)
+	if cfg.Metric.RetentionHours != 100 || cfg.Metric.RawRetentionHours != 24 ||
+		cfg.Audit.RetentionDays != 30 || cfg.PluginData.RetentionHours != 72 ||
+		cfg.Repository.RevisionKeep != 3 {
+		t.Fatalf("非零值未生效: metric=%d raw=%d audit=%d plugin_data=%d revision_keep=%d",
+			cfg.Metric.RetentionHours, cfg.Metric.RawRetentionHours,
+			cfg.Audit.RetentionDays, cfg.PluginData.RetentionHours, cfg.Repository.RevisionKeep)
+	}
+}
+
+// auth.login_lockout_* 不得依赖同文件是否写了 token_ttl_hours：旧实现把
+// 三个锁定参数的映射嵌在 `if TokenTTLHours > 0` 里，缺省 token_ttl_hours
+// 时它们被静默忽略。
+func TestYAMLLoginLockoutIndependentOfTokenTTL(t *testing.T) {
+	cfg := loadYAMLOnly(t, yamlOnlyBase+`auth:
+  login_lockout_threshold: 7
+  login_lockout_window_minutes: 5
+  login_lockout_duration_minutes: 2
+`)
+	if cfg.Auth.TokenTTLHours != 24 {
+		t.Fatalf("token_ttl_hours 缺省 = %d, want 24", cfg.Auth.TokenTTLHours)
+	}
+	if cfg.Auth.LoginLockoutThreshold != 7 || cfg.Auth.LoginLockoutWindowMinutes != 5 ||
+		cfg.Auth.LoginLockoutDurationMinutes != 2 {
+		t.Fatalf("login_lockout_* 被静默忽略: threshold=%d window=%d duration=%d",
+			cfg.Auth.LoginLockoutThreshold, cfg.Auth.LoginLockoutWindowMinutes,
+			cfg.Auth.LoginLockoutDurationMinutes)
+	}
+}
+
+// env 仍优先于 YAML（含 YAML 写了显式 0 的场合）。
+func TestEnvOverridesYAMLZeroMeaningful(t *testing.T) {
+	loadYAMLOnly(t, yamlOnlyBase+"metric:\n  raw_retention_hours: 0\n")
+	t.Setenv("METRIC_RAW_RETENTION_HOURS", "12")
+	if err := Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if GlobalConfig.Metric.RawRetentionHours != 12 {
+		t.Fatalf("env 未覆盖 YAML 显式 0: %d, want 12", GlobalConfig.Metric.RawRetentionHours)
+	}
+}
+
+// Load 可重入：先加载打开 cookie/OIDC 的 YAML，再加载不含这些键的 YAML，
+// 第二次必须回到硬缺省（关闭），不得渗透上一次的值。
+func TestLoadIsReentrant(t *testing.T) {
+	first := loadYAMLOnly(t, yamlOnlyBase+"auth:\n  cookie:\n    enabled: true\n  oidc:\n    enabled: true\n")
+	if !first.Auth.Cookie.Enabled || !first.Auth.OIDC.Enabled {
+		t.Fatal("前置：第一份 YAML 应打开 cookie/OIDC")
+	}
+	second := loadYAMLOnly(t, yamlOnlyBase)
+	if second.Auth.Cookie.Enabled || second.Auth.OIDC.Enabled {
+		t.Fatalf("上一次 Load 的值渗透到下一次: cookie=%v oidc=%v",
+			second.Auth.Cookie.Enabled, second.Auth.OIDC.Enabled)
 	}
 }

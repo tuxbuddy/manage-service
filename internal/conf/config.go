@@ -865,6 +865,8 @@ func anyConfigFileExists(env string) bool {
 }
 
 func Load() (*Config, error) {
+	// 每次加载都从硬默认出发，再叠加本次 YAML：多次 Load 互不渗透。
+	fileDefaults = pristineFileDefaults
 	// 本地 YAML 底：显式 CONFIG_PATH 缺失/不可读即报错（issue #133）；
 	// 未设置时走 etc/ 约定，候选文件缺失仍视为可选。
 	if path := config.Get("CONFIG_PATH"); path != "" {
@@ -1429,14 +1431,16 @@ type fileConfig struct {
 		} `yaml:"oidc"`
 	} `yaml:"auth"`
 	Repository struct {
-		PublishRoot            string `yaml:"publish_root"`
-		PublicBaseURL          string `yaml:"public_base_url"`
-		SigningKeyFile         string `yaml:"signing_key_file"`
-		SigningKeyPassphrase   string `yaml:"signing_key_passphrase"`
-		SigningKeyName         string `yaml:"signing_key_name"`
-		MaxPackageBytes        int64  `yaml:"max_package_bytes"`
-		DownloadWorkers        int    `yaml:"download_workers"`
-		RevisionKeep           int    `yaml:"revision_keep"`
+		PublishRoot          string `yaml:"publish_root"`
+		PublicBaseURL        string `yaml:"public_base_url"`
+		SigningKeyFile       string `yaml:"signing_key_file"`
+		SigningKeyPassphrase string `yaml:"signing_key_passphrase"`
+		SigningKeyName       string `yaml:"signing_key_name"`
+		MaxPackageBytes      int64  `yaml:"max_package_bytes"`
+		DownloadWorkers      int    `yaml:"download_workers"`
+		// RevisionKeep 三态指针：nil = 未配置（保留硬缺省 10），非 nil 含
+		// 显式 0（关闭自动回收）。0 是合法值的键不能靠零值判断「已设置」。
+		RevisionKeep           *int   `yaml:"revision_keep"`
 		NodeCAFile             string `yaml:"node_ca_file"`
 		NodeClientCertFile     string `yaml:"node_client_cert_file"`
 		NodeClientKeyFile      string `yaml:"node_client_key_file"`
@@ -1445,17 +1449,23 @@ type fileConfig struct {
 		LocalWorkers           int    `yaml:"local_workers"`
 	} `yaml:"repository"`
 	PluginData struct {
-		RetentionHours  int   `yaml:"retention_hours"`
+		// RetentionHours 三态指针：nil = 未配置（硬缺省 168），显式 0 = 不
+		// 自动清理。
+		RetentionHours  *int  `yaml:"retention_hours"`
 		MaxPayloadBytes int64 `yaml:"max_payload_bytes"`
 	} `yaml:"plugin_data"`
 	Metric struct {
-		RetentionHours    int `yaml:"retention_hours"`
-		RawRetentionHours int `yaml:"raw_retention_hours"`
-		RollupIntervalSec int `yaml:"rollup_interval_sec"`
+		// RetentionHours / RawRetentionHours 三态指针：nil = 未配置（硬
+		// 缺省 720 / 48），显式 0 分别表示不自动清理 / 禁用分层。
+		RetentionHours    *int `yaml:"retention_hours"`
+		RawRetentionHours *int `yaml:"raw_retention_hours"`
+		RollupIntervalSec int  `yaml:"rollup_interval_sec"`
 	} `yaml:"metric"`
 	Audit struct {
-		ReadEnabled   bool `yaml:"read_enabled"`
-		RetentionDays int  `yaml:"retention_days"`
+		ReadEnabled bool `yaml:"read_enabled"`
+		// RetentionDays 三态指针：nil = 未配置（硬缺省 180），显式 0 = 不
+		// 自动清理。
+		RetentionDays *int `yaml:"retention_days"`
 	} `yaml:"audit"`
 	Command struct {
 		DefaultTimeoutSec int   `yaml:"default_timeout_sec"`
@@ -1501,7 +1511,7 @@ type fileConfig struct {
 	} `yaml:"ai_service"`
 }
 
-var fileDefaults struct {
+type fileDefaultsType struct {
 	serverHost              string
 	serverPort              int
 	serverTrustedProxyCIDRs []string
@@ -1635,6 +1645,15 @@ var fileDefaults struct {
 	aiServiceTimeoutSec       int
 	aiServiceModel            string
 }
+
+var (
+	// fileDefaults 本次 Load 的「env 缺省底」：init() 硬默认 + 本次 YAML 叠加。
+	fileDefaults fileDefaultsType
+	// pristineFileDefaults init() 结束时的硬默认快照。Load 每次从它出发再
+	// 叠加 YAML——此前 fileDefaults 是粘性的，上一份 YAML 写过的值会渗透到
+	// 下一次加载（多次 Load / `go test -count=N` 时「默认关闭」类断言失真）。
+	pristineFileDefaults fileDefaultsType
+)
 
 func applyFileDefaults(f *fileConfig) {
 	if f.Server.Host != "" {
@@ -1819,17 +1838,19 @@ func applyFileDefaults(f *fileConfig) {
 	}
 	if f.Auth.TokenTTLHours > 0 {
 		fileDefaults.authTokenTTLHours = f.Auth.TokenTTLHours
-		if f.Auth.LoginLockoutThreshold != 0 {
-			fileDefaults.authLoginLockoutThreshold = f.Auth.LoginLockoutThreshold
-		}
-		if f.Auth.LoginLockoutWindowMinutes != 0 {
-			fileDefaults.authLoginLockoutWindowMin = f.Auth.LoginLockoutWindowMinutes
-		}
-		if f.Auth.LoginLockoutDurationMinutes != 0 {
-			fileDefaults.authLoginLockoutDurationMin = f.Auth.LoginLockoutDurationMinutes
-		}
 	} else if fileDefaults.authTokenTTLHours <= 0 {
 		fileDefaults.authTokenTTLHours = 24
+	}
+	// 登录防爆破三参数与 token_ttl_hours 相互独立：旧实现把它们嵌在
+	// TokenTTLHours > 0 的分支里，YAML 未写 token_ttl_hours 时整组被静默忽略。
+	if f.Auth.LoginLockoutThreshold > 0 {
+		fileDefaults.authLoginLockoutThreshold = f.Auth.LoginLockoutThreshold
+	}
+	if f.Auth.LoginLockoutWindowMinutes > 0 {
+		fileDefaults.authLoginLockoutWindowMin = f.Auth.LoginLockoutWindowMinutes
+	}
+	if f.Auth.LoginLockoutDurationMinutes > 0 {
+		fileDefaults.authLoginLockoutDurationMin = f.Auth.LoginLockoutDurationMinutes
 	}
 	if f.Redis != nil {
 		fileDefaults.redisEnabled = true
@@ -1852,8 +1873,8 @@ func applyFileDefaults(f *fileConfig) {
 	if f.Repository.DownloadWorkers > 0 {
 		fileDefaults.repoDownloadWorkers = f.Repository.DownloadWorkers
 	}
-	if f.Repository.RevisionKeep >= 0 {
-		fileDefaults.repoRevisionKeep = f.Repository.RevisionKeep
+	if f.Repository.RevisionKeep != nil {
+		fileDefaults.repoRevisionKeep = *f.Repository.RevisionKeep
 	}
 	fileDefaults.repoNodeCAFile = f.Repository.NodeCAFile
 	fileDefaults.repoNodeClientCertFile = f.Repository.NodeClientCertFile
@@ -1863,14 +1884,18 @@ func applyFileDefaults(f *fileConfig) {
 	if f.Repository.LocalWorkers > 0 {
 		fileDefaults.repoLocalWorkers = f.Repository.LocalWorkers
 	}
-	if f.PluginData.RetentionHours > 0 {
-		fileDefaults.pluginDataRetentionHours = f.PluginData.RetentionHours
+	// 「0 是合法值」的保留/回收键按三态指针取值：缺失保留硬缺省，显式 0
+	// 照常生效。旧实现用 `>= 0` / `!= 0` / `> 0` 判断「已设置」，两个方向
+	// 都会出错——不带 metric.raw_retention_hours 的 YAML 会把缺省 48 覆盖
+	// 成 0（= 禁用分层），而显式写 0 的「不自动清理」又被当成没写。
+	if f.PluginData.RetentionHours != nil {
+		fileDefaults.pluginDataRetentionHours = *f.PluginData.RetentionHours
 	}
-	if f.Metric.RetentionHours != 0 {
-		fileDefaults.metricRetentionHours = f.Metric.RetentionHours
+	if f.Metric.RetentionHours != nil {
+		fileDefaults.metricRetentionHours = *f.Metric.RetentionHours
 	}
-	if f.Metric.RawRetentionHours >= 0 {
-		fileDefaults.metricRawRetentionHours = f.Metric.RawRetentionHours
+	if f.Metric.RawRetentionHours != nil {
+		fileDefaults.metricRawRetentionHours = *f.Metric.RawRetentionHours
 	}
 	if f.Metric.RollupIntervalSec > 0 {
 		fileDefaults.metricRollupIntervalSec = f.Metric.RollupIntervalSec
@@ -1879,8 +1904,8 @@ func applyFileDefaults(f *fileConfig) {
 		fileDefaults.pluginDataMaxBytes = f.PluginData.MaxPayloadBytes
 	}
 	fileDefaults.auditReadEnabled = f.Audit.ReadEnabled
-	if f.Audit.RetentionDays != 0 {
-		fileDefaults.auditRetentionDays = f.Audit.RetentionDays
+	if f.Audit.RetentionDays != nil {
+		fileDefaults.auditRetentionDays = *f.Audit.RetentionDays
 	}
 	if f.Command.DefaultTimeoutSec > 0 {
 		fileDefaults.commandDefaultTimeoutSec = f.Command.DefaultTimeoutSec
@@ -2044,6 +2069,8 @@ func init() {
 	fileDefaults.authOIDCScopes = "openid,profile,email"
 	fileDefaults.authOIDCEmailClaim = "email"
 	fileDefaults.authOIDCLoginRedirect = "/manage/workbench"
+	// 硬默认到此为止；快照供后续每次 Load 复位（见 pristineFileDefaults）。
+	pristineFileDefaults = fileDefaults
 }
 
 func splitHostPort(addr, defHost string, defPort int) (string, int) {
