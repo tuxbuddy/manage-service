@@ -61,10 +61,6 @@ func authFor(method, path string) string {
 	if strings.HasPrefix(path, "/api/v1/repository-node/") {
 		return AuthTokenNode
 	}
-	// 旧 tRPC 契约：兼容层自行校验 X-Token/Authorization。
-	if strings.HasPrefix(path, "/trpc.") {
-		return AuthTokenTRPC
-	}
 	if authmw.IsAgentEndpoint(method, path) {
 		return AuthAgentToken
 	}

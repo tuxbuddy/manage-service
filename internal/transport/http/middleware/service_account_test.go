@@ -65,7 +65,7 @@ func saEngine(auth *authsvc.Service, withAudit bool) *server.Hertz {
 	h := server.New()
 	h.Use(RequireAuth(auth, nil))
 	if withAudit {
-		h.Use(Audit(auditsvc.NewService(), auth))
+		h.Use(Audit(auditsvc.NewService()))
 	}
 	h.GET("/api/v1/agents", func(ctx context.Context, c *app.RequestContext) {
 		user, ok := authsvc.UserFrom(ctx)

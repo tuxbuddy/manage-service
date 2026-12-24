@@ -9531,12 +9531,6 @@
         "in": "header",
         "name": "X-API-Key",
         "type": "apiKey"
-      },
-      "trpcTokenAuth": {
-        "description": "旧 tRPC 兼容层令牌（也可放 Authorization: Bearer）",
-        "in": "header",
-        "name": "X-Token",
-        "type": "apiKey"
       }
     }
   },

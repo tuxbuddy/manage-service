@@ -45,8 +45,8 @@
 
 - 登录响应体始终带 `token`，storage 模式前端（默认）与脚本/自动化调用零变化；
 - Bearer 头鉴权优先级最高（同一请求同时带 Bearer 与会话 Cookie 时以 Bearer 为准）；
-- agent 接入端点（`/api/v1/agents/*`）、旧 tRPC 兼容层（`/trpc.*`）、健康检查、
-  仓库文件面（`/repo/*`）均不走会话 Cookie 鉴权，不受影响。
+- agent 接入端点（`/api/v1/agents/*`）、健康检查、仓库文件面（`/repo/*`）
+  均不走会话 Cookie 鉴权，不受影响。
 
 ## 3. 配置项
 

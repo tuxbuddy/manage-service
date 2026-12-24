@@ -86,7 +86,7 @@ func newAuditIPTestEnv(t *testing.T, trustedCIDRs []*net.IPNet) (*server.Hertz, 
 		TrustedCIDRs:    trustedCIDRs,
 	}))
 	h.Use(RequireAuth(auth, func(c *app.RequestContext) bool { return false }))
-	h.Use(Audit(svc, auth))
+	h.Use(Audit(svc))
 	h.POST("/api/v1/favorites", func(ctx context.Context, c *app.RequestContext) {
 		c.String(200, "ok")
 	})

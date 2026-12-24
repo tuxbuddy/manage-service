@@ -4,7 +4,7 @@
 // routeinv.Collect() 从真实 Hertz 路由树采集，不存在第二份手抄件；
 // 请求/响应结构从源码类型信息（golang.org/x/tools/go/packages）推导：
 // handler 里 Bind 的请求类型、resp.Success/resp.Page 的载荷类型逐一展开，
-// 展不开的（map[string]any 动态键、旧 tRPC 兼容层等）降级为
+// 展不开的（map[string]any 动态键等）降级为
 // additionalProperties:true 的通用载荷，并在 info.description 给出诚实的
 // 覆盖率统计。
 //
@@ -158,10 +158,6 @@ func securitySchemes() map[string]any {
 			"type": "apiKey", "in": "header", "name": "X-Repository-Node-Token",
 			"description": "repository-node 节点令牌（handler 内校验）",
 		},
-		"trpcTokenAuth": map[string]any{
-			"type": "apiKey", "in": "header", "name": "X-Token",
-			"description": "旧 tRPC 兼容层令牌（也可放 Authorization: Bearer）",
-		},
 		"inboundTokenAuth": map[string]any{
 			"type": "apiKey", "in": "header", "name": "X-Inbound-Token",
 			"description": "外部告警入站共享令牌（ALERT_INBOUND_TOKEN，Alertmanager/Prometheus 推送；也可放 Authorization: Bearer）",
@@ -193,8 +189,6 @@ func securityFor(r routeinv.Route) []any {
 		return []any{map[string]any{"agentTokenAuth": []any{}}}
 	case routeinv.AuthTokenNode:
 		return []any{map[string]any{"nodeTokenAuth": []any{}}}
-	case routeinv.AuthTokenTRPC:
-		return []any{map[string]any{"trpcTokenAuth": []any{}}}
 	case routeinv.AuthTokenArk:
 		return []any{map[string]any{"arkTokenAuth": []any{}}}
 	case routeinv.AuthTokenInbound:
@@ -284,7 +278,7 @@ func (g *generator) operation(r routeinv.Route) map[string]any {
 	return op
 }
 
-// responses 构建 200/401 响应；镜像文件面与旧 tRPC 面按各自线格式给 schema。
+// responses 构建 200/401 响应；镜像文件面按二进制流给 schema。
 func (g *generator) responses(r routeinv.Route, body *ast.BlockStmt) map[string]any {
 	errorRef := map[string]any{"$ref": "#/components/schemas/Error"}
 	switch r.Source {

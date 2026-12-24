@@ -11,7 +11,7 @@ const (
 
 // 审计主体类型（issue #33：区分人机身份，供平台侧对账与策略）。
 const (
-	// ActorTypeUser 控制台人类用户（含旧 tRPC 兼容层的用户令牌）。
+	// ActorTypeUser 控制台人类用户。
 	ActorTypeUser = "user"
 	// ActorTypeService 服务身份：agent 上报、服务账号、跨服务调用。
 	ActorTypeService = "service"

@@ -117,16 +117,10 @@ func registerAuditQueueMetrics() {
 // Audit 记录控制台写操作；AUDIT_READ_ENABLED=true 时也记录 GET 读操作。
 // 只记录已认证请求；agent 端点、健康检查、登录不进入审计。
 //
-// 旧 tRPC 兼容路径（/trpc.*）由 Legacy Adapter 自行校验 token（RequireAuth
-// 跳过），ctx 中默认没有用户身份；为让旧入口的写操作与新 REST 一样可追溯
-// （issue #5 验收第 3 条），这里在放行前用同样的规则从 X-Token / Authorization
-// 解析用户并写入 ctx——解析失败（如登录、节点内部 RPC 无控制台 token）则
-// 与新协议一样不产生审计记录。
-//
 // issue #33：放行前解析 request_id（X-Request-Id > trace_id > 新生成）并
 // 注入 ctx——下游服务层审计（诊断/告警/自助升级）沿同一 ctx 取值，保证
 // 一次业务操作的审计行与平台侧 trace 用同一 request_id 关联。
-func Audit(svc *auditsvc.Service, auth *authsvc.Service) app.HandlerFunc {
+func Audit(svc *auditsvc.Service) app.HandlerFunc {
 	startAuditWorkers(svc)
 	return func(ctx context.Context, c *app.RequestContext) {
 		path := string(c.Path())
@@ -144,11 +138,6 @@ func Audit(svc *auditsvc.Service, auth *authsvc.Service) app.HandlerFunc {
 				strings.HasPrefix(path, "/api/v1/audit/") {
 				c.Next(ctx)
 				return
-			}
-		}
-		if strings.HasPrefix(path, "/trpc.") && auth != nil {
-			if user, meta, err := auth.AuthenticateWithMeta(ctx, legacyToken(c)); err == nil {
-				ctx = authsvc.WithTokenInfo(authsvc.WithUser(ctx, user), meta)
 			}
 		}
 		// issue #33：request_id 先解析再放行，业务 handler 与服务层审计
@@ -375,21 +364,4 @@ var semanticActionRoutes = map[string]auditSemanticRoute{
 		model.SemanticVerificationRetry, "verification_task", "task_id"},
 	"POST /api/v1/projects/:project_id/baselines/scan": {
 		model.SemanticBaselineScanTrigger, "baseline_scan", ""},
-}
-
-// legacyToken 按旧 tRPC 兼容层的取法提取控制台 token：优先 X-Token，
-// 其次 Authorization: Bearer（与
-// legacyToken 保持同一套规则，保证旧入口的审计身份与新 REST 一致）。
-func legacyToken(c *app.RequestContext) string {
-	for _, header := range []string{"X-Token", "Authorization"} {
-		value := strings.TrimSpace(string(c.GetHeader(header)))
-		if value == "" {
-			continue
-		}
-		if strings.HasPrefix(value, "Bearer ") {
-			return strings.TrimSpace(strings.TrimPrefix(value, "Bearer "))
-		}
-		return value
-	}
-	return ""
 }

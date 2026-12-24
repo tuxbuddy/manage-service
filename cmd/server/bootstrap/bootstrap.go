@@ -286,10 +286,6 @@ func Run() error {
 			if strings.HasPrefix(path, "/api/v1/repository-node/") {
 				return true
 			}
-			// 旧 tRPC 契约：兼容层自行校验 X-Token/Authorization。
-			if strings.HasPrefix(path, "/trpc.") {
-				return true
-			}
 			return authmw.IsAgentEndpoint(string(c.Method()), path)
 		}))
 
@@ -311,9 +307,7 @@ func Run() error {
 		}
 		h.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken, cfg.Agent.OnetimeTokenOnly))
 		auditSvc = auditsvc.NewService()
-		// 审计中间件同时拿到 auth 服务：/trpc.* 兼容路径绕过 RequireAuth，
-		// 需要在这里按同一规则解析用户后写审计（issue #5 验收第 3 条）。
-		h.Use(authmw.Audit(auditSvc, authSvc))
+		h.Use(authmw.Audit(auditSvc))
 
 		// 业务写接口幂等键（issue #29）：命令下发 / 运维任务创建重试 /
 		// 仓库任务重试取消——带 Idempotency-Key 的重复请求回放首次响应。
@@ -322,7 +316,7 @@ func Run() error {
 			Retention: time.Duration(cfg.Idempotency.RetentionHours) * time.Hour,
 		}))
 
-		// 全量业务路由（IDL + parity + 旧 tRPC + 文件镜像 + 健康/指标）：
+		// 全量业务路由（IDL + parity + 文件镜像 + 健康/指标）：
 		// 与路由清单采集共用 RegisterMainRoutes（issue #13），保证 docs/routes.json
 		// 与真实注册一致。
 		RegisterMainRoutes(h, MainRouteDeps{
