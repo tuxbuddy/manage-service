@@ -6,7 +6,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-s -w" -o bin/repository-node ./cmd/repository-node
 
-FROM alpine:latest
+FROM alpine:3.25
 WORKDIR /app
 RUN apk --no-cache add ca-certificates tzdata
 COPY --from=builder /app/bin/repository-node .

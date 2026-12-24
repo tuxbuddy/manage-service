@@ -19,7 +19,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -ldflags "-s -w -X github.com/oekit/core/version.Version=${VERSION} -X github.com/oekit/core/version.BuildCommit=${COMMIT}" \
     -o bin/server ./cmd/server
 
-FROM alpine:latest
+FROM alpine:3.25
 
 WORKDIR /app
 
