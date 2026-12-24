@@ -759,6 +759,39 @@ func envBool(name string) bool {
 	return false
 }
 
+// alertSwitch 读告警行为开关，取值次序与 conf.Load 一致：env 显式设置
+// 优先（测试与现场排障直接改 env 即生效），否则回落配置面（本地 YAML
+// alert.* 缺省底，manage-service#149）。
+func alertSwitch(envKey string, pick func(conf.AlertConfig) bool) bool {
+	if _, set := os.LookupEnv(envKey); set {
+		return envBool(envKey)
+	}
+	return pick(currentAlertConfig())
+}
+
+// alertSwitchInt 同 alertSwitch（正整数）。env 设置但非法时回落 def，与
+// 此前「仅 env」的行为一致；配置面的值同样须为正数才生效。
+func alertSwitchInt(envKey string, def int, pick func(conf.AlertConfig) int) int {
+	if raw := strings.TrimSpace(os.Getenv(envKey)); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
+		return def
+	}
+	if v := pick(currentAlertConfig()); v > 0 {
+		return v
+	}
+	return def
+}
+
+// currentAlertConfig 当前生效的告警配置（未装配时为零值，测试安全）。
+func currentAlertConfig() conf.AlertConfig {
+	if conf.GlobalConfig == nil {
+		return conf.AlertConfig{}
+	}
+	return conf.GlobalConfig.Alert
+}
+
 // autoResolve 规则型告警自动恢复（#97，ALERT_AUTO_RESOLVE 缺省关）：开口
 // （firing）的规则型告警连续 autoResolveMissRounds 轮评估未再命中 → 自动
 // resolved 并发恢复通知；本轮仍命中的（含 fire 刷新路径）不累计。规则被

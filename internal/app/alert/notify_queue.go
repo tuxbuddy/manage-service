@@ -11,6 +11,9 @@
 //
 //	ALERT_NOTIFY_ASYNC / ALERT_NOTIFY_WORKERS(2,≤8) / ALERT_NOTIFY_RETRY /
 //	ALERT_NOTIFY_AGGREGATE。
+//
+// 以上开关均可经 env 或本地 YAML（alert.notify_async 等）设置，env 优先
+// （manage-service#149）。
 package alert
 
 import (
@@ -18,12 +21,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
-	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 
 	"github.com/oekit/concurrency/async"
@@ -254,12 +256,10 @@ type notifyQueueOptions struct {
 
 func resolveNotifyQueueOptions() notifyQueueOptions {
 	opts := notifyQueueOptions{Workers: 2, Attempts: 1}
-	if raw := strings.TrimSpace(os.Getenv("ALERT_NOTIFY_WORKERS")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			opts.Workers = n
-		}
-	}
-	if envBool("ALERT_NOTIFY_RETRY") {
+	opts.Workers = alertSwitchInt("ALERT_NOTIFY_WORKERS", 2,
+		func(a conf.AlertConfig) int { return a.NotifyWorkers })
+	if alertSwitch("ALERT_NOTIFY_RETRY",
+		func(a conf.AlertConfig) bool { return a.NotifyRetryEnabled }) {
 		opts.Attempts = 3
 	}
 	return opts

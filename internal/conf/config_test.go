@@ -932,6 +932,8 @@ var parityEnvKeys = []string{
 	"ALERT_NODE_CONCURRENCY", "ALERT_GLOBAL_CONCURRENCY", "ALERT_WEBHOOK_URL",
 	"ALERT_WEBHOOK_TIMEOUT_SEC", "ALERT_RETENTION_DAYS", "ALERT_INBOUND_TOKEN",
 	"ALERT_INBOUND_AUTODIAG", "ALERT_INBOUND_PROJECT_ID",
+	"ALERT_METRIC_RULE_SUSTAINED", "ALERT_AUTO_RESOLVE", "ALERT_NOTIFY_ASYNC",
+	"ALERT_NOTIFY_AGGREGATE", "ALERT_NOTIFY_RETRY", "ALERT_NOTIFY_WORKERS", "ALERT_NOTIFY_RATE_PER_MIN",
 	"AGENT_RELEASE_MANIFEST_PATH", "AGENT_RELEASE_MANIFEST_URL", "AGENT_RELEASE_CACHE_TTL_SEC",
 }
 
@@ -959,6 +961,13 @@ alert:
   inbound_token: yaml-inbound
   inbound_autodiag: true
   inbound_project_id: 7
+  metric_rule_sustained: true
+  auto_resolve: true
+  notify_async: true
+  notify_aggregate: true
+  notify_retry_enabled: true
+  notify_workers: 6
+  notify_rate_limit_per_minute: 30
 terminal:
   long_poll_enabled: true
   retention_days: 3
@@ -1066,6 +1075,13 @@ auth:
 		{"alert.inbound_token", cfg.Alert.InboundToken, "yaml-inbound"},
 		{"alert.inbound_autodiag", cfg.Alert.InboundAutoDiag, true},
 		{"alert.inbound_project_id", cfg.Alert.InboundProjectID, uint64(7)},
+		{"alert.metric_rule_sustained", cfg.Alert.MetricRuleSustained, true},
+		{"alert.auto_resolve", cfg.Alert.AutoResolve, true},
+		{"alert.notify_async", cfg.Alert.NotifyAsync, true},
+		{"alert.notify_aggregate", cfg.Alert.NotifyAggregate, true},
+		{"alert.notify_retry_enabled", cfg.Alert.NotifyRetryEnabled, true},
+		{"alert.notify_workers", cfg.Alert.NotifyWorkers, 6},
+		{"alert.notify_rate_limit_per_minute", cfg.Alert.NotifyRateLimitPerMinute, 30},
 		{"terminal.long_poll_enabled", cfg.Terminal.LongPollEnabled, true},
 		{"terminal.retention_days", cfg.Terminal.RetentionDays, 3},
 		{"terminal.idle_timeout_min", cfg.Terminal.IdleTimeoutMin, 12},
@@ -1152,6 +1168,13 @@ func TestLoadYAMLParityDefaultsUnchanged(t *testing.T) {
 		{"alert.autodiag_enabled", cfg.Alert.AutoDiagEnabled, false},
 		{"alert.cooldown_sec", cfg.Alert.CooldownSec, 1800},
 		{"alert.retention_days", cfg.Alert.RetentionDays, 180},
+		{"alert.metric_rule_sustained", cfg.Alert.MetricRuleSustained, false},
+		{"alert.auto_resolve", cfg.Alert.AutoResolve, false},
+		{"alert.notify_async", cfg.Alert.NotifyAsync, false},
+		{"alert.notify_aggregate", cfg.Alert.NotifyAggregate, false},
+		{"alert.notify_retry_enabled", cfg.Alert.NotifyRetryEnabled, false},
+		{"alert.notify_workers", cfg.Alert.NotifyWorkers, 2},
+		{"alert.notify_rate_limit_per_minute", cfg.Alert.NotifyRateLimitPerMinute, 0},
 		{"terminal.long_poll_enabled", cfg.Terminal.LongPollEnabled, false},
 		{"terminal.retention_days", cfg.Terminal.RetentionDays, 7},
 		{"terminal.idle_timeout_min", cfg.Terminal.IdleTimeoutMin, 30},

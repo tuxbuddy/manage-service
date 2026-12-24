@@ -98,11 +98,16 @@ func newService(link DiagnosisLinker, notify Notifier) *Service {
 		link:     link,
 		notify:   notify,
 		now:      func() time.Time { return time.Now().UTC() },
-		// 行为开关（#94/#97/#92）：缺省关 = 与旧行为逐字节一致。
-		metricSustained: envBool("ALERT_METRIC_RULE_SUSTAINED"),
-		autoResolve:     envBool("ALERT_AUTO_RESOLVE"),
-		notifyAsync:     envBool("ALERT_NOTIFY_ASYNC"),
-		notifyAggregate: envBool("ALERT_NOTIFY_AGGREGATE"),
+		// 行为开关（#94/#97/#92）：缺省关 = 与旧行为逐字节一致。env 显式
+		// 设置优先，否则取配置面（本地 YAML alert.*）。
+		metricSustained: alertSwitch("ALERT_METRIC_RULE_SUSTAINED",
+			func(a conf.AlertConfig) bool { return a.MetricRuleSustained }),
+		autoResolve: alertSwitch("ALERT_AUTO_RESOLVE",
+			func(a conf.AlertConfig) bool { return a.AutoResolve }),
+		notifyAsync: alertSwitch("ALERT_NOTIFY_ASYNC",
+			func(a conf.AlertConfig) bool { return a.NotifyAsync }),
+		notifyAggregate: alertSwitch("ALERT_NOTIFY_AGGREGATE",
+			func(a conf.AlertConfig) bool { return a.NotifyAggregate }),
 	}
 	if svc.notifyAsync {
 		opts := resolveNotifyQueueOptions()

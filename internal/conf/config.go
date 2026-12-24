@@ -139,6 +139,30 @@ type AlertConfig struct {
 	// 0 = 未配置）：推送未携带 project_id 标签时回落到该项目；两者都缺
 	// 时该条告警被拒绝（拒绝原因回显在入站响应里）。
 	InboundProjectID uint64 `yaml:"inbound_project_id"`
+	// ---- 行为开关（#94 / #97 / #92）：缺省关 = 与旧行为逐字节一致 ----
+	// 此前只在 alert 包内读 env，本地 YAML 的 alert.* 写了无效（不在键面
+	// 里）；现纳入键面，env 显式设置仍优先。
+	// MetricRuleSustained 指标规则「持续成立」语义（ALERT_METRIC_RULE_SUSTAINED，
+	// 缺省 false）：关闭时 above/below 任一样本命中即触发；开启时要求窗口内
+	// 全部样本超阈。
+	MetricRuleSustained bool `yaml:"metric_rule_sustained"`
+	// AutoResolve 规则型告警自动恢复（ALERT_AUTO_RESOLVE，缺省 false）：开口
+	// 告警连续 2 轮评估未再命中 → 自动 resolved 并发恢复通知。
+	AutoResolve bool `yaml:"auto_resolve"`
+	// NotifyAsync 通知异步化（ALERT_NOTIFY_ASYNC，缺省 false）：关闭时在评估
+	// 循环内同步发送；开启后投递有界队列、固定 worker 池发送。
+	NotifyAsync bool `yaml:"notify_async"`
+	// NotifyAggregate 风暴聚合（ALERT_NOTIFY_AGGREGATE，缺省 false，仅在
+	// NotifyAsync 开启时生效）：同一评估轮内同一规则的多节点命中合并成一条。
+	NotifyAggregate bool `yaml:"notify_aggregate"`
+	// NotifyRetryEnabled 异步通知失败重试（ALERT_NOTIFY_RETRY，缺省 false）：
+	// 指数退避 + 抖动，仍失败落 notify_error。
+	NotifyRetryEnabled bool `yaml:"notify_retry_enabled"`
+	// NotifyWorkers 异步通知 worker 数（ALERT_NOTIFY_WORKERS，缺省 2）。
+	NotifyWorkers int `yaml:"notify_workers"`
+	// NotifyRateLimitPerMinute 每渠道每分钟通知上限（ALERT_NOTIFY_RATE_PER_MIN，
+	// 缺省 0 = 不限速）。
+	NotifyRateLimitPerMinute int `yaml:"notify_rate_limit_per_minute"`
 }
 
 // VulnConfig 控制 CVE 发现面的扫描与外呼（TuxBuddy#32 分期 1，issue #112）。
@@ -1184,6 +1208,14 @@ func Load() (*Config, error) {
 			InboundToken:      strings.TrimSpace(config.GetStringWithDefault("ALERT_INBOUND_TOKEN", fc.Alert.InboundToken)),
 			InboundAutoDiag:   parseBoolDefault("ALERT_INBOUND_AUTODIAG", fc.Alert.InboundAutoDiag),
 			InboundProjectID:  uint64(config.GetIntWithDefault("ALERT_INBOUND_PROJECT_ID", int(fc.Alert.InboundProjectID))),
+			// 行为开关：alert 包按「env 显式设置 > 这里的值」读取（alertSwitch）。
+			MetricRuleSustained:      parseBoolDefault("ALERT_METRIC_RULE_SUSTAINED", fc.Alert.MetricRuleSustained),
+			AutoResolve:              parseBoolDefault("ALERT_AUTO_RESOLVE", fc.Alert.AutoResolve),
+			NotifyAsync:              parseBoolDefault("ALERT_NOTIFY_ASYNC", fc.Alert.NotifyAsync),
+			NotifyAggregate:          parseBoolDefault("ALERT_NOTIFY_AGGREGATE", fc.Alert.NotifyAggregate),
+			NotifyRetryEnabled:       parseBoolDefault("ALERT_NOTIFY_RETRY", fc.Alert.NotifyRetryEnabled),
+			NotifyWorkers:            config.GetIntWithDefault("ALERT_NOTIFY_WORKERS", yamlIntNonZero(fc.Alert.NotifyWorkers, 2)),
+			NotifyRateLimitPerMinute: config.GetIntWithDefault("ALERT_NOTIFY_RATE_PER_MIN", fc.Alert.NotifyRateLimitPerMinute),
 		},
 		Vuln: VulnConfig{
 			ScanEnabled:         parseBoolDefault("VULN_SCAN_ENABLED", fileDefaults.vulnScanEnabled),
@@ -1548,6 +1580,14 @@ type fileConfig struct {
 		InboundToken     string `yaml:"inbound_token"`
 		InboundAutoDiag  bool   `yaml:"inbound_autodiag"`
 		InboundProjectID uint64 `yaml:"inbound_project_id"`
+		// 行为开关（#94 / #97 / #92），缺省皆关。
+		MetricRuleSustained      bool `yaml:"metric_rule_sustained"`
+		AutoResolve              bool `yaml:"auto_resolve"`
+		NotifyAsync              bool `yaml:"notify_async"`
+		NotifyAggregate          bool `yaml:"notify_aggregate"`
+		NotifyRetryEnabled       bool `yaml:"notify_retry_enabled"`
+		NotifyWorkers            int  `yaml:"notify_workers"`
+		NotifyRateLimitPerMinute int  `yaml:"notify_rate_limit_per_minute"`
 	} `yaml:"alert"`
 	Terminal struct {
 		LongPollEnabled bool `yaml:"long_poll_enabled"`

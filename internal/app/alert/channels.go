@@ -510,12 +510,8 @@ var channelRateState = struct {
 }{sent: map[string][2]int64{}}
 
 func channelRatePerMinute() int {
-	if raw := strings.TrimSpace(os.Getenv("ALERT_NOTIFY_RATE_PER_MIN")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			return n
-		}
-	}
-	return 0
+	return alertSwitchInt("ALERT_NOTIFY_RATE_PER_MIN", 0,
+		func(a conf.AlertConfig) int { return a.NotifyRateLimitPerMinute })
 }
 
 // allowChannelSend 每渠道限速判定；0 = 不限速。
