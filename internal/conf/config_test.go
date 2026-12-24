@@ -3,6 +3,7 @@ package conf
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -533,4 +534,29 @@ func chdirForConfTest(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chdir(old) })
+}
+
+// issue #133：显式 CONFIG_PATH 指向不存在文件必须启动即报错（fail-fast），
+// 不允许静默降级为 env/默认值；未设置 CONFIG_PATH 时 etc/ 约定仍允许可选缺失。
+func TestLoadExplicitConfigPathMissingFailsFast(t *testing.T) {
+	chdirForConfTest(t, t.TempDir())
+	t.Setenv("CONFIG_PATH", filepath.Join(t.TempDir(), "not-exist.yaml"))
+	t.Setenv("DB_DRIVER", "sqlite")
+	t.Setenv("APP_NAME", "manage-service")
+	if err := Init(); err == nil {
+		t.Fatal("显式 CONFIG_PATH 指向不存在文件应报错")
+	} else if !strings.Contains(err.Error(), "CONFIG_PATH") {
+		t.Fatalf("错误信息应指明 CONFIG_PATH: %v", err)
+	}
+}
+
+func TestLoadUnsetConfigPathMissingOptional(t *testing.T) {
+	chdirForConfTest(t, t.TempDir())
+	t.Setenv("CONFIG_PATH", "")
+	t.Setenv("CONFIG_ENV", "missing-env")
+	t.Setenv("DB_DRIVER", "sqlite")
+	t.Setenv("APP_NAME", "manage-service")
+	if err := Init(); err != nil {
+		t.Fatalf("未设 CONFIG_PATH 且候选文件缺失应视为可选: %v", err)
+	}
 }

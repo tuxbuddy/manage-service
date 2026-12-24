@@ -823,7 +823,10 @@ type CoordinationConfig struct {
 // Load 读取并校验配置；env 覆盖 YAML（12-factor）。
 //
 // 本地 YAML 底按以下顺序确定（环境变量始终优先，YAML 仅作缺省底）：
-//   - 显式 CONFIG_PATH：以 oekit/core/config.LoadFile 读取该路径（文件不存在则跳过）；
+//   - 显式 CONFIG_PATH：以 oekit/core/config.LoadFile 读取该路径；文件不存在
+//     或不可读时启动即报错（issue #133）——显式指定意味着「一定从这里读」，
+//     卷挂载失败 / 路径拼错 / ConfigMap 未生效必须 fail-fast，不能静默降级
+//     为默认配置；
 //   - 未设 CONFIG_PATH：按 etc/ 约定调用 config.LoadBootstrap[fileConfig](env)，
 //     依次尝试 etc/config.yaml、etc/config-{env}.yaml，env 取自 CONFIG_ENV
 //     （缺省 local）；候选文件均不存在时视为可选，继续纯 env 启动。
@@ -862,15 +865,17 @@ func anyConfigFileExists(env string) bool {
 }
 
 func Load() (*Config, error) {
-	// 本地 YAML 底（可选）：存在才读；文件不存在时继续纯 env 启动。
+	// 本地 YAML 底：显式 CONFIG_PATH 缺失/不可读即报错（issue #133）；
+	// 未设置时走 etc/ 约定，候选文件缺失仍视为可选。
 	if path := config.Get("CONFIG_PATH"); path != "" {
-		if _, err := os.Stat(path); err == nil {
-			var fileCfg fileConfig
-			if err := config.LoadFile(path, &fileCfg); err != nil {
-				return nil, fmt.Errorf("load config file %s: %w", path, err)
-			}
-			applyFileDefaults(&fileCfg)
+		if _, err := os.Stat(path); err != nil {
+			return nil, fmt.Errorf("config: CONFIG_PATH=%s 不可读: %w（显式指定即要求存在，请检查挂载/路径）", path, err)
 		}
+		var fileCfg fileConfig
+		if err := config.LoadFile(path, &fileCfg); err != nil {
+			return nil, fmt.Errorf("load config file %s: %w", path, err)
+		}
+		applyFileDefaults(&fileCfg)
 	} else {
 		env := strings.TrimSpace(config.Get("CONFIG_ENV"))
 		if env == "" {

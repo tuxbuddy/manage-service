@@ -50,7 +50,9 @@ addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 - 配置文件放在 `etc/` 目录
 - 默认（未设 `CONFIG_PATH`）由 oekit `config.LoadBootstrap` 按 `CONFIG_ENV`
   （缺省 `local`）读取 `etc/config.yaml` / `etc/config-{env}.yaml`，文件不存在时
-  继续纯 env 启动；显式 `CONFIG_PATH` / `Init(path)` 走 `config.LoadFile`
+  继续纯 env 启动；显式 `CONFIG_PATH` / `Init(path)` 走 `config.LoadFile`，
+  **文件不存在或不可读时启动即报错**（issue #133：卷挂载失败 / 路径拼错必须
+  fail-fast，不允许静默降级为默认配置）
 - 敏感信息（密码等）应通过环境变量覆盖
 - 支持默认配置 InitWithDefault()
 
