@@ -3,8 +3,7 @@
 // 单一真相源：清单不是手写维护的，而是构造一个不监听端口的 Hertz 实例、
 // 调用与生产完全相同的注册函数（cmd/server/bootstrap.RegisterMainRoutes /
 // RegisterAgentRoutes），再走 Hertz 路由树导出 (method, path, handler)，
-// 由 handler 所在包推导来源（idl / parity / legacy-mirror / legacy-trpc /
-// infra）与契约状态。
+// 由 handler 所在包推导来源（idl / parity / legacy-mirror / infra）与契约状态。
 //
 // 漂移检测：internal/transport/http/routeinv 的测试用本包重新生成清单，
 // 与入库的 docs/routes.json 逐字节比对，不一致即判红（CI go test ./... 即覆盖）。
@@ -44,7 +43,6 @@ const (
 	AuthUser           = "user"            // 控制台 Bearer JWT 或 Cookie 会话
 	AuthAgentToken     = "agent-token"     // agent 令牌（X-Agent-Token / 一次性注册令牌）
 	AuthTokenNode      = "node-token"      // repository-node 节点令牌（handler 内校验）
-	AuthTokenTRPC      = "trpc-token"      // 旧 tRPC 兼容层凭据（X-Token / Bearer）
 	AuthTokenInbound   = "inbound-token"   // 外部告警入站共享令牌（handler 内校验，issue #38）
 	AuthTokenArk       = "ark-token"       // Ark 鉴权专用服务凭据
 	AuthTokenMetrics   = "metrics-token"   // /metrics 抓取令牌（METRICS_TOKEN，issue #66）

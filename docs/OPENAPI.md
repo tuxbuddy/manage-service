@@ -25,13 +25,13 @@ pin 契约版本。
 
 - **路径/方法/鉴权/风险/tag**：与 [`routes.json`](routes.json) 同源——
   `routeinv.Collect()` 从真实 Hertz 路由树采集（覆盖 IDL 生成、parity 手写、
-  旧 tRPC 兼容、仓库文件镜像与框架探针的全部路由）；
+  仓库文件镜像与框架探针的全部路由）；
 - **请求/响应结构**：`golang.org/x/tools/go/packages` 加载
   `internal/transport/http/parity` 与 `gen/http/handler/...` 的类型信息，
   自动展开 handler 里 `Bind` 的请求类型与 `resp.Success` / `resp.Page`
   的载荷类型（`map[string]any` 字面量按键逐个展开），named struct 沉淀为
   `components.schemas` 的 `$ref`；
-- **展不开的载荷**（动态 map、旧 tRPC 线格式等）：降级为
+- **展不开的载荷**（动态 map 等）：降级为
   `additionalProperties: true` 的通用对象，并在 `info.description` 与
   `info.x-coverage` 给出**如实的覆盖率统计**（请求体 / GET query / 响应
   data 三组计数）；每条操作带 `x-handler` 指向实现函数，便于人工查证。

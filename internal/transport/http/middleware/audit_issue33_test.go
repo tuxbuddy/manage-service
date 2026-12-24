@@ -23,7 +23,7 @@ func TestAuditRequestIDPropagatesFromHeader(t *testing.T) {
 
 	h := server.New()
 	h.Use(RequireAuth(auth, nil))
-	h.Use(Audit(svc, auth))
+	h.Use(Audit(svc))
 	h.POST("/api/v1/projects/:project_id/commands/:command_id/run",
 		func(ctx context.Context, c *app.RequestContext) { c.String(200, "ok") })
 
@@ -49,7 +49,7 @@ func TestAuditRequestIDGeneratedWhenAbsent(t *testing.T) {
 
 	h := server.New()
 	h.Use(RequireAuth(auth, nil))
-	h.Use(Audit(svc, auth))
+	h.Use(Audit(svc))
 	h.POST("/api/v1/projects/:project_id/commands/:command_id/run",
 		func(ctx context.Context, c *app.RequestContext) { c.String(200, "ok") })
 
@@ -75,7 +75,7 @@ func TestAuditHTTPActorAndSemanticAction(t *testing.T) {
 
 	h := server.New()
 	h.Use(RequireAuth(auth, nil))
-	h.Use(Audit(svc, auth))
+	h.Use(Audit(svc))
 	h.POST("/api/v1/projects/:project_id/commands/:command_id/run",
 		func(ctx context.Context, c *app.RequestContext) { c.String(200, "ok") })
 

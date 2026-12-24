@@ -34,8 +34,8 @@ type MainRouteDeps struct {
 }
 
 // RegisterMainRoutes 注册主监听器（控制台 + agent 接入共用）的全部路由：
-// IDL 生成（gen/http/router）→ parity 手写补充面 → 旧 tRPC 兼容入口 →
-// 仓库文件镜像 → 健康检查 → Prometheus 抓取面。
+// IDL 生成（gen/http/router）→ parity 手写补充面 → 仓库文件镜像 →
+// 健康检查 → Prometheus 抓取面。
 //
 // 注册顺序即 bootstrap 历史顺序，不要重排（分组路由的挂载顺序影响
 // 冲突诊断时的注册日志可读性）。

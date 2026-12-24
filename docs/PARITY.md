@@ -14,7 +14,7 @@
 
 | 领域 | 旧实现 | 新实现 | 状态 |
 |---|---|---|---|
-| 旧 tRPC 契约 | 167 个方法 | `/trpc.manage.*` JSON 入口 + `LEGACY_TRPC_LISTEN_ADDR` 旧 tRPC unary 二进制网关（protobuf/json、gzip/zlib）；167 个路由名全部挂载并可执行 | ✅ |
+| 旧 tRPC 契约 | 167 个方法 | `/api/v1` 原生 REST（旧 `/trpc.manage.*` JSON 入口与 `LEGACY_TRPC_LISTEN_ADDR` 二进制网关已于 2026-12-20 兼容面整体下线移除） | ✅（原生 REST） |
 | 登录鉴权 | IdentifyAccount / 本地账号 / JWT | `/api/v1/auth/login`、`/me`，bcrypt + HS256 JWT | ✅ |
 | 用户管理 | user.proto 10 RPC | 建用户/列/搜索/改密/重置/删除；超管或本人 | ✅ |
 | 项目/成员 | footstone project + role | 项目 CRUD、成员、项目角色 | ✅ |
@@ -248,7 +248,7 @@
   - 新 arch/type/status 字符串 → 旧枚举值；
   - 未知字段丢弃、缺失字段补零。
 - **描述符**：内嵌 `internal/transport/legacytrpc/trpcwire/descriptors.pb`（145 KiB）；
-  `scripts/gen-legacy-trpc-descriptors.sh` 可从旧协议目录重新生成。
+  `scripts/gen-legacy-trpc-descriptors.sh` 可从旧协议目录重新生成（脚本与描述符已随 2026-12-20 兼容面下线删除）。
 - **鉴权与传输**：读取 tRPC metadata 的 `X-Token`/`Authorization`/`token`；旧客户端不带 token 时可配置
   `LEGACY_TRPC_DEFAULT_TOKEN` 注入。TLS 由 `LEGACY_TRPC_TLS_CERT_FILE`/`_KEY_FILE` 启用，配
   `LEGACY_TRPC_CLIENT_CA_FILE` 校验客户端证书，`LEGACY_TRPC_REQUIRE_CLIENT_CERT=true` 强制 mTLS。
@@ -285,28 +285,24 @@
 
 ## Legacy Adapter 弃用节奏与入口调用量指标（issue #5）
 
-所有旧协议入口都收敛在 Legacy Adapter 隔离层内（`internal/transport/tcp` +
-`internal/transport/legacytrpc` + `internal/transport/http/parity`），业务层不含旧帧解析。
-每个旧入口的调用量注册在 `internal/transport/legacymetrics`，随 `/metrics` 抓取面暴露，
-作为下线评估取数依据：
+旧 TCP 帧网关与 legacytRPC 兼容层已于 2026-12-20 兼容面整体下线删除；
+`internal/transport/legacymetrics` 仅保留仍在使用的计数：
 
 | 指标 | 标签 | 覆盖入口 |
 |---|---|---|
-| `legacy_adapter_tcp_frames_total` | `frame_type`、`result`（ok/unsupported/decode_error） | 旧 TCP 帧网关（注册/心跳/续签/DataSmall/large-data/物料帧） |
-| `legacy_adapter_trpc_requests_total` | `service`、`method`、`transport`（json_http/binary） | 旧 tRPC JSON HTTP（`/trpc.*`）与 tRPC unary 二进制网关 |
 | `legacy_adapter_parity_http_requests_total` | `route`（路由模板）、`code` | agent 监听器上的 parity HTTP 路由（主监听器另有全量 `app_http_*`） |
+| `legacy_adapter_ai_requests_total` | `route`、`result` | 旧 `/api/v1/ai` 兼容入口 |
 
 ### 鉴权与审计对齐
 
-- 旧 tRPC JSON/二进制入口沿用与新 REST 相同的 HS256 JWT：token 从 `X-Token` /
-  `Authorization`（含 tRPC metadata 透传）取出后由适配层转发到新 REST 校验，不引入
-  独立凭据体系。
-- 旧入口写操作的审计与新协议同规则：`Audit` 中间件对 `/trpc.*` 路径按同一取法解析
-  token 并记录操作者身份；无有效 token（节点内部 RPC、未登录）不产生审计记录，与
-  新协议「只记录已认证请求」的边界一致。回归测试见
-  `internal/transport/http/middleware/audit_test.go`。
-- 旧 TCP 帧网关是 agent 接入面（注册/心跳/上报），对齐新协议 agent 端点语义：不做
-  控制台审计；节点身份靠 mTLS 客户端证书（CN=agent_id）或一次性注册令牌。
+- 旧 tRPC `/trpc.*` 兼容入口及其鉴权/审计旁路（`X-Token` 解析、`AuthTokenTRPC`）已随兼容面下线删除；
+  `Audit` 中间件只记录已认证请求（agent 端点、健康检查、登录不进入审计）。
+- 旧 TCP 帧网关也已下线；节点接入统一走 `/api/v1/agents/*`（agent 令牌 / mTLS）。
+
+### 弃用节奏（历史记录）
+
+1. 阶段一/二/三均已完成：2026-12-20 旧 TCP 网关、legacytRPC JSON/二进制入口、旧库迁移工具、探针与描述符生成脚本
+   整体下线删除；`internal/transport/http` 的 `/trpc.*` 鉴权/审计/路由分类残留分支已于 2026-12-24 清理。
 
 ### 弃用节奏（建议）
 
@@ -317,7 +313,7 @@
 3. 阶段二：调用方迁移到 `/api/v1` REST 后，按域关闭对应 tRPC 服务前缀与 TCP 帧
    类型（未桥接帧已回 `TypeError` 引导切 HTTP 模式）。
 4. 阶段三：旧 TCP 监听器（`AGENT_TCP_LISTEN_ADDR`）与二进制网关
-   （`LEGACY_TRPC_LISTEN_ADDR`）在调用量归零后从 bootstrap 移除。
+   （`LEGACY_TRPC_LISTEN_ADDR`）在调用量归零后从 bootstrap 移除——**已于 2026-12-20 随兼容面整体下线移除**。
 
 ## eBPF 直方图与内核事件摄取（issue #8，bpf-event/v1）
 

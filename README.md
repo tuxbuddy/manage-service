@@ -229,12 +229,6 @@ curl -s -X PATCH http://127.0.0.1:18080/api/v1/agents/1/status -H 'Content-Type:
 | 配置项 | 环境变量 | 默认值 | 说明 |
 |---|---|---|---|
 | `server.port` | `SERVER_PORT` | `18080` | 监听端口 |
-| 旧 tRPC 二进制监听 | `LEGACY_TRPC_LISTEN_ADDR` | 空（不启用） | 旧 tRPC unary 帧监听地址，如 `:19090`；protobuf/json 序列化 |
-| 旧 tRPC 默认令牌 | `LEGACY_TRPC_DEFAULT_TOKEN` | 空 | 旧客户端不携带鉴权 metadata 时注入的 JWT；建议仅监听内网 |
-| 旧 tRPC TLS 证书 | `LEGACY_TRPC_TLS_CERT_FILE` | 空 | 二进制网关 TLS 证书；与 `LEGACY_TRPC_TLS_KEY_FILE` 同时设置启用 TLS |
-| 旧 tRPC TLS 私钥 | `LEGACY_TRPC_TLS_KEY_FILE` | 空 | 二进制网关 TLS 私钥 |
-| 旧 tRPC 客户端 CA | `LEGACY_TRPC_CLIENT_CA_FILE` | 空 | 配置后校验客户端证书 |
-| 旧 tRPC 强制 mTLS | `LEGACY_TRPC_REQUIRE_CLIENT_CERT` | `false` | `true` 时强制客户端证书 |
 | `database.driver` | `DB_DRIVER` | `sqlite` | `sqlite` / `mysql` / `postgres` |
 | `database.db_name` | `DB_NAME` | `./data/app.db` | SQLite 文件路径 |
 | `redis` | `REDIS_ADDR` | 空（不启用） | Redis 共享缓存地址（`host:port`）。多副本部署配置；单机未配置时 agent 鉴权快照与心跳节流自动使用进程内 map 缓存，无需 Redis 组件 |
@@ -301,10 +295,9 @@ make vet
 
 仍然存在的边界（非阻塞）：
 
-1. **旧 tRPC 契约**：新控制台与文档走原生 `/api/v1`；旧客户端可用 `/trpc.manage.*` JSON 入口或 `LEGACY_TRPC_LISTEN_ADDR` 二进制 unary 网关，167 个旧方法均映射到新 REST，不运行旧控制面。
-2. **细粒度 RBAC**：旧版本身没有；当前保持超管 + 项目 admin/member 模型，用户级菜单/路径覆盖权限通过 `/permissions/allow` 维护。
-3. **仓库 revision 回收**：由 `REPOSITORY_REVISION_KEEP` 控制，默认保留最近 10 个版本。
-4. **旧版生态**：不再运行 footstone / sysdiagnose / msg-etl / Kafka / Redis 依赖链，数据迁移见下节。
+1. **细粒度 RBAC**：旧版本身没有；当前保持超管 + 项目 admin/member 模型，用户级菜单/路径覆盖权限通过 `/permissions/allow` 维护。
+2. **仓库 revision 回收**：由 `REPOSITORY_REVISION_KEEP` 控制，默认保留最近 10 个版本。
+3. **旧版生态**：不再运行 footstone / sysdiagnose / msg-etl / Kafka / Redis 依赖链，数据迁移见下节。
 
 ## 开发约定
 
@@ -332,7 +325,7 @@ make vet
 
 ### 旧控制面接口策略
 
-旧 tRPC 接口不再通过代理复用：新控制台全部走 `/api/v1` 原生 REST，旧前端主入口/详情页已重定向到新控制台。旧客户端可走 `/trpc.manage.*` JSON 入口，或设置 `LEGACY_TRPC_LISTEN_ADDR=:19090` 使用旧 tRPC 二进制 unary 帧（protobuf/json 双序列化）；两种入口逐方法映射到新 REST，覆盖旧协议 167/167 个方法，不运行旧 footstone/sysdiagnose/msg-etl。二进制网关鉴权读取 metadata `X-Token`/`Authorization`，也支持 `LEGACY_TRPC_DEFAULT_TOKEN` 注入。repositorynode 旧 mTLS 内部 RPC 改由节点 token 认证，详见 `docs/PARITY.md`。
+旧 tRPC 兼容面已于 2026-12-20 整体下线：新控制台与客户端统一走 `/api/v1` 原生 REST，不再提供 `/trpc.manage.*` JSON 入口或 `LEGACY_TRPC_LISTEN_ADDR` 旧 tRPC 二进制网关（legacytrpc / legacy TCP 网关 / 旧库迁移工具 / 探针与描述符生成脚本均已删除），也不运行旧 footstone/sysdiagnose/msg-etl。repositorynode 旧 mTLS 内部 RPC 改由节点 token 认证，详见 `docs/PARITY.md`。
 
 ## 第二轮补齐（2026-12-06）
 
@@ -372,7 +365,7 @@ make vet
 - **旧包体元数据增强**：迁移时用 Go RPM 解析器读取真实包头，生成包含 provides/requires/conflicts/obsoletes/license/vendor/sourcerpm/header-range 的 primary 元数据；解析失败才回退最小 XML。
 - **旧 revision/分发历史**：旧 revision 以 `legacy` 状态保留元数据，旧分发以 `legacy` 状态记录且不会被 agent 拉取；旧 install source 迁为禁用占位，enrollment 迁为不可用历史。
 - **旧节点 artifact**：第六轮时旧表是节点全局文件、控制面无法读取，仅保留说明；第十一轮已改为项目级元数据登记，下载返回元数据/`immutable_url`。
-- **tRPC/特殊账号**：旧 tRPC 已在第十轮提供 `/trpc.manage.*` 兼容入口；`RegisterAccount` 旧版本身不支持，`QueryJWTSecret` 泄露签名密钥，新架构刻意不实现。
+- **tRPC/特殊账号**：旧 tRPC 曾在第十轮提供 `/trpc.manage.*` 兼容入口（已于 2026-12-20 兼容面下线时移除）；`RegisterAccount` 旧版本身不支持，`QueryJWTSecret` 泄露签名密钥，新架构刻意不实现。
 
 ## 第七轮补齐（2026-12-06 深度对齐）
 
@@ -401,6 +394,8 @@ make vet
 - Playwright 扩到 7 条（集群页、项目详情页）。
 
 ## 第十轮补齐（旧 tRPC 契约入口）
+
+> 注（2026-12-20）：legacy tRPC 兼容面（`/trpc.manage.*` JSON 入口与 `LEGACY_TRPC_LISTEN_ADDR` 二进制网关）已整体下线并删除，`scripts/gen-legacy-trpc-descriptors.sh` 同步移除；以下第十~十二轮相关条目为历史记录。
 
 - 新增 `internal/transport/legacytrpc`：`/trpc.manage.*` 旧方法入口，按映射表调用新 REST，不运行旧控制面。
 - 认证兼容 `X-Token` / `Authorization: Bearer`；`IdentifyAccount` 返回旧 `{jwt_token,jwt_key,user}`。
@@ -439,7 +434,7 @@ make vet
 - `LEGACY_TRPC_LISTEN_ADDR=:19090` 启动旧 tRPC unary 二进制网关：帧头/RequestProtocol 解析、
   protobuf 与 JSON 序列化、gzip/zlib 解压；不引入 trpc-go 运行时。
 - 响应按旧 proto 描述符动态编码，自动把数字 ID 转 string、Unix 时间转 Timestamp、新 arch/type/status
-  字符串转旧枚举；描述符内嵌，`scripts/gen-legacy-trpc-descriptors.sh` 可重新生成。
+  字符串转旧枚举；描述符与 `scripts/gen-legacy-trpc-descriptors.sh` 已随兼容面下线删除。
 - 鉴权支持 metadata `X-Token`/`Authorization`，旧客户端无 token 时可用 `LEGACY_TRPC_DEFAULT_TOKEN`。
 - 新增 `cmd/legacy-trpc-probe` 与 `make e2e-legacy-trpc`，真实服务走 protobuf 帧验证 Ping/建仓/列仓/节点注册。
 - `CreateRepositoryNodeEnrollment` 现在创建真实项目级 enrollment、`repository_node_install` 任务与节点任务记录，

@@ -40,5 +40,5 @@ var domainDescriptions = map[string]string{
 	"serviceaccount":      "服务账号（API Key）：签发、吊销、轮换与查询",
 	"storage_node_access": "存储节点访问",
 	"task_query":          "统一任务查询/对账面（命令/运维/仓库三类）",
-	"user":                "用户与权限（旧 tRPC 兼容面）",
+	"user":                "用户与权限",
 }
