@@ -153,8 +153,10 @@ func (c *osvClient) postQueryBatch(ctx context.Context, body []byte) ([][]*osvVu
 // 口径说明（issue #112）：
 //   - ubuntu/debian 用 os-release 的完整版本号（24.04 / 12）；
 //   - rocky/almalinux 取主版本号（OSV 生态按大版本组织，9.3 → Rocky Linux:9）；
-//   - centos 不映射：OSV 无 CentOS 生态，借 Rocky 同主版本流属版本漂移
-//     决策（TuxBuddy#32 D1），未拍板前显式不扫。
+//   - centos / rhel 不映射（TuxBuddy#32 D1 定案）：OSV 无对应生态，借 Rocky
+//     同主版本公告流属版本漂移（CentOS Stream 领先 RHEL，且 CentOS 7/8 已
+//     EOL），误报风险大于零覆盖收益——显式 unsupported 记 skip 理由。如需
+//     覆盖另立单评估，不要在此处静默借流。
 func ecosystemFor(osFamily, osVersionID string) (string, bool) {
 	family := strings.ToLower(strings.TrimSpace(osFamily))
 	version := strings.TrimSpace(osVersionID)
