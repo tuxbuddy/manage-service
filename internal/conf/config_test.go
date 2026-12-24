@@ -849,7 +849,7 @@ func yamlKeyPaths(t reflect.Type) map[string]bool {
 			}
 			path := prefix + tag
 			ft := f.Type
-			if ft.Kind() == reflect.Ptr {
+			if ft.Kind() == reflect.Pointer {
 				ft = ft.Elem()
 			}
 			if ft.Kind() == reflect.Struct && (ft.PkgPath() == "" || ft.PkgPath() == confPkgPath) {
