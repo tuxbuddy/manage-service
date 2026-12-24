@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -122,7 +123,7 @@ func TestVerifyPassFlow(t *testing.T) {
 	}
 
 	// 拨钟到验证采样时刻之后 → 第二轮判定。
-	svc.now = func() time.Time { return got.VerifyAt.Add(time.Second) }
+	svc.now = func() time.Time { return got.VerifyAt.Add(time.Duration(got.VerifyWindowSec) * time.Second) }
 	if err := svc.StepOnce(context.Background()); err != nil {
 		t.Fatalf("step 2: %v", err)
 	}
@@ -170,7 +171,7 @@ func TestVerifyFailFlow(t *testing.T) {
 		t.Fatalf("step 1: %v", err)
 	}
 	got, _ := svc.Get(context.Background(), user, view.ID)
-	svc.now = func() time.Time { return got.VerifyAt.Add(time.Second) }
+	svc.now = func() time.Time { return got.VerifyAt.Add(time.Duration(got.VerifyWindowSec) * time.Second) }
 	if err := svc.StepOnce(context.Background()); err != nil {
 		t.Fatalf("step 2: %v", err)
 	}
@@ -210,7 +211,7 @@ func TestVerifyInconclusiveMissingData(t *testing.T) {
 		t.Fatalf("step 1: %v", err)
 	}
 	got, _ := svc.Get(context.Background(), user, view.ID)
-	svc.now = func() time.Time { return got.VerifyAt.Add(time.Second) }
+	svc.now = func() time.Time { return got.VerifyAt.Add(time.Duration(got.VerifyWindowSec) * time.Second) }
 	if err := svc.StepOnce(context.Background()); err != nil {
 		t.Fatalf("step 2: %v", err)
 	}
@@ -390,7 +391,7 @@ func TestVerifyConcurrentStepOnce(t *testing.T) {
 		t.Fatalf("status = %s, want running (CAS 幂等)", got.Status)
 	}
 	// 到点后双副本同时判定：只有一个写入证据。
-	svc.now = func() time.Time { return got.VerifyAt.Add(time.Second) }
+	svc.now = func() time.Time { return got.VerifyAt.Add(time.Duration(got.VerifyWindowSec) * time.Second) }
 	if err := svc.StepOnce(context.Background()); err != nil {
 		t.Fatalf("finish a: %v", err)
 	}
@@ -482,7 +483,7 @@ func TestVerifyStepOnceIsolatesDueTaskErrors(t *testing.T) {
 	if err := svc.StepOnce(ctx); err != nil {
 		t.Fatalf("baseline step: %v", err)
 	}
-	clock.Advance(5*time.Minute + 5*time.Second)
+	clock.Advance(15*time.Minute + 5*time.Second)
 	stepErr := svc.StepOnce(ctx)
 	if stepErr == nil || !strings.Contains(stepErr.Error(), "metric backend unavailable") {
 		t.Fatalf("step error = %v, want per-task backend error", stepErr)
@@ -494,5 +495,318 @@ func TestVerifyStepOnceIsolatesDueTaskErrors(t *testing.T) {
 	}
 	if goodView.Status != model.VerifyStatusSucceeded {
 		t.Fatalf("good task status = %s, want succeeded", goodView.Status)
+	}
+}
+
+// ---- issue #117 回归：基线与验证窗重叠导致假成功 ----
+
+// samplePoint 单个样本点（秒粒度时间戳）。
+type samplePoint struct {
+	at  time.Time
+	val float64
+}
+
+// timestampPlane 按样本时刻精确回放的假查询面：严格半开 [from, to) 过滤，
+// 与 service 层的秒粒度闭区间约定一致（service 传 to-1s）。
+type timestampPlane struct {
+	points []samplePoint
+}
+
+func (p *timestampPlane) Aggregate(_ context.Context, _, _ uint64,
+	sel Selector, from, to time.Time,
+) (Summary, bool, error) {
+	_ = sel
+	var values []float64
+	for _, pt := range p.points {
+		if !pt.at.Before(from) && pt.at.Before(to) {
+			values = append(values, pt.val)
+		}
+	}
+	if len(values) == 0 {
+		return Summary{}, false, nil
+	}
+	return summarize(values), true, nil
+}
+
+// TestVerifyNoFalseSuccessWithoutNewSamples 复现 issue #117：基线窗内
+// 100@T-7m、30@T-2m，T 之后没有任何新样本。修复前的实现会在 T+5m 重采
+// [T-5m, T+5m) 再次读到 30 → 假 succeeded。修复后：验证窗锚定为
+// [T+5m, T+15m)，T+5m 时未到期不判定；到期后窗内无样本 → inconclusive。
+func TestVerifyNoFalseSuccessWithoutNewSamples(t *testing.T) {
+	svc, user, agent, envClock := newVerifyEnv(t, &timestampPlane{})
+	envClock.t = envClock.t.Truncate(time.Second)
+	T := envClock.Now()
+	svc.plane = &timestampPlane{points: []samplePoint{
+		{at: T.Add(-7 * time.Minute), val: 100},
+		{at: T.Add(-2 * time.Minute), val: 30},
+	}}
+	ctx := context.Background()
+
+	view, err := svc.Create(ctx, user, agent.ProjectID, CreateInput{
+		AgentID: agent.ID, Selectors: testSelectors(), Thresholds: testThresholds(20),
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// T：采基线，均值 65。
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("step 1: %v", err)
+	}
+	got, _ := svc.Get(ctx, user, view.ID)
+	if got.Status != model.VerifyStatusRunning {
+		t.Fatalf("status = %s, want running", got.Status)
+	}
+	if got.VerifyAt == nil || !got.VerifyAt.Equal(T.Add(5*time.Minute)) {
+		t.Fatalf("verify_at = %v, want %v（基线锚 + verify_after）", got.VerifyAt, T.Add(5*time.Minute))
+	}
+
+	// T+5m（旧实现在此假成功）：验证窗未走完，必须仍在 running。
+	envClock.Advance(5 * time.Minute)
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("step 2: %v", err)
+	}
+	mid, _ := svc.Get(ctx, user, view.ID)
+	if mid.Status != model.VerifyStatusRunning {
+		t.Fatalf("status = %s at verify window start, want running（采样期未满不判定）", mid.Status)
+	}
+	if mid.EvidenceID != "" {
+		t.Fatalf("evidence must not exist before window completes: %q", mid.EvidenceID)
+	}
+
+	// T+15m：窗已走完但窗内无新样本 → inconclusive（不是 succeeded）。
+	envClock.Advance(10 * time.Minute)
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("step 3: %v", err)
+	}
+	final, _ := svc.Get(ctx, user, view.ID)
+	if final.Status != model.VerifyStatusInconclusive {
+		t.Fatalf("status = %s, want inconclusive（无足够新样本不得成功）", final.Status)
+	}
+	if final.Evidence == nil || len(final.Evidence.Metrics) != 1 ||
+		final.Evidence.Metrics[0].Reason != "no samples in verify window" {
+		t.Fatalf("evidence = %+v, want per-metric reason pointing at verify window", final.Evidence)
+	}
+	if !final.Evidence.VerifyWindow.From.Equal(T.Add(5*time.Minute)) ||
+		!final.Evidence.VerifyWindow.To.Equal(T.Add(15*time.Minute)) {
+		t.Fatalf("verify window = %+v, want [%v, %v)",
+			final.Evidence.VerifyWindow, T.Add(5*time.Minute), T.Add(15*time.Minute))
+	}
+}
+
+// TestVerifyBoundaryOwnership 边界点只归属一次：基线窗 [T-10m, T)、验证窗
+// [T+5m, T+15m) 均为半开——起点边界样本计入、终点边界样本不计入。
+func TestVerifyBoundaryOwnership(t *testing.T) {
+	svc, user, agent, envClock := newVerifyEnv(t, &timestampPlane{})
+	envClock.t = envClock.t.Truncate(time.Second)
+	T := envClock.Now()
+	svc.plane = &timestampPlane{points: []samplePoint{
+		{at: T.Add(-10 * time.Minute), val: 10}, // 基线窗起点边界：计入基线
+		{at: T, val: 99},                        // 基线窗终点边界：不计入基线（after>0 时也不入验证窗）
+		{at: T.Add(5 * time.Minute), val: 5},    // 验证窗起点边界：计入验证窗
+		{at: T.Add(15 * time.Minute), val: 7},   // 验证窗终点边界：不计入验证窗
+	}}
+	ctx := context.Background()
+
+	view, err := svc.Create(ctx, user, agent.ProjectID, CreateInput{
+		AgentID: agent.ID, Selectors: testSelectors(), Thresholds: testThresholds(20),
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("step 1: %v", err)
+	}
+	var baseline map[string]Summary
+	if err := json.Unmarshal([]byte(gotRowBaseline(t, svc, user, view.ID)), &baseline); err != nil {
+		t.Fatalf("baseline json: %v", err)
+	}
+	if b := baseline["metric:cpu_usage:avg"]; b.Count != 1 || b.Avg != 10 {
+		t.Fatalf("baseline = %+v, want Count=1 Avg=10（终点边界样本 99 不得混入）", b)
+	}
+
+	envClock.Advance(15 * time.Minute)
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("step 2: %v", err)
+	}
+	final, _ := svc.Get(ctx, user, view.ID)
+	if final.Status != model.VerifyStatusSucceeded {
+		t.Fatalf("status = %s (message=%s), want succeeded", final.Status, final.Message)
+	}
+	m := final.Evidence.Metrics[0]
+	if m.Before.Count != 1 || m.After.Count != 1 || m.After.Avg != 5 {
+		t.Fatalf("metric = %+v, want before/after Count=1, after Avg=5（终点边界样本 7 不得混入）", m)
+	}
+	if m.DeltaPct < 49 || m.DeltaPct > 51 {
+		t.Fatalf("delta = %.2f, want 50%%（10 → 5）", m.DeltaPct)
+	}
+	if !final.Evidence.BaselineWindow.From.Equal(T.Add(-10*time.Minute)) ||
+		!final.Evidence.BaselineWindow.To.Equal(T) {
+		t.Fatalf("baseline window = %+v", final.Evidence.BaselineWindow)
+	}
+}
+
+// gotRowBaseline 直读任务行的基线 JSON（视图层不透出原始基线摘要）。
+func gotRowBaseline(t *testing.T, svc *Service, user *model.User, taskID uint64) string {
+	t.Helper()
+	row, err := svc.tasks.GetByID(context.Background(), taskID)
+	if err != nil {
+		t.Fatalf("load task row: %v", err)
+	}
+	return row.BaselineJSON
+}
+
+// TestVerifyLateWorkerReproducesSameWindow worker 迟到不改变采样范围：
+// 到点后拖延 5 分钟再判，窗口与结论与准时判定一致（锚定完整后窗）。
+func TestVerifyLateWorkerReproducesSameWindow(t *testing.T) {
+	svc, user, agent, envClock := newVerifyEnv(t, &timestampPlane{})
+	envClock.t = envClock.t.Truncate(time.Second)
+	T := envClock.Now()
+	svc.plane = &timestampPlane{points: []samplePoint{
+		{at: T.Add(-10 * time.Minute), val: 100},
+		{at: T.Add(6 * time.Minute), val: 50},
+	}}
+	ctx := context.Background()
+
+	view, err := svc.Create(ctx, user, agent.ProjectID, CreateInput{
+		AgentID: agent.ID, Selectors: testSelectors(), Thresholds: testThresholds(20),
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("step 1: %v", err)
+	}
+	// 准时判定参考（另一条同数据任务）：
+	refView, err := svc.Create(ctx, user, agent.ProjectID, CreateInput{
+		AgentID: agent.ID, Selectors: testSelectors(), Thresholds: testThresholds(20),
+	})
+	if err != nil {
+		t.Fatalf("create ref: %v", err)
+	}
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("step ref: %v", err)
+	}
+
+	// ref：T+15m 准时判；late：T+20m 迟到判。
+	envClock.Advance(15 * time.Minute)
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("step ref finish: %v", err)
+	}
+	ref, _ := svc.Get(ctx, user, refView.ID)
+	envClock.Advance(5 * time.Minute)
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("step late finish: %v", err)
+	}
+	late, _ := svc.Get(ctx, user, view.ID)
+	if ref.Status != model.VerifyStatusSucceeded || late.Status != model.VerifyStatusSucceeded {
+		t.Fatalf("status ref=%s late=%s, want both succeeded", ref.Status, late.Status)
+	}
+	rm, lm := ref.Evidence.Metrics[0], late.Evidence.Metrics[0]
+	if rm.After.Avg != lm.After.Avg || rm.DeltaPct != lm.DeltaPct {
+		t.Fatalf("late verdict differs: ref=%+v late=%+v", rm, lm)
+	}
+	if !late.Evidence.VerifyWindow.To.Equal(T.Add(15 * time.Minute)) {
+		t.Fatalf("late verify window end = %v, want %v（不受 worker 迟到影响）",
+			late.Evidence.VerifyWindow.To, T.Add(15*time.Minute))
+	}
+}
+
+// TestVerifyQueryErrorVsNoSamples 查询失败与无样本分别处理：失败轮保持
+// running 等重试，绝不以不完整数据判定；随后无样本才落 inconclusive。
+func TestVerifyQueryErrorVsNoSamples(t *testing.T) {
+	svc, user, agent, envClock := newVerifyEnv(t, &timestampPlane{})
+	envClock.t = envClock.t.Truncate(time.Second)
+	T := envClock.Now()
+	plane := &timestampPlane{points: []samplePoint{
+		{at: T.Add(-5 * time.Minute), val: 100},
+	}}
+	flaky := &flakyPlane{timestampPlane: plane, switchT: T, failVerify: true}
+	svc.plane = flaky
+	ctx := context.Background()
+
+	view, err := svc.Create(ctx, user, agent.ProjectID, CreateInput{
+		AgentID: agent.ID, Selectors: testSelectors(), Thresholds: testThresholds(20),
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("step 1: %v", err)
+	}
+	envClock.Advance(15 * time.Minute)
+	// 第一轮：查询面失败 → 任务保持 running（等待下轮），无判定。
+	if err := svc.StepOnce(ctx); err == nil {
+		t.Fatal("query failure should surface from StepOnce")
+	}
+	got, _ := svc.Get(ctx, user, view.ID)
+	if got.Status != model.VerifyStatusRunning {
+		t.Fatalf("status = %s after query failure, want running（失败≠无数据）", got.Status)
+	}
+	// 第二轮：查询恢复但验证窗内仍无样本 → inconclusive。
+	flaky.failVerify = false
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("step 3: %v", err)
+	}
+	final, _ := svc.Get(ctx, user, view.ID)
+	if final.Status != model.VerifyStatusInconclusive {
+		t.Fatalf("status = %s, want inconclusive（到期缺数据）", final.Status)
+	}
+}
+
+// flakyPlane 可注入单次失败的查询面（验证查询失败 ≠ 窗口无数据）。
+type flakyPlane struct {
+	*timestampPlane
+	switchT    time.Time
+	failVerify bool
+}
+
+func (p *flakyPlane) Aggregate(ctx context.Context, projectID, agentID uint64,
+	sel Selector, from, to time.Time,
+) (Summary, bool, error) {
+	if p.failVerify && to.After(p.switchT) {
+		p.failVerify = false
+		return Summary{}, false, errors.New("metric backend unavailable")
+	}
+	return p.timestampPlane.Aggregate(ctx, projectID, agentID, sel, from, to)
+}
+
+// TestVerifyEmptyBaselineWaitsForData 基线窗完全无样本：保持 pending 等
+// 节点上报，不用空基线锚定任务；数据到位后正常推进。
+func TestVerifyEmptyBaselineWaitsForData(t *testing.T) {
+	svc, user, agent, envClock := newVerifyEnv(t, &timestampPlane{})
+	envClock.t = envClock.t.Truncate(time.Second)
+	T := envClock.Now()
+	svc.plane = &timestampPlane{points: []samplePoint{
+		// 样本落在 T：首轮基线窗 [T-10m, T) 不含（半开终点），下一轮
+		// [T-9m, T+1m) 含——模拟「数据晚到」。
+		{at: T, val: 100},
+	}}
+	ctx := context.Background()
+
+	view, err := svc.Create(ctx, user, agent.ProjectID, CreateInput{
+		AgentID: agent.ID, Selectors: testSelectors(), Thresholds: testThresholds(20),
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// T：基线窗无样本 → 保持 pending，无错误。
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("step 1: %v", err)
+	}
+	got, _ := svc.Get(ctx, user, view.ID)
+	if got.Status != model.VerifyStatusPending {
+		t.Fatalf("status = %s, want pending（空基线不锚定）", got.Status)
+	}
+	// T+1m：数据到位 → running。
+	envClock.Advance(time.Minute)
+	if err := svc.StepOnce(ctx); err != nil {
+		t.Fatalf("step 2: %v", err)
+	}
+	got, _ = svc.Get(ctx, user, view.ID)
+	if got.Status != model.VerifyStatusRunning || got.BaselineAt == nil {
+		t.Fatalf("status = %s, want running with baseline", got.Status)
+	}
+	if got.BaselineAt.Equal(T) {
+		t.Fatal("baseline_at 应为重采时刻（T+1m），不是首轮空采时刻")
 	}
 }

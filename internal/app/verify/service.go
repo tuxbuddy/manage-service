@@ -80,16 +80,20 @@ type View struct {
 	Selectors         []Selector  `json:"selectors"`
 	Thresholds        []Threshold `json:"thresholds"`
 	BaselineAt        *time.Time  `json:"baseline_at,omitempty"`
-	VerifyAt          *time.Time  `json:"verify_at,omitempty"`
-	EvidenceID        string      `json:"evidence_id,omitempty"`
-	Evidence          *Evidence   `json:"evidence,omitempty"`
-	Message           string      `json:"message,omitempty"`
-	AttemptID         int         `json:"attempt_id"`
-	OperatorID        uint64      `json:"operator_id"`
-	OperatorName      string      `json:"operator_name"`
-	CreatedAt         time.Time   `json:"created_at"`
-	UpdatedAt         time.Time   `json:"updated_at"`
-	FinishedAt        *time.Time  `json:"finished_at,omitempty"`
+	// VerifyAt 验证窗「起点锚」= 基线采样时刻 + verify_after（issue #117）。
+	// 判定完成时刻 = VerifyAt + VerifyWindowSec（界面提示「预计完成时间」按
+	// 此计算）；采样范围固定为 [VerifyAt, VerifyAt+VerifyWindowSec)，worker
+	// 迟到不改变窗口。
+	VerifyAt     *time.Time `json:"verify_at,omitempty"`
+	EvidenceID   string     `json:"evidence_id,omitempty"`
+	Evidence     *Evidence  `json:"evidence,omitempty"`
+	Message      string     `json:"message,omitempty"`
+	AttemptID    int        `json:"attempt_id"`
+	OperatorID   uint64     `json:"operator_id"`
+	OperatorName string     `json:"operator_name"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
 }
 
 // Create 创建验证任务：校验目标节点归属、选择器与阈值形态。
@@ -303,8 +307,13 @@ func (s *Service) RunWorker(ctx context.Context, logger interface {
 }
 
 // StepOnce 单轮驱动（测试直接调用）：
-//  1. pending → 采基线窗 → running（设定验证采样时刻）；
-//  2. running 且到点 → 采验证窗 → 判定 → 终态 + 结构化证据。
+//  1. pending → 采基线窗 → running（锚定验证窗起点）；
+//  2. running 且验证窗完整走完 → 采验证窗 → 判定 → 终态 + 结构化证据。
+//
+// 窗口语义（issue #117）：基线窗 = [baseline_at-window, baseline_at)
+// （半开），验证窗 = [verify_at, verify_at+window)（verify_at = 基线采样
+// 时刻 + verify_after，为验证窗起点锚）。后窗不复用基线样本，边界点只
+// 归属一个窗口；判定只看窗口终点，worker 迟到/重试复现同一采样范围。
 func (s *Service) StepOnce(ctx context.Context) error {
 	now := s.now()
 	var firstErr error
@@ -351,10 +360,20 @@ func (s *Service) StepOnce(ctx context.Context) error {
 func (s *Service) sampleBaseline(ctx context.Context, row *model.VerificationTask,
 	now time.Time,
 ) error {
-	summaries, err := s.sample(ctx, row, row.BaselineWindowSec, now)
+	from := now.Add(-time.Duration(row.BaselineWindowSec) * time.Second)
+	summaries, err := s.sampleWindow(ctx, row, from, now)
 	if err != nil {
+		// 查询面错误：保留 pending 下轮重试（与「窗口无数据」区分，issue #117）。
 		return err
 	}
+	// 基线窗完全无样本：节点可能尚未上报。保持 pending 等数据（下轮重采），
+	// 不用空基线锚定整个任务——否则判定时必然 inconclusive 且浪费一轮窗口。
+	if !anySamples(summaries) {
+		return nil
+	}
+	// verify_at = 验证窗起点锚（基线采样时刻 + verify_after）；窗口终点 =
+	// verify_at + verify_window_sec。存量在途行存的正是该值，无需迁移
+	//（issue #117 兼容策略：worker 按「起点锚 + 窗长」解释即可）。
 	verifyAt := now.Add(time.Duration(row.VerifyAfterSec) * time.Second)
 	ok, err := s.tasks.MarkRunning(ctx, row.ID, marshalJSON(summaries), now, verifyAt)
 	if err != nil {
@@ -368,8 +387,16 @@ func (s *Service) sampleBaseline(ctx context.Context, row *model.VerificationTas
 func (s *Service) sampleVerifyAndFinish(ctx context.Context, row *model.VerificationTask,
 	now time.Time,
 ) error {
-	summaries, err := s.sample(ctx, row, row.VerifyWindowSec, now)
+	// 锚定完整后窗：采样范围 [verify_at, verify_at+window)，与 worker 执行
+	// 时刻无关（issue #117 首选语义）。窗口未走完时跳过——「采样期未满」
+	// 不产生判定，到点后的「窗口缺数据」才落 inconclusive（两者区分）。
+	end := row.VerifyAt.Add(time.Duration(row.VerifyWindowSec) * time.Second)
+	if now.Before(end) {
+		return nil
+	}
+	summaries, err := s.sampleWindow(ctx, row, *row.VerifyAt, end)
 	if err != nil {
+		// 查询面错误：保持 running 下轮重试，绝不以不完整数据判定。
 		return err
 	}
 	var before map[string]Summary
@@ -382,6 +409,14 @@ func (s *Service) sampleVerifyAndFinish(ctx context.Context, row *model.Verifica
 	}
 	evidenceID := NewEvidenceID(row.ID, now)
 	evidence := Evaluate(evidenceID, now, thresholds, before, summaries)
+	// 证据记录实际采样范围（issue #117 验收）：两个窗口均为半开 [From, To)。
+	if row.BaselineAt != nil {
+		evidence.BaselineWindow = Window{
+			From: row.BaselineAt.Add(-time.Duration(row.BaselineWindowSec) * time.Second),
+			To:   *row.BaselineAt,
+		}
+	}
+	evidence.VerifyWindow = Window{From: *row.VerifyAt, To: end}
 
 	status := model.VerifyStatusSucceeded
 	switch evidence.Verdict {
@@ -399,24 +434,39 @@ func (s *Service) sampleVerifyAndFinish(ctx context.Context, row *model.Verifica
 	return nil
 }
 
-// sample 按选择器逐个采窗口聚合；查询面错误向上返回（不吞）。
-func (s *Service) sample(ctx context.Context, row *model.VerificationTask,
-	windowSec int, now time.Time,
+// sampleWindow 采半开窗口 [from, to) 内全部选择器的聚合。
+//
+// 底层三条查询路径（关系库 metric_samples / ClickHouse / BPF observed_at）
+// 都是闭区间过滤（>= from AND <= to），且样本时间戳为秒粒度，故查询终点
+// 减 1s 落实半开语义——边界时刻的样本只归属一个窗口，基线与验证窗绝不
+// 复用同一样本（issue #117：后窗不复用基线样本，边界点只归属一次）。
+func (s *Service) sampleWindow(ctx context.Context, row *model.VerificationTask,
+	from, to time.Time,
 ) (map[string]Summary, error) {
 	selectors, err := parseSelectors(row.SelectorsJSON)
 	if err != nil {
 		return nil, err
 	}
-	from := now.Add(-time.Duration(windowSec) * time.Second)
+	queryTo := to.Add(-time.Second)
 	out := make(map[string]Summary, len(selectors))
 	for _, sel := range selectors {
-		summary, _, err := s.plane.Aggregate(ctx, row.ProjectID, row.AgentID, sel, from, now)
+		summary, _, err := s.plane.Aggregate(ctx, row.ProjectID, row.AgentID, sel, from, queryTo)
 		if err != nil {
 			return nil, err
 		}
 		out[sel.Key()] = summary
 	}
 	return out, nil
+}
+
+// anySamples 任一选择器窗口内有样本时为 true。
+func anySamples(summaries map[string]Summary) bool {
+	for _, s := range summaries {
+		if s.Count > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- 视图与解析 ----

@@ -5683,6 +5683,9 @@
       },
       "internal.app.verify.Evidence": {
         "properties": {
+          "baseline_window": {
+            "$ref": "#/components/schemas/internal.app.verify.Window"
+          },
           "evidence_id": {
             "type": "string"
           },
@@ -5698,12 +5701,17 @@
           },
           "verdict": {
             "type": "string"
+          },
+          "verify_window": {
+            "$ref": "#/components/schemas/internal.app.verify.Window"
           }
         },
         "required": [
           "evidence_id",
           "generated_at",
           "verdict",
+          "baseline_window",
+          "verify_window",
           "metrics"
         ],
         "type": "object"
@@ -5932,6 +5940,23 @@
           "operator_name",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "internal.app.verify.Window": {
+        "properties": {
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to"
         ],
         "type": "object"
       },

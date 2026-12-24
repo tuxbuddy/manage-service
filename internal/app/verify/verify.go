@@ -3,6 +3,19 @@
 // Evidence（前后指标摘要 + 逐指标 delta 判定），回填诊断链供 AI 效果确认
 // （与 TuxBuddy#16「修复后复采指标验证」闭环一致）。
 //
+// 窗口与耗时（issue #117 定案）：
+//   - 基线窗 [baseline_at-window, baseline_at)（半开），任务创建后首轮 worker
+//     立即采样；基线窗完全无样本时保持 pending 等节点上报。
+//   - verify_at = baseline_at + verify_after，是「验证窗起点锚」；验证窗 =
+//     [verify_at, verify_at+window)（半开）。判定发生在窗口完整走完之后，
+//     默认参数下任务总耗时 ≈ verify_after(300s) + verify_window(600s) =
+//     15 分钟；worker 迟到/重启/重试不改变采样范围（锚定完整后窗）。
+//   - 后窗不复用基线样本、边界点只归属一个窗口（底层查询闭区间 + 秒粒度
+//     样本，查询终点减 1s 落实半开）；到期后窗内无样本判 inconclusive
+//     （与「采样期未满」「查询失败」区分，后者分别等待下一窗/下一轮）。
+//   - 存量在途任务兼容：verify_at 存值口径未变，旧行由 worker 按「起点锚 +
+//     窗长」解释，自动等待锚定后窗走完，无需数据迁移。
+//
 // 与 incident case（ai-service）的关联仅存 case_ref 字符串（跨仓不建外键）。
 package verify
 
@@ -173,13 +186,25 @@ type MetricEvidence struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
+// Window 实际采样窗口（issue #117 验收：证据记录实际采样范围）。
+// 语义为半开区间 [From, To)——To 时刻的样本不属于本窗口。
+type Window struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
+}
+
 // Evidence 结构化验证证据（判据 2：验证结论 100% 引用 evidence_id）。
 type Evidence struct {
 	EvidenceID  string    `json:"evidence_id"`
 	GeneratedAt time.Time `json:"generated_at"`
 	// Verdict 总判定：succeeded / failed / inconclusive。
-	Verdict string           `json:"verdict"`
-	Metrics []MetricEvidence `json:"metrics"`
+	Verdict string `json:"verdict"`
+	// BaselineWindow / VerifyWindow 实际采样范围（半开 [From, To)）：
+	// 后窗不复用基线样本、边界点只归属一个窗口（issue #117）。样本量在
+	// 各 Summary.Count。
+	BaselineWindow Window           `json:"baseline_window"`
+	VerifyWindow   Window           `json:"verify_window"`
+	Metrics        []MetricEvidence `json:"metrics"`
 }
 
 // 总判定值（与 model.VerifyStatus* 同名）。
@@ -214,9 +239,14 @@ func Evaluate(evidenceID string, generatedAt time.Time,
 		b, okB := before[t.Selector]
 		a, okA := after[t.Selector]
 		switch {
-		case !okB || !okA || b.Count == 0 || a.Count == 0:
+		case !okB || b.Count == 0:
 			me.Verdict = VerdictInconclusive
-			me.Reason = "missing data in baseline or verify window"
+			// 分侧原因（issue #117：到期缺数据要能区分缺在哪一侧）。
+			me.Reason = "no samples in baseline window"
+			anyInconclusive = true
+		case !okA || a.Count == 0:
+			me.Verdict = VerdictInconclusive
+			me.Reason = "no samples in verify window"
 			anyInconclusive = true
 		default:
 			me.Before, me.After = b, a

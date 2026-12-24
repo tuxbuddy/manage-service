@@ -77,7 +77,13 @@ func (r *VerificationRepository) ListPending(ctx context.Context, limit int,
 	return rows, err
 }
 
-// ListDueRunning 取已到验证采样时刻的 running 任务。
+// ListDueRunning 取验证窗起点锚已到的 running 任务。
+//
+// verify_at 语义（issue #117）：验证窗「起点锚」（基线采样时刻 +
+// verify_after），窗口终点 = verify_at + verify_window_sec 由 worker 侧
+// 判定（窗口长度按行不同，跨库方言无法在 SQL 内统一表达）。排序按
+// verify_at 升序：最早锚定的先判定——窗口未走完被跳过的行不会占住
+// 批量名额阻塞更晚的任务。
 func (r *VerificationRepository) ListDueRunning(ctx context.Context, now time.Time,
 	limit int,
 ) ([]*model.VerificationTask, error) {
@@ -88,7 +94,7 @@ func (r *VerificationRepository) ListDueRunning(ctx context.Context, now time.Ti
 	err := r.db.WithContext(ctx).
 		Where("status = ? AND verify_at IS NOT NULL AND verify_at <= ?",
 			model.VerifyStatusRunning, now).
-		Order("id ASC").Limit(limit).Find(&rows).Error
+		Order("verify_at ASC").Limit(limit).Find(&rows).Error
 	return rows, err
 }
 
