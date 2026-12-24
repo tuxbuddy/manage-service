@@ -452,3 +452,7 @@ make vet
   旧实体字段、`ListOSNames`/`ListKernelReleases` 旧字段、仓库列表旧字段
   （packages 的 nevra/file_name、quarantine 的 detected_nevra、gpg_keys 的 key_id、
   preflight 的 storage_node_id）均已对齐；二进制 E2E 覆盖以上域。
+
+## 许可证
+
+本项目采用 **GNU General Public License v2.0 only**（SPDX: `GPL-2.0-only`，见 [`LICENSE`](./LICENSE)）。源自 OpenCloudOS OCManager（GPL-2.0）的重构/派生关系与第三方依赖说明见 [`NOTICE`](./NOTICE)。
