@@ -458,8 +458,42 @@ func (s *Service) purgeRawBatched(ctx context.Context, cutoff time.Time) (int64,
 	}
 }
 
-// RunRetention 每小时清理超过保留窗口的采样点。此前 PurgeBefore 没有任何
-// 生产调用方，metric_samples 随心跳写入无限增长，查询成本随之上升。
+// purgeExpired 仅在两种汇总均已封口后提前回收关系库的原始行。
+// 游标指向已封口桶的左端点。用右开边界裁剪删除范围，保留未封口桶。
+// 未显式启用、游标缺失或未启用分层时仍执行原有的全量保留策略。
+func (s *Service) purgeExpired(ctx context.Context, now time.Time, retentionHours int) (int64, error) {
+	if retentionHours <= 0 || s.ch != nil {
+		return 0, nil
+	}
+	now = now.UTC()
+	cutoff := now.Add(-time.Duration(retentionHours) * time.Hour)
+	if conf.GlobalConfig != nil {
+		cfg := conf.GlobalConfig.Metric
+		if cfg.PurgeRolledUpRaw && cfg.RawRetentionHours > 0 && cfg.RawRetentionHours < retentionHours {
+			sealed := now.Add(-time.Duration(cfg.RawRetentionHours) * time.Hour)
+			for _, step := range rollupStepsArr {
+				state, err := s.metrics.RollupStateGet(ctx, step)
+				if err != nil {
+					return 0, err
+				}
+				if state == nil || state.LastBucket <= 0 || state.LastBucket%int64(step) != 0 || state.LastBucket >= now.Unix() {
+					sealed = cutoff
+					break
+				}
+				end := time.Unix(state.LastBucket+int64(step), 0).UTC()
+				if end.Before(sealed) {
+					sealed = end
+				}
+			}
+			if sealed.After(cutoff) {
+				cutoff = sealed
+			}
+		}
+	}
+	return s.PurgeBefore(ctx, cutoff)
+}
+
+// RunRetention 每小时清理超过保留窗口的采样点。
 // retentionHours <= 0 时禁用。随 ctx 退出。
 func (s *Service) RunRetention(ctx context.Context, retentionHours int, logger interface {
 	Info(msg string, keysAndValues ...interface{})
@@ -480,7 +514,7 @@ func (s *Service) RunRetention(ctx context.Context, retentionHours int, logger i
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			purged, err := s.PurgeBefore(ctx, time.Now().UTC().Add(-time.Duration(retentionHours)*time.Hour))
+			purged, err := s.purgeExpired(ctx, time.Now().UTC(), retentionHours)
 			if err != nil {
 				logger.Info("metric retention purge failed", "error", err)
 				continue

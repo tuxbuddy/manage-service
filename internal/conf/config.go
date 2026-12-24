@@ -693,6 +693,8 @@ type MetricConfig struct {
 	// 原始样本只保留该窗口，更早的数据读 metric_rollups（5m/1h 汇总）。
 	// 缺省 48；0 = 禁用分层（原始样本按 retention_hours 全量保留，rollup 照常生成）。
 	RawRetentionHours int `yaml:"raw_retention_hours"`
+	// PurgeRolledUpRaw 显式启用分层清理。关闭时保留原来的全量 TTL。
+	PurgeRolledUpRaw bool `yaml:"-"`
 	// RollupIntervalSec rollup worker 的巡检周期（秒）；缺省 60，最小 30。
 	RollupIntervalSec int `yaml:"rollup_interval_sec"`
 }
@@ -1056,6 +1058,7 @@ func Load() (*Config, error) {
 		},
 		Metric: MetricConfig{
 			RetentionHours:    config.GetIntWithDefault("METRIC_RETENTION_HOURS", fileDefaults.metricRetentionHours),
+			PurgeRolledUpRaw:  parseBoolDefault("METRIC_PURGE_ROLLED_UP_RAW", false),
 			RawRetentionHours: config.GetIntWithDefault("METRIC_RAW_RETENTION_HOURS", fileDefaults.metricRawRetentionHours),
 			RollupIntervalSec: config.GetIntWithDefault("METRIC_ROLLUP_INTERVAL_SEC", fileDefaults.metricRollupIntervalSec),
 		},

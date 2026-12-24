@@ -130,6 +130,13 @@ func (s *Service) rollupAt(ctx context.Context, step int, now int64) error {
 		if backTo <= 0 {
 			backTo = 48 * 3600
 		}
+		// 初次启用分层清理时须把已有原始窗口也纳入回放。
+		if conf.GlobalConfig != nil {
+			cfg := conf.GlobalConfig.Metric
+			if cfg.PurgeRolledUpRaw && cfg.RawRetentionHours > 0 && cfg.RetentionHours > cfg.RawRetentionHours {
+				backTo = int64(cfg.RetentionHours) * 3600
+			}
+		}
 		first := now - backTo
 		last = first/int64(step)*int64(step) - int64(step)
 	}
