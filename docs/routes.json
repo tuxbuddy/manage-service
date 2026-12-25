@@ -1,17 +1,17 @@
 {
   "summary": {
-    "total": 404,
+    "total": 405,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "parity": 342
+      "parity": 343
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "manual": 342
+      "manual": 343
     },
     "by_domain": {
       "agent": 12,
@@ -41,7 +41,7 @@
       "instance": 30,
       "k8s": 1,
       "metric": 11,
-      "oidc": 8,
+      "oidc": 9,
       "openapi": 2,
       "ops": 8,
       "org": 10,
@@ -69,11 +69,11 @@
       "node-token": 6,
       "public": 24,
       "service-account": 1,
-      "user": 346
+      "user": 347
     },
     "by_risk": {
       "admin": 33,
-      "read": 193,
+      "read": 194,
       "write": 178
     }
   },
@@ -1503,6 +1503,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCStatus"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/oidc/user-bindings",
+      "domain": "oidc",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ListUserOIDCBindings"
     },
     {
       "method": "POST",

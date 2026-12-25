@@ -76,6 +76,15 @@ func (r *UserRepository) UnbindOIDCIdentity(ctx context.Context, id uint64) erro
 		Updates(map[string]any{"oidc_issuer": nil, "oidc_sub": nil}).Error
 }
 
+// ListOIDCBindings 返回所有已绑定统一身份的用户（仅取 id 与 oidc_sub 两列）。
+func (r *UserRepository) ListOIDCBindings(ctx context.Context) ([]*model.User, error) {
+	var users []*model.User
+	err := r.db.WithContext(ctx).Select("id", "oidc_sub").
+		Where("oidc_issuer IS NOT NULL AND oidc_sub IS NOT NULL AND oidc_sub <> ''").
+		Order("id ASC").Find(&users).Error
+	return users, err
+}
+
 // GetByEmail 按邮箱取用户（OIDC 按 email 匹配本地账号，issue #23 判据 4）。
 func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*model.User, error) {
 	var user model.User

@@ -731,6 +731,25 @@ func (s *Service) UnbindOIDCIdentity(ctx context.Context, operator *model.User, 
 	return toView(updated), nil
 }
 
+// ListOIDCBindings 超级管理员查询所有已绑定统一身份的本地用户（用户 ID → sub）。
+// 用户列表接口走 IDL 生成的 UserInfo 模型不带绑定字段，前端列表用它补齐展示。
+func (s *Service) ListOIDCBindings(ctx context.Context, operator *model.User) (map[uint64]string, error) {
+	if operator == nil || !operator.IsSuperAdmin {
+		return nil, apperrors.Forbidden("super admin required")
+	}
+	users, err := s.users.ListOIDCBindings(ctx)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	out := make(map[uint64]string, len(users))
+	for _, user := range users {
+		if user.OIDCSub != nil && *user.OIDCSub != "" {
+			out[user.ID] = *user.OIDCSub
+		}
+	}
+	return out, nil
+}
+
 // CreateUser 超级管理员创建用户。
 func (s *Service) CreateUser(ctx context.Context, operator *model.User, in CreateUserInput) (*View, error) {
 	if operator == nil || !operator.IsSuperAdmin {

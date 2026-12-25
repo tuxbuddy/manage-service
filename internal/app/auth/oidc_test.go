@@ -943,6 +943,10 @@ func TestOIDCExplicitBindingKeepsExistingLocalAccount(t *testing.T) {
 	if !bound.OIDCBound || bound.OIDCSubject != "1" || !bound.IsSuperAdmin {
 		t.Fatalf("bind view = %+v", bound)
 	}
+	bindings, err := s.ListOIDCBindings(ctx, admin)
+	if err != nil || bindings[admin.ID] != "1" {
+		t.Fatalf("bindings = %v err=%v", bindings, err)
+	}
 
 	state, sealed := startOIDCFlow(t, s, m, map[string]any{"preferred_username": "admin"})
 	m.setFlow(m.nonce, m.challenge, "admin@example.com", "1", map[string]any{"preferred_username": "admin"})
@@ -970,5 +974,9 @@ func TestOIDCExplicitBindingKeepsExistingLocalAccount(t *testing.T) {
 	unbound, err := s.UnbindOIDCIdentity(ctx, admin, admin.ID)
 	if err != nil || unbound.OIDCBound {
 		t.Fatalf("unbind = %+v err=%v", unbound, err)
+	}
+	bindings, _ = s.ListOIDCBindings(ctx, admin)
+	if _, ok := bindings[admin.ID]; ok {
+		t.Fatalf("unbind 后仍出现在绑定列表: %v", bindings)
 	}
 }
