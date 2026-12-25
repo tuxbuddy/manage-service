@@ -60,6 +60,22 @@ func (r *UserRepository) BindOIDCIdentity(ctx context.Context, id uint64, issuer
 	return res.RowsAffected, res.Error
 }
 
+// BindOIDCIdentityExplicit 由超管把本地账号显式绑定到统一身份。
+// 与 email 自动绑定不同，管理员主动操作允许绑定超管账号；条件仍要求账号启用且未绑定，
+// 并由 (oidc_issuer, oidc_sub) 唯一索引兜底同一身份只能落在一个账号上。
+func (r *UserRepository) BindOIDCIdentityExplicit(ctx context.Context, id uint64, issuer, sub string) (int64, error) {
+	res := r.db.WithContext(ctx).Model(&model.User{}).
+		Where("id = ? AND status = ? AND oidc_sub IS NULL AND oidc_issuer IS NULL", id, model.UserStatusActive).
+		Updates(map[string]any{"oidc_issuer": issuer, "oidc_sub": sub})
+	return res.RowsAffected, res.Error
+}
+
+// UnbindOIDCIdentity 解除本地账号的统一身份绑定（幂等）。
+func (r *UserRepository) UnbindOIDCIdentity(ctx context.Context, id uint64) error {
+	return r.db.WithContext(ctx).Model(&model.User{}).Where("id = ?", id).
+		Updates(map[string]any{"oidc_issuer": nil, "oidc_sub": nil}).Error
+}
+
 // GetByEmail 按邮箱取用户（OIDC 按 email 匹配本地账号，issue #23 判据 4）。
 func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*model.User, error) {
 	var user model.User

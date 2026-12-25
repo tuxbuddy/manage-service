@@ -1,17 +1,17 @@
 {
   "summary": {
-    "total": 402,
+    "total": 404,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "parity": 340
+      "parity": 342
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "manual": 340
+      "manual": 342
     },
     "by_domain": {
       "agent": 12,
@@ -41,7 +41,7 @@
       "instance": 30,
       "k8s": 1,
       "metric": 11,
-      "oidc": 6,
+      "oidc": 8,
       "openapi": 2,
       "ops": 8,
       "org": 10,
@@ -69,10 +69,10 @@
       "node-token": 6,
       "public": 24,
       "service-account": 1,
-      "user": 344
+      "user": 346
     },
     "by_risk": {
-      "admin": 31,
+      "admin": 33,
       "read": 193,
       "write": 178
     }
@@ -4922,6 +4922,32 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.UpdateUser"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/users/:user_id/oidc-binding",
+      "domain": "oidc",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.UnbindUserOIDCIdentity"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/users/:user_id/oidc-binding",
+      "domain": "oidc",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.BindUserOIDCIdentity"
     },
     {
       "method": "POST",

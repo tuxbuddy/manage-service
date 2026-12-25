@@ -887,3 +887,88 @@ func mustBcrypt(t *testing.T, password string) string {
 	}
 	return string(hash)
 }
+
+// TestOIDCJITUsernameCollisionRequiresExplicitBinding：统一身份首次登录时若用户名
+// 与本地既有账号冲突，不再 JIT 造一个带后缀的副本，而是拒绝并交由管理员显式绑定。
+func TestOIDCJITUsernameCollisionRequiresExplicitBinding(t *testing.T) {
+	m := newMockOIDCProvider(t)
+	s := newOIDCTestService(t, m, nil)
+	ctx := context.Background()
+	if _, err := s.EnsureAdmin(ctx); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	repo := dao.NewUserRepository()
+	local := &model.User{
+		Username: "bob", PasswordHash: mustBcrypt(t, "bob-pass"), Email: "bob@example.com",
+		DisplayName: "Bob", Status: model.UserStatusActive, CreatedAt: time.Now(),
+	}
+	if err := repo.Create(ctx, local); err != nil {
+		t.Fatalf("create local: %v", err)
+	}
+
+	state, sealed := startOIDCFlow(t, s, m, map[string]any{"preferred_username": "bob"})
+	m.setFlow(m.nonce, m.challenge, "bob-new@example.com", "sub-bob", map[string]any{"preferred_username": "bob"})
+	if _, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed); err == nil {
+		t.Fatal("用户名冲突不应自动 JIT 建 admin-1 之类副本")
+	} else if got := OIDCErrorCode(err); got != OIDCErrAccountLinkDenied {
+		t.Fatalf("error code = %q, want %q", got, OIDCErrAccountLinkDenied)
+	}
+	got, err := repo.GetByUsername(ctx, "bob")
+	if err != nil || got.ID != local.ID || got.OIDCSub != nil || got.OIDCIssuer != nil {
+		t.Fatalf("同名本地账号应保持未绑定: %+v err=%v", got, err)
+	}
+	if _, err := repo.GetByOIDCIdentity(ctx, m.issuer, "sub-bob"); err == nil {
+		t.Fatal("冲突时不应绑定/创建 OIDC 身份")
+	}
+}
+
+// TestOIDCExplicitBindingKeepsExistingLocalAccount：管理员把既有本地账号（包括超管）
+// 显式绑定到 Zeus sub 后，统一身份登录命中该账号并保留其本地权限。
+func TestOIDCExplicitBindingKeepsExistingLocalAccount(t *testing.T) {
+	m := newMockOIDCProvider(t)
+	s := newOIDCTestService(t, m, nil)
+	ctx := context.Background()
+	if _, err := s.EnsureAdmin(ctx); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	repo := dao.NewUserRepository()
+	admin, err := repo.GetByUsername(ctx, "admin")
+	if err != nil {
+		t.Fatalf("load admin: %v", err)
+	}
+	bound, err := s.BindOIDCIdentity(ctx, admin, admin.ID, "1")
+	if err != nil {
+		t.Fatalf("explicit bind: %v", err)
+	}
+	if !bound.OIDCBound || bound.OIDCSubject != "1" || !bound.IsSuperAdmin {
+		t.Fatalf("bind view = %+v", bound)
+	}
+
+	state, sealed := startOIDCFlow(t, s, m, map[string]any{"preferred_username": "admin"})
+	m.setFlow(m.nonce, m.challenge, "admin@example.com", "1", map[string]any{"preferred_username": "admin"})
+	res, err := s.OIDCCallbackResult(ctx, "valid-code", state, sealed)
+	if err != nil {
+		t.Fatalf("oidc login after explicit bind: %v", err)
+	}
+	if res.View.ID != admin.ID || !res.View.IsSuperAdmin {
+		t.Fatalf("登录应命中既有超管账号: %+v", res.View)
+	}
+
+	bob := &model.User{
+		Username: "bob2", PasswordHash: mustBcrypt(t, "bob-pass"), DisplayName: "Bob",
+		Status: model.UserStatusActive, CreatedAt: time.Now(),
+	}
+	if err := repo.Create(ctx, bob); err != nil {
+		t.Fatalf("create bob: %v", err)
+	}
+	if _, err := s.BindOIDCIdentity(ctx, admin, bob.ID, "1"); err == nil {
+		t.Fatal("同一 (issuer, sub) 不应绑定到第二个账号")
+	}
+	if _, err := s.BindOIDCIdentity(ctx, bob, bob.ID, "2"); err == nil {
+		t.Fatal("非超管不应调用显式绑定")
+	}
+	unbound, err := s.UnbindOIDCIdentity(ctx, admin, admin.ID)
+	if err != nil || unbound.OIDCBound {
+		t.Fatalf("unbind = %+v err=%v", unbound, err)
+	}
+}

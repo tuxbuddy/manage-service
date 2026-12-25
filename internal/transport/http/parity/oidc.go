@@ -40,6 +40,57 @@ func RegisterOIDC(h *server.Hertz) {
 	g.GET("/logout", OIDCLogout)
 	g.GET("/logout/callback", OIDCLogoutCallback)
 	g.POST("/backchannel-logout", OIDCBackChannelLogout)
+	// 已有本地账号的统一身份显式绑定（仅超管，控制台用户管理使用）。
+	h.PUT("/api/v1/users/:user_id/oidc-binding", BindUserOIDCIdentity)
+	h.DELETE("/api/v1/users/:user_id/oidc-binding", UnbindUserOIDCIdentity)
+}
+
+// BindUserOIDCIdentity 处理 PUT /api/v1/users/:user_id/oidc-binding：
+// 超级管理员把已有本地账号绑定到当前 issuer 下的 Zeus 用户 sub。绑定成功后，
+// 该账号通过统一身份登录时按 (issuer, sub) 直接命中既有账号并保留原有角色/部门权限。
+func BindUserOIDCIdentity(ctx context.Context, c *app.RequestContext) {
+	operator, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	userID, err := pathID(c, "user_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var req struct {
+		Sub string `json:"sub"`
+	}
+	if err := bindJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := authsvc.Default().BindOIDCIdentity(ctx, operator, userID, req.Sub)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"user": view})
+}
+
+// UnbindUserOIDCIdentity 处理 DELETE /api/v1/users/:user_id/oidc-binding：
+// 超级管理员解除已有本地账号的统一身份绑定，不影响本地口令与部门权限。
+func UnbindUserOIDCIdentity(ctx context.Context, c *app.RequestContext) {
+	operator, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	userID, err := pathID(c, "user_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	view, err := authsvc.Default().UnbindOIDCIdentity(ctx, operator, userID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"user": view})
 }
 
 // OIDCStatus 处理 GET /api/v1/auth/oidc/status：前端据此决定是否展示

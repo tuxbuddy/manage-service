@@ -206,6 +206,8 @@ type View struct {
 	IsSuperAdmin bool      `json:"is_super_admin"`
 	Status       int8      `json:"status"`
 	CreatedAt    time.Time `json:"created_at"`
+	OIDCBound    bool      `json:"oidc_bound"`
+	OIDCSubject  string    `json:"oidc_sub,omitempty"`
 }
 
 // 令牌签发来源（issue #32，随 jti 落审计）。
@@ -651,6 +653,84 @@ func (s *Service) GetUser(ctx context.Context, operator *model.User, userID uint
 	return toView(user), nil
 }
 
+// BindOIDCIdentity 超级管理员把已有本地账号显式绑定到当前 OIDC issuer 下指定的 sub。
+// 这是管理员主动操作，因此允许绑定超管账号，与按 email 自动绑定的保守限制不同；
+// 但仍要求账号启用、尚未绑定其他身份，且同一 (issuer, sub) 不能已被别的账号占用。
+// 绑定后该账号下一次通过 Zeus 登录时按 (issuer, sub) 直接命中，不再 JIT 建新账号。
+func (s *Service) BindOIDCIdentity(ctx context.Context, operator *model.User, userID uint64, sub string) (*View, error) {
+	if operator == nil || !operator.IsSuperAdmin {
+		return nil, apperrors.Forbidden("super admin required")
+	}
+	if !s.OIDCEnabled() {
+		return nil, apperrors.BadRequest("OIDC is not enabled")
+	}
+	sub = strings.TrimSpace(sub)
+	if sub == "" || len(sub) > 255 {
+		return nil, apperrors.BadRequest("OIDC subject is required")
+	}
+	issuer := s.oidc.IssuerURL
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("user not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if user.Status != model.UserStatusActive {
+		return nil, apperrors.BadRequest("disabled user cannot be bound")
+	}
+	if user.OIDCIssuer != nil || user.OIDCSub != nil {
+		if user.OIDCIssuer != nil && user.OIDCSub != nil && *user.OIDCIssuer == issuer && *user.OIDCSub == sub {
+			return toView(user), nil
+		}
+		return nil, apperrors.Conflict("user is already bound to another OIDC identity")
+	}
+	if existing, err := s.users.GetByOIDCIdentity(ctx, issuer, sub); err == nil {
+		if existing.ID == userID {
+			return toView(existing), nil
+		}
+		return nil, apperrors.Conflict("OIDC identity is already bound to another user")
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	changed, err := s.users.BindOIDCIdentityExplicit(ctx, userID, issuer, sub)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "bind oidc identity failed", err)
+	}
+	if changed == 0 {
+		return nil, apperrors.Conflict("user changed during OIDC binding")
+	}
+	s.InvalidateAuthCache(userID)
+	updated, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "load user failed", err)
+	}
+	return toView(updated), nil
+}
+
+// UnbindOIDCIdentity 超级管理员解除本地账号的统一身份绑定。绑定是登录映射，
+// 解除不会删除本地账号，也不会改变其本地口令与部门权限。
+func (s *Service) UnbindOIDCIdentity(ctx context.Context, operator *model.User, userID uint64) (*View, error) {
+	if operator == nil || !operator.IsSuperAdmin {
+		return nil, apperrors.Forbidden("super admin required")
+	}
+	if _, err := s.users.GetByID(ctx, userID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperrors.NotFound("user not found")
+		}
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	}
+	if err := s.users.UnbindOIDCIdentity(ctx, userID); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "unbind oidc identity failed", err)
+	}
+	s.InvalidateAuthCache(userID)
+	updated, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "load user failed", err)
+	}
+	return toView(updated), nil
+}
+
 // CreateUser 超级管理员创建用户。
 func (s *Service) CreateUser(ctx context.Context, operator *model.User, in CreateUserInput) (*View, error) {
 	if operator == nil || !operator.IsSuperAdmin {
@@ -701,7 +781,7 @@ func (s *Service) ListUsers(ctx context.Context, operator *model.User, page, pag
 }
 
 func toView(user *model.User) *View {
-	return &View{
+	v := &View{
 		ID:           user.ID,
 		Username:     user.Username,
 		DisplayName:  user.DisplayName,
@@ -709,6 +789,11 @@ func toView(user *model.User) *View {
 		Status:       user.Status,
 		CreatedAt:    user.CreatedAt,
 	}
+	if user.OIDCSub != nil && user.OIDCIssuer != nil {
+		v.OIDCBound = true
+		v.OIDCSubject = *user.OIDCSub
+	}
+	return v
 }
 
 // ctxKey 是请求级用户上下文的键。
