@@ -1,0 +1,306 @@
+{
+  "classes": [
+    {
+      "class": "ingest/heartbeat",
+      "requests": 3001,
+      "errors": 3001,
+      "qps": 33.34064316435909,
+      "p50_ns": 245375,
+      "p95_ns": 705541,
+      "p99_ns": 1325417,
+      "max_ns": 3518959,
+      "p99_under_500ms": false,
+      "last_error": "status 401: {\"code\":1002,\"data\":null,\"message\":\"invalid agent token\",\"trace_id\":\"dc91251c1873\"}"
+    },
+    {
+      "class": "ingest/metrics",
+      "requests": 6001,
+      "errors": 6001,
+      "qps": 66.67017648427822,
+      "p50_ns": 248000,
+      "p95_ns": 760875,
+      "p99_ns": 1318834,
+      "max_ns": 5019917,
+      "p99_under_500ms": false,
+      "last_error": "status 401: {\"code\":1002,\"data\":null,\"message\":\"invalid agent token\",\"trace_id\":\"e16e3f48f76d\"}"
+    },
+    {
+      "class": "ingest/telemetry",
+      "requests": 3001,
+      "errors": 3001,
+      "qps": 33.34064316435909,
+      "p50_ns": 248542,
+      "p95_ns": 704666,
+      "p99_ns": 1337709,
+      "max_ns": 5906375,
+      "p99_under_500ms": false,
+      "last_error": "status 401: {\"code\":1002,\"data\":null,\"message\":\"invalid agent token\",\"trace_id\":\"c9b1f9b2f8da\"}"
+    },
+    {
+      "class": "dispatch/pull",
+      "requests": 3001,
+      "errors": 3001,
+      "qps": 33.34064316435909,
+      "p50_ns": 136917,
+      "p95_ns": 353917,
+      "p99_ns": 806292,
+      "max_ns": 4651708,
+      "p99_under_500ms": true,
+      "last_error": "status 401: {\"code\":1002,\"data\":null,\"message\":\"invalid agent token\",\"trace_id\":\"c100b01f93a4\"}"
+    },
+    {
+      "class": "dispatch/create",
+      "requests": 45,
+      "errors": 0,
+      "qps": 0.49994299979878676,
+      "p50_ns": 5965459,
+      "p95_ns": 10066875,
+      "p99_ns": 17333291,
+      "max_ns": 18767750,
+      "p99_under_500ms": true
+    },
+    {
+      "class": "query/instances",
+      "requests": 6757,
+      "errors": 0,
+      "qps": 75.06921888089782,
+      "p50_ns": 2184875,
+      "p95_ns": 5584959,
+      "p99_ns": 8113250,
+      "max_ns": 17193167,
+      "p99_under_500ms": true
+    },
+    {
+      "class": "query/overview",
+      "requests": 6743,
+      "errors": 0,
+      "qps": 74.9136810587382,
+      "p50_ns": 3093917,
+      "p95_ns": 7297708,
+      "p99_ns": 11078709,
+      "max_ns": 17897083,
+      "p99_under_500ms": true
+    },
+    {
+      "class": "asset/inventory",
+      "requests": 6742,
+      "errors": 0,
+      "qps": 74.90257121429823,
+      "p50_ns": 3527125,
+      "p95_ns": 7308542,
+      "p99_ns": 11770166,
+      "max_ns": 17708333,
+      "p99_under_500ms": true
+    },
+    {
+      "class": "asset/packages",
+      "requests": 6741,
+      "errors": 0,
+      "qps": 74.89146136985826,
+      "p50_ns": 914167,
+      "p95_ns": 2710667,
+      "p99_ns": 5241541,
+      "max_ns": 15025250,
+      "p99_under_500ms": true
+    }
+  ],
+  "curve": [
+    {
+      "bucket": 0,
+      "seconds": 0,
+      "requests": 4649,
+      "qps": 464.9,
+      "p99_ns": {
+        "asset/inventory": 13121167,
+        "asset/packages": 14833084,
+        "dispatch/create": 5385375,
+        "dispatch/pull": 662417,
+        "ingest/heartbeat": 1319541,
+        "ingest/metrics": 1192708,
+        "ingest/telemetry": 1436916,
+        "query/instances": 8420334,
+        "query/overview": 16548833
+      }
+    },
+    {
+      "bucket": 1,
+      "seconds": 10,
+      "requests": 4674,
+      "qps": 467.4,
+      "p99_ns": {
+        "asset/inventory": 10456541,
+        "asset/packages": 3898542,
+        "dispatch/create": 8571083,
+        "dispatch/pull": 795041,
+        "ingest/heartbeat": 1210916,
+        "ingest/metrics": 1440833,
+        "ingest/telemetry": 1219583,
+        "query/instances": 6478750,
+        "query/overview": 11733500
+      }
+    },
+    {
+      "bucket": 2,
+      "seconds": 20,
+      "requests": 4695,
+      "qps": 469.5,
+      "p99_ns": {
+        "asset/inventory": 7156000,
+        "asset/packages": 4012916,
+        "dispatch/create": 7014917,
+        "dispatch/pull": 567417,
+        "ingest/heartbeat": 767125,
+        "ingest/metrics": 999500,
+        "ingest/telemetry": 821792,
+        "query/instances": 6210416,
+        "query/overview": 6190125
+      }
+    },
+    {
+      "bucket": 3,
+      "seconds": 30,
+      "requests": 4681,
+      "qps": 468.1,
+      "p99_ns": {
+        "asset/inventory": 14071500,
+        "asset/packages": 5607000,
+        "dispatch/create": 5724125,
+        "dispatch/pull": 809083,
+        "ingest/heartbeat": 1120167,
+        "ingest/metrics": 1068750,
+        "ingest/telemetry": 999917,
+        "query/instances": 8413750,
+        "query/overview": 7957875
+      }
+    },
+    {
+      "bucket": 4,
+      "seconds": 40,
+      "requests": 4650,
+      "qps": 465,
+      "p99_ns": {
+        "asset/inventory": 10849875,
+        "asset/packages": 5324083,
+        "dispatch/create": 7041750,
+        "dispatch/pull": 850625,
+        "ingest/heartbeat": 1575000,
+        "ingest/metrics": 1373083,
+        "ingest/telemetry": 1430292,
+        "query/instances": 11416917,
+        "query/overview": 13701750
+      }
+    },
+    {
+      "bucket": 5,
+      "seconds": 50,
+      "requests": 4686,
+      "qps": 468.6,
+      "p99_ns": {
+        "asset/inventory": 10077167,
+        "asset/packages": 7109250,
+        "dispatch/create": 5609500,
+        "dispatch/pull": 675084,
+        "ingest/heartbeat": 1463917,
+        "ingest/metrics": 1088333,
+        "ingest/telemetry": 890208,
+        "query/instances": 5427334,
+        "query/overview": 9304542
+      }
+    },
+    {
+      "bucket": 6,
+      "seconds": 60,
+      "requests": 4671,
+      "qps": 467.1,
+      "p99_ns": {
+        "asset/inventory": 9713166,
+        "asset/packages": 5175375,
+        "dispatch/create": 8022875,
+        "dispatch/pull": 597042,
+        "ingest/heartbeat": 1272250,
+        "ingest/metrics": 1241083,
+        "ingest/telemetry": 1108875,
+        "query/instances": 7288875,
+        "query/overview": 9643041
+      }
+    },
+    {
+      "bucket": 7,
+      "seconds": 70,
+      "requests": 4640,
+      "qps": 464,
+      "p99_ns": {
+        "asset/inventory": 12925750,
+        "asset/packages": 4553917,
+        "dispatch/create": 10066875,
+        "dispatch/pull": 1148125,
+        "ingest/heartbeat": 929042,
+        "ingest/metrics": 1843000,
+        "ingest/telemetry": 1293333,
+        "query/instances": 9614250,
+        "query/overview": 12065791
+      }
+    },
+    {
+      "bucket": 8,
+      "seconds": 80,
+      "requests": 4681,
+      "qps": 468.1,
+      "p99_ns": {
+        "asset/inventory": 11853875,
+        "asset/packages": 3837250,
+        "dispatch/create": 6477917,
+        "dispatch/pull": 563000,
+        "ingest/heartbeat": 957000,
+        "ingest/metrics": 1086917,
+        "ingest/telemetry": 1003958,
+        "query/instances": 7527916,
+        "query/overview": 11318292
+      }
+    },
+    {
+      "bucket": 9,
+      "seconds": 90,
+      "requests": 5,
+      "qps": 0.5,
+      "p99_ns": {
+        "dispatch/create": 5896750,
+        "dispatch/pull": 119292,
+        "ingest/heartbeat": 140875,
+        "ingest/metrics": 118166,
+        "ingest/telemetry": 128041
+      }
+    }
+  ],
+  "env": {
+    "agents": 1000,
+    "base": "http://service-a:18080",
+    "console_every": "50ms",
+    "console_workers": 16,
+    "duration": "1m30s",
+    "heartbeat_every": "30s",
+    "metrics_every": "15s",
+    "metrics_scrape_errors": 21,
+    "task_every": "2s",
+    "telemetry_every": "30s"
+  },
+  "freshness": {
+    "agents": 1000,
+    "p50_age_ns": 90000000000,
+    "p99_age_ns": 90000000000,
+    "max_age_ns": 90000000000,
+    "last_seen_over_180s": 0
+  },
+  "queue": {
+    "samples": 1,
+    "audit_queue_depth_max": 0,
+    "audit_dropped_delta": 0,
+    "audit_dropped_before_window": 0,
+    "go_goroutines_max": 0,
+    "process_resident_memory_bytes_max": 0,
+    "bpf_telemetry_items_delta": 0,
+    "audit_dropped_total_final": 0
+  },
+  "setup_ns": 556868917,
+  "wall_ns": 90010261206
+}
