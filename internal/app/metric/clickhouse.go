@@ -150,6 +150,119 @@ func (c *clickhouseStore) Query(ctx context.Context, agentIDs []uint64, metric s
 	return rows, nil
 }
 
+// AgentAggregates 按节点集合聚合窗口内单指标（告警评估下推 #94 的 ClickHouse 路径）：
+// 与关系库 AggregateByAgentsMetric 同口径，返回每个有数据节点的 max/min/count 与首末秒级时间戳。
+func (c *clickhouseStore) AgentAggregates(ctx context.Context, agentIDs []uint64, metric string,
+	from, to time.Time,
+) ([]dao.MetricAgentAggregate, error) {
+	if len(agentIDs) == 0 {
+		return []dao.MetricAgentAggregate{}, nil
+	}
+	where := []string{fmt.Sprintf("agent_id IN (%s)", joinUint64(agentIDs))}
+	where = append(where, "metric = "+chQuote(metric))
+	if !from.IsZero() {
+		where = append(where, "ts >= "+chTime(from))
+	}
+	if !to.IsZero() {
+		where = append(where, "ts <= "+chTime(to))
+	}
+	sql := fmt.Sprintf("SELECT agent_id, max(value) AS max_v, min(value) AS min_v, count() AS cnt, "+
+		"min(toUnixTimestamp64Second(ts)) AS first_tu, max(toUnixTimestamp64Second(ts)) AS last_tu "+
+		"FROM %s.%s WHERE %s GROUP BY agent_id FORMAT JSON",
+		c.database, c.table, strings.Join(where, " AND "))
+	raw, err := c.exec(ctx, sql)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Data []struct {
+			AgentID any `json:"agent_id"`
+			MaxV    any `json:"max_v"`
+			MinV    any `json:"min_v"`
+			Cnt     any `json:"cnt"`
+			FirstTU any `json:"first_tu"`
+			LastTU  any `json:"last_tu"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]dao.MetricAgentAggregate, 0, len(payload.Data))
+	for _, item := range payload.Data {
+		out = append(out, dao.MetricAgentAggregate{
+			AgentID:   chUint64(item.AgentID),
+			MaxValue:  chFloat64(item.MaxV),
+			MinValue:  chFloat64(item.MinV),
+			Count:     int64(chUint64(item.Cnt)),
+			FirstUnix: int64(chUint64(item.FirstTU)),
+			LastUnix:  int64(chUint64(item.LastTU)),
+		})
+	}
+	return out, nil
+}
+
+// AgentBoundaries 返回窗口内各节点首/末样本值（growth 比较符专用，argMin/argMax 同口径）。
+func (c *clickhouseStore) AgentBoundaries(ctx context.Context, agentIDs []uint64, metric string,
+	from, to time.Time,
+) (map[uint64][2]float64, error) {
+	out := map[uint64][2]float64{}
+	if len(agentIDs) == 0 {
+		return out, nil
+	}
+	where := []string{fmt.Sprintf("agent_id IN (%s)", joinUint64(agentIDs))}
+	where = append(where, "metric = "+chQuote(metric))
+	if !from.IsZero() {
+		where = append(where, "ts >= "+chTime(from))
+	}
+	if !to.IsZero() {
+		where = append(where, "ts <= "+chTime(to))
+	}
+	sql := fmt.Sprintf("SELECT agent_id, argMin(value, ts) AS first_v, argMax(value, ts) AS last_v "+
+		"FROM %s.%s WHERE %s GROUP BY agent_id FORMAT JSON",
+		c.database, c.table, strings.Join(where, " AND "))
+	raw, err := c.exec(ctx, sql)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Data []struct {
+			AgentID any `json:"agent_id"`
+			FirstV  any `json:"first_v"`
+			LastV   any `json:"last_v"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	for _, item := range payload.Data {
+		out[chUint64(item.AgentID)] = [2]float64{chFloat64(item.FirstV), chFloat64(item.LastV)}
+	}
+	return out, nil
+}
+
+// chUint64/chFloat64 兼容 ClickHouse FORMAT JSON 对 64 位整数输出带引号字符串的行为。
+func chUint64(v any) uint64 {
+	switch t := v.(type) {
+	case float64:
+		return uint64(t)
+	case string:
+		n, _ := strconv.ParseUint(t, 10, 64)
+		return n
+	}
+	return 0
+}
+
+func chFloat64(v any) float64 {
+	switch t := v.(type) {
+	case float64:
+		return t
+	case string:
+		f, _ := strconv.ParseFloat(t, 64)
+		return f
+	}
+	return 0
+}
+
 // Aggregate 在 ClickHouse 侧按时间桶聚合（issue #69：与关系库路径同为
 // 聚合下推，只回桶不回原始样本）。桶 = intDiv(toUnixTimestamp64Second(ts), step)*step，
 // 与关系库 floor(epoch/step)*step 口径一致；limit 截断保留最新桶（DESC LIMIT），

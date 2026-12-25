@@ -82,6 +82,14 @@ func sharedClickHouseMirror() *clickhouseMirror {
 	return sharedMirror
 }
 
+// ResetClickHouseMirrorForTest 清空进程内 bpf ClickHouse 镜像单例，供测试隔离用
+// （与 metric.ResetClickHouseStoreForTest 同形；生产不发版本化调用）。
+func ResetClickHouseMirrorForTest() {
+	mirrorMu.Lock()
+	sharedMirror = nil
+	mirrorMu.Unlock()
+}
+
 func newClickHouseMirror(baseURL, database, user, password string) (*clickhouseMirror, error) {
 	if !chIdentifier.MatchString(database) {
 		return nil, fmt.Errorf("invalid ClickHouse database name")

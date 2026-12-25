@@ -94,7 +94,7 @@ func newService(link DiagnosisLinker, notify Notifier) *Service {
 		projects: projectsvc.NewService(),
 		audit:    auditsvc.NewService(),
 		bpf:      &bpfQuerier{svc: bpftelemetry.NewService()},
-		metrics:  &metricQuerier{svc: metricsvc.NewService(), repo: dao.NewMetricRepository()},
+		metrics:  &metricQuerier{svc: metricsvc.NewService()},
 		link:     link,
 		notify:   notify,
 		now:      func() time.Time { return time.Now().UTC() },

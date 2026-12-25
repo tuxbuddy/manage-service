@@ -306,6 +306,56 @@ func (s *Service) AgentSeries(ctx context.Context, agentIDs []uint64, metric str
 	return rows, nil
 }
 
+// AgentMetricAggregates 按节点集合下推聚合窗口内单指标（告警规则判定用）。
+// 存储层与 AgentSeries 同源：ClickHouse 启用时走 CH，否则关系库 SQL 聚合——
+// #94 的下推判定必须跟随写入存储，否则 CH 部署下关系库为空表、指标规则永不触发。
+func (s *Service) AgentMetricAggregates(ctx context.Context, agentIDs []uint64, metric string,
+	from, to time.Time,
+) ([]dao.MetricAgentAggregate, error) {
+	if len(agentIDs) == 0 {
+		return []dao.MetricAgentAggregate{}, nil
+	}
+	metric = strings.TrimSpace(metric)
+	release, err := acquireMetricRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if s.ch != nil {
+		return s.ch.AgentAggregates(ctx, agentIDs, metric, from, to)
+	}
+	rows, err := s.metrics.AggregateByAgentsMetric(ctx, agentIDs, metric, from, to)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dao.MetricAgentAggregate, 0, len(rows))
+	for _, row := range rows {
+		if row != nil {
+			out = append(out, *row)
+		}
+	}
+	return out, nil
+}
+
+// AgentMetricBoundaries 返回窗口内各节点首/末样本值（growth 比较符；存储层同源）。
+func (s *Service) AgentMetricBoundaries(ctx context.Context, agentIDs []uint64, metric string,
+	from, to time.Time,
+) (map[uint64][2]float64, error) {
+	if len(agentIDs) == 0 {
+		return map[uint64][2]float64{}, nil
+	}
+	metric = strings.TrimSpace(metric)
+	release, err := acquireMetricRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if s.ch != nil {
+		return s.ch.AgentBoundaries(ctx, agentIDs, metric, from, to)
+	}
+	return s.metrics.MetricBoundaryValues(ctx, agentIDs, metric, from, to)
+}
+
 // Names 返回项目指标名（issue #68）。
 //
 // 关系库路径：优先读 metric_catalog 维度表——唯一索引前缀点查，行数 = 项目

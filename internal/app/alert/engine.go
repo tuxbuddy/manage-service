@@ -20,7 +20,6 @@ import (
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	taskpkg "github.com/tuxbuddy/manage-service/internal/app/task"
 	"github.com/tuxbuddy/manage-service/internal/conf"
-	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 
 	"github.com/oekit/pkg/stringx"
@@ -36,13 +35,11 @@ type Logger interface {
 // （agent 集合由引擎按规则所属项目圈定；见 bpftelemetry 对应方法注释）。
 type bpfQuerier struct{ svc *bpftelemetry.Service }
 
-// metricQuerier 指标序列查询薄封装（issue #37）：metric 规则走 metric 服务的
-// AgentSeries 内部面（与控制台查询同存储：ClickHouse 或关系库）。
-// repo 供 #94 的聚合下推判定直连关系库（ClickHouse 部署下规则评估仍走
-// svc.AgentSeries 的 CH 路径）。
+// metricQuerier 指标查询薄封装（issue #37/#94）：metric 规则一律走 metric 服务的
+// 存储感知内部面（AgentMetricAggregates / AgentMetricBoundaries / AgentSeries）——
+// ClickHouse 启用时走 CH，否则走关系库聚合下推，避免 CH 部署下误查空的关系库表。
 type metricQuerier struct {
-	svc  *metricsvc.Service
-	repo *dao.MetricRepository
+	svc *metricsvc.Service
 }
 
 // evalInterval 评估周期（秒），收敛到 [10, 3600]。
@@ -332,8 +329,9 @@ func (s *Service) evalMetricRule(ctx context.Context, rule *model.AlertRule,
 	for id := range agentByID {
 		agentIDs = append(agentIDs, id)
 	}
-	// 判定下推：一次 GROUP BY 得到全节点 max/min/count（与采样密度无关）。
-	aggs, err := s.metrics.repo.AggregateByAgentsMetric(ctx, agentIDs, rule.Kind, from, now)
+	// 判定下推：一次 GROUP BY 得到全节点 max/min/count（与采样密度无关）；
+	// 由 metric 服务按当前写入存储选路（ClickHouse / 关系库），两库不混读。
+	aggs, err := s.metrics.svc.AgentMetricAggregates(ctx, agentIDs, rule.Kind, from, now)
 	if err != nil {
 		return nil // 查询失败按「本轮无证据」处理，下轮重试
 	}
@@ -344,7 +342,7 @@ func (s *Service) evalMetricRule(ctx context.Context, rule *model.AlertRule,
 	// growth 需要首/末样本值：一次 JOIN 取回全部节点的边界值（每节点 ≤2 行）。
 	var boundaries map[uint64][2]float64
 	if comparator == model.AlertComparatorGrowth {
-		if boundaries, err = s.metrics.repo.MetricBoundaryValues(ctx, agentIDs, rule.Kind, from, now); err != nil {
+		if boundaries, err = s.metrics.svc.AgentMetricBoundaries(ctx, agentIDs, rule.Kind, from, now); err != nil {
 			return nil
 		}
 	}
@@ -408,7 +406,7 @@ func (s *Service) evalMetricRule(ctx context.Context, rule *model.AlertRule,
 		// boundary 中，明细同源）。
 		if len(evidenceAgentsSeen) < maxMetricEvidenceAgents {
 			evidenceAgentsSeen[agg.AgentID] = true
-			if series, err := s.metrics.repo.QueryByAgents(ctx, []uint64{agg.AgentID},
+			if series, err := s.metrics.svc.AgentSeries(ctx, []uint64{agg.AgentID},
 				rule.Kind, from, now, 5); err == nil {
 				b.evidence = truncateDetail(metricEvidence(rule, series, evidenceByAgent[agg.AgentID]))
 			}
