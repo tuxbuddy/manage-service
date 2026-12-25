@@ -34,7 +34,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -683,7 +682,8 @@ func (s *Service) OIDCStateReturnTo(state, sealedState string) string {
 //  2. 显式开启 AUTH_OIDC_LINK_BY_EMAIL 且 email 命中本地账号 → 条件绑定
 //     （仅限普通 active 且未绑定的账号；超管、已绑其他身份、禁用账号一律拒绝；
 //     条件更新防并发覆盖）；
-//  3. 都没有 → JIT 建普通用户：用户名 = email（冲突退避 local-part-N），
+//  3. 都没有 → JIT 建普通用户：用户名取 preferred_username / email；若同名本地账号已存在，
+//     不再造一个带后缀的副本，而是返回 account_link_denied，由管理员在用户管理里显式绑定；
 //     口令为随机 bcrypt（不可登录，OIDC 用户只能走统一身份）；
 //     不从 claim 推导任何管理员角色（zeus 不发角色/groups claim）。
 func (s *Service) upsertOIDCUser(ctx context.Context, issuer, sub string, claims map[string]any) (*model.User, error) {
@@ -765,7 +765,20 @@ func (s *Service) upsertOIDCUser(ctx context.Context, issuer, sub string, claims
 	if username == "" {
 		username = "oidc-" + truncateRunes(sub, 12)
 	}
-	username = s.uniqueOIDCUsername(ctx, username)
+	username = truncateRunes(strings.TrimSpace(username), 64)
+	if username == "" {
+		username = "oidc-" + truncateRunes(sub, 12)
+	}
+	// 用户名与既有本地账号冲突时不自动合并（claim 不是可信绑定依据），也不另建
+	// admin-1 之类的副本：返回 account_link_denied，由管理员把既有账号显式绑定到
+	// 该 (issuer, sub) 后再登录。
+	if _, err := s.users.GetByUsername(ctx, username); err == nil {
+		return nil, oidcError(OIDCErrAccountLinkDenied, apperrors.Conflict(
+			"local account with the same username already exists; bind the existing account first"))
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, oidcError(OIDCErrInternal,
+			apperrors.Wrap(apperrors.CodeDBError, "database error", err))
+	}
 	displayName := profileName
 	if displayName == "" {
 		name, _ := claims["name"].(string) // 兼容其他 IdP
@@ -813,37 +826,6 @@ func truncateRunes(s string, max int) string {
 		return s
 	}
 	return strings.TrimSpace(string(rs[:max]))
-}
-
-// uniqueOIDCUsername 用户名冲突退避：整串被占 → local-part → local-part-N，
-// 所有候选都截断到 users.username 列宽 64 以内（为 -N 后缀预留空间）。
-func (s *Service) uniqueOIDCUsername(ctx context.Context, want string) string {
-	const maxLen = 64
-	want = truncateRunes(strings.TrimSpace(want), maxLen)
-	if want == "" {
-		want = "oidc-user"
-	}
-	base := want
-	if at := strings.Index(base, "@"); at > 0 {
-		base = base[:at]
-	}
-	base = truncateRunes(strings.TrimSpace(base), maxLen-8)
-	if base == "" {
-		base = "oidc-user"
-	}
-	candidate := want
-	for i := 0; i < 50; i++ {
-		if _, err := s.users.GetByUsername(ctx, candidate); err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return candidate
-			}
-			suffix := fmt.Sprintf("-%d", time.Now().UnixNano()%100000)
-			return truncateRunes(base, maxLen-len(suffix)) + suffix
-		}
-		candidate = fmt.Sprintf("%s-%d", base, i+1)
-	}
-	suffix := fmt.Sprintf("-%d", time.Now().UnixNano()%100000)
-	return truncateRunes(base, maxLen-len(suffix)) + suffix
 }
 
 // OIDCBackChannelLogout 处理 IdP 发来的 back-channel logout token：

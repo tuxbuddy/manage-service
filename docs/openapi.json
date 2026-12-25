@@ -1930,6 +1930,12 @@
           "is_super_admin": {
             "type": "boolean"
           },
+          "oidc_bound": {
+            "type": "boolean"
+          },
+          "oidc_sub": {
+            "type": "string"
+          },
           "status": {
             "type": "integer"
           },
@@ -1943,7 +1949,8 @@
           "display_name",
           "is_super_admin",
           "status",
-          "created_at"
+          "created_at",
+          "oidc_bound"
         ],
         "type": "object"
       },
@@ -9560,7 +9567,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 402 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 106/203；GET query 参数 15/193；响应 data 逐字段声明 327/402。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 405 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 107/205；GET query 参数 15/194；响应 data 逐字段声明 329/405。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -9570,18 +9577,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         15,
-        193
+        194
       ],
-      "operations_total": 402,
+      "operations_total": 405,
       "request_body_typed": [
-        106,
-        203
+        107,
+        205
       ],
       "response_data_typed": [
-        327,
-        402
+        329,
+        405
       ],
-      "routes_total": 402,
+      "routes_total": 405,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -17178,6 +17185,69 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.OIDCStatus",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/auth/oidc/user-bindings": {
+      "get": {
+        "description": "ListUserOIDCBindings 处理 GET /api/v1/auth/oidc/user-bindings：\n超级管理员读取「本地用户 ID → Zeus sub」的绑定映射，供用户管理列表展示。",
+        "operationId": "get_api_v1_auth_oidc_user_bindings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "bindings": {
+                          "additionalProperties": true,
+                          "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "ListUserOIDCBindings 处理 GET /api/v1/auth/oidc/user-bindings：",
+        "tags": [
+          "oidc"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ListUserOIDCBindings",
         "x-risk": "read",
         "x-source": "parity"
       }
@@ -37364,6 +37434,164 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.UpdateUser",
+        "x-risk": "admin",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/users/{user_id}/oidc-binding": {
+      "delete": {
+        "description": "UnbindUserOIDCIdentity 处理 DELETE /api/v1/users/:user_id/oidc-binding：\n超级管理员解除已有本地账号的统一身份绑定，不影响本地口令与部门权限。",
+        "operationId": "delete_api_v1_users__user_id_oidc_binding",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "user": {
+                          "$ref": "#/components/schemas/internal.app.auth.View"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "UnbindUserOIDCIdentity 处理 DELETE /api/v1/users/:user_id/oidc-binding：",
+        "tags": [
+          "oidc"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.UnbindUserOIDCIdentity",
+        "x-risk": "admin",
+        "x-source": "parity"
+      },
+      "put": {
+        "description": "BindUserOIDCIdentity 处理 PUT /api/v1/users/:user_id/oidc-binding：\n超级管理员把已有本地账号绑定到当前 issuer 下的 Zeus 用户 sub。绑定成功后，\n该账号通过统一身份登录时按 (issuer, sub) 直接命中既有账号并保留原有角色/部门权限。",
+        "operationId": "put_api_v1_users__user_id_oidc_binding",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "sub": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "sub"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "user": {
+                          "$ref": "#/components/schemas/internal.app.auth.View"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "BindUserOIDCIdentity 处理 PUT /api/v1/users/:user_id/oidc-binding：",
+        "tags": [
+          "oidc"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.BindUserOIDCIdentity",
         "x-risk": "admin",
         "x-source": "parity"
       }
