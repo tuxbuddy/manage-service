@@ -22,6 +22,31 @@
 `repository.revision_keep` 缺失时被当成 0（关闭自动回收）；
 `auth.login_lockout_*` 此前仅在同文件写了 `token_ttl_hours` 时才生效。
 
+## 升级注意：配置文件严格解码——存量 YAML 里的历史死键会让新版拒绝启动
+
+自 #147 起 `CONFIG_PATH` 指向的文件与 `etc/config*.yaml` 以严格模式解码：
+出现未知键即启动失败，并列出该层的合法键，例如
+
+```text
+config: 未知配置键 "agent_tcp"；该层合法键：agent, agent_release, ai, ai_service, alert, …
+```
+
+旧版对这类键静默忽略，所以存量部署里长期不生效的键段一直没暴露。2026-12-25
+升级 20 环境前实测：现网 ConfigMap 仍带 `agent_tcp:` 段，新版起不来；删掉该段后
+正常。**升级跨越这一版之前，先对实际挂载的 YAML 做一次自检**（不需要集群，
+默认跳过、显式开启）：
+
+```bash
+kubectl -n manage get cm manage-service-config \
+  -o jsonpath='{.data.config\.yaml}' > live.yaml
+LIVE_YAML_PATH="$PWD/live.yaml" GOWORK=off go test ./internal/conf -run TestLiveYAMLStrict
+```
+
+报「未知配置键」就按提示删掉对应键段（旧版本本来就不读它们），再滚动镜像；
+只改 ConfigMap 不需要先重启旧 Pod。ai-service 同理（`internal/conf` 同名测试，
+其历史死键如 `auth.token_ttl_hours`）。仓内随附的部署配置已不含这些键段，
+需要处理的是各环境里早先落盘的副本。
+
 ## 主要变更
 
 ### 1. 接入 oekit 生产基线
