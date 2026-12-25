@@ -28,7 +28,8 @@ func verifyReads(t *testing.T, clients []reader, a *model.Agent) {
 	repo := &model.Repository{ProjectID: a.ProjectID, Name: "release", MirrorPath: "release", Arch: "amd64", PackageFormat: model.PackageFormatDEB, Status: model.RepositoryStatusEnabled}
 	must(t, dao.NewRepositoryRepository().Create(ctx, repo))
 	now := time.Now()
-	syncTask := &model.RepositoryTask{RepositoryID: repo.ID, Type: model.TaskTypeRepositorySync, Status: model.TaskStatusSuccess, Summary: "ok", CreatedAt: now.Add(-time.Minute), FinishedAt: now}
+	finished := now
+	syncTask := &model.RepositoryTask{RepositoryID: repo.ID, Type: model.TaskTypeRepositorySync, Status: model.TaskStatusSuccess, Summary: "ok", CreatedAt: now.Add(-time.Minute), FinishedAt: &finished}
 	publish := &model.RepositoryTask{RepositoryID: repo.ID, Type: model.TaskTypeRepositoryPublish, Status: model.TaskStatusPending}
 	must(t, dao.NewTaskRepository().Create(ctx, syncTask))
 	must(t, dao.NewTaskRepository().Create(ctx, publish))
