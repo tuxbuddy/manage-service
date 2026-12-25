@@ -186,7 +186,8 @@ func (s *Service) triggerSync(ctx context.Context, operator *model.User, reposit
 	if ctx.Err() != nil {
 		return s.finishCanceledSync(ctx, task, repositoryID), nil
 	}
-	task.FinishedAt = time.Now().UTC()
+	now := time.Now().UTC()
+	task.FinishedAt = &now
 	if detail, err := json.Marshal(syncDetail{Sources: details, PayloadErrors: payloadErrors}); err == nil {
 		task.Detail = string(detail)
 	}
@@ -298,7 +299,7 @@ func (s *Service) finishCanceledSync(_ context.Context, task *model.RepositoryTa
 	now := time.Now().UTC()
 	task.Status = model.TaskStatusCanceled
 	task.Summary = "canceled by user"
-	task.FinishedAt = now
+	task.FinishedAt = &now
 	_ = s.tasks.Update(context.Background(), task.ID, map[string]any{
 		"status": task.Status, "summary": task.Summary, "finished_at": now,
 	})

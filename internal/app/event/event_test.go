@@ -20,6 +20,8 @@ import (
 	"gorm.io/gorm"
 )
 
+func ptrTime(t time.Time) *time.Time { return &t }
+
 // newEventTestEnv 内存 SQLite + 事件表迁移（订阅/投递/watcher 查询都落库）。
 func newEventTestEnv(t *testing.T) {
 	t.Helper()
@@ -416,7 +418,7 @@ func TestWatcherTaskTerminal(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	task := &model.RepositoryTask{
 		RepositoryID: 1, ProjectID: 9, Type: "sync",
-		Status: model.TaskStatusSuccess, FinishedAt: time.Now().UTC(),
+		Status: model.TaskStatusSuccess, FinishedAt: ptrTime(time.Now().UTC()),
 	}
 	if err := db.GetDB().WithContext(ctx).Create(task).Error; err != nil {
 		t.Fatalf("create repo task: %v", err)

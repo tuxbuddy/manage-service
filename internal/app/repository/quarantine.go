@@ -150,7 +150,7 @@ func (s *Service) DeletePackage(ctx context.Context, operator *model.User, repos
 	task.Status = model.TaskStatusSuccess
 	task.Succeeded = 1
 	task.Summary = fmt.Sprintf("deleted package %s-%s", pkg.Name, pkg.Version)
-	task.FinishedAt = time.Now().UTC()
+	task.FinishedAt = &now
 	_ = s.tasks.Update(ctx, task.ID, map[string]any{"status": task.Status, "summary": task.Summary,
 		"succeeded": task.Succeeded, "finished_at": task.FinishedAt})
 	s.appendTaskLog(ctx, repositoryID, task.ID, "info", task.Summary)

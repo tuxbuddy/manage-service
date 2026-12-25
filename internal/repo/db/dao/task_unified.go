@@ -213,7 +213,7 @@ func repositoryTaskItem(row *model.RepositoryTask,
 		Summary:    row.Summary,
 		CreatedAt:  formatTime(row.CreatedAt),
 		StartedAt:  formatTimePtr(row.StartedAt),
-		FinishedAt: formatTime(row.FinishedAt),
+		FinishedAt: formatTimePtr(row.FinishedAt),
 	}
 	if row.RepositoryID > 0 {
 		item.RepositoryName = repoNames[row.RepositoryID]

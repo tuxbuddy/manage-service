@@ -109,7 +109,11 @@ type RepositoryTask struct {
 	// 旧持有者租约被接管后，凭 token 可识别并拒绝其迟到写入。
 	FencingToken uint64    `gorm:"not null;default:0" json:"fencing_token,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
-	FinishedAt   time.Time `gorm:"index:idx_repo_task_status_finished,priority:2" json:"finished_at"`
+	// FinishedAt 指针化（ms#118）：任务创建时未完成，非指针零值会被
+	// GORM 写成 '0000-00-00 00:00:00'，被 MySQL 8.4 严格模式拒绝
+	//（Error 1292）；SQLite 宽容导致该问题只在 MySQL 口径暴露。
+	// 与 repository_node_task.go 的 *time.Time 模式一致。
+	FinishedAt *time.Time `gorm:"index:idx_repo_task_status_finished,priority:2" json:"finished_at"`
 }
 
 func (RepositoryTask) TableName() string {

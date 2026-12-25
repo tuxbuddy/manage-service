@@ -218,7 +218,8 @@ func (s *Service) finishPublishTask(ctx context.Context, task *model.RepositoryT
 ) (*TaskView, error) {
 	task.Status = status
 	task.Summary = truncate(summary, 255)
-	task.FinishedAt = time.Now().UTC()
+	now := time.Now().UTC()
+	task.FinishedAt = &now
 	if status == model.TaskStatusSuccess {
 		task.Succeeded = 1
 	} else {

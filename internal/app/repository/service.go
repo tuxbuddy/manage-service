@@ -523,7 +523,8 @@ func (s *Service) TriggerCheck(ctx context.Context, operator *model.User, reposi
 		task.Status = model.TaskStatusPartial
 		task.Summary = fmt.Sprintf("%d/%d sources reachable", task.Succeeded, task.Total)
 	}
-	task.FinishedAt = time.Now().UTC()
+	now := time.Now().UTC()
+	task.FinishedAt = &now
 	if detail, err := json.Marshal(checks); err == nil {
 		task.Detail = string(detail)
 	}
@@ -652,12 +653,21 @@ func toTaskView(task *model.RepositoryTask) *TaskView {
 		Succeeded:      task.Succeeded,
 		Failed:         task.Failed,
 		CreatedAt:      task.CreatedAt,
-		FinishedAt:     task.FinishedAt,
+		FinishedAt:     derefFinishedAt(task),
 		StorageNodeID:  task.StorageNodeID,
 		FailureSummary: failureSummary(task),
 		StartedAt:      task.StartedAt,
 		Trigger:        task.TriggerSource,
 	}
+}
+
+// derefFinishedAt 视图层解引用（TaskView 对外契约保持非指针；
+// 未完成任务序列化为零值，与既有行为一致）。
+func derefFinishedAt(task *model.RepositoryTask) time.Time {
+	if task == nil || task.FinishedAt == nil {
+		return time.Time{}
+	}
+	return *task.FinishedAt
 }
 
 // failureSummary 取失败任务的失败原因摘要（Detail 优先，截断 200 字符）。

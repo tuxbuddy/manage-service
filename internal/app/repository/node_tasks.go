@@ -278,7 +278,8 @@ func (s *Service) CommitNodeTask(ctx context.Context, nodeID, taskID uint64, sta
 	} else {
 		repoTask.Succeeded = 1
 	}
-	repoTask.FinishedAt = time.Now().UTC()
+	now := time.Now().UTC()
+	repoTask.FinishedAt = &now
 	if repoTask.Status == model.TaskStatusCanceled {
 		repoTask.Status = model.TaskStatusCanceled
 	}

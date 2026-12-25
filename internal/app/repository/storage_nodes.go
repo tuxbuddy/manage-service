@@ -386,10 +386,11 @@ func (s *Service) MigrateRepository(ctx context.Context, operator *model.User, r
 		status = model.TaskStatusFailed
 		summary = migrateErr.Error()
 	}
+	nowFinished := time.Now().UTC()
 	_ = s.tasks.Update(ctx, task.ID, map[string]any{"status": status, "summary": summary,
-		"finished_at": time.Now().UTC(), "succeeded": boolToInt(migrateErr == nil),
+		"finished_at": nowFinished, "succeeded": boolToInt(migrateErr == nil),
 		"failed": boolToInt(migrateErr != nil)})
-	task.Status, task.Summary, task.FinishedAt = status, summary, time.Now().UTC()
+	task.Status, task.Summary, task.FinishedAt = status, summary, &nowFinished
 	s.appendTaskLog(ctx, repositoryID, task.ID, "info", summary)
 	return toTaskView(task), nil
 }

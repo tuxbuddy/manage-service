@@ -137,7 +137,7 @@ func (s *Service) failedRemoteTask(ctx context.Context, repo *model.Repository, 
 	// 异步入口都来自用户手动点按（接口/页面），所以触发来源记为 manual。
 	task := &model.RepositoryTask{RepositoryID: repo.ID, Type: "repository_" + kind,
 		Status: model.TaskStatusFailed, Total: 1, Failed: 1, Summary: cause.Error(),
-		CreatedAt: now, StartedAt: &now, FinishedAt: now, TriggerSource: model.TaskTriggerManual}
+		CreatedAt: now, StartedAt: &now, FinishedAt: &now, TriggerSource: model.TaskTriggerManual}
 	if err := s.tasks.Create(ctx, task); err != nil {
 		return nil, wrapDBError(err)
 	}
