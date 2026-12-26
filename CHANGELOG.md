@@ -3,6 +3,57 @@
 > 本文件由 `scripts/gen-changelog.sh` 从 git tag + 提交信息自动生成，请勿手工编辑。
 > 发版流程见 docs/RELEASE.md：`--new vX.Y.Z` 生成待发版段 → 提交 → 立刻打 tag。
 
+## [v0.7.0] - 2026-12-25
+
+### 新增
+
+- 支持显式绑定已有账号到统一身份 (#151) (265bf77)
+
+### 修复
+
+- 指标规则聚合与证据查询按写入存储选路，修复 ClickHouse 部署告警不触发 (f016a2c)
+- 测试夹具适配 RepositoryTask.FinishedAt 指针化（ms#118 后续） (def26cc)
+- RepositoryTask.FinishedAt 指针化，MySQL 严格模式不再拒载（ms#118 实测发现） (863e293)
+- 行为开关纳入配置面，本地 YAML alert.* 可设且 env 仍优先 (8d51a1e)
+- 本地 YAML 键面与 Config 声明对齐，74 个只能走 env 的键可走 YAML (fb71d3a)
+- YAML 缺省层 0 值二义与 Load 可重入，指标分层恢复文档缺省 48h (9e95f47)
+- 验证窗锚定基线，后窗不复用基线样本，杜绝窗口重叠假成功 (1d01626)
+- 接线 server.mode/超时、log.* 与死键段落，Load 启用严格解码 (1526ebc)
+- 显式 CONFIG_PATH 缺失/不可读时启动即报错 (b639f8a)
+
+### 重构
+
+- 清理 /trpc.* 残留分支与 gen-legacy-trpc-descriptors.sh (a809d47)
+
+### 文档
+
+- Linux+MySQL 千节点复跑报告与双副本接管实证（ms#118） (245d94b)
+- D1 决策注释对齐终态（centos/rhel 不借 Rocky 流已定案） (00fd56c)
+- 清理 PARITY.md 已下线的旧 TCP/旧库迁移条目及 deploy README 漂移 (7216881)
+- 清理 README 中已下线的旧协议/旧库迁移与历史映射描述 (2ffdcc8)
+
+### 测试
+
+- 新增现网 YAML 严格解码自检（LIVE_YAML_PATH 显式开启）；CHANGELOG 补严格解码升级注意（Refs #147） (644bea6)
+- reflect.Ptr 改 reflect.Pointer，过 govet inline 检查 (b199e12)
+
+### CI
+
+- 补 README License 声明与 LICENSE/NOTICE 一致性检查 (6e14f9c)
+
+### 杂项
+
+- pin runtime base image to alpine:3.25 (820d64b)
+- 补 GPL-2.0-only LICENSE/NOTICE；删除无引用的 internal/protocol 死代码 (8e5dbed)
+
+### 其他
+
+- Merge pull request #146 from tuxbuddy/docs/cleanup-parity-stale (a4d9444)
+- Merge pull request #145 from tuxbuddy/docs/cleanup-readme-drift (95585a4)
+- Merge pull request #126 from tuxbuddy/chore/cleanup-trpc-residue (d658437)
+- Merge pull request #125 from tuxbuddy/ci/license-check (8722876)
+- Merge pull request #124 from tuxbuddy/chore/license-gpl2-cleanup (454d80f)
+
 ## [v0.6.0] - 2026-12-24
 
 ### 新增
