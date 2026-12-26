@@ -47,6 +47,32 @@ LIVE_YAML_PATH="$PWD/live.yaml" GOWORK=off go test ./internal/conf -run TestLive
 其历史死键如 `auth.token_ttl_hours`）。仓内随附的部署配置已不含这些键段，
 需要处理的是各环境里早先落盘的副本。
 
+## 升级注意：原始样本短保留此前并未生效——升级后首轮清理会删除超窗存量（#152）
+
+文档与配置注释一直写的是「原始样本只保留 `metric.raw_retention_hours`（缺省
+48 小时），更早的数据读 rollup」，上面 #147 一节也据此写了「早于 48 小时的原始
+指标样本开始被清理」。但周期清理（`metric.RunRetention`）实际只按
+`metric.retention_hours` 截止，`raw_retention_hours` 仅参与查询选层：关系库里的
+原始样本一直保留到 `retention_hours`（缺省 720 小时），比设计多出数倍——原始层
+撑大库文件，也拖慢落在同一块盘上的全部写入。
+
+2026-12-26 在 20 环境实测（`METRIC_RETENTION_HOURS=168`、
+`METRIC_RAW_RETENTION_HOURS=48`）：最老原始样本已 71.8 小时，`metric_samples`
+约 1480 万行，库文件 9.3 GiB 且每天增长约 2 GB；同库的 `instance_plugin_data`
+（48 小时保留）清理正常。
+
+现已按文档语义修复：清理截止点取 `retention_hours` 与 `raw_retention_hours` 中
+更短的窗口，并以 5m rollup 游标为上界——游标卡住时清理停在游标处，不删尚未
+汇总的数据；读不到游标时维持原行为。
+
+**升级影响**：升级后一小时内的首次清理会分批删除早于原始窗口的存量样本
+（每批 5000 行、批间让出 20ms）。存量越多，这段后台 IO 持续越久，库落在慢速
+存储上的环境建议避开高峰升级；库文件不会因此变小（空闲页由后续写入复用）。
+日志可见 `metric retention purged samples`（带 `cutoff`）；出现
+`metric retention purge held back by rollup cursor` 说明 rollup 没有推进，应先
+排查 rollup，而不是调大保留期。需要保持旧行为（原始样本保留到
+`retention_hours`）的环境显式配置 `metric.raw_retention_hours: 0`。
+
 ## 主要变更
 
 ### 1. 接入 oekit 生产基线

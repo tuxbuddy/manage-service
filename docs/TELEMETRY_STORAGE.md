@@ -199,7 +199,7 @@ Top-K 序列**不新建表**：落指标面 `metric_samples`，以保留前缀 `
 | 关系库 BPF 遥测（原始层） | `BPF_RETENTION_HOURS`（env） | **720 小时（30 天）** | `bpftelemetry.RunRetention` 每小时分批清理（`DeleteHistogramsBefore` / `DeleteEventsBefore`）；`<= 0` 表示不自动清理 |
 | 关系库 BPF rollup（1m/5m/1h 三层） | `BPF_ROLLUP_1M_RETENTION_HOURS` / `BPF_ROLLUP_5M_RETENTION_HOURS` / `BPF_ROLLUP_1H_RETENTION_HOURS`（env） | 720 / 2160 / 4320 小时（30 / 90 / 180 天） | 同一 `RunRetention` 周期内**按层独立**清理（`DeleteRollupsBefore`）；`<= 0` 该层不自动清理 |
 | 关系库插件数据 | `plugin_data.retention_hours` | **168 小时（7 天）** | `plugindata.RunRetention` 周期清理（`<= 0` 禁用） |
-| 关系库指标采样点（含进程级 Top-K 序列，§2.7） | `METRIC_RETENTION_HOURS`（env） | **720 小时（30 天）** | 指标面 `metric.RunRetention` 每小时 `PurgeBefore`（Top-K 行同表同列一并清理）；`<= 0` 表示不自动清理 |
+| 关系库指标采样点（含进程级 Top-K 序列，§2.7） | `METRIC_RAW_RETENTION_HOURS`（env，原始窗口）与 `METRIC_RETENTION_HOURS`（env，硬保留） | 原始窗口 **48 小时** / 硬保留 720 小时（30 天） | 指标面 `metric.RunRetention` 每小时 `PurgeBefore`：分层开启时按两个窗口中**更短**的截止，且不超过 5m rollup 游标（游标卡住时停在游标处）；`raw_retention_hours = 0` 禁用分层，只按 `retention_hours`；`retention_hours <= 0` 不自动清理（Top-K 行同表同列一并清理） |
 | 关系库 Profiling 制品（节点侧） | `ARTIFACT_RETENTION_HOURS`（env） | **168 小时（7 天）** | `artifact.RunRetention` 周期清理：过期行 + CAS 文件（同 sha 仍有其它行时保留文件）；`0` 表示不自动清理 |
 | 关系库分片上传会话（孤儿） | `ARTIFACT_UPLOAD_GRACE_HOURS`（env） | **24 小时** | 同一清理器：停滞会话（`updated_at` 超期）→ 删临时分片目录 + 会话行；`0` 表示不清理 |
 | 关系库审计 | `audit.retention_days` | 按合规配置 | `audit.RunRetention` 每小时分批清理 |

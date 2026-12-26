@@ -287,3 +287,165 @@ func TestRollupWaitsForGraceAndReplays(t *testing.T) {
 		}
 	}
 }
+
+// ---- 原始样本保留窗口：分层开启时按 raw_retention_hours 清理，且不超过 rollup 游标 ----
+
+// insertAgedSample 按相对 now 的年龄写入一条样本。
+func insertAgedSample(t *testing.T, svc *Service, agent *model.Agent, age time.Duration) {
+	t.Helper()
+	ts := time.Now().UTC().Add(-age)
+	if err := svc.metrics.Insert(context.Background(), []*model.MetricSample{{
+		AgentID: agent.ID, Metric: "cpu_usage", Value: 1, TS: ts, TSUnix: ts.Unix()}}); err != nil {
+		t.Fatalf("insert sample: %v", err)
+	}
+}
+
+// samplesOlderThan 返回早于 cutoff 的残留样本数。
+func samplesOlderThan(t *testing.T, ctx context.Context, cutoff time.Time) int64 {
+	t.Helper()
+	var n int64
+	if err := db.GetDB().WithContext(ctx).Model(&model.MetricSample{}).
+		Where("ts < ?", cutoff).Count(&n).Error; err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	return n
+}
+
+// setRollupCursor 把 5m 游标摆到「age 之前」的桶起点（step 对齐）。
+func setRollupCursor(t *testing.T, svc *Service, ctx context.Context, age time.Duration) time.Time {
+	t.Helper()
+	bucket := time.Now().UTC().Add(-age).Unix() / 300 * 300
+	if err := svc.metrics.RollupStateSet(ctx, 300, bucket); err != nil {
+		t.Fatalf("set cursor: %v", err)
+	}
+	return time.Unix(bucket, 0).UTC()
+}
+
+// TestRetentionPurgesAtRawWindow 分层开启：原始样本按 raw_retention_hours（48h）清理，
+// 而不是按更长的 retention_hours（168h）——README / CHANGELOG 宣称的短保留此前并未生效。
+func TestRetentionPurgesAtRawWindow(t *testing.T) {
+	svc, _, _, agent := setup(t)
+	ctx := context.Background()
+	conf.GlobalConfig.Metric.RetentionHours = 168
+	conf.GlobalConfig.Metric.RawRetentionHours = 48
+	now := time.Now().UTC()
+	setRollupCursor(t, svc, ctx, 10*time.Minute)
+	for _, age := range []time.Duration{72 * time.Hour, 50 * time.Hour, 47 * time.Hour, time.Hour} {
+		insertAgedSample(t, svc, agent, age)
+	}
+
+	cutoff, heldBack := svc.retentionCutoff(ctx, now, 168)
+	if heldBack {
+		t.Fatalf("游标在 10 分钟前，不应压后截止点")
+	}
+	if want := now.Add(-48 * time.Hour); cutoff.Sub(want) != 0 {
+		t.Fatalf("cutoff = %v, want %v", cutoff, want)
+	}
+	removed, err := svc.PurgeBefore(ctx, cutoff)
+	if err != nil || removed != 2 {
+		t.Fatalf("expected 2 purged (72h/50h), got %d err=%v", removed, err)
+	}
+	if left := samplesOlderThan(t, ctx, now.Add(-48*time.Hour)); left != 0 {
+		t.Fatalf("expired samples remain: %d", left)
+	}
+	var remain int64
+	_ = db.GetDB().WithContext(ctx).Model(&model.MetricSample{}).Count(&remain).Error
+	if remain != 2 {
+		t.Fatalf("47h/1h samples should survive, got %d rows", remain)
+	}
+}
+
+// TestRetentionHeldBackByRollupCursor rollup 游标卡住：清理停在游标处，
+// 游标与原始窗口之间的样本保留（宁多留，不删未汇总的数据）。
+func TestRetentionHeldBackByRollupCursor(t *testing.T) {
+	svc, _, _, agent := setup(t)
+	ctx := context.Background()
+	conf.GlobalConfig.Metric.RetentionHours = 168
+	conf.GlobalConfig.Metric.RawRetentionHours = 48
+	now := time.Now().UTC()
+	cursor := setRollupCursor(t, svc, ctx, 60*time.Hour)
+	for _, age := range []time.Duration{72 * time.Hour, 55 * time.Hour, 47 * time.Hour} {
+		insertAgedSample(t, svc, agent, age)
+	}
+
+	cutoff, heldBack := svc.retentionCutoff(ctx, now, 168)
+	if !heldBack {
+		t.Fatalf("游标落后于原始窗口，应报告压后")
+	}
+	if !cutoff.Equal(cursor) {
+		t.Fatalf("cutoff = %v, want cursor %v", cutoff, cursor)
+	}
+	removed, err := svc.PurgeBefore(ctx, cutoff)
+	if err != nil || removed != 1 {
+		t.Fatalf("expected only the 72h sample purged, got %d err=%v", removed, err)
+	}
+	var remain int64
+	_ = db.GetDB().WithContext(ctx).Model(&model.MetricSample{}).Count(&remain).Error
+	if remain != 2 {
+		t.Fatalf("55h (未汇总) 与 47h 样本应保留，got %d rows", remain)
+	}
+}
+
+// TestRetentionTieringDisabledKeepsHardWindow raw_retention_hours=0（禁用分层）：
+// 原始样本按 retention_hours 全量保留，游标不参与。
+func TestRetentionTieringDisabledKeepsHardWindow(t *testing.T) {
+	svc, _, _, agent := setup(t)
+	ctx := context.Background()
+	conf.GlobalConfig.Metric.RetentionHours = 168
+	conf.GlobalConfig.Metric.RawRetentionHours = 0
+	now := time.Now().UTC()
+	setRollupCursor(t, svc, ctx, 10*time.Minute)
+	insertAgedSample(t, svc, agent, 100*time.Hour)
+	insertAgedSample(t, svc, agent, 200*time.Hour)
+
+	cutoff, heldBack := svc.retentionCutoff(ctx, now, 168)
+	if heldBack || !cutoff.Equal(now.Add(-168*time.Hour)) {
+		t.Fatalf("cutoff = %v heldBack=%v, want 168h 前", cutoff, heldBack)
+	}
+	removed, err := svc.PurgeBefore(ctx, cutoff)
+	if err != nil || removed != 1 {
+		t.Fatalf("expected only the 200h sample purged, got %d err=%v", removed, err)
+	}
+}
+
+// TestRetentionWithoutRollupCursorFallsBackToHardWindow 游标不存在（rollup 从未成功）：
+// 不缩短到原始窗口，只按 retention_hours 清理。
+func TestRetentionWithoutRollupCursorFallsBackToHardWindow(t *testing.T) {
+	svc, _, _, agent := setup(t)
+	ctx := context.Background()
+	conf.GlobalConfig.Metric.RetentionHours = 168
+	conf.GlobalConfig.Metric.RawRetentionHours = 48
+	now := time.Now().UTC()
+	insertAgedSample(t, svc, agent, 72*time.Hour)
+	insertAgedSample(t, svc, agent, 200*time.Hour)
+
+	cutoff, heldBack := svc.retentionCutoff(ctx, now, 168)
+	if heldBack || !cutoff.Equal(now.Add(-168*time.Hour)) {
+		t.Fatalf("cutoff = %v heldBack=%v, want 168h 前", cutoff, heldBack)
+	}
+	removed, err := svc.PurgeBefore(ctx, cutoff)
+	if err != nil || removed != 1 {
+		t.Fatalf("expected only the 200h sample purged, got %d err=%v", removed, err)
+	}
+}
+
+// TestRetentionRawWindowLongerThanHardWindow 原始窗口比硬保留窗口长时以硬窗口为准。
+func TestRetentionRawWindowLongerThanHardWindow(t *testing.T) {
+	svc, _, _, agent := setup(t)
+	ctx := context.Background()
+	conf.GlobalConfig.Metric.RetentionHours = 48
+	conf.GlobalConfig.Metric.RawRetentionHours = 720
+	now := time.Now().UTC()
+	setRollupCursor(t, svc, ctx, 10*time.Minute)
+	insertAgedSample(t, svc, agent, 100*time.Hour)
+	insertAgedSample(t, svc, agent, 40*time.Hour)
+
+	cutoff, heldBack := svc.retentionCutoff(ctx, now, 48)
+	if heldBack || !cutoff.Equal(now.Add(-48*time.Hour)) {
+		t.Fatalf("cutoff = %v heldBack=%v, want 48h 前", cutoff, heldBack)
+	}
+	removed, err := svc.PurgeBefore(ctx, cutoff)
+	if err != nil || removed != 1 {
+		t.Fatalf("expected the 100h sample purged, got %d err=%v", removed, err)
+	}
+}

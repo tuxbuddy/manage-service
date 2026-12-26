@@ -513,6 +513,7 @@ func (s *Service) purgeRawBatched(ctx context.Context, cutoff time.Time) (int64,
 // retentionHours <= 0 时禁用。随 ctx 退出。
 func (s *Service) RunRetention(ctx context.Context, retentionHours int, logger interface {
 	Info(msg string, keysAndValues ...interface{})
+	Warn(msg string, keysAndValues ...interface{})
 }) {
 	if retentionHours <= 0 {
 		return
@@ -530,16 +531,52 @@ func (s *Service) RunRetention(ctx context.Context, retentionHours int, logger i
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			purged, err := s.PurgeBefore(ctx, time.Now().UTC().Add(-time.Duration(retentionHours)*time.Hour))
+			cutoff, heldBack := s.retentionCutoff(ctx, time.Now().UTC(), retentionHours)
+			if heldBack {
+				logger.Warn("metric retention purge held back by rollup cursor",
+					"cutoff", cutoff.Format(time.RFC3339))
+			}
+			purged, err := s.PurgeBefore(ctx, cutoff)
 			if err != nil {
 				logger.Info("metric retention purge failed", "error", err)
 				continue
 			}
 			if purged > 0 {
-				logger.Info("metric retention purged samples", "rows", purged)
+				logger.Info("metric retention purged samples", "rows", purged,
+					"cutoff", cutoff.Format(time.RFC3339))
 			}
 		}
 	}
+}
+
+// retentionCutoff 返回本轮原始样本清理的时间截止点（早于它的样本删除），
+// heldBack 表示截止点因 rollup 游标落后而被压后（游标之前的桶才已汇总）。
+//
+//   - retention_hours 与 raw_retention_hours 取更短的窗口（截止点更晚）：分层开启时
+//     原始样本只保留 raw_retention_hours，更早的数据由 metric_rollups 承载（5m 层
+//     7 天、1h 层跟随 retention_hours）。此前周期清理只按 retention_hours 删，
+//     README / CHANGELOG 宣称的「原始样本 48h 短保留」实际没有生效，关系库里的
+//     原始层比设计多留数倍；分层禁用（raw_retention_hours <= 0）时只剩硬保留窗口。
+//   - 再被 5m rollup 游标压住：游标卡住（rollup 持续失败）时清理停在游标处，宁可
+//     多留原始样本也不删掉还没有汇总的数据。游标读不到时同样不缩短窗口。
+func (s *Service) retentionCutoff(ctx context.Context, now time.Time, retentionHours int) (time.Time, bool) {
+	cutoff := now.Add(-time.Duration(retentionHours) * time.Hour)
+	raw := rawRetentionSeconds()
+	if raw <= 0 {
+		return cutoff, false
+	}
+	state, err := s.metrics.RollupStateGet(ctx, 300)
+	if err != nil || state == nil || state.LastBucket <= 0 {
+		return cutoff, false
+	}
+	if rawCutoff := now.Add(-time.Duration(raw) * time.Second); rawCutoff.After(cutoff) {
+		cutoff = rawCutoff
+	}
+	// 游标是最后一个已汇总桶的起点：早于它的样本必然已进 rollup。
+	if watermark := time.Unix(state.LastBucket, 0).UTC(); watermark.Before(cutoff) {
+		return watermark, true
+	}
+	return cutoff, false
 }
 
 func encodeTags(tags map[string]string) string {
