@@ -3,6 +3,30 @@
 > 本文件由 `scripts/gen-changelog.sh` 从 git tag + 提交信息自动生成，请勿手工编辑。
 > 发版流程见 docs/RELEASE.md：`--new vX.Y.Z` 生成待发版段 → 提交 → 立刻打 tag。
 
+## [v0.8.0] - 2026-12-27
+
+### 新增
+
+- add v0.2.0 project inventory, pinned delivery batches and shared Kitex clients (ad26918)
+- enforce project read scopes and filter clusters before pagination (9656d37)
+
+### 修复
+
+- 自动恢复不再把「数据缺失」当作恢复——缺测轮次不计未命中，告警保持并标明（#150） (cf359f2)
+- 原始样本周期清理按 raw_retention_hours 生效，并以 rollup 游标为上界（#152） (8e18ec2)
+
+### 性能
+
+- 原始样本清理按单批耗时自适应批量，并在批间让出写锁（#152 后续） (8561033)
+
+### 测试
+
+- check early Kitex shutdown errors and unblock the waiting call (5176b94)
+
+### 其他
+
+- Merge pull request #155 from tuxbuddy/feat/integration-sdk-v020 (b02708f)
+
 ## [v0.7.0] - 2026-12-25
 
 ### 新增
