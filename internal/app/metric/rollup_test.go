@@ -2,6 +2,7 @@ package metric
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -506,5 +507,122 @@ func TestRetentionRawWindowLongerThanHardWindow(t *testing.T) {
 	removed, err := svc.PurgeBefore(ctx, cutoff)
 	if err != nil || removed != 1 {
 		t.Fatalf("expected the 100h sample purged, got %d err=%v", removed, err)
+	}
+}
+
+// nopLogger RunRetention 的空日志实现。
+type nopLogger struct{}
+
+func (nopLogger) Info(string, ...interface{}) {}
+func (nopLogger) Warn(string, ...interface{}) {}
+
+// hookDeleteSamples 注入批量删除的故障钩子，并在测试结束后还原。
+func hookDeleteSamples(t *testing.T, fn func(ctx context.Context, s *Service, cutoff time.Time, limit int) (int64, error)) {
+	t.Helper()
+	oldFn, oldBackoff := deleteSamplesBatch, purgeBusyBackoff
+	t.Cleanup(func() { deleteSamplesBatch, purgeBusyBackoff = oldFn, oldBackoff })
+	deleteSamplesBatch = fn
+	purgeBusyBackoff = time.Millisecond
+}
+
+// TestPurgePauseYieldsAtLeastBatchTime 批间让出与上一批耗时等长（占空比不超过一半），
+// 快批也不低于最小让出。
+func TestPurgePauseYieldsAtLeastBatchTime(t *testing.T) {
+	if got := purgePause(3 * time.Millisecond); got != purgeBatchPause {
+		t.Fatalf("pause(3ms) = %v, want min %v", got, purgeBatchPause)
+	}
+	if got := purgePause(700 * time.Millisecond); got != 700*time.Millisecond {
+		t.Fatalf("pause(700ms) = %v, want 700ms", got)
+	}
+}
+
+// TestPurgeRetriesBusyThenResumes 撞锁不放弃本轮：前两次 SQLITE_BUSY 后退避重试，
+// 仍删净过期行。
+func TestPurgeRetriesBusyThenResumes(t *testing.T) {
+	svc, _, _, agent := setup(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for i := 0; i < 3; i++ {
+		insertAgedSample(t, svc, agent, 72*time.Hour)
+	}
+	insertAgedSample(t, svc, agent, time.Hour)
+
+	calls := 0
+	hookDeleteSamples(t, func(ctx context.Context, s *Service, cutoff time.Time, limit int) (int64, error) {
+		calls++
+		if calls <= 2 {
+			return 0, errors.New("database is locked (5) (SQLITE_BUSY)")
+		}
+		return s.metrics.DeleteSamplesBatch(ctx, cutoff, limit)
+	})
+	removed, err := svc.PurgeBefore(ctx, now.Add(-48*time.Hour))
+	if err != nil || removed != 3 {
+		t.Fatalf("purge after busy: removed %d err %v, want 3 / nil", removed, err)
+	}
+	if calls != 3 {
+		t.Fatalf("delete calls = %d, want 3 (2 busy + 1 real)", calls)
+	}
+}
+
+// TestPurgeGivesUpAfterRepeatedBusy 连续撞锁达到上限才放弃本轮，并带回已删行数。
+func TestPurgeGivesUpAfterRepeatedBusy(t *testing.T) {
+	svc, _, _, _ := setup(t)
+	calls := 0
+	hookDeleteSamples(t, func(context.Context, *Service, time.Time, int) (int64, error) {
+		calls++
+		return 0, errors.New("database is locked (5) (SQLITE_BUSY)")
+	})
+	removed, err := svc.PurgeBefore(context.Background(), time.Now().Add(-time.Hour))
+	if err == nil || !isBusyLockErr(err) {
+		t.Fatalf("want busy error after giving up, got %v", err)
+	}
+	if calls != purgeBusyRetries {
+		t.Fatalf("delete calls = %d, want %d", calls, purgeBusyRetries)
+	}
+	if removed != 0 {
+		t.Fatalf("removed = %d, want 0", removed)
+	}
+}
+
+// TestPurgeDoesNotRetryOtherErrors 非撞锁错误立即返回，不重试。
+func TestPurgeDoesNotRetryOtherErrors(t *testing.T) {
+	svc, _, _, _ := setup(t)
+	calls := 0
+	hookDeleteSamples(t, func(context.Context, *Service, time.Time, int) (int64, error) {
+		calls++
+		return 0, errors.New("disk I/O error")
+	})
+	if _, err := svc.PurgeBefore(context.Background(), time.Now().Add(-time.Hour)); err == nil {
+		t.Fatal("want error, got nil")
+	}
+	if calls != 1 {
+		t.Fatalf("delete calls = %d, want 1", calls)
+	}
+}
+
+// TestRunRetentionStaggersFirstRun 首次清理错开「启动满一小时」的那一刻：其余几套
+// 小时级清理都集中在那一秒触发，SQLite 单写者下会互相撞锁。
+func TestRunRetentionStaggersFirstRun(t *testing.T) {
+	svc, _, _, _ := setup(t)
+	calls := 0
+	hookDeleteSamples(t, func(context.Context, *Service, time.Time, int) (int64, error) {
+		calls++
+		return 0, nil
+	})
+	oldStagger, oldInterval := retentionStagger, retentionInterval
+	t.Cleanup(func() { retentionStagger, retentionInterval = oldStagger, oldInterval })
+	retentionStagger, retentionInterval = 60*time.Millisecond, 5*time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go svc.RunRetention(ctx, 48, nopLogger{})
+
+	time.Sleep(30 * time.Millisecond)
+	if calls != 0 {
+		t.Fatalf("purge ran %d time(s) before the stagger elapsed", calls)
+	}
+	time.Sleep(90 * time.Millisecond)
+	if calls == 0 {
+		t.Fatal("purge never ran after the stagger elapsed")
 	}
 }

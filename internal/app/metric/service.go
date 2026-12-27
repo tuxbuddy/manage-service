@@ -494,15 +494,25 @@ func (s *Service) PurgeBefore(ctx context.Context, cutoff time.Time) (int64, err
 
 // 原始样本分批清理的节流参数。SQLite 单写者：一批 DELETE 持写锁期间其余写入
 // 都在等（busy_timeout 5s）。快速盘上 5000 行一批只要几十毫秒；慢盘上（20 环境
-// 实测单条 UPDATE 就要 1s）同样批次会逼近超时，大存量首清时尤其明显。按上一批
-// 的实际耗时在 [min, max] 间调节批量，并在批间让出写锁。
+// 实测 250 行一批要 0.7 秒）大存量首清时会长期占着写锁。按上一批的实际耗时在
+// [min, max] 间调节批量；批间至少让出与上一批等长的时间（占空比不超过一半）；
+// 撞锁退避重试，而不是放弃本轮。
 const (
 	purgeBatchMax        = 5000
 	purgeBatchMin        = 250
 	purgeBatchShrinkOver = 400 * time.Millisecond // 单批超过它：减半
-	purgeBatchGrowUnder  = 100 * time.Millisecond // 单批低于它且未满量：加倍
-	purgeBatchPause      = 20 * time.Millisecond  // 批间让出，给等待的写入者机会
+	purgeBatchGrowUnder  = 100 * time.Millisecond // 单批低于它：加倍
+	purgeBatchPause      = 20 * time.Millisecond  // 批间最少让出
+	purgeBusyRetries     = 5                      // 单批连续撞锁的上限，超过即放弃本轮
 )
+
+// purgeBusyBackoff 撞锁后的首次退避，之后逐次加倍（测试可注入小值）。
+var purgeBusyBackoff = 2 * time.Second
+
+// deleteSamplesBatch 供 purgeRawBatched 调用的批量删除（测试可注入撞锁等故障）。
+var deleteSamplesBatch = func(ctx context.Context, s *Service, cutoff time.Time, limit int) (int64, error) {
+	return s.metrics.DeleteSamplesBatch(ctx, cutoff, limit)
+}
 
 // nextPurgeBatchSize 按上一批的耗时给出下一批的行数上限。
 func nextPurgeBatchSize(prev int, elapsed time.Duration) int {
@@ -516,18 +526,61 @@ func nextPurgeBatchSize(prev int, elapsed time.Duration) int {
 	}
 }
 
+// purgePause 批间让出时长：至少与上一批耗时等长，清理占用写锁的时间不超过一半，
+// 慢盘上的在线写入（busy_timeout 5s）才等得到锁。20 环境实测只让 20ms 时，
+// 同一小时触发的其它清理与 agent 上报等满超时（SQLITE_BUSY → 500）。
+func purgePause(elapsed time.Duration) time.Duration {
+	return max(purgeBatchPause, elapsed)
+}
+
+// isBusyLockErr 判断是否写锁竞争（可退避重试），与 repo/db 的建连重试同口径。
+func isBusyLockErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlite_busy") || strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked")
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 // purgeRawBatched 分批删除过期原始样本（防 SQLite 长锁/长事务）：
 // 先按覆盖索引取主键再按主键删，直至删净；批量随单批耗时自适应，批间让出写锁。
+// 撞锁时退避后重试同一批并减半批量，连续撞锁达到上限才放弃本轮（下个周期接着清）。
 func (s *Service) purgeRawBatched(ctx context.Context, cutoff time.Time) (int64, error) {
 	total := int64(0)
 	batch := purgeBatchSize
+	busy := 0
 	for {
 		start := time.Now()
-		removed, err := s.metrics.DeleteSamplesBatch(ctx, cutoff, batch)
+		removed, err := deleteSamplesBatch(ctx, s, cutoff, batch)
 		elapsed := time.Since(start)
 		if err != nil {
-			return total, err
+			if !isBusyLockErr(err) {
+				return total, err
+			}
+			busy++
+			if busy >= purgeBusyRetries {
+				return total, err
+			}
+			// 锁被在线写入占着：它优先，退避后再来；批量减半缩短下一次持锁时间。
+			batch = max(purgeBatchMin, batch/2)
+			if err := sleepCtx(ctx, purgeBusyBackoff<<uint(busy-1)); err != nil {
+				return total, err
+			}
+			continue
 		}
+		busy = 0
 		total += removed
 		if removed < int64(batch) {
 			return total, nil
@@ -540,13 +593,21 @@ func (s *Service) purgeRawBatched(ctx context.Context, cutoff time.Time) (int64,
 			}
 			batch = next
 		}
-		select {
-		case <-ctx.Done():
-			return total, ctx.Err()
-		case <-time.After(purgeBatchPause):
+		if err := sleepCtx(ctx, purgePause(elapsed)); err != nil {
+			return total, err
 		}
 	}
 }
+
+var (
+	// retentionStagger 首次清理相对进程启动的错峰：bootstrap 同一秒拉起的几套小时级
+	// 清理（插件数据、终端、bpf 遥测、制品、审计）都会在启动满一小时的那一秒触发，
+	// SQLite 单写者下互相撞锁（20 环境实测同一秒内两套清理 SQLITE_BUSY）。
+	// 本循环的存量最大、持锁最久，错开它们。
+	retentionStagger = 5 * time.Minute
+	// retentionInterval 清理周期（测试可注入小值）。
+	retentionInterval = time.Hour
+)
 
 // RunRetention 每小时清理超过保留窗口的采样点。此前 PurgeBefore 没有任何
 // 生产调用方，metric_samples 随心跳写入无限增长，查询成本随之上升。
@@ -564,7 +625,10 @@ func (s *Service) RunRetention(ctx context.Context, retentionHours int, logger i
 		logger.Info("metric retention delegated to clickhouse table TTL", "hours", retentionHours)
 		return
 	}
-	ticker := time.NewTicker(time.Hour)
+	if err := sleepCtx(ctx, retentionStagger); err != nil {
+		return
+	}
+	ticker := time.NewTicker(retentionInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -578,7 +642,7 @@ func (s *Service) RunRetention(ctx context.Context, retentionHours int, logger i
 			}
 			purged, err := s.PurgeBefore(ctx, cutoff)
 			if err != nil {
-				logger.Info("metric retention purge failed", "error", err)
+				logger.Warn("metric retention purge failed", "error", err, "rows", purged)
 				continue
 			}
 			if purged > 0 {

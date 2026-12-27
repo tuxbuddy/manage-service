@@ -65,12 +65,24 @@ LIVE_YAML_PATH="$PWD/live.yaml" GOWORK=off go test ./internal/conf -run TestLive
 更短的窗口，并以 5m rollup 游标为上界——游标卡住时清理停在游标处，不删尚未
 汇总的数据；读不到游标时维持原行为。
 
-**升级影响**：升级后一小时内的首次清理会分批删除早于原始窗口的存量样本
-（每批最多 5000 行，按上一批耗时自适应减半、最低 250 行，批间让出 20ms——
-慢速存储上单批持写锁的时长有界；日志出现 `metric retention purge batch shrunk`
-说明这块盘扛不住当前批量）。存量越多，这段后台 IO 持续越久，库落在慢速
+**升级影响**：升级后「启动 1 小时 5 分钟」的首次清理开始分批删除早于原始窗口的
+存量样本，之后每小时一轮。清理会给在线写入让出写锁：
+
+- 批量从 250 行起步，单批低于 100ms 翻倍（上限 5000），超过 400ms 减半（下限 250）；
+- 批间至少让出与上一批等长的时间（占空比不超过一半）；
+- 撞锁（`SQLITE_BUSY`）退避后重试同一批并减半批量，连续 5 次才放弃本轮，下个周期接着清；
+- 首次触发错开「启动满一小时」的那一秒——其余几套小时级清理都集中在那一秒，
+  SQLite 单写者下会互相撞锁。
+
+v0.8.0 / v0.8.1 里批间只让 20ms、撞锁即放弃本轮：慢速存储 + 大存量下每轮只清
+约 30 秒，还把同一时刻的其它清理和 agent 上报挤到 `SQLITE_BUSY`（500）。
+
+20 环境（SD 卡）实测：250 行一批约 0.7 秒，超窗存量约 1050 万行，按占空比一半估算
+要十几个小时才清完，期间写入延迟略增。存量越多这段后台 IO 持续越久，库落在慢速
 存储上的环境建议避开高峰升级；库文件不会因此变小（空闲页由后续写入复用）。
-日志可见 `metric retention purged samples`（带 `cutoff`）；出现
+一轮结束后日志有 `metric retention purged samples`（带 `rows` / `cutoff`）；
+`metric retention purge batch shrunk` 说明这块盘扛不住当前批量；
+`metric retention purge failed` 表示本轮撞锁放弃（下个周期重试）；
 `metric retention purge held back by rollup cursor` 说明 rollup 没有推进，应先
 排查 rollup，而不是调大保留期。需要保持旧行为（原始样本保留到
 `retention_hours`）的环境显式配置 `metric.raw_retention_hours: 0`。

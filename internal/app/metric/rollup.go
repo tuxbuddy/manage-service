@@ -161,7 +161,9 @@ func (s *Service) rollupPurge() {
 
 // purgeBatchSize 原始样本清理的起始批量，随后按单批耗时在
 // [purgeBatchMin, purgeBatchMax] 间自适应（测试可注入小值验证分批循环）。
-var purgeBatchSize = purgeBatchMax
+// 从下限起步、快则翻倍：慢盘上头一批就是 5000 行的话单批持锁可达 4 秒，
+// 逼近 busy_timeout（20 环境实测），起步批量不该先于实测去赌这块盘的速度。
+var purgeBatchSize = purgeBatchMin
 
 // mergeRollupWithRawTail 桶级合并：原始层优先（更新鲜、未降精度），
 // rollup 只补原始层没有的桶；结果按桶升序。
