@@ -11,9 +11,18 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
-// FirstSampleSince uses the ts index. A missing sample is different from a failed query.
+// FirstSampleSince uses the same time basis as rawBuckets and retention.
+// A missing sample is different from a failed query.
 func (r *MetricRepository) FirstSampleSince(ctx context.Context, from time.Time) (time.Time, error) {
 	var row model.MetricSample
+	if r.db.Name() == "mysql" {
+		err := r.db.WithContext(ctx).Select("ts_unix").Where("ts_unix >= ?", max(from.Unix(), 1)).
+			Order("ts_unix").Limit(1).Find(&row).Error
+		if err != nil || row.TSUnix == 0 {
+			return time.Time{}, err
+		}
+		return time.Unix(row.TSUnix, 0).UTC(), nil
+	}
 	err := r.db.WithContext(ctx).Select("ts").Where("ts >= ?", from.UTC()).Order("ts").Limit(1).Find(&row).Error
 	return row.TS.UTC(), err
 }
@@ -30,7 +39,7 @@ func (r *MetricRepository) LastSampleID(ctx context.Context) (uint64, error) {
 // either normal worker's cursor. A legacy cursor alone cannot prove coverage:
 // the pre-upgrade worker could start after the oldest raw row, or a late
 // batch could have arrived behind the cursor. Only transfer deficient buckets.
-// The two time predicates in rawBuckets keep this bounded to the ts index.
+// rawBuckets bounds each query using the corresponding time index.
 func (r *MetricRepository) RepairRollupHour(ctx context.Context, start int64, step int) error {
 	if start%3600 != 0 || (step != 300 && step != 3600) {
 		return fmt.Errorf("invalid repair window: %d, step %d", start, step)

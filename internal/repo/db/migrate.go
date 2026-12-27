@@ -111,7 +111,16 @@ func MigrateSchema() error {
 	if err := renameLegacyTables(); err != nil {
 		return err
 	}
-	return autoMigrateTables()
+	if err := autoMigrateTables(); err != nil {
+		return err
+	}
+	// MySQL 的 DATETIME 不保留写入时的时区。还原或更换本地时区后，
+	// 汇总与过期都按 epoch 秒检索，原覆盖索引前两列是节点和指标，
+	// 无法支持跨全部节点的时间范围查询。其他数据库复用原 ts 索引。
+	if DB.Name() == "mysql" && !DB.Migrator().HasIndex(&model.MetricSample{}, "idx_metric_samples_epoch") {
+		return DB.Exec("CREATE INDEX idx_metric_samples_epoch ON metric_samples (ts_unix)").Error
+	}
+	return nil
 }
 
 // renameLegacyTables 旧表名向新表名迁移（存在旧表且新表不存在时 RENAME，

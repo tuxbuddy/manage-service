@@ -33,6 +33,12 @@ func TestMySQLAutoMigrateIntegration(t *testing.T) {
 		t.Fatalf("automigrate: %v", err)
 	}
 	gormDB := db.GetDB()
+	if !gormDB.Migrator().HasIndex(&model.MetricSample{}, "idx_metric_samples_epoch") {
+		t.Fatal("missing MySQL cross-agent epoch index")
+	}
+	if err := db.MigrateSchema(); err != nil {
+		t.Fatalf("repeat MySQL schema migration: %v", err)
+	}
 	pool, err := gormDB.DB()
 	if err != nil {
 		t.Fatal(err)

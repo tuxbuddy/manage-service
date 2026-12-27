@@ -501,7 +501,14 @@ func (r *MetricRepository) deleteSampleBatch(ctx context.Context, cutoff time.Ti
 		limit = 5000
 	}
 	var ids []uint64
-	q := r.db.WithContext(ctx).Model(&model.MetricSample{}).Where("ts < ?", cutoff)
+	q := r.db.WithContext(ctx).Model(&model.MetricSample{})
+	if r.db.Name() == "mysql" {
+		// Match the epoch range we actually rolled up. A legacy zero is not
+		// proof of expiration. Keep the boundary second until the next pass.
+		q = q.Where("ts_unix > 0 AND ts_unix < ?", cutoff.Unix())
+	} else {
+		q = q.Where("ts < ?", cutoff)
+	}
 	if through != nil {
 		q = q.Where("id <= ?", *through)
 	}
