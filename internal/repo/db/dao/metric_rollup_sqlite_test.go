@@ -3,6 +3,7 @@ package dao
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -126,5 +127,84 @@ func TestRollupSQLiteBucketRangeResults(t *testing.T) {
 	state, err := repo.RollupStateGet(ctx, 300)
 	if err != nil || state == nil || state.LastBucket != start+300 {
 		t.Fatalf("rollup state = %+v, %v; want last_bucket %d", state, err, start+300)
+	}
+}
+
+// TestRollupPurgeScansStepBucketIndex 过期清理按 (step_sec, bucket) 定位。唯一索引的
+// 前缀是 agent_id / metric，清理条件用不上——此前每分钟的清理都是全表扫描，且
+// DELETE 一进入就持写锁（#157）。
+func TestRollupPurgeScansStepBucketIndex(t *testing.T) {
+	_, repo := newRollupTestDB(t)
+	const start int64 = 1800000000
+	seedRollupSamples(t, repo, start)
+	if err := repo.StoreRollupRange(t.Context(), start, start+600, 300); err != nil {
+		t.Fatalf("store rollup range: %v", err)
+	}
+
+	stmt := repo.db.WithContext(t.Context()).Session(&gorm.Session{DryRun: true}).
+		Where("step_sec = ? AND bucket < ?", 300, start+300).
+		Delete(&model.MetricRollup{}).Statement
+	plan := explainPlan(t, repo.db, stmt.SQL.String(), stmt.Vars...)
+	if !strings.Contains(plan, "USING INDEX idx_metric_rollup_step_bucket") {
+		t.Fatalf("plan %q should locate expired rollups via idx_metric_rollup_step_bucket", plan)
+	}
+	if strings.Contains(plan, "SCAN metric_rollups") {
+		t.Fatalf("plan %q still scans the whole rollup table", plan)
+	}
+}
+
+// TestRollupPurgeBeforeDeletesOnlyExpiredStep 清理只动指定粒度的过期桶：其它粒度、
+// 未过期的桶原样保留；没有过期行时影响 0 行。
+func TestRollupPurgeBeforeDeletesOnlyExpiredStep(t *testing.T) {
+	gormDB, repo := newRollupTestDB(t)
+	const start int64 = 1800000000 // 同时是 300 与 3600 的整数倍
+	seedRollupSamples(t, repo, start)
+	ctx := t.Context()
+	for _, step := range []int{300, 3600} {
+		if err := repo.StoreRollupRange(ctx, start, start+3600, step); err != nil {
+			t.Fatalf("store rollup range step %d: %v", step, err)
+		}
+	}
+	remaining := func() map[string]int64 {
+		var rows []*model.MetricRollup
+		if err := gormDB.Order("step_sec, bucket").Find(&rows).Error; err != nil {
+			t.Fatalf("load rollups: %v", err)
+		}
+		out := map[string]int64{}
+		for _, row := range rows {
+			out[fmt.Sprintf("%d/%d", row.StepSec, row.Bucket)]++
+		}
+		return out
+	}
+	k := func(step int, bucket int64) string { return fmt.Sprintf("%d/%d", step, bucket) }
+	all := map[string]int64{k(300, start): 3, k(300, start+300): 1, k(300, start+600): 1, k(3600, start): 3}
+	if got := remaining(); !reflect.DeepEqual(got, all) {
+		t.Fatalf("seeded rollups = %v, want %v", got, all)
+	}
+
+	steps := []struct {
+		step   int
+		cutoff int64
+		want   int64 // 预期删除行数
+		left   map[string]int64
+	}{
+		{300, start, 0, all}, // 恰在桶起点上的不算过期
+		{300, start + 300, 3, map[string]int64{k(300, start+300): 1, k(300, start+600): 1, k(3600, start): 3}},
+		{3600, start + 3600, 3, map[string]int64{k(300, start+300): 1, k(300, start+600): 1}},
+		{300, start + 600, 1, map[string]int64{k(300, start+600): 1}},
+		{300, start + 7200, 1, map[string]int64{}},
+		{300, start + 7200, 0, map[string]int64{}},
+	}
+	for i, s := range steps {
+		n, err := repo.RollupPurgeBefore(ctx, s.step, time.Unix(s.cutoff, 0))
+		if err != nil {
+			t.Fatalf("purge #%d: %v", i, err)
+		}
+		if n != s.want {
+			t.Fatalf("purge #%d (step %d, cutoff %d) deleted %d rows, want %d", i, s.step, s.cutoff, n, s.want)
+		}
+		if got := remaining(); !reflect.DeepEqual(got, s.left) {
+			t.Fatalf("after purge #%d: left %v, want %v", i, got, s.left)
+		}
 	}
 }

@@ -61,13 +61,20 @@ func (MetricCatalog) TableName() string { return "metric_catalog" }
 // relation 路径在原始样本短保留（METRIC_RAW_RETENTION_HOURS，缺省 48h）后，
 // 长窗口查询/聚合读本表的 5m/300s 与 1h/3600s 两个粒度；由 rollup worker
 // 从原始样本增量聚合（游标推进 + 幂等 upsert，同桶跨轮合并）。
+//
+// 索引说明：
+//   - uk_metric_rollup(agent_id, metric, step_sec, bucket)：幂等 upsert 的冲突键。
+//   - idx_metric_rollup_step_bucket(step_sec, bucket)：过期清理按粒度定位过期桶。
+//     唯一索引的前缀是 agent_id / metric，清理条件用不上——此前每分钟的清理
+//     都是全表扫描，且 DELETE 一进入就持写锁（152 万行的库约 1 秒，撞上
+//     checkpoint 时 3–5 秒，见 #157）。
 type MetricRollup struct {
 	ID      uint64 `gorm:"primaryKey" json:"id"`
 	AgentID uint64 `gorm:"not null;uniqueIndex:uk_metric_rollup,priority:1" json:"agent_id"`
 	Metric  string `gorm:"size:64;not null;uniqueIndex:uk_metric_rollup,priority:2" json:"metric"`
-	StepSec int    `gorm:"not null;uniqueIndex:uk_metric_rollup,priority:3" json:"step_sec"`
+	StepSec int    `gorm:"not null;uniqueIndex:uk_metric_rollup,priority:3;index:idx_metric_rollup_step_bucket,priority:1" json:"step_sec"`
 	// Bucket 桶起始 epoch 秒（对齐 step 秒）。
-	Bucket    int64     `gorm:"not null;uniqueIndex:uk_metric_rollup,priority:4" json:"bucket"`
+	Bucket    int64     `gorm:"not null;uniqueIndex:uk_metric_rollup,priority:4;index:idx_metric_rollup_step_bucket,priority:2" json:"bucket"`
 	Avg       float64   `gorm:"not null" json:"avg"`
 	Min       float64   `gorm:"not null" json:"min"`
 	Max       float64   `gorm:"not null" re:"max" json:"max"`

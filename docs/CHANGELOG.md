@@ -113,6 +113,22 @@ rollup worker 从原始样本汇总 5m / 1h 桶的查询只按 `ts_unix` 过滤�
 `ts_unix` 整数秒精确过滤；同一桶实测 17.4 秒 → 0.6 秒。`ts_unix` 只由写入钩子
 / 迁移回填按 `ts` 派生，结果不变。无配置变化、无 schema 迁移。
 
+## 升级注意：rollup 过期清理按索引定位——首次启动会在 metric_rollups 建索引（#157）
+
+rollup 巡检每分钟按粒度清理过期汇总行（`DELETE FROM metric_rollups WHERE
+step_sec = ? AND bucket < ?`），而唯一索引的前缀是 `agent_id, metric`，清理条件
+用不上——每轮都是全表扫描，并且 DELETE 一进入就取写锁。2026-12-27 在 20 环境
+实测：152 万行的表上多数轮次删 0 行仍耗时约 1 秒，每分钟两次；撞上 checkpoint
+时 3–5 秒，同一分钟的后台语句各等 1.8–4.3 秒，agent 轮询延迟 3–4 秒，并出现
+一次 `health check failed`。
+
+`metric_rollups` 新增索引 `idx_metric_rollup_step_bucket(step_sec, bucket)`，
+清理按范围定位：没有过期行时立刻返回。
+
+**升级影响**：首次启动会建这个索引（在服务开始监听之前完成；实测耗时见
+issue #157 的验证记录）。MySQL / PostgreSQL 上建索引是在线操作；汇总行达到
+千万行级的 SQLite 库，升级前确认 `startupProbe` 的窗口够用。
+
 ## 主要变更
 
 ### 1. 接入 oekit 生产基线
