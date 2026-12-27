@@ -19,7 +19,16 @@ pin 契约版本。
 
 `GET /api/v1/agent-observations?project_id=7&agent_ids=41,42` 使用 `serviceAccountAuth`（请求头 `X-API-Key`）。`agents:observe` 账号只能查询签发时绑定的一个项目。一次查询 1 至 100 个不重复的正整数 ID。缺失与项目外记录不会出现在 `data.items` 中，调用方必须逐一核对请求的 ID 和快照时效。返回 `Cache-Control: private, no-store`。
 
-[SDK 接入指南](../sdk/README.md) 包含服务账号、心跳和快照有效期、Fuxi 清单和命令行说明。服务间使用 [Kitex 契约](../idl/manage_rpc.thrift) 的 `ObserveAgents`。现有五个通用只读接口在 OpenAPI 中同时列明用户身份及服务身份，预检专用凭据不能访问这些接口。
+[SDK 接入指南](../sdk/README.md) 包含服务账号、心跳和快照有效期、Fuxi 清单和命令行说明。服务间使用 [Kitex 契约](../idl/manage_rpc.thrift) 的 `ObserveAgents`。OpenAPI 的 `x-project-scope` 由鉴权中间件的操作表生成。每个项目服务账号绑定一个已存在的项目和一种权限。普通用户沿用用户身份和项目成员校验。
+
+| 权限 | GET 路径 | 范围 |
+|---|---|---|
+| `agents:observe` | `/api/v1/agent-observations` | 指定项目和主机 ID 的快照 |
+| `agents:read` | `/api/v1/agents`、`/api/v1/agents/{agent_id}`、`/api/v1/projects`、`/api/v1/projects/{project_id}/clusters` | 单个项目的资产与最小目录。列表的 `project_id` 和 `cluster_id` 在计数和分页前生效，响应回显已应用的 `cluster_id` |
+| `repositories:read` | `/api/v1/repositories/{repository_id}` 及 `/tasks` 子路径 | 仓库发布元数据和任务状态，省略内部路径与任务摘要 |
+| `commands:status` | `/api/v1/command-actions/{action_id}?metadata_only=true` | 仅状态元数据，缺少该选项时拒绝访问 |
+
+项目权限不能组合，无法调用变更接口。旧 `read`、`write`、`admin` 仍为通用服务权限，迁移时要重新签发项目密钥。
 
 ## 生成方式（无第二份手抄件）
 

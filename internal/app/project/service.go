@@ -14,6 +14,7 @@ import (
 
 	"gorm.io/gorm"
 
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
@@ -131,10 +132,28 @@ func (s *Service) List(ctx context.Context, operator *model.User, page, pageSize
 	}
 	page, pageSize = paging.Normalize(page, pageSize, defaultPageSize, maxPageSize)
 
+	// A machine account ID is not a user ID. Never look up its memberships.
+	bound, err := authsvc.ReadProject(ctx, authsvc.ScopeReadAgents)
+	if err != nil {
+		return nil, 0, page, pageSize, err
+	}
+	if bound != 0 {
+		item, err := s.Get(ctx, operator, bound)
+		if err != nil {
+			return nil, 0, page, pageSize, err
+		}
+		if !strings.Contains(strings.ToLower(item.Name), strings.ToLower(strings.TrimSpace(keyword))) {
+			return []*View{}, 0, page, pageSize, nil
+		}
+		if page > 1 {
+			return []*View{}, 1, page, pageSize, nil
+		}
+		return []*View{item}, 1, page, pageSize, nil
+	}
+
 	var (
 		projects []*model.Project
 		total    int64
-		err      error
 	)
 	if operator.IsSuperAdmin {
 		projects, total, err = s.projects.ListAll(ctx, page, pageSize, strings.TrimSpace(keyword))
@@ -182,6 +201,17 @@ func (s *Service) List(ctx context.Context, operator *model.User, page, pageSize
 
 // Get 查询单个项目（成员或超级管理员）。
 func (s *Service) Get(ctx context.Context, operator *model.User, projectID uint64) (*View, error) {
+	if bound, restricted := authsvc.BoundProject(ctx); restricted {
+		sa, _ := authsvc.ServiceAccountFrom(ctx)
+		if operator == nil || bound == 0 || bound != projectID || sa.Scopes == authsvc.ScopeObserveAgents {
+			return nil, apperrors.Forbidden("no permission for project")
+		}
+		item, err := s.loadProject(ctx, bound)
+		if err != nil {
+			return nil, err
+		}
+		return &View{ID: item.ID, Name: item.Name}, nil
+	}
 	project, err := s.loadProject(ctx, projectID)
 	if err != nil {
 		return nil, err
@@ -445,6 +475,9 @@ func (s *Service) RequireAdmin(ctx context.Context, operator *model.User, projec
 func (s *Service) accessRole(ctx context.Context, operator *model.User, projectID uint64) (string, error) {
 	if operator == nil {
 		return "", apperrors.Unauthorized("login required")
+	}
+	if _, restricted := authsvc.BoundProject(ctx); restricted {
+		return "", apperrors.Forbidden("no permission for project")
 	}
 	if operator.IsSuperAdmin {
 		return GlobalRole, nil

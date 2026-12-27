@@ -28,6 +28,7 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
+	"github.com/tuxbuddy/manage-service/internal/transport/http/middleware"
 	"github.com/tuxbuddy/manage-service/internal/transport/http/routeinv"
 )
 
@@ -144,7 +145,7 @@ func securitySchemes() map[string]any {
 	return map[string]any{
 		"serviceAccountAuth": map[string]any{
 			"type": "apiKey", "in": "header", "name": "X-API-Key",
-			"description": "服务账号密钥，主机预检建议使用单项目 agents:observe",
+			"description": "单项目服务账号权限见 x-project-scope。commands:status 必须指定 metadata_only=true。",
 		},
 		"bearerAuth": map[string]any{
 			"type": "http", "scheme": "bearer", "bearerFormat": "JWT",
@@ -173,12 +174,8 @@ func securitySchemes() map[string]any {
 // securityFor 按清单 auth 字段给出操作级 security（public 为空数组）。
 func securityFor(r routeinv.Route) []any {
 	// 这些只读操作已用真实服务账号联调。管理凭据等仅限人类的路由保留原要求。
-	if r.Auth == routeinv.AuthUser && r.Method == "GET" {
-		switch r.Path {
-		case "/api/v1/agents", "/api/v1/agents/:agent_id", "/api/v1/command-actions/:action_id",
-			"/api/v1/repositories/:repository_id", "/api/v1/repositories/:repository_id/tasks":
-			return []any{map[string]any{"bearerAuth": []any{}}, map[string]any{"serviceAccountAuth": []any{}}}
-		}
+	if r.Auth == routeinv.AuthUser && middleware.ServiceReadScope(r.Method, r.Path) != "" {
+		return []any{map[string]any{"bearerAuth": []any{}}, map[string]any{"serviceAccountAuth": []any{}}}
 	}
 	switch r.Auth {
 	case routeinv.AuthPublic:
@@ -240,6 +237,9 @@ func (g *generator) operation(r routeinv.Route) map[string]any {
 		"x-source":    r.Source,
 		"x-contract":  r.Contract,
 		"x-risk":      r.Risk,
+	}
+	if scope := middleware.ServiceReadScope(r.Method, r.Path); scope != "" {
+		op["x-project-scope"] = scope
 	}
 	if summary := docSummary(doc); summary != "" {
 		op["summary"] = summary

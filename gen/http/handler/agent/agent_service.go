@@ -198,6 +198,7 @@ func ListAgents(ctx context.Context, c *app.RequestContext) {
 		Status     string `query:"status"`
 		Keyword    string `query:"keyword"`
 		ProjectID  string `query:"project_id"`
+		ClusterID  string `query:"cluster_id"`
 		OnlineOnly bool   `query:"online_only"`
 	}
 	if err := c.BindAndValidate(&req); err != nil {
@@ -224,6 +225,14 @@ func ListAgents(ctx context.Context, c *app.RequestContext) {
 		}
 		projectID = id
 	}
+	if raw := strings.TrimSpace(req.ClusterID); raw != "" {
+		id, err := ids.Parse(raw)
+		if err != nil {
+			resp.BadRequest(c, "cluster_id must be a positive integer")
+			return
+		}
+		filter.ClusterID = id
+	}
 	views, total, page, pageSize, err := appagent.NewService().ListFilteredFor(ctx, user, projectID, int(req.Page), int(req.PageSize), filter)
 	if err != nil {
 		resp.Fail(ctx, c, err)
@@ -233,11 +242,15 @@ func ListAgents(ctx context.Context, c *app.RequestContext) {
 	for _, view := range views {
 		list = append(list, toAgentPB(view))
 	}
-	resp.Success(c, resp.PageData{
-		List:     list,
-		Total:    total,
-		Page:     page,
-		PageSize: pageSize,
+	resp.Success(c, struct {
+		List      []*agentmodel.Agent `json:"list"`
+		Total     int64               `json:"total"`
+		Page      int                 `json:"page"`
+		PageSize  int                 `json:"page_size"`
+		ClusterID uint64              `json:"cluster_id,omitempty"`
+	}{
+		List: list, Total: total, Page: page, PageSize: pageSize,
+		ClusterID: filter.ClusterID,
 	})
 }
 

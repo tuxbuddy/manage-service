@@ -289,7 +289,7 @@ func TestServiceAccountPrincipal(t *testing.T) {
 	// KeyPrefix 用「非密钥形态」的占位串：真实前缀是 msk_ + 8 位 base64url，
 	// 直接写成看起来像凭据的字面量会被 secret 扫描（gitleaks generic-api-key）
 	// 当成泄漏而判红 —— 测试夹具不该长得像真凭据。
-	sa := &model.ServiceAccount{ID: 42, Name: "fuxi", KeyPrefix: "msk_TESTPFX1",
+	sa := &model.ServiceAccount{ID: 42, Name: "fuxi", Scopes: ScopeRead, KeyPrefix: "msk_TESTPFX1",
 		CreatedAt: time.Now()}
 	user, meta := ServiceAccountPrincipal(sa)
 	if user.Username != "svc:fuxi" {
@@ -355,5 +355,70 @@ func TestAgentObserverScope(t *testing.T) {
 	account.Scopes += ",read"
 	if AllowsServiceRequest(account, "read", true) || AllowsServiceRequest(account, "read", false) {
 		t.Fatal("malformed mixed scope must fail closed")
+	}
+}
+
+func TestExclusiveProjectKeys(t *testing.T) {
+	s := newTestAuthService(t)
+	ctx := t.Context()
+	if _, err := s.EnsureAdmin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	admin := adminOperator(t, s)
+	project := &model.Project{Name: "integration", OwnerID: admin.ID}
+	if err := dao.NewProjectRepository().Create(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{ScopeReadAgents, ScopeReadRepositories, ScopeCommandStatus, ScopeObserveAgents} {
+		for _, bad := range []CreateServiceAccountInput{
+			{Scopes: []string{scope}},
+			{Scopes: []string{scope}, ProjectID: project.ID + 100},
+			{Scopes: []string{scope, ScopeRead}, ProjectID: project.ID},
+			{Scopes: []string{scope, ScopeAdmin}, ProjectID: project.ID},
+		} {
+			bad.Name = "denied"
+			if _, _, err := s.CreateServiceAccount(ctx, admin, bad); err == nil {
+				t.Fatalf("accepted %v", bad)
+			}
+		}
+		view, key, err := s.CreateServiceAccount(ctx, admin, CreateServiceAccountInput{Name: scope, Scopes: []string{scope}, ProjectID: project.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, next, err := s.RotateServiceAccount(ctx, admin, view.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.AuthenticateServiceAccount(ctx, key); err == nil {
+			t.Fatal("rotated credential still works")
+		}
+		sa, err := s.AuthenticateServiceAccount(ctx, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := ServiceAccountPrincipal(sa)
+		if u.IsSuperAdmin || !AllowsServiceOperation(sa, "read", scope) || AllowsServiceOperation(sa, "read", "") || AllowsServiceOperation(sa, "write", scope) || AllowsServiceOperation(sa, "admin", scope) {
+			t.Fatal(scope)
+		}
+		scoped := WithServiceAccount(ctx, sa)
+		if bound, err := ReadProject(scoped, scope); err != nil || bound != project.ID {
+			t.Fatal("rotation lost project")
+		}
+		for _, raw := range []string{"", scope + ",read", "admin," + scope, "unknown,read", " " + scope, scope + "," + ScopeReadAgents} {
+			malformed := *sa
+			malformed.Scopes = raw
+			if AllowsServiceOperation(&malformed, "read", scope) || AllowsServiceOperation(&malformed, "read", "") {
+				t.Fatal("malformed scope accepted", raw)
+			}
+			if id, ok := BoundProject(WithServiceAccount(ctx, &malformed)); !ok || id != 0 {
+				t.Fatal("invalid project fallback")
+			}
+		}
+		if err := s.RevokeServiceAccount(ctx, admin, view.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.AuthenticateServiceAccount(ctx, next); err == nil {
+			t.Fatal("revoked credential still works")
+		}
 	}
 }

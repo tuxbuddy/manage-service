@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
@@ -102,11 +103,21 @@ func (s *Service) ListClusters(ctx context.Context, operator *model.User, projec
 	if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
 		return nil, err
 	}
+	bound, err := authsvc.ReadProject(ctx, authsvc.ScopeReadAgents)
+	if err != nil {
+		return nil, err
+	}
 	clusters, err := s.clusters.ListByProject(ctx, projectID)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "list clusters failed", err)
 	}
 	views := make([]*ClusterView, 0, len(clusters))
+	if bound != 0 {
+		for _, c := range clusters {
+			views = append(views, &ClusterView{ID: c.ID, ProjectID: c.ProjectID, Name: c.Name})
+		}
+		return views, nil
+	}
 	// 节点数一次聚合取回，替代此前每个集群一次 ListByProject 的 N+1。
 	counts, _ := s.agents.CountByCluster(ctx, projectID)
 	// 创建人用户名批量回填（同一个人只查一次）。

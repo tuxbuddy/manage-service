@@ -21,6 +21,7 @@ import (
 
 	"gorm.io/gorm"
 
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -294,6 +295,10 @@ func (s *Service) List(ctx context.Context, operator *model.User, projectID uint
 
 // Get 查询单个仓库。
 func (s *Service) Get(ctx context.Context, operator *model.User, repositoryID uint64) (*View, error) {
+	bound, err := authsvc.ReadProject(ctx, authsvc.ScopeReadRepositories)
+	if err != nil {
+		return nil, err
+	}
 	repo, err := s.load(ctx, repositoryID)
 	if err != nil {
 		return nil, err
@@ -309,6 +314,10 @@ func (s *Service) Get(ctx context.Context, operator *model.User, repositoryID ui
 	// 单查同样要带统计，否则详情页概览会说「软件包 0 / 尚未发布」，
 	// 而列表里同一个仓库显示正确——同一个 View，不该有两种口径。
 	s.enrichStats(ctx, []*View{view})
+	if bound != 0 {
+		return &View{ID: view.ID, ProjectID: view.ProjectID, Name: view.Name, PackageFormat: view.PackageFormat, Arch: view.Arch,
+			Status: view.Status, PackageCount: view.PackageCount, LastSyncAt: view.LastSyncAt, PublishedRevision: view.PublishedRevision}, nil
+	}
 	return view, nil
 }
 
@@ -556,6 +565,10 @@ type TaskFilter struct {
 // ListFilteredTasks 在返回任务前校验仓库所属项目，并在分页前按任务类型筛选。
 func (s *Service) ListFilteredTasks(ctx context.Context, operator *model.User, repositoryID uint64,
 	filter TaskFilter, page, pageSize int) ([]*TaskView, int64, int, int, error) {
+	bound, err := authsvc.ReadProject(ctx, authsvc.ScopeReadRepositories)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
 	repo, err := s.load(ctx, repositoryID)
 	if err != nil {
 		return nil, 0, 0, 0, err
@@ -570,6 +583,15 @@ func (s *Service) ListFilteredTasks(ctx context.Context, operator *model.User, r
 	tasks, total, err := s.tasks.ListByRepositoryType(ctx, repositoryID, strings.TrimSpace(filter.Type), page, pageSize)
 	if err != nil {
 		return nil, 0, page, pageSize, wrapDBError(err)
+	}
+	if bound != 0 {
+		views := make([]*TaskView, 0, len(tasks))
+		for _, t := range tasks {
+			v := toTaskView(t)
+			views = append(views, &TaskView{ID: v.ID, RepositoryID: v.RepositoryID, Type: v.Type, Status: v.Status, Total: v.Total,
+				Succeeded: v.Succeeded, Failed: v.Failed, CreatedAt: v.CreatedAt, FinishedAt: v.FinishedAt})
+		}
+		return views, total, page, pageSize, nil
 	}
 	// 执行节点名称映射（原版「执行节点」列）。
 	nodeNames := map[uint64]string{}

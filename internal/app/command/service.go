@@ -11,6 +11,7 @@ import (
 
 	"gorm.io/gorm"
 
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -598,7 +599,16 @@ func (s *Service) GetAction(ctx context.Context, operator *model.User, actionID 
 
 // GetActionView 复用同一授权路径，metadataOnly 用于不传递命令正文的状态轮询。
 func (s *Service) GetActionView(ctx context.Context, operator *model.User, actionID uint64, metadataOnly bool) (*ActionView, error) {
-	s.reap(ctx)
+	bound, err := authsvc.ReadProject(ctx, authsvc.ScopeCommandStatus)
+	if err != nil {
+		return nil, err
+	}
+	if bound != 0 && !metadataOnly {
+		return nil, apperrors.Forbidden("commands:status requires metadata_only=true")
+	}
+	if bound == 0 {
+		s.reap(ctx)
+	}
 	load := s.actions.GetByID
 	if metadataOnly {
 		load = s.actions.GetMetadataByID

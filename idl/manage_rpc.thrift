@@ -90,11 +90,13 @@ struct ListAgentsReq {
     4: bool online_only               // 仅在线节点
     5: i32 page                       // 页码，从 1 起
     6: i32 page_size                  // 每页条数（服务端有上限归一）
+    7: i64 cluster_id                 // 0 = 全部可见集群
 }
 
 // ListAgentsResp 节点列表结果。
 struct ListAgentsResp {
     1: AgentPage page
+    2: i64 cluster_id                 // 回显生效的集群筛选条件
 }
 
 // RunCommandReq 命令下发请求。

@@ -107,6 +107,8 @@ message ListAgentsReq {
     // 不传则按操作者可见项目集合过滤。
     int64 project_id = 5 [(api.query) = "project_id"];
     bool online_only = 6 [(api.query) = "online_only"];
+    // 在项目可见范围内按集群筛选，统计与分页都使用此条件。
+    int64 cluster_id = 7 [(api.query) = "cluster_id"];
 }
 
 message ListAgentsResp {
@@ -114,6 +116,8 @@ message ListAgentsResp {
     int64 total = 2 [(api.body) = "total"];
     int32 page = 3 [(api.body) = "page"];
     int32 page_size = 4 [(api.body) = "page_size"];
+    // 非零时回显实际使用的集群过滤条件。
+    int64 cluster_id = 5 [(api.body) = "cluster_id"];
 }
 
 message UpdateAgentStatusReq {
