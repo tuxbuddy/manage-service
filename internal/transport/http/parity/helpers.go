@@ -124,6 +124,14 @@ func queryPaging(c *app.RequestContext, defaultSize, maxSize int) (int, int) {
 		defaultSize, maxSize)
 }
 
+// bindOptionalJSON preserves body-less calls from older clients.
+func bindOptionalJSON(c *app.RequestContext, out any) error {
+	if len(c.Request.Body()) == 0 {
+		return nil
+	}
+	return bindJSON(c, out)
+}
+
 func bindJSON(c *app.RequestContext, out any) error {
 	body, err := c.Body()
 	if err != nil {

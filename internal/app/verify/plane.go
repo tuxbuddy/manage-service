@@ -11,7 +11,7 @@ import (
 
 // Plane 指标查询面（issue #31：复用 bpf/metric 查询面，测试注入假面）。
 //
-// Aggregate 返回 [from, to) 窗口内选择器的聚合摘要；ok=false 表示窗口内
+// Aggregate 返回 [from, to] 窗口内选择器的聚合摘要；ok=false 表示窗口内
 // 无样本（调用方按「数据缺失 → inconclusive」处理，不臆造数值）。
 type Plane interface {
 	Aggregate(ctx context.Context, projectID, agentID uint64,
@@ -33,7 +33,7 @@ func NewDefaultPlane() *DefaultPlane {
 func (p *DefaultPlane) Aggregate(ctx context.Context, projectID, agentID uint64,
 	sel Selector, from, to time.Time,
 ) (Summary, bool, error) {
-	if !from.Before(to) {
+	if from.After(to) {
 		return Summary{}, false, nil
 	}
 	switch sel.Source {
@@ -52,21 +52,35 @@ func (p *DefaultPlane) aggregateMetric(ctx context.Context, projectID, agentID u
 ) (Summary, bool, error) {
 	// 系统身份查询：验证 worker 无登录用户，指标面按项目/节点取数不涉权。
 	system := &model.User{ID: 0, Username: "verify-worker", IsSuperAdmin: true}
-	rows, err := p.metric.Query(ctx, system, metricsvc.Query{
-		ProjectID: projectID, AgentID: agentID, Metric: sel.Name,
-		From: from, To: to, Limit: 5000,
+	if sel.Validate() != nil {
+		return Summary{}, false, nil
+	} // pre-upgrade unscoped container task
+	var values []float64
+	var first, last time.Time
+	err := p.metric.WalkAuthorizedSeries(ctx, system, metricsvc.Query{
+		ProjectID: projectID, AgentID: agentID, Metric: sel.Name, From: from, To: to,
+	}, func(row *model.MetricSample) error {
+		if sel.TargetLabel != "" && metricsvc.TargetValue(row.Tags, sel.TargetLabel) != sel.TargetValue {
+			return nil
+		}
+		if len(values) == 0 {
+			first = row.TS
+		}
+		last = row.TS
+		values = append(values, row.Value)
+		return nil
 	})
-	if err != nil {
+	if err != nil || len(values) == 0 {
 		return Summary{}, false, err
 	}
-	if len(rows) == 0 {
-		return Summary{}, false, nil
+	summary := summarize(values)
+	if sel.TargetLabel != "" {
+		// A single early reading followed by a disappeared container cannot pass.
+		middle := from.Add(to.Add(time.Millisecond).Sub(from) / 2)
+		summary.FirstUnix, summary.LastUnix = first.Unix(), last.Unix()
+		summary.Incomplete = !first.Before(middle) || last.Before(middle)
 	}
-	values := make([]float64, 0, len(rows))
-	for _, row := range rows {
-		values = append(values, row.Value)
-	}
-	return summarize(values), true, nil
+	return summary, true, nil
 }
 
 // aggregateBPF eBPF 面：整窗单片分位数（slices=1），SampleCount=0 视为无数据。

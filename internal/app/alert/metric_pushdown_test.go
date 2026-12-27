@@ -3,7 +3,7 @@
 //     必须按窗口语义全量命中；
 //   - ALERT_METRIC_RULE_SUSTAINED「持续成立」语义（缺省关 = 任一样本命中）；
 //   - 开口告警观测值不变时不再每轮刷写；
-//   - ALERT_AUTO_RESOLVE 自动恢复（连续 2 轮未命中 → resolved + 恢复通知）。
+//   - ALERT_AUTO_RESOLVE 自动恢复（连续 2 轮有新正常样本 → resolved + 恢复通知）。
 package alert
 
 import (
@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -210,7 +211,7 @@ func TestOpenAlertRefreshSkipsUnchangedValue(t *testing.T) {
 	}
 }
 
-// TestAlertAutoResolve 自动恢复（#97）：连续 2 轮未命中 → resolved + 恢复
+// TestAlertAutoResolve 自动恢复（#97）：连续 2 轮有新正常样本 → resolved + 恢复
 // 通知；命中刷新清零计数；开关关闭时保持 firing（旧行为）。
 func TestAlertAutoResolve(t *testing.T) {
 	svc, _, notify, admin, project, agent, clock := setup(t)
@@ -228,10 +229,19 @@ func TestAlertAutoResolve(t *testing.T) {
 	}
 	svc.autoResolve = true
 
-	// 第 1 轮未命中（窗口内有样本但低于阈值）：miss=1，仍 firing。窗口内没有
-	// 样本属于「数据缺失」，不计未命中，见 TestAlertAutoResolveMissingDataIsNotRecovery。
+	// 连续缺测即使节点保持心跳也不得恢复。
+	for _, d := range []time.Duration{5 * time.Minute, 5*time.Minute + 30*time.Second} {
+		(*clock)(now.Add(d))
+		if _, err := svc.EvaluateOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		r := latestAlert(t, ctx)
+		if r.State != model.AlertStateFiring || r.EvaluationStatus != evalMissing || r.MissRounds != 0 || r.ResolvedAt != nil || notify.count() != 1 || r.LastSampleUnix != now.Add(-30*time.Second).Unix() {
+			t.Fatalf("false recovery on gap: %+v", r)
+		}
+	}
+	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 60, now.Add(6*time.Minute-time.Second))
 	(*clock)(now.Add(6 * time.Minute))
-	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 10, now.Add(5*time.Minute))
 	if fired, _ := svc.EvaluateOnce(ctx); fired != 0 {
 		t.Fatalf("clean round fired = %d, want 0", fired)
 	}
@@ -248,24 +258,21 @@ func TestAlertAutoResolve(t *testing.T) {
 		t.Fatalf("breach must reset miss_rounds, got %d", row.MissRounds)
 	}
 
-	// 连续 2 轮未命中（有数据、低于阈值）：resolved + 恢复通知。
+	// 连续 2 轮有新正常样本：resolved + 恢复通知。
+	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 20, now.Add(12*time.Minute))
 	(*clock)(now.Add(12 * time.Minute))
-	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 10, now.Add(11*time.Minute))
 	_, _ = svc.EvaluateOnce(ctx)
-	(*clock)(now.Add(18 * time.Minute))
-	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 10, now.Add(17*time.Minute))
+	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 30, now.Add(13*time.Minute))
+	(*clock)(now.Add(13 * time.Minute))
 	_, _ = svc.EvaluateOnce(ctx)
 	row = latestAlert(t, ctx)
 	if row.State != model.AlertStateResolved {
 		t.Fatalf("state = %s, want resolved after 2 clean rounds", row.State)
 	}
-	if strings.Contains(row.Summary, "数据缺失") {
-		t.Fatalf("resolved by real data must not keep the data-missing marker: %q", row.Summary)
-	}
 	if row.ResolvedAt == nil {
 		t.Fatal("resolved_at missing")
 	}
-	if notify.count() < 2 { // fire 通知 + 恢复通知
+	if notify.count() != 2 || row.ResolutionReason != "observed" { // fire 通知 + 恢复通知
 		t.Fatalf("notify calls = %d, want >= 2 (fire + resolved)", notify.count())
 	}
 
@@ -282,6 +289,8 @@ func TestAlertAutoResolve(t *testing.T) {
 	insertMetricSample(t, ctx2, agent2.ID, "cpu_usage", 99, now2.Add(-30*time.Second))
 	_, _ = svc2.EvaluateOnce(ctx2)
 	svc2.autoResolve = false
+	insertMetricSample(t, ctx2, agent2.ID, "cpu_usage", 20, now2.Add(6*time.Minute))
+	insertMetricSample(t, ctx2, agent2.ID, "cpu_usage", 30, now2.Add(12*time.Minute))
 	(*clock2)(now2.Add(6 * time.Minute))
 	_, _ = svc2.EvaluateOnce(ctx2)
 	(*clock2)(now2.Add(12 * time.Minute))
@@ -298,6 +307,8 @@ func TestAlertAutoResolve(t *testing.T) {
 // 要么继续命中（摘掉标记），要么从头数未命中。
 func TestAlertAutoResolveMissingDataIsNotRecovery(t *testing.T) {
 	svc, _, notify, admin, project, agent, clock := setup(t)
+	// This fixture deliberately advances the evaluation clock by six minutes per round.
+	conf.GlobalConfig.Alert.EvalIntervalSec = 360
 	ctx := context.Background()
 	now := time.Now().UTC()
 	(*clock)(now)

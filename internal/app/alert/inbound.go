@@ -17,11 +17,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -150,13 +153,23 @@ func (s *Service) ingestOne(ctx context.Context, in InboundAlert) (IngestResult,
 	}
 	status := strings.ToLower(strings.TrimSpace(in.Status))
 
-	if status == "resolved" {
-		result.Action = s.resolveByFingerprint(ctx, fingerprint, summary)
-		return result, nil
+	open, err := s.rules.LatestOpenInstanceByFingerprint(ctx, projectID, fingerprint)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return result, err
 	}
-
-	// firing：开口告警存在 → 只更新（AM 重发语义，不重建、不重复联动）。
-	if open, err := s.rules.LatestOpenInstanceByFingerprint(ctx, fingerprint); err == nil && open != nil {
+	if status == "resolved" {
+		// A delayed delivery for an older occurrence cannot resolve a new alert.
+		if open == nil || !in.EndsAt.IsZero() && in.EndsAt.Before(open.FiredAt) ||
+			!in.StartsAt.IsZero() && in.StartsAt.Unix() < open.FiredAt.Unix() {
+			result.Action = "skipped"
+			return result, nil
+		}
+		result.AlertID = open.ID
+		result.Action, err = s.resolveExternal(ctx, open, summary)
+		return result, err
+	}
+	// AM retries update existing instances only within the same project.
+	if open != nil {
 		if err := s.rules.UpdateInstance(ctx, open.ID, map[string]any{
 			"summary": summary, "detail_json": detail, "severity": severity,
 			"updated_at": s.now(),
@@ -199,25 +212,20 @@ func (s *Service) ingestOne(ctx context.Context, in InboundAlert) (IngestResult,
 	return result, nil
 }
 
-// resolveByFingerprint resolved 语义：收敛同指纹开口告警；无开口则幂等跳过。
-func (s *Service) resolveByFingerprint(ctx context.Context, fingerprint, summary string) string {
-	open, err := s.rules.LatestOpenInstanceByFingerprint(ctx, fingerprint)
-	if err != nil || open == nil {
-		return "skipped" // 无开口告警：重复 resolved 幂等吸收
+// resolveExternal accepts only the matching upstream recovery event.
+func (s *Service) resolveExternal(ctx context.Context, open *model.AlertInstance, summary string) (string, error) {
+	now := s.now()
+	ok, err := s.closeWithDiagnosis(ctx, open, "external",
+		fmt.Sprintf("外部告警 #%d 已恢复，联动诊断取消", open.ID), map[string]any{
+			"state": model.AlertStateResolved, "resolution_reason": "upstream", "resolved_at": now, "summary": summary, "updated_at": now,
+		})
+	if err != nil || !ok {
+		return "skipped", err
 	}
-	// 联动诊断在途中 → 同步取消（与人工 resolve 同语义，探针卸载闭环）。
-	if open.State == model.AlertStateDiagnosing && open.DiagnosisTaskID > 0 {
-		_ = s.link.CancelTask(ctx, open.DiagnosisTaskID, "external",
-			fmt.Sprintf("外部告警 #%d 已 resolved，联动诊断取消", open.ID))
-	}
-	if err := s.rules.UpdateInstance(ctx, open.ID, map[string]any{
-		"state": model.AlertStateResolved, "resolved_at": s.now(),
-		"summary": summary, "updated_at": s.now(),
-	}); err != nil {
-		return "skipped"
-	}
+	open.State, open.ResolutionReason, open.ResolvedAt, open.Summary = model.AlertStateResolved, "upstream", &now, summary
+	s.notifyAlert(ctx, open)
 	s.auditAlert(ctx, nil, "resolve", open, 200)
-	return "resolved"
+	return "resolved", nil
 }
 
 // syntheticExternalRule 入站告警的联动规则视图（不落库）：模板优先取

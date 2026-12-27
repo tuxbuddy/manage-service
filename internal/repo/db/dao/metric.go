@@ -506,3 +506,30 @@ func (r *MetricRepository) DeleteSamplesBatch(ctx context.Context, cutoff time.T
 	res := r.db.WithContext(ctx).Where("id IN ?", ids).Delete(&model.MetricSample{})
 	return res.RowsAffected, res.Error
 }
+
+// WalkSeries streams a single ordered window without allocating the entire
+// series or splitting samples that share a timestamp across reads.
+func (r *MetricRepository) WalkSeries(ctx context.Context, ids []uint64, metric string, from, to time.Time, visit func(*model.MetricSample) error) (retErr error) {
+	rows, err := r.db.WithContext(ctx).Table("metric_samples").
+		Select("agent_id, ts, value, COALESCE(tags, '')").
+		Where("agent_id IN ? AND metric = ? AND ts >= ? AND ts <= ?", ids, metric, from, to).
+		Order("agent_id, ts, id").Rows()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := rows.Close(); retErr == nil {
+			retErr = err
+		}
+	}()
+	for rows.Next() {
+		row := &model.MetricSample{Metric: metric}
+		if err := rows.Scan(&row.AgentID, &row.TS, &row.Value, &row.Tags); err != nil {
+			return err
+		}
+		if err := visit(row); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}

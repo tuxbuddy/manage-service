@@ -189,16 +189,20 @@ func (s *Service) flushAggregatedAlerts(ctx context.Context, fired []*model.Aler
 	for _, ruleID := range order {
 		alerts := byRule[ruleID]
 		first := alerts[0]
+		unit := "台节点"
+		if first.TargetLabel != "" {
+			unit = "个目标"
+		}
 		hosts := make([]string, 0, len(alerts))
 		for i, row := range alerts {
 			if i == 10 {
-				hosts = append(hosts, fmt.Sprintf("…等 %d 台", len(alerts)))
+				hosts = append(hosts, fmt.Sprintf("…等 %d %s", len(alerts), unit))
 				break
 			}
-			hosts = append(hosts, hostIDLabel(row.ResourceID, row.AgentID))
+			hosts = append(hosts, hostIDLabel(row.ResourceID, row.AgentID)+targetDescription(row.TargetLabel, row.TargetValue))
 		}
-		summary := fmt.Sprintf("规则 %s（%s）在 %d 台节点命中：%s",
-			first.RuleName, first.Kind, len(alerts), strings.Join(hosts, "、"))
+		summary := fmt.Sprintf("规则 %s（%s）在 %d %s命中：%s",
+			first.RuleName, first.Kind, len(alerts), unit, strings.Join(hosts, "、"))
 		payload, err := json.Marshal(map[string]any{
 			"alert_ids": alertIDs(alerts), "rule_id": first.RuleID,
 			"rule_name": first.RuleName, "project_id": first.ProjectID,
@@ -207,7 +211,7 @@ func (s *Service) flushAggregatedAlerts(ctx context.Context, fired []*model.Aler
 			"state": model.AlertStateFiring, "count": len(alerts),
 			"hosts": hosts, "fired_at": first.FiredAt,
 			"summary": truncateSummary(summary),
-			"title":   fmt.Sprintf("[TuxBuddy告警] %s %s（%d 台节点）", first.RuleName, stateLabel(model.AlertStateFiring), len(alerts)),
+			"title":   fmt.Sprintf("[TuxBuddy告警] %s %s（%d %s）", first.RuleName, stateLabel(model.AlertStateFiring), len(alerts), unit),
 			"text":    "[TuxBuddy告警] " + summary,
 		})
 		if err != nil {

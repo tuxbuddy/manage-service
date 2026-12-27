@@ -42,6 +42,7 @@ func listAlertTemplateMappings(ctx context.Context, c *app.RequestContext) {
 }
 
 type alertRuleReq struct {
+	GroupBy              string  `json:"group_by,omitempty"`
 	Name                 string  `json:"name"`
 	Source               string  `json:"source"`
 	Kind                 string  `json:"kind"`
@@ -60,7 +61,7 @@ type alertRuleReq struct {
 
 func (r alertRuleReq) toInput() alertapp.RuleInput {
 	return alertapp.RuleInput{
-		Name: r.Name, Source: r.Source, Kind: r.Kind, Severity: r.Severity,
+		Name: r.Name, Source: r.Source, GroupBy: r.GroupBy, Kind: r.Kind, Severity: r.Severity,
 		Quantile: r.Quantile, Comparator: r.Comparator, EvidenceKind: r.EvidenceKind,
 		Threshold: r.Threshold, DurationSec: r.DurationSec,
 		AutoDiagnose: r.AutoDiagnose, Template: r.Template,
@@ -102,13 +103,13 @@ func listAlertRules(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	rules, total, page, pageSize, err := S().Alert.ListRules(ctx, user, projectID,
+	result, err := S().Alert.ListRulePage(ctx, user, projectID,
 		queryInt(c, "page", 1), queryInt(c, "page_size", 20))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	resp.Page(c, rules, total, page, pageSize)
+	resp.Success(c, result)
 }
 
 func updateAlertRule(ctx context.Context, c *app.RequestContext) {
@@ -224,7 +225,14 @@ func resolveAlert(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	row, err := S().Alert.ResolveAlert(ctx, user, alertID)
+	var req struct {
+		Reason string `json:"reason,omitempty"`
+	}
+	if err := bindOptionalJSON(c, &req); err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	row, err := S().Alert.CloseAlert(ctx, user, alertID, req.Reason)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

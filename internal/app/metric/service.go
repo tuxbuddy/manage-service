@@ -689,7 +689,12 @@ func encodeTags(tags map[string]string) string {
 	}
 	parts := make([]string, 0, len(tags))
 	for key, value := range tags {
-		parts = append(parts, key+"="+value)
+		// The legacy wire format is comma-delimited. A tag may not inject
+		// another field, e.g. a second resource identity.
+		if strings.ContainsAny(key, ",=") || SupportedLabel(key) && !ValidTarget(value) {
+			continue
+		}
+		parts = append(parts, key+"="+strings.ReplaceAll(value, ",", "%2C"))
 	}
 	return strings.Join(parts, ",")
 }

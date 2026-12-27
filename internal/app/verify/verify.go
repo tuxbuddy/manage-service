@@ -26,6 +26,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 )
 
 // Selector 对比指标选择器：从 metric / bpf 查询面取一个聚合值。
@@ -36,12 +38,18 @@ type Selector struct {
 	Name string `json:"name"`
 	// Agg 聚合方式：avg/max/min/p50/p95/p99。
 	// bpf 面只提供分位数（p50/p95/p99），avg/max/min 仅 metric 面可用。
-	Agg string `json:"agg"`
+	Agg         string `json:"agg"`
+	TargetLabel string `json:"target_label,omitempty"`
+	TargetValue string `json:"target_value,omitempty"`
 }
 
-// Key 选择器唯一键（阈值按此引用）：source:name:agg。
+// Key 选择器唯一键（阈值按此引用）：source:name[:target_label=target_value]:agg。
 func (s Selector) Key() string {
-	return s.Source + ":" + s.Name + ":" + s.Agg
+	key := s.Source + ":" + s.Name
+	if s.TargetLabel != "" {
+		key += ":" + s.TargetLabel + "=" + s.TargetValue
+	}
+	return key + ":" + s.Agg
 }
 
 // bpfAggs bpf 查询面可用的聚合（只有分位数口径）。
@@ -58,8 +66,16 @@ func (s Selector) Validate() error {
 	default:
 		return fmt.Errorf("selector source must be metric or bpf, got %q", s.Source)
 	}
-	if s.Name == "" {
+	if s.Name == "" || strings.TrimSpace(s.Name) != s.Name || strings.Contains(s.Name, "=") {
 		return fmt.Errorf("selector name is required")
+	}
+	if s.TargetLabel != "" || s.TargetValue != "" {
+		if s.Source != "metric" || !metricsvc.SupportedLabel(s.TargetLabel) || !metricsvc.ValidTarget(s.TargetValue) {
+			return fmt.Errorf("metric selector requires a supported target_label and an exact target_value")
+		}
+	}
+	if required := metricsvc.DefaultLabel(s.Name); s.Source == "metric" && required != "" && s.TargetLabel != required {
+		return fmt.Errorf("%s requires an exact %s", s.Name, required)
 	}
 	if !validAggs[s.Agg] {
 		return fmt.Errorf("selector agg must be avg/max/min/p50/p95/p99, got %q", s.Agg)
@@ -98,13 +114,16 @@ func (t Threshold) Validate() error {
 
 // Summary 单指标单窗口的聚合摘要（证据的最小单元）。
 type Summary struct {
-	Count int     `json:"count"`
-	Avg   float64 `json:"avg"`
-	Min   float64 `json:"min"`
-	Max   float64 `json:"max"`
-	P50   float64 `json:"p50"`
-	P95   float64 `json:"p95"`
-	P99   float64 `json:"p99"`
+	Incomplete bool    `json:"incomplete,omitempty"`
+	FirstUnix  int64   `json:"first_unix,omitempty"`
+	LastUnix   int64   `json:"last_unix,omitempty"`
+	Count      int     `json:"count"`
+	Avg        float64 `json:"avg"`
+	Min        float64 `json:"min"`
+	Max        float64 `json:"max"`
+	P50        float64 `json:"p50"`
+	P95        float64 `json:"p95"`
+	P99        float64 `json:"p99"`
 }
 
 // Value 按聚合名取值；不支持的聚合返回 ok=false。
@@ -173,9 +192,11 @@ const (
 
 // MetricEvidence 单指标的前后对比与判定。
 type MetricEvidence struct {
-	Selector string  `json:"selector"`
-	Before   Summary `json:"before"`
-	After    Summary `json:"after"`
+	TargetLabel string  `json:"target_label,omitempty"`
+	TargetValue string  `json:"target_value,omitempty"`
+	Selector    string  `json:"selector"`
+	Before      Summary `json:"before"`
+	After       Summary `json:"after"`
 	// DeltaPct 相对改善百分比：decrease = (before-after)/before*100；
 	// increase = (after-before)/before*100。数据缺失时为 0。
 	DeltaPct  float64 `json:"delta_pct"`
@@ -238,6 +259,7 @@ func Evaluate(evidenceID string, generatedAt time.Time,
 		}
 		b, okB := before[t.Selector]
 		a, okA := after[t.Selector]
+		me.Before, me.After = b, a
 		switch {
 		case !okB || b.Count == 0:
 			me.Verdict = VerdictInconclusive
@@ -248,8 +270,14 @@ func Evaluate(evidenceID string, generatedAt time.Time,
 			me.Verdict = VerdictInconclusive
 			me.Reason = "no samples in verify window"
 			anyInconclusive = true
+		case b.Incomplete || a.Incomplete:
+			me.Verdict = VerdictInconclusive
+			me.Reason = "target samples do not cover both halves of the baseline window"
+			if !b.Incomplete {
+				me.Reason = "target samples do not cover both halves of the verify window"
+			}
+			anyInconclusive = true
 		default:
-			me.Before, me.After = b, a
 			bv, ok1 := b.Value(aggOf(t.Selector))
 			av, ok2 := a.Value(aggOf(t.Selector))
 			if !ok1 || !ok2 || bv == 0 {

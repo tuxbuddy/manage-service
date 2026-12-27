@@ -21,7 +21,7 @@ import (
 
 const (
 	maxListLimit = 100
-	// workerBatch 单轮处理上限（防洪峰：先到先得，下一轮继续）。
+	// workerBatch 单次读取上限，单轮按主键遍历所有可处理任务。
 	workerBatch = 50
 )
 
@@ -129,6 +129,9 @@ func (s *Service) Create(ctx context.Context, operator *model.User,
 	}
 	known := map[string]bool{}
 	for _, sel := range in.Selectors {
+		if known[sel.Key()] {
+			return nil, apperrors.BadRequest("duplicate metric selector")
+		}
 		known[sel.Key()] = true
 	}
 	for _, th := range in.Thresholds {
@@ -141,6 +144,9 @@ func (s *Service) Create(ctx context.Context, operator *model.User,
 		}
 	}
 
+	if err := validateAlertBinding(ctx, agent, strings.TrimSpace(in.CaseRef), in.DiagnosisTaskID, in.Selectors); err != nil {
+		return nil, err
+	}
 	now := s.now()
 	row := &model.VerificationTask{
 		ProjectID: projectID, AgentID: in.AgentID, ResourceID: agent.AgentUUID,
@@ -256,6 +262,15 @@ func (s *Service) Retry(ctx context.Context, operator *model.User, taskID uint64
 		return nil, apperrors.Conflict(
 			"only failed/inconclusive/canceled verification tasks can be retried")
 	}
+	selectors, err := parseSelectors(row.SelectorsJSON)
+	if err != nil {
+		return nil, err
+	}
+	for _, sel := range selectors {
+		if err := sel.Validate(); err != nil {
+			return nil, apperrors.BadRequest("create a new verification with an explicit target")
+		}
+	}
 	ok, err := s.tasks.Retry(ctx, taskID, operator.ID, operatorName(operator), s.now())
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "retry verification task failed", err)
@@ -316,40 +331,31 @@ func (s *Service) RunWorker(ctx context.Context, logger interface {
 // 归属一个窗口；判定只看窗口终点，worker 迟到/重试复现同一采样范围。
 func (s *Service) StepOnce(ctx context.Context) error {
 	now := s.now()
-	var firstErr error
-	noteErr := func(err error) bool {
-		if firstErr == nil {
-			firstErr = err
-		}
-		return ctx.Err() == nil
-	}
-	pending, err := s.tasks.ListPending(ctx, workerBatch)
+	through, err := s.tasks.WorkerMaxID(ctx)
 	if err != nil {
 		return err
 	}
-	for _, row := range pending {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	var firstErr error
+	for after := uint64(0); after < through; {
+		rows, err := s.tasks.WorkAfter(ctx, now, after, through, workerBatch)
+		if err != nil {
+			return err
 		}
-		if err := s.sampleBaseline(ctx, row, now); err != nil {
-			// 单任务查询面错误不拖死整批：保留 pending 下轮重试，但继续处理
-			// 后面的任务（旧实现直接 return 会造成队头阻塞）。
-			if !noteErr(err) {
+		if len(rows) == 0 {
+			break
+		}
+		for _, row := range rows {
+			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-		}
-	}
-	due, err := s.tasks.ListDueRunning(ctx, now, workerBatch)
-	if err != nil {
-		return err
-	}
-	for _, row := range due {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err := s.sampleVerifyAndFinish(ctx, row, now); err != nil {
-			if !noteErr(err) {
-				return ctx.Err()
+			after = row.ID
+			if row.Status == model.VerifyStatusPending {
+				err = s.sampleBaseline(ctx, row, now)
+			} else {
+				err = s.sampleVerifyAndFinish(ctx, row, now)
+			}
+			if err != nil && firstErr == nil {
+				firstErr = err
 			}
 		}
 	}
@@ -360,6 +366,17 @@ func (s *Service) StepOnce(ctx context.Context) error {
 func (s *Service) sampleBaseline(ctx context.Context, row *model.VerificationTask,
 	now time.Time,
 ) error {
+	selectors, err := parseSelectors(row.SelectorsJSON)
+	if err != nil {
+		return err
+	}
+	scoped := false
+	for _, sel := range selectors {
+		if err := sel.Validate(); err != nil {
+			return s.endPending(ctx, row, selectors, nil, now, "legacy task has no valid target")
+		}
+		scoped = scoped || sel.TargetLabel != ""
+	}
 	from := now.Add(-time.Duration(row.BaselineWindowSec) * time.Second)
 	summaries, err := s.sampleWindow(ctx, row, from, now)
 	if err != nil {
@@ -368,6 +385,12 @@ func (s *Service) sampleBaseline(ctx context.Context, row *model.VerificationTas
 	}
 	// 基线窗完全无样本：节点可能尚未上报。保持 pending 等数据（下轮重采），
 	// 不用空基线锚定整个任务——否则判定时必然 inconclusive 且浪费一轮窗口。
+	if scoped && !targetsReady(selectors, summaries) {
+		if now.Before(row.UpdatedAt.Add(time.Duration(row.BaselineWindowSec) * time.Second)) {
+			return nil
+		}
+		return s.endPending(ctx, row, selectors, summaries, now, "insufficient baseline samples for target")
+	}
 	if !anySamples(summaries) {
 		return nil
 	}
@@ -375,7 +398,7 @@ func (s *Service) sampleBaseline(ctx context.Context, row *model.VerificationTas
 	// verify_at + verify_window_sec。存量在途行存的正是该值，无需迁移
 	//（issue #117 兼容策略：worker 按「起点锚 + 窗长」解释即可）。
 	verifyAt := now.Add(time.Duration(row.VerifyAfterSec) * time.Second)
-	ok, err := s.tasks.MarkRunning(ctx, row.ID, marshalJSON(summaries), now, verifyAt)
+	ok, err := s.tasks.MarkRunning(ctx, row.ID, row.AttemptID, marshalJSON(summaries), now, verifyAt)
 	if err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "mark verification running failed", err)
 	}
@@ -409,6 +432,11 @@ func (s *Service) sampleVerifyAndFinish(ctx context.Context, row *model.Verifica
 	}
 	evidenceID := NewEvidenceID(row.ID, now)
 	evidence := Evaluate(evidenceID, now, thresholds, before, summaries)
+	selectors, err := parseSelectors(row.SelectorsJSON)
+	if err != nil {
+		return err
+	}
+	bindEvidence(&evidence, selectors)
 	// 证据记录实际采样范围（issue #117 验收）：两个窗口均为半开 [From, To)。
 	if row.BaselineAt != nil {
 		evidence.BaselineWindow = Window{
@@ -425,7 +453,7 @@ func (s *Service) sampleVerifyAndFinish(ctx context.Context, row *model.Verifica
 	case VerdictInconclusive:
 		status = model.VerifyStatusInconclusive
 	}
-	ok, err := s.tasks.Finish(ctx, row.ID, status, evidenceID,
+	ok, err := s.tasks.Finish(ctx, row.ID, row.AttemptID, status, evidenceID,
 		marshalJSON(evidence), verdictMessage(evidence), now)
 	if err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "finish verification failed", err)
@@ -436,10 +464,8 @@ func (s *Service) sampleVerifyAndFinish(ctx context.Context, row *model.Verifica
 
 // sampleWindow 采半开窗口 [from, to) 内全部选择器的聚合。
 //
-// 底层三条查询路径（关系库 metric_samples / ClickHouse / BPF observed_at）
-// 都是闭区间过滤（>= from AND <= to），且样本时间戳为秒粒度，故查询终点
-// 减 1s 落实半开语义——边界时刻的样本只归属一个窗口，基线与验证窗绝不
-// 复用同一样本（issue #117：后窗不复用基线样本，边界点只归属一次）。
+// 底层为闭区间查询。把 [from, to) 换算到两种存储共同支持的毫秒精度。
+// worker 经常在非整秒执行，直接减一秒会丢失窗口内最后一个采样点。
 func (s *Service) sampleWindow(ctx context.Context, row *model.VerificationTask,
 	from, to time.Time,
 ) (map[string]Summary, error) {
@@ -447,10 +473,23 @@ func (s *Service) sampleWindow(ctx context.Context, row *model.VerificationTask,
 	if err != nil {
 		return nil, err
 	}
-	queryTo := to.Add(-time.Second)
+	// A re-registered or moved node must not provide evidence for the
+	// original project/resource, even if the local numeric ID still exists.
+	node, err := s.agents.GetByID(ctx, row.AgentID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	if node == nil || node.ProjectID != row.ProjectID || node.AgentUUID != row.ResourceID {
+		return map[string]Summary{}, nil
+	}
+	queryFrom := from.Truncate(time.Millisecond)
+	if queryFrom.Before(from) {
+		queryFrom = queryFrom.Add(time.Millisecond)
+	}
+	queryTo := to.Add(-time.Nanosecond).Truncate(time.Millisecond)
 	out := make(map[string]Summary, len(selectors))
 	for _, sel := range selectors {
-		summary, _, err := s.plane.Aggregate(ctx, row.ProjectID, row.AgentID, sel, from, queryTo)
+		summary, _, err := s.plane.Aggregate(ctx, row.ProjectID, row.AgentID, sel, queryFrom, queryTo)
 		if err != nil {
 			return nil, err
 		}

@@ -7,7 +7,7 @@ import "time"
 //   - AlertRule 描述「什么算异常」：触发源（内核事件 / eBPF 直方图分位数）、
 //     阈值、持续窗口、严重级与 kind 过滤，以及命中后的联动动作；
 //   - AlertInstance 是一次真实触发的告警记录（状态机：firing → diagnosing
-//     → resolved / failed），同一规则 + 同一节点在告警存续期内只保留一条
+//     → firing → resolved / closed），同一规则 + 同一节点 + 同一目标在告警存续期内只保留一条
 //     开口记录（去重），冷却期由评估引擎把关。
 //
 // 自动联动（L1 → L2）的安全边界：规则只能引用诊断白名单模板
@@ -46,8 +46,9 @@ const (
 const (
 	AlertStateFiring     = "firing"     // 命中，未联动或联动未发起
 	AlertStateDiagnosing = "diagnosing" // 已自动下发限时诊断任务
-	AlertStateResolved   = "resolved"   // 人工或诊断成功收敛
-	AlertStateFailed     = "failed"     // 联动诊断失败/取消，或任务丢失
+	AlertStateResolved   = "resolved"   // 新样本或上游确认恢复
+	AlertStateClosed     = "closed"     // 人工关闭，不代表恢复
+	AlertStateFailed     = "failed"     // 兼容旧版终态
 )
 
 // AlertRule 一条内核异常告警规则（项目维度管理，评估按项目内 agent 圈定）。
@@ -55,6 +56,12 @@ type AlertRule struct {
 	ID        uint64 `gorm:"primaryKey" json:"id"`
 	ProjectID uint64 `gorm:"not null;index" json:"project_id"`
 	Name      string `gorm:"size:128;not null" json:"name"`
+	// Only a change to the actual detection condition starts a new version.
+	ConditionVersion uint64 `gorm:"not null;default:0" json:"-"`
+	// GroupBy 是指标资源标签。容器指标默认按 container_id 独立判定。
+	GroupBy         string     `gorm:"size:32;not null;default:''" json:"group_by"`
+	LastEvaluatedAt *time.Time `json:"last_evaluated_at,omitempty"`
+	LastEvaluation  string     `gorm:"size:24" json:"last_evaluation,omitempty"`
 	// Source 触发源：event（内核事件）| histogram（直方图分位数）。
 	Source string `gorm:"size:16;not null" json:"source"`
 	// Kind 触发对象：事件 kind（memory.oom / net.skb_drop）或直方图 kind
@@ -100,7 +107,7 @@ type AlertRule struct {
 
 func (AlertRule) TableName() string { return "alert_rules" }
 
-// AlertInstance 一次真实触发的告警（去重粒度：规则 + 节点）。
+// AlertInstance 一次真实触发的告警（去重粒度：规则 + 节点 + 目标）。
 type AlertInstance struct {
 	ID        uint64 `gorm:"primaryKey" json:"id"`
 	RuleID    uint64 `gorm:"not null;index:idx_alert_dedup,priority:1" json:"rule_id"`
@@ -113,9 +120,22 @@ type AlertInstance struct {
 	Source     string `gorm:"size:16;not null" json:"source"`
 	Severity   string `gorm:"size:16" json:"severity,omitempty"`
 	// Value 触发时的观测值（事件计数 / 分位数，单位同遥测）。
-	Value     float64 `json:"value"`
-	Threshold float64 `json:"threshold"`
-	// State firing | diagnosing | resolved | failed。
+	Value            float64 `json:"value"`
+	Threshold        float64 `json:"threshold"`
+	ConditionVersion uint64  `gorm:"not null;default:0" json:"-"`
+	// 标签值按原值精确绑定，旧行缺省为空，仅代表节点。
+	TargetLabel        string     `gorm:"size:32;not null;default:''" json:"target_label"`
+	TargetValue        string     `gorm:"size:192;not null;default:''" json:"target_value"`
+	EvaluationStatus   string     `gorm:"size:24;not null;default:''" json:"evaluation_status"`
+	LastSampleUnix     int64      `gorm:"not null;default:0" json:"last_sample_unix,omitempty"`
+	DiagnosisStatus    string     `gorm:"size:24" json:"diagnosis_status,omitempty"`
+	ResolutionReason   string     `gorm:"size:24" json:"resolution_reason,omitempty"`
+	ClosedAt           *time.Time `json:"closed_at,omitempty"`
+	ClosedByID         uint64     `gorm:"not null;default:0" json:"closed_by_id,omitempty"`
+	CloseReason        string     `gorm:"size:256" json:"close_reason,omitempty"`
+	ClosedByName       string     `gorm:"size:64" json:"closed_by_name,omitempty"`
+	VerificationTaskID uint64     `gorm:"-" json:"verification_task_id,omitempty"`
+	// State firing | diagnosing | resolved | closed | failed。
 	// 去重查询按 (rule_id, agent_id, state) 命中 idx_alert_dedup。
 	State string `gorm:"size:16;not null;index:idx_alert_dedup,priority:3;index" json:"state"`
 	// DiagnosisTaskID 联动诊断任务（0 = 未联动；人工告警不关联任务）。
@@ -143,7 +163,7 @@ type AlertInstance struct {
 	AckedByName string     `gorm:"size:64" json:"acked_by_name,omitempty"`
 	AckedAt     *time.Time `json:"acked_at,omitempty"`
 	// MissRounds 自动恢复判定（#97，ALERT_AUTO_RESOLVE 开启时使用）：连续
-	// N 轮评估未再命中即自动 resolved；命中刷新时清零。json:"-"（内部状态）。
+	// N 轮有不同的新鲜正常样本才可恢复。缺测、错误和异常均打断计数。
 	MissRounds int `gorm:"not null;default:0" json:"-"`
 	// FiredAt 触发时间（冷却窗口与去重的时间基准）。
 	FiredAt    time.Time  `gorm:"not null;index" json:"fired_at"`

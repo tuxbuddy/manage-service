@@ -506,8 +506,7 @@ type samplePoint struct {
 	val float64
 }
 
-// timestampPlane 按样本时刻精确回放的假查询面：严格半开 [from, to) 过滤，
-// 与 service 层的秒粒度闭区间约定一致（service 传 to-1s）。
+// timestampPlane 与真实查询面一致，使用闭区间，半开窗口由 service 换算。
 type timestampPlane struct {
 	points []samplePoint
 }
@@ -518,7 +517,7 @@ func (p *timestampPlane) Aggregate(_ context.Context, _, _ uint64,
 	_ = sel
 	var values []float64
 	for _, pt := range p.points {
-		if !pt.at.Before(from) && pt.at.Before(to) {
+		if !pt.at.Before(from) && !pt.at.After(to) {
 			values = append(values, pt.val)
 		}
 	}

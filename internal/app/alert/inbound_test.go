@@ -152,6 +152,9 @@ func TestIngestExternalResolvedCancelsDiagnosis(t *testing.T) {
 	if _, err := svc.IngestExternal(ctx, []InboundAlert{amAlert("fp-cancel", "resolved", labels, nil)}); err != nil {
 		t.Fatal(err)
 	}
+	if got := latestAlert(t, ctx); got.State != "resolved" || got.ResolutionReason != "upstream" || got.DiagnosisStatus != "canceled" {
+		t.Fatalf("upstream resolution lost diagnosis status: %+v", got)
+	}
 	if _, cancel := link.calls(); cancel != 1 {
 		t.Fatalf("linker cancel = %d, want 1 (resolved 同步取消在途诊断)", cancel)
 	}

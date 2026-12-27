@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -475,4 +476,53 @@ func newClickHouseHTTPClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DisableKeepAlives = true
 	return &http.Client{Timeout: 30 * time.Second, Transport: tr}
+}
+
+// MergeTree has no unique sample ID. Page distinct tuples, including the
+// exact floating-point bits, and replay counts to preserve duplicate weights.
+// This also handles thousands of different containers at a single tick.
+func (c *clickhouseStore) walkSeries(ctx context.Context, ids []uint64, metric string, from, to time.Time, visit func(*model.MetricSample) error) error {
+	const pageSize = 4096
+	filter := fmt.Sprintf("agent_id IN (%s) AND metric = %s AND ts >= %s AND ts <= %s",
+		joinUint64(ids), chQuote(metric), chTime(from), chTime(to))
+	after := ""
+	for {
+		sql := fmt.Sprintf(`SELECT agent_id, toUnixTimestamp64Milli(ts) AS ms, tags,
+ reinterpretAsUInt64(value) AS bits, count() AS copies
+ FROM %s.%s WHERE %s %s
+ GROUP BY agent_id, ts, tags, bits ORDER BY agent_id, ts, tags, bits LIMIT %d FORMAT JSON`,
+			c.database, c.table, filter, after, pageSize)
+		raw, err := c.exec(ctx, sql)
+		if err != nil {
+			return err
+		}
+		var page struct {
+			Data []struct {
+				AgentID uint64 `json:"agent_id"`
+				MS      int64  `json:"ms"`
+				Tags    string `json:"tags"`
+				Bits    uint64 `json:"bits"`
+				Copies  uint64 `json:"copies"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return err
+		}
+		for _, r := range page.Data {
+			for i := uint64(0); i < r.Copies; i++ {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if err := visit(&model.MetricSample{AgentID: r.AgentID, Metric: metric, TS: time.UnixMilli(r.MS).UTC(), Tags: r.Tags, Value: math.Float64frombits(r.Bits)}); err != nil {
+					return err
+				}
+			}
+		}
+		if len(page.Data) < pageSize {
+			return nil
+		}
+		last := page.Data[len(page.Data)-1]
+		after = fmt.Sprintf("AND (agent_id, ts, tags, reinterpretAsUInt64(value)) > (%d, fromUnixTimestamp64Milli(%d), %s, %d)",
+			last.AgentID, last.MS, chQuote(last.Tags), last.Bits)
+	}
 }

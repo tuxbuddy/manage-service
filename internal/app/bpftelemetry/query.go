@@ -508,6 +508,7 @@ const maxEvalSlices = 10
 
 // AgentQuantileSlice 单个节点在单个时间片上的分位数快照。
 type AgentQuantileSlice struct {
+	LastUnix int64 `json:"last_unix,omitempty"`
 	// Slice 时间片序号（0 = 最早一片）。
 	Slice int     `json:"slice"`
 	P50   float64 `json:"p50"`
@@ -540,44 +541,53 @@ func (s *Service) AgentQuantileSeries(ctx context.Context, agentIDs []uint64, ki
 	if len(agentIDs) == 0 || !from.Before(to) {
 		return []AgentQuantileSeries{}, nil
 	}
-	buckets, err := s.repo.ListHistogramBuckets(ctx, dao.HistogramBucketsFilter{
-		AgentIDs: agentIDs, Kind: kind, From: from, To: to, Limit: 20000,
-	})
-	if err != nil {
-		return nil, apperrors.Wrap(apperrors.CodeDBError, "query agent quantile series failed", err)
-	}
 	span := to.Sub(from) / time.Duration(slices)
 	type groupKey struct {
 		agent uint64
 		slice int
 	}
 	// merged[group][le] = 累计计数；samples[group] = 去重样本批次 id 集合。
+	latest := map[groupKey]int64{}
 	merged := map[groupKey]map[float64]uint64{}
 	samples := map[groupKey]map[uint64]bool{}
 	agents := map[uint64]bool{}
-	for _, bucket := range buckets {
-		idx := int(bucket.ObservedAt.Sub(from) / span)
-		if idx >= slices {
-			idx = slices - 1
+	filter := dao.HistogramBucketsFilter{AgentIDs: agentIDs, Kind: kind, From: from, To: to,
+		Limit: 20000, Quality: model.BPFQualityValid, PageByID: true}
+	for {
+		buckets, err := s.repo.ListHistogramBuckets(ctx, filter)
+		if err != nil {
+			return nil, apperrors.Wrap(apperrors.CodeDBError, "query agent quantile series failed", err)
 		}
-		if idx < 0 {
-			idx = 0
+		for _, bucket := range buckets {
+			idx := int(bucket.ObservedAt.Sub(from) / span)
+			if idx >= slices {
+				idx = slices - 1
+			}
+			if idx < 0 {
+				idx = 0
+			}
+			key := groupKey{bucket.AgentID, idx}
+			latest[key] = max(latest[key], bucket.ObservedAt.Unix())
+			if merged[key] == nil {
+				merged[key] = map[float64]uint64{}
+				samples[key] = map[uint64]bool{}
+			}
+			merged[key][bucket.LE] += bucket.Count
+			samples[key][bucket.SampleID] = true
+			agents[bucket.AgentID] = true
 		}
-		key := groupKey{bucket.AgentID, idx}
-		if merged[key] == nil {
-			merged[key] = map[float64]uint64{}
-			samples[key] = map[uint64]bool{}
+
+		if len(buckets) < filter.Limit {
+			break
 		}
-		merged[key][bucket.LE] += bucket.Count
-		samples[key][bucket.SampleID] = true
-		agents[bucket.AgentID] = true
+		filter.BeforeID = buckets[len(buckets)-1].ID
 	}
 	out := make([]AgentQuantileSeries, 0, len(agents))
 	for agentID := range agents {
 		series := AgentQuantileSeries{AgentID: agentID,
 			Slices: make([]AgentQuantileSlice, 0, slices)}
 		for i := 0; i < slices; i++ {
-			slice := AgentQuantileSlice{Slice: i}
+			slice := AgentQuantileSlice{Slice: i, LastUnix: latest[groupKey{agentID, i}]}
 			if counts, ok := merged[groupKey{agentID, i}]; ok {
 				points := make([]BucketPoint, 0, len(counts))
 				total := uint64(0)
@@ -596,6 +606,32 @@ func (s *Service) AgentQuantileSeries(ctx context.Context, agentIDs []uint64, ki
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].AgentID < out[b].AgentID })
 	return out, nil
+}
+
+// WalkValidEvents uses the same timestamp + unique event ID cursor for the
+// relational store and ClickHouse, even for a burst with identical timestamps.
+func (s *Service) WalkValidEvents(ctx context.Context, ids []uint64, kind string, from, to time.Time, visit func(*model.BPFKernelEvent)) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	f := dao.EventFilter{AgentIDs: ids, Kind: kind, From: from, To: to, Quality: model.BPFQualityValid, Limit: 2000, PageByEventID: true}
+	for {
+		rows, err := s.listKernelEvents(ctx, f)
+		if err != nil {
+			return apperrors.Wrap(apperrors.CodeDBError, "read event window", err)
+		}
+		for _, event := range rows {
+			visit(event)
+		}
+		if len(rows) < f.Limit {
+			return nil
+		}
+		last := rows[len(rows)-1]
+		if last.EventID == "" || last.EventID == f.BeforeEventID || last.ObservedAt.IsZero() {
+			return errors.New("invalid telemetry event cursor")
+		}
+		f.BeforeEventID, f.BeforeObservedAt = last.EventID, last.ObservedAt
+	}
 }
 
 // KernelEventsForAgents 内核事件查询（告警评估引擎用）：agent 集合由调用

@@ -253,14 +253,14 @@ func (g *generator) operation(r routeinv.Route) map[string]any {
 
 	// 请求：绑定类型对 GET 是 query 参数，对写方法是 JSON 请求体。
 	if body != nil {
-		if t, ok := boundType(body, g.env.ti); ok {
+		if t, required := boundType(body, g.env.ti); t != nil {
 			switch {
 			case isBodyMethod:
 				schema, typed := g.typeSchema(t)
 				if typed {
 					g.reqTyped++
 					op["requestBody"] = map[string]any{
-						"required": true,
+						"required": required,
 						"content":  map[string]any{"application/json": map[string]any{"schema": schema}},
 					}
 				}
@@ -475,10 +475,11 @@ func bodyOf(node ast.Node) *ast.BlockStmt {
 // bindCalleeNames 收集「把请求绑定到 struct」的调用名（hz Bind / parity bindJSON 等）。
 var bindCalleeNames = map[string]bool{
 	"Bind": true, "BindQuery": true, "BindAndValidate": true, "bind": true,
-	"bindJSON": true, "bindQuery": true, "bindForm": true,
+	"bindJSON": true, "bindOptionalJSON": true, "bindQuery": true, "bindForm": true,
 }
 
 // boundType 在函数体里找 `var x T` + `bindXxx(..., &x)` 的绑定类型。
+// The second result indicates whether a JSON body is required.
 func boundType(body *ast.BlockStmt, ti *types.Info) (types.Type, bool) {
 	if body == nil || ti == nil {
 		return nil, false
@@ -513,16 +514,16 @@ func boundType(body *ast.BlockStmt, ti *types.Info) (types.Type, bool) {
 				}
 				if ident, ok := ue.X.(*ast.Ident); ok {
 					if _, exists := decls[ident.Name]; exists {
-						bound[ident.Name] = true
+						bound[ident.Name] = callee != "bindOptionalJSON"
 					}
 				}
 			}
 		}
 		return true
 	})
-	for name := range bound {
+	for name, required := range bound {
 		if tv, ok := ti.Types[decls[name]]; ok && tv.Type != nil {
-			return tv.Type, true
+			return tv.Type, required
 		}
 	}
 	return nil, false

@@ -23,7 +23,18 @@ func NewAlertRepository() *AlertRepository {
 // ---- 规则 ----
 
 func (r *AlertRepository) CreateRule(ctx context.Context, rule *model.AlertRule) error {
-	return r.db.WithContext(ctx).Create(rule).Error
+	store := r.db.WithContext(ctx)
+	if rule.Enabled {
+		return store.Create(rule).Error
+	}
+	// GORM substitutes default:true for a zero bool on insert. Never expose
+	// that intermediate state to the evaluation worker.
+	return store.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(rule).Error; err != nil {
+			return err
+		}
+		return tx.Model(rule).UpdateColumn("enabled", false).Error
+	})
 }
 
 func (r *AlertRepository) GetRule(ctx context.Context, id uint64) (*model.AlertRule, error) {
@@ -48,17 +59,29 @@ func (r *AlertRepository) ListRules(ctx context.Context, projectID uint64,
 	return rules, total, err
 }
 
-// ListEnabledRules 全量启用的规则（评估引擎逐轮拉取；行数有界——规则由
-// 控制台人工管理，量级远小于遥测数据）。
-func (r *AlertRepository) ListEnabledRules(ctx context.Context, limit int,
-) ([]*model.AlertRule, error) {
-	if limit <= 0 || limit > 1000 {
-		limit = 500
+// EvaluationBounds 固定轮次上界，避免新写入延长扫描或当轮新建告警被误恢复。
+func (r *AlertRepository) EvaluationBounds(ctx context.Context) (uint64, uint64, int, error) {
+	var ids struct {
+		RuleID, InstanceID uint64
+		Expected           int
 	}
+	err := r.db.WithContext(ctx).Raw(`SELECT
+  (SELECT COALESCE(MAX(id),0) FROM alert_rules) AS rule_id,
+  (SELECT COALESCE(MAX(id),0) FROM alert_instances) AS instance_id,
+  (SELECT COUNT(*) FROM alert_rules WHERE enabled = ?) AS expected`, true).Scan(&ids).Error
+	return ids.RuleID, ids.InstanceID, ids.Expected, err
+}
+
+func (r *AlertRepository) EnabledRulesAfter(ctx context.Context, after, through uint64, limit int) ([]*model.AlertRule, error) {
 	var rules []*model.AlertRule
-	err := r.db.WithContext(ctx).Where("enabled = ?", true).
+	err := r.db.WithContext(ctx).Where("enabled = ? AND id > ? AND id <= ?", true, after, through).
 		Order("id ASC").Limit(limit).Find(&rules).Error
 	return rules, err
+}
+
+func (r *AlertRepository) RecordEvaluation(ctx context.Context, ids []uint64, version uint64, status string, at time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.AlertRule{}).Where("id IN ? AND enabled = ? AND condition_version = ?", ids, true, version).
+		UpdateColumns(map[string]any{"last_evaluation": status, "last_evaluated_at": at}).Error
 }
 
 func (r *AlertRepository) UpdateRule(ctx context.Context, id uint64, fields map[string]any) error {
@@ -87,29 +110,32 @@ func (r *AlertRepository) UpdateInstance(ctx context.Context, id uint64, fields 
 	return r.db.WithContext(ctx).Model(&model.AlertInstance{}).Where("id = ?", id).Updates(fields).Error
 }
 
-// LatestOpenInstance 该规则 + 节点当前开口（firing/diagnosing）的告警：
-// 存在即去重（同一异常不重复建告警行）。
-func (r *AlertRepository) LatestOpenInstance(ctx context.Context, ruleID, agentID uint64,
-) (*model.AlertInstance, error) {
-	var row model.AlertInstance
-	err := r.db.WithContext(ctx).
-		Where("rule_id = ? AND agent_id = ? AND state IN ?",
-			ruleID, agentID, []string{model.AlertStateFiring, model.AlertStateDiagnosing}).
-		Order("id DESC").First(&row).Error
-	if err != nil {
-		return nil, err
+// Transition guards against a late diagnosis/worker overwriting a concurrent manual close.
+func (r *AlertRepository) Transition(ctx context.Context, row *model.AlertInstance, fields map[string]any) (bool, error) {
+	q := r.db.WithContext(ctx).Model(&model.AlertInstance{}).
+		Where("id = ? AND state = ? AND miss_rounds = ? AND last_sample_unix = ?", row.ID, row.State, row.MissRounds, row.LastSampleUnix)
+	if fields["resolution_reason"] == "observed" {
+		q = q.Where("EXISTS (SELECT 1 FROM alert_rules WHERE id = ? AND enabled = ? AND condition_version = ?)", row.RuleID, true, row.ConditionVersion)
 	}
-	return &row, nil
+	res := q.UpdateColumns(fields)
+	return res.RowsAffected == 1, res.Error
 }
 
-// LatestInstance 该规则 + 节点最近一条告警（任意状态）：冷却窗口判断用。
-func (r *AlertRepository) LatestInstance(ctx context.Context, ruleID, agentID uint64,
-) (*model.AlertInstance, error) {
+// LatestTargetInstance 按规则、节点、精确资源值去重与冷却。空标签仅匹配节点行。
+func (r *AlertRepository) LatestTargetInstance(ctx context.Context, rule *model.AlertRule, agent *model.Agent, label, value string, openOnly bool) (*model.AlertInstance, error) {
+	q := r.db.WithContext(ctx).Where("rule_id = ? AND agent_id = ? AND target_label = ?", rule.ID, agent.ID, label).
+		Where("project_id = ? AND resource_id = ? AND condition_version = ?", rule.ProjectID, agent.AgentUUID, rule.ConditionVersion).
+		Where("source = ? AND kind = ? AND threshold = ?", rule.Source, rule.Kind, rule.Threshold)
+	if r.db.Name() == "mysql" {
+		q = q.Where("BINARY target_value = BINARY ?", value)
+	} else {
+		q = q.Where("target_value = ?", value)
+	}
+	if openOnly {
+		q = q.Where("state IN ?", []string{model.AlertStateFiring, model.AlertStateDiagnosing})
+	}
 	var row model.AlertInstance
-	err := r.db.WithContext(ctx).
-		Where("rule_id = ? AND agent_id = ?", ruleID, agentID).
-		Order("id DESC").First(&row).Error
-	if err != nil {
+	if err := q.Order("id DESC").First(&row).Error; err != nil {
 		return nil, err
 	}
 	return &row, nil
@@ -118,13 +144,17 @@ func (r *AlertRepository) LatestInstance(ctx context.Context, ruleID, agentID ui
 // LatestOpenInstanceByFingerprint 同指纹开口告警（firing/diagnosing，倒序取
 // 最新）：外部告警幂等去重面（issue #38）——同指纹只更新不重建。
 func (r *AlertRepository) LatestOpenInstanceByFingerprint(ctx context.Context,
-	fingerprint string,
+	projectID uint64, fingerprint string,
 ) (*model.AlertInstance, error) {
 	var row model.AlertInstance
-	err := r.db.WithContext(ctx).
-		Where("fingerprint = ? AND state IN ?", fingerprint,
-			[]string{model.AlertStateFiring, model.AlertStateDiagnosing}).
-		Order("id DESC").First(&row).Error
+	q := r.db.WithContext(ctx).Where("source = ? AND project_id = ? AND state IN ?", model.AlertSourceExternal, projectID,
+		[]string{model.AlertStateFiring, model.AlertStateDiagnosing})
+	if r.db.Name() == "mysql" {
+		q = q.Where("BINARY fingerprint = BINARY ?", fingerprint)
+	} else {
+		q = q.Where("fingerprint = ?", fingerprint)
+	}
+	err := q.Order("id DESC").First(&row).Error
 	if err != nil {
 		return nil, err
 	}
@@ -151,25 +181,24 @@ func (r *AlertRepository) ListInstances(ctx context.Context, projectID uint64,
 	return rows, total, err
 }
 
-// ListInstancesByState 全项目域按状态拉取（诊断完成回写用，系统侧）。
-func (r *AlertRepository) ListInstancesByState(ctx context.Context, state string, limit int,
-) ([]*model.AlertInstance, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
+// InstancesAfter 用 ID 游标，状态变化不会让下一批跳行。
+func (r *AlertRepository) InstancesAfter(ctx context.Context, state string, after, through uint64, limit int) ([]*model.AlertInstance, error) {
 	var rows []*model.AlertInstance
-	err := r.db.WithContext(ctx).Where("state = ?", state).
-		Order("id ASC").Limit(limit).Find(&rows).Error
+	q := r.db.WithContext(ctx).Where("state = ? AND id > ? AND id <= ?", state, after, through)
+	if state == model.AlertStateFiring {
+		q = q.Where("source <> ?", model.AlertSourceExternal).Omit("EvidenceJSON", "DetailJSON")
+	}
+	err := q.Order("id ASC").Limit(limit).Find(&rows).Error
 	return rows, err
 }
 
-// DeleteInstancesBefore 保留期清理：只清终态（resolved/failed）记录，
+// DeleteInstancesBefore 保留期清理：只清终态（resolved/closed/failed）记录，
 // 开口告警永不因保留期丢失。
 func (r *AlertRepository) DeleteInstancesBefore(ctx context.Context, cutoff time.Time,
 ) (int64, error) {
 	res := r.db.WithContext(ctx).
 		Where("state IN ? AND created_at < ?",
-			[]string{model.AlertStateResolved, model.AlertStateFailed}, cutoff).
+			[]string{model.AlertStateResolved, model.AlertStateClosed, model.AlertStateFailed}, cutoff).
 		Delete(&model.AlertInstance{})
 	return res.RowsAffected, res.Error
 }
@@ -206,4 +235,38 @@ func (r *AlertRepository) UpdateChannel(ctx context.Context, id uint64, fields m
 
 func (r *AlertRepository) DeleteChannel(ctx context.Context, id uint64) error {
 	return r.db.WithContext(ctx).Delete(&model.AlertChannel{}, id).Error
+}
+
+// CloseOpen only closes the task binding that the caller actually inspected.
+func (r *AlertRepository) CloseOpen(ctx context.Context, row *model.AlertInstance, fields map[string]any) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.AlertInstance{}).
+		Where("id = ? AND state = ? AND COALESCE(diagnosis_task_id, 0) = ?", row.ID, row.State, row.DiagnosisTaskID).
+		Updates(fields)
+	return res.RowsAffected == 1, res.Error
+}
+
+// RuleCoverage is project-wide even when the rule table is paginated.
+// Recent includes attempted evaluations (including errors and no data).
+type RuleCoverage struct {
+	Enabled     int64 `json:"enabled"`
+	Recent      int64 `json:"recent"`
+	Failed      int64 `json:"failed"`
+	NoData      int64 `json:"no_data"`
+	NoAgents    int64 `json:"no_agents"`
+	Pending     int64 `json:"pending"`
+	Overdue     int64 `json:"overdue"`
+	IntervalSec int   `gorm:"-" json:"interval_sec"`
+}
+
+func (r *AlertRepository) Coverage(ctx context.Context, projectID uint64, cutoff time.Time) (*RuleCoverage, error) {
+	var out RuleCoverage
+	err := r.db.WithContext(ctx).Model(&model.AlertRule{}).Where("project_id = ? AND enabled = ?", projectID, true).
+		Select(`COUNT(*) AS enabled,
+ COUNT(CASE WHEN last_evaluated_at >= ? THEN 1 END) AS recent,
+ COUNT(CASE WHEN last_evaluated_at >= ? AND last_evaluation = 'error' THEN 1 END) AS failed,
+ COUNT(CASE WHEN last_evaluated_at >= ? AND last_evaluation = 'no_data' THEN 1 END) AS no_data,
+ COUNT(CASE WHEN last_evaluated_at >= ? AND last_evaluation = 'no_agents' THEN 1 END) AS no_agents,
+ COUNT(CASE WHEN last_evaluated_at IS NULL THEN 1 END) AS pending,
+ COUNT(CASE WHEN last_evaluated_at < ? THEN 1 END) AS overdue`, cutoff, cutoff, cutoff, cutoff, cutoff).Scan(&out).Error
+	return &out, err
 }

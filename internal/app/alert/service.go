@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -75,15 +76,17 @@ type Service struct {
 	notifyAsync     bool
 	notifyAggregate bool
 	// queue 异步通知队列（notifyAsync 时非 nil；见 notify_queue.go）。
-	queue *notifyQueue
-	// aggregateRound 聚合轮标记：评估轮内 fire 的单条通知由轮末聚合发送。
-	aggregateRound bool
+	queue  *notifyQueue
+	evalMu sync.Mutex
+	// Only the immediately preceding round may supply a first healthy sample.
+	// Fail closed after a restart, canceled round or incomplete page scan.
+	lastVotes map[uint64]int64
 }
 
 // NewService 构造真实依赖集合（后台评估与 HTTP 面共用一个实例集合，
 // 经 app/services 装载）。
 func NewService() *Service {
-	return newService(diagnosisLink{svc: diagnosisapp.NewService()}, channelNotifier{})
+	return newService(diagnosisLink{svc: diagnosisapp.NewService(), tasks: dao.NewDiagnosisRepository()}, channelNotifier{})
 }
 
 func newService(link DiagnosisLinker, notify Notifier) *Service {
@@ -125,6 +128,7 @@ func (s *Service) notifyWrap(payload []byte) error {
 
 // RuleInput 规则创建 / 更新入参。
 type RuleInput struct {
+	GroupBy              string
 	Name                 string
 	Source               string
 	Kind                 string
@@ -157,6 +161,18 @@ func (s *Service) validateRule(in RuleInput) (RuleInput, error) {
 	out.Kind = strings.TrimSpace(in.Kind)
 	if out.Kind == "" {
 		return out, apperrors.BadRequest("kind is required")
+	}
+	out.GroupBy = strings.TrimSpace(in.GroupBy)
+	if out.GroupBy != "" && (out.Source != model.AlertSourceMetric || !metricsvc.SupportedLabel(out.GroupBy)) {
+		return out, apperrors.BadRequest("invalid metric group_by")
+	}
+	if out.Source == model.AlertSourceMetric {
+		if required := metricsvc.DefaultLabel(out.Kind); required != "" {
+			if out.GroupBy != "" && out.GroupBy != required {
+				return out, apperrors.BadRequest("container metrics must use container_id")
+			}
+			out.GroupBy = required
+		}
 	}
 	if out.Severity != "" {
 		out.Severity = strings.ToLower(strings.TrimSpace(in.Severity))
@@ -279,7 +295,7 @@ func (s *Service) CreateRule(ctx context.Context, operator *model.User, projectI
 	}
 	now := s.now()
 	row := &model.AlertRule{
-		ProjectID: projectID, Name: norm.Name, Source: norm.Source, Kind: norm.Kind,
+		ProjectID: projectID, Name: norm.Name, GroupBy: norm.GroupBy, Source: norm.Source, Kind: norm.Kind,
 		Severity: norm.Severity, Quantile: norm.Quantile, Threshold: norm.Threshold,
 		Comparator: norm.Comparator, EvidenceKind: norm.EvidenceKind,
 		DurationSec: norm.DurationSec, AutoDiagnose: norm.AutoDiagnose,
@@ -315,7 +331,7 @@ func (s *Service) UpdateRule(ctx context.Context, operator *model.User, ruleID u
 		enabled = *in.Enabled
 	}
 	fields := map[string]any{
-		"name": norm.Name, "source": norm.Source, "kind": norm.Kind,
+		"name": norm.Name, "source": norm.Source, "group_by": norm.GroupBy, "last_evaluated_at": nil, "last_evaluation": "", "kind": norm.Kind,
 		"severity": norm.Severity, "quantile": norm.Quantile,
 		"threshold": norm.Threshold, "duration_sec": norm.DurationSec,
 		"auto_diagnose": norm.AutoDiagnose, "template": norm.Template,
@@ -323,6 +339,13 @@ func (s *Service) UpdateRule(ctx context.Context, operator *model.User, ruleID u
 		"cooldown_sec":           norm.CooldownSec, "enabled": enabled,
 		"comparator": norm.Comparator, "evidence_kind": norm.EvidenceKind,
 		"updated_at": s.now(),
+	}
+	// Preserve deduplication on a rename, but never allow a different
+	// condition to resolve or suppress the original incident.
+	if row.Source != norm.Source || row.Kind != norm.Kind || row.GroupBy != norm.GroupBy ||
+		row.Comparator != norm.Comparator || row.Threshold != norm.Threshold || row.DurationSec != norm.DurationSec ||
+		row.Quantile != norm.Quantile || (row.Source == model.AlertSourceEvent && row.Severity != norm.Severity) {
+		fields["condition_version"] = gorm.Expr("condition_version + 1")
 	}
 	if err := s.rules.UpdateRule(ctx, ruleID, fields); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "update alert rule failed", err)
@@ -396,6 +419,10 @@ func (s *Service) GetAlert(ctx context.Context, operator *model.User, alertID ui
 	if _, err := s.projects.Get(ctx, operator, row.ProjectID); err != nil {
 		return nil, err
 	}
+	row.VerificationTaskID, err = dao.NewVerificationRepository().LatestForAlert(ctx, row)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "load alert verification failed", err)
+	}
 	return row, nil
 }
 
@@ -423,10 +450,19 @@ func (s *Service) AckAlert(ctx context.Context, operator *model.User, alertID ui
 	return s.GetAlert(ctx, operator, alertID)
 }
 
-// ResolveAlert 人工关闭告警（项目成员）：开口 → resolved；若仍在联动
+// ResolveAlert 人工关闭告警（项目成员）：开口 → closed；若仍在联动
 // 诊断中，同步取消在途任务（探针卸载闭环由诊断域的取消语义保证）。
 func (s *Service) ResolveAlert(ctx context.Context, operator *model.User, alertID uint64,
 ) (*model.AlertInstance, error) {
+	return s.CloseAlert(ctx, operator, alertID, "")
+}
+
+// CloseAlert accepts an optional operator note. It is never a recovery signal.
+func (s *Service) CloseAlert(ctx context.Context, operator *model.User, alertID uint64, reason string) (*model.AlertInstance, error) {
+	reason = strings.TrimSpace(reason)
+	if len([]rune(reason)) > 256 {
+		return nil, apperrors.BadRequest("close reason exceeds 256 characters")
+	}
 	row, err := s.loadAlert(ctx, alertID)
 	if err != nil {
 		return nil, err
@@ -434,27 +470,56 @@ func (s *Service) ResolveAlert(ctx context.Context, operator *model.User, alertI
 	if _, err := s.projects.Get(ctx, operator, row.ProjectID); err != nil {
 		return nil, err
 	}
-	if row.State == model.AlertStateResolved || row.State == model.AlertStateFailed {
-		return row, nil // 终态幂等
-	}
-	if row.State == model.AlertStateDiagnosing && row.DiagnosisTaskID > 0 {
-		if err := s.link.CancelTask(ctx, row.DiagnosisTaskID,
-			fmt.Sprintf("user:%d", operator.ID),
-			fmt.Sprintf("告警 #%d 被人工关闭，联动诊断取消", alertID)); err != nil {
-			return nil, apperrors.Wrap(apperrors.CodeDBError, "cancel linked diagnosis failed", err)
-		}
-	}
 	now := s.now()
-	if err := s.rules.UpdateInstance(ctx, alertID, map[string]any{
-		"state": model.AlertStateResolved, "resolved_at": now, "updated_at": now,
-	}); err != nil {
-		return nil, apperrors.Wrap(apperrors.CodeDBError, "resolve alert failed", err)
+	ok, err := s.closeWithDiagnosis(ctx, row, fmt.Sprintf("user:%d", operator.ID),
+		fmt.Sprintf("告警 #%d 被人工关闭，联动诊断取消", alertID), map[string]any{
+			"state": model.AlertStateClosed, "close_reason": reason, "closed_by_id": operator.ID, "closed_at": now, "closed_by_name": operatorDisplayName(operator),
+			"resolution_reason": "manual", "updated_at": now, "miss_rounds": 0,
+		})
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "close alert failed", err)
 	}
-	row.State = model.AlertStateResolved
-	row.ResolvedAt = &now
+	if !ok {
+		return s.GetAlert(ctx, operator, alertID)
+	}
+	row.State = model.AlertStateClosed
+	row.ResolutionReason = "manual"
+	row.ClosedAt = &now
+	row.ClosedByName = operatorDisplayName(operator)
+	row.ClosedByID = operator.ID
+	row.CloseReason = reason
 	s.notifyAlert(ctx, row)
-	s.auditAlert(ctx, operator, "resolve", row, 200)
+	s.auditAlert(ctx, operator, "close", row, 200)
 	return s.GetAlert(ctx, operator, alertID)
+}
+
+// A diagnosis can be linked or finish between reading the alert and closing
+// it. Retry only on a changed binding, never overwrite another terminal state.
+func (s *Service) closeWithDiagnosis(ctx context.Context, row *model.AlertInstance, actor, message string, fields map[string]any) (bool, error) {
+	for row.State == model.AlertStateFiring || row.State == model.AlertStateDiagnosing {
+		if row.State == model.AlertStateDiagnosing && row.DiagnosisTaskID > 0 {
+			if err := s.link.CancelTask(ctx, row.DiagnosisTaskID, actor, message); err != nil {
+				return false, err
+			}
+			// CancelTask is idempotent on terminal tasks. Read the actual result.
+			if snap, err := s.link.TaskSnapshot(ctx, row.DiagnosisTaskID); err == nil {
+				row.DiagnosisStatus = snap.Status
+			} else {
+				row.DiagnosisStatus = "unavailable"
+			}
+		}
+		fields["diagnosis_status"] = row.DiagnosisStatus
+		ok, err := s.rules.CloseOpen(ctx, row, fields)
+		if err != nil || ok {
+			return ok, err
+		}
+		fresh, err := s.rules.GetInstance(ctx, row.ID)
+		if err != nil {
+			return false, err
+		}
+		*row = *fresh
+	}
+	return false, nil
 }
 
 // ---- 内部装载 ----
@@ -508,7 +573,7 @@ func (s *Service) auditRule(ctx context.Context, operator *model.User, action st
 		"rule_id": row.ID, "project_id": row.ProjectID, "name": row.Name,
 		"source": row.Source, "kind": row.Kind, "threshold": row.Threshold,
 		"duration_sec": row.DurationSec, "auto_diagnose": row.AutoDiagnose,
-		"template": row.Template, "result_action": action,
+		"template": row.Template, "result_action": action, "group_by": row.GroupBy,
 	})
 	ruleSemantic := model.SemanticAlertRuleCreate
 	if action == "delete" {
@@ -531,6 +596,8 @@ func (s *Service) auditAlert(ctx context.Context, operator *model.User, action s
 	row *model.AlertInstance, status int,
 ) {
 	detail, _ := json.Marshal(map[string]any{
+		"close_reason": row.CloseReason, "resolution_reason": row.ResolutionReason,
+		"target_label": row.TargetLabel, "target_value": row.TargetValue, "diagnosis_status": row.DiagnosisStatus,
 		"human": fmt.Sprintf("alert %s: rule=%d agent=%d state=%s",
 			action, row.RuleID, row.AgentID, row.State),
 		"alert_id": row.ID, "rule_id": row.RuleID, "agent_id": row.AgentID,
@@ -540,7 +607,7 @@ func (s *Service) auditAlert(ctx context.Context, operator *model.User, action s
 	})
 	alertSemantic := model.SemanticAlertAck
 	switch action {
-	case "resolve":
+	case "resolve", "close":
 		alertSemantic = model.SemanticAlertResolve
 	case "fire", "auto_diagnose_dispatched", "auto_diagnose_suppressed":
 		// 引擎侧告警生命周期动作：无独立枚举，归 alert.ack 同族的处置语义，
@@ -659,4 +726,29 @@ func truncateDetail(raw []byte) string {
 	}
 	out, _ := stringx.TruncBytes(string(raw), maxDetailBytes)
 	return out
+}
+
+// RulePage keeps coverage independent of the visible page of rules.
+type RulePage struct {
+	List     []*model.AlertRule `json:"list"`
+	Total    int64              `json:"total"`
+	Page     int                `json:"page"`
+	PageSize int                `json:"page_size"`
+	Coverage *dao.RuleCoverage  `json:"coverage"`
+}
+
+// ListRulePage allows one interval of scheduling jitter. Disabled rules do
+// not contribute to the project-wide coverage denominator.
+func (s *Service) ListRulePage(ctx context.Context, operator *model.User, projectID uint64, page, pageSize int) (*RulePage, error) {
+	rows, total, page, pageSize, err := s.ListRules(ctx, operator, projectID, page, pageSize)
+	if err != nil {
+		return nil, err
+	}
+	interval := evalInterval(s.cfg())
+	coverage, err := s.rules.Coverage(ctx, projectID, s.now().Add(-2*interval))
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "read alert evaluation coverage", err)
+	}
+	coverage.IntervalSec = int(interval.Seconds())
+	return &RulePage{List: rows, Total: total, Page: page, PageSize: pageSize, Coverage: coverage}, nil
 }

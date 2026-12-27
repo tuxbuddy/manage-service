@@ -391,6 +391,8 @@ type alertNotice struct {
 
 func stateLabel(state string) string {
 	switch state {
+	case model.AlertStateClosed:
+		return "人工关闭"
 	case model.AlertStateResolved:
 		return "已恢复"
 	case model.AlertStateFailed:
@@ -430,6 +432,9 @@ func noticeFromPayload(payload []byte) alertNotice {
 	fmt.Fprintf(&b, "观测值: %s | 阈值: %s\n", str("value"), str("threshold"))
 	if s := str("fired_at"); s != "" {
 		b.WriteString("触发时间: " + s + "\n")
+	}
+	if s := str("closed_at"); s != "" {
+		b.WriteString("关闭时间 " + s + "  操作人 " + str("closed_by_name") + "\n")
 	}
 	if s := str("resolved_at"); s != "" {
 		b.WriteString("恢复时间: " + s + "\n")

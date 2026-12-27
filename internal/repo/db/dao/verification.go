@@ -3,6 +3,7 @@ package dao
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"gorm.io/gorm"
@@ -64,47 +65,30 @@ func (r *VerificationRepository) List(ctx context.Context, projectIDs []uint64,
 	return rows, total, err
 }
 
-// ListPending 取待采基线的任务（worker 拉取，limit 防洪峰）。
-func (r *VerificationRepository) ListPending(ctx context.Context, limit int,
-) ([]*model.VerificationTask, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
-	var rows []*model.VerificationTask
-	err := r.db.WithContext(ctx).
-		Where("status = ?", model.VerifyStatusPending).
-		Order("id ASC").Limit(limit).Find(&rows).Error
-	return rows, err
+// WorkerMaxID bounds a pass even when new tasks are continuously submitted.
+func (r *VerificationRepository) WorkerMaxID(ctx context.Context) (uint64, error) {
+	var id uint64
+	err := r.db.WithContext(ctx).Model(&model.VerificationTask{}).Select("COALESCE(MAX(id),0)").Scan(&id).Error
+	return id, err
 }
 
-// ListDueRunning 取验证窗起点锚已到的 running 任务。
-//
-// verify_at 语义（issue #117）：验证窗「起点锚」（基线采样时刻 +
-// verify_after），窗口终点 = verify_at + verify_window_sec 由 worker 侧
-// 判定（窗口长度按行不同，跨库方言无法在 SQL 内统一表达）。排序按
-// verify_at 升序：最早锚定的先判定——窗口未走完被跳过的行不会占住
-// 批量名额阻塞更晚的任务。
-func (r *VerificationRepository) ListDueRunning(ctx context.Context, now time.Time,
-	limit int,
-) ([]*model.VerificationTask, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
+// WorkAfter pages past long-running, missing-data and retryable tasks. A
+// transition or cancellation cannot shift another task out of the next page.
+func (r *VerificationRepository) WorkAfter(ctx context.Context, now time.Time, after, through uint64, limit int) ([]*model.VerificationTask, error) {
 	var rows []*model.VerificationTask
-	err := r.db.WithContext(ctx).
-		Where("status = ? AND verify_at IS NOT NULL AND verify_at <= ?",
-			model.VerifyStatusRunning, now).
-		Order("verify_at ASC").Limit(limit).Find(&rows).Error
+	err := r.db.WithContext(ctx).Where("id > ? AND id <= ?", after, through).
+		Where("(status = ? OR (status = ? AND verify_at <= ?))", model.VerifyStatusPending, model.VerifyStatusRunning, now).
+		Order("id ASC").Limit(limit).Find(&rows).Error
 	return rows, err
 }
 
 // MarkRunning 采完基线后 pending → running（CAS：仅 pending 行可推进，
 // 并发 worker 只有一个推进成功）。
-func (r *VerificationRepository) MarkRunning(ctx context.Context, id uint64,
+func (r *VerificationRepository) MarkRunning(ctx context.Context, id uint64, attempt int,
 	baselineJSON string, baselineAt, verifyAt time.Time,
 ) (bool, error) {
 	result := r.db.WithContext(ctx).Model(&model.VerificationTask{}).
-		Where("id = ? AND status = ?", id, model.VerifyStatusPending).
+		Where("id = ? AND status = ? AND attempt_id = ?", id, model.VerifyStatusPending, attempt).
 		Updates(map[string]any{
 			"status":        model.VerifyStatusRunning,
 			"baseline_json": baselineJSON,
@@ -119,11 +103,11 @@ func (r *VerificationRepository) MarkRunning(ctx context.Context, id uint64,
 }
 
 // Finish 落终态证据（CAS：仅 running 行可终结，防并发 worker 双写）。
-func (r *VerificationRepository) Finish(ctx context.Context, id uint64,
+func (r *VerificationRepository) Finish(ctx context.Context, id uint64, attempt int,
 	status, evidenceID, evidenceJSON, message string, finishedAt time.Time,
 ) (bool, error) {
 	result := r.db.WithContext(ctx).Model(&model.VerificationTask{}).
-		Where("id = ? AND status = ?", id, model.VerifyStatusRunning).
+		Where("id = ? AND status = ? AND attempt_id = ?", id, model.VerifyStatusRunning, attempt).
 		Updates(map[string]any{
 			"status":        status,
 			"evidence_id":   evidenceID,
@@ -246,4 +230,21 @@ func verificationTaskItem(row *model.VerificationTask) *taskstate.TaskItem {
 		CreatedAt:  formatTime(row.CreatedAt),
 		FinishedAt: formatTimePtr(row.FinishedAt),
 	}
+}
+
+// LatestForAlert restores a console's last verification after reload or login.
+func (r *VerificationRepository) LatestForAlert(ctx context.Context, a *model.AlertInstance) (uint64, error) {
+	var id uint64
+	err := r.db.WithContext(ctx).Model(&model.VerificationTask{}).Select("id").
+		Where("project_id = ? AND agent_id = ? AND resource_id = ? AND case_ref = ?", a.ProjectID, a.AgentID, a.ResourceID, "alert:"+strconv.FormatUint(a.ID, 10)).
+		Order("id DESC").Limit(1).Scan(&id).Error
+	return id, err
+}
+
+// EndPending records a missing target only for the attempt we observed.
+func (r *VerificationRepository) EndPending(ctx context.Context, row *model.VerificationTask, evidenceID, evidenceJSON, reason string, now time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.VerificationTask{}).
+		Where("id = ? AND status = ? AND attempt_id = ?", row.ID, model.VerifyStatusPending, row.AttemptID).
+		Updates(map[string]any{"status": model.VerifyStatusInconclusive, "evidence_id": evidenceID,
+			"evidence_json": evidenceJSON, "message": reason, "finished_at": now, "updated_at": now}).Error
 }

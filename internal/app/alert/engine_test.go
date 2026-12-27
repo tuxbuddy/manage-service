@@ -507,75 +507,48 @@ func TestNodeConcurrencyLimit(t *testing.T) {
 	}
 }
 
-// TestTaskCompletionEcho 联动任务完成回写：succeeded → resolved，
-// failed → failed；unknown（等待卸载确认）不收敛（验收第 2 条：结果
-// 与证据 ID 关联到告警记录）。
+// TestTaskCompletionEcho 诊断完成只回写任务状态。原始信号仍超阈时不发恢复通知。
 func TestTaskCompletionEcho(t *testing.T) {
-	svc, link, _, admin, project, agent, clock := setup(t)
-	ctx := context.Background()
-	now := time.Now().UTC()
-	(*clock)(now)
-	conf.GlobalConfig.Alert.AutoDiagEnabled = true
-	if _, err := svc.CreateRule(ctx, admin, project.ID, RuleInput{
-		Name: "oom-auto", Source: "event", Kind: "memory.oom",
-		AutoDiagnose: true, Template: model.DiagnosisTemplateSchedOffCPU,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	insertKernelEvent(t, ctx, agent.ID, "memory.oom", "critical", now.Add(-10*time.Second))
-	if fired, _ := svc.EvaluateOnce(ctx); fired != 1 {
-		t.Fatalf("fire=%d", fired)
-	}
-	row := latestAlert(t, ctx)
-	taskID := row.DiagnosisTaskID
-
-	// 任务仍在运行：保持 diagnosing。
-	if fired, _ := svc.EvaluateOnce(ctx); fired != 0 {
-		t.Fatalf("unexpected fire=%d", fired)
-	}
-	if row := latestAlert(t, ctx); row.State != model.AlertStateDiagnosing {
-		t.Fatalf("state = %q while task running", row.State)
-	}
-	// 任务失败 → 告警 failed。
-	link.setFinished(taskID, taskpkg.StateFailed)
-	if _, err := svc.EvaluateOnce(ctx); err != nil {
-		t.Fatalf("echo evaluation: %v", err)
-	}
-	if state := latestAlert(t, ctx).State; state != model.AlertStateFailed {
-		t.Fatalf("failed task should close alert, state=%q", state)
-	}
-	// 再来一轮成功链路（推进到冷却窗口外）：succeeded → resolved。
-	t2 := now.Add(2 * time.Hour)
-	(*clock)(t2)
-	insertKernelEvent(t, ctx, agent.ID, "memory.oom", "critical", t2.Add(-10*time.Second))
-	if fired, _ := svc.EvaluateOnce(ctx); fired != 1 {
-		t.Fatalf("second fire=%d", fired)
-	}
-	row2 := latestAlert(t, ctx)
-	if row2.State != model.AlertStateDiagnosing {
-		t.Fatalf("second alert state = %q", row2.State)
-	}
-	link.setFinished(row2.DiagnosisTaskID, taskpkg.StateSucceeded)
-	_, _ = svc.EvaluateOnce(ctx)
-	resolved := latestAlert(t, ctx)
-	if resolved.State != model.AlertStateResolved || resolved.ResolvedAt == nil {
-		t.Fatalf("succeeded task should resolve alert, state=%q", resolved.State)
-	}
-	if resolved.Summary == "" {
-		t.Fatal("resolved summary should carry diagnosis snapshot")
-	}
-	// unknown：等待卸载确认，不收敛。
-	t3 := t2.Add(2 * time.Hour)
-	(*clock)(t3)
-	insertKernelEvent(t, ctx, agent.ID, "memory.oom", "critical", t3.Add(-10*time.Second))
-	if fired, _ := svc.EvaluateOnce(ctx); fired != 1 {
-		t.Fatalf("third fire=%d", fired)
-	}
-	row3 := latestAlert(t, ctx)
-	link.setFinished(row3.DiagnosisTaskID, taskpkg.StateUnknown)
-	_, _ = svc.EvaluateOnce(ctx)
-	if latestAlert(t, ctx).State != model.AlertStateDiagnosing {
-		t.Fatal("unknown task must keep alert diagnosing (等待卸载确认)")
+	for _, status := range []string{taskpkg.StateSucceeded, taskpkg.StateFailed, taskpkg.StateCanceled, taskpkg.StateUnknown} {
+		t.Run(status, func(t *testing.T) {
+			svc, link, notify, admin, project, agent, clock := setup(t)
+			ctx := context.Background()
+			now := time.Now().UTC()
+			(*clock)(now)
+			conf.GlobalConfig.Alert.AutoDiagEnabled = true
+			if _, err := svc.CreateRule(ctx, admin, project.ID, RuleInput{
+				Name: "oom-auto", Source: "event", Kind: "memory.oom",
+				AutoDiagnose: true, Template: model.DiagnosisTemplateSchedOffCPU,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			insertKernelEvent(t, ctx, agent.ID, "memory.oom", "critical", now.Add(-10*time.Second))
+			if n, err := svc.EvaluateOnce(ctx); err != nil || n != 1 {
+				t.Fatalf("initial n=%d err=%v", n, err)
+			}
+			alert := latestAlert(t, ctx)
+			if n, err := svc.EvaluateOnce(ctx); err != nil || n != 0 || latestAlert(t, ctx).State != model.AlertStateDiagnosing {
+				t.Fatalf("running n=%d err=%v", n, err)
+			}
+			link.setFinished(alert.DiagnosisTaskID, status)
+			for _, enabled := range []bool{false, true} {
+				svc.autoResolve = enabled
+				if n, err := svc.EvaluateOnce(ctx); err != nil || n != 0 {
+					t.Fatalf("n=%d err=%v", n, err)
+				}
+				got := latestAlert(t, ctx)
+				if got.ID != alert.ID || got.DiagnosisTaskID != alert.DiagnosisTaskID || got.ResolvedAt != nil || got.EvaluationStatus != evalBreached || notify.count() != 1 {
+					t.Fatalf("wrong transition: %+v notifications=%d", got, notify.count())
+				}
+				if status == taskpkg.StateUnknown {
+					if got.State != model.AlertStateDiagnosing {
+						t.Fatal("unknown task must wait for unloading")
+					}
+				} else if got.State != model.AlertStateFiring || got.DiagnosisStatus != status {
+					t.Fatalf("ended task changed signal: %+v", got)
+				}
+			}
+		})
 	}
 }
 

@@ -50,10 +50,13 @@ func (f *fakeLinker) TaskSnapshot(_ context.Context, taskID uint64) (TaskSnapsho
 	return TaskSnapshot{Status: taskpkg.StateRunning, Finished: false}, nil
 }
 
-func (f *fakeLinker) CancelTask(_ context.Context, _ uint64, _, _ string) error {
+func (f *fakeLinker) CancelTask(_ context.Context, taskID uint64, _, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cancelCalls++
+	if !f.states[taskID].Finished {
+		f.states[taskID] = TaskSnapshot{Status: taskpkg.StateCanceled, Finished: true}
+	}
 	return nil
 }
 

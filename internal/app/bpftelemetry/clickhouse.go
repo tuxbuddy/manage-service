@@ -346,6 +346,9 @@ func (c *clickhouseMirror) QueryEvents(ctx context.Context, f dao.EventFilter) (
 	if !f.To.IsZero() {
 		where = append(where, "observed_at <= "+chTimeExpr(f.To))
 	}
+	if f.PageByEventID && f.BeforeEventID != "" {
+		where = append(where, fmt.Sprintf("(observed_at, event_id) < (%s, %s)", chTimeExpr(f.BeforeObservedAt), chQuote(f.BeforeEventID)))
+	}
 	sql := fmt.Sprintf("SELECT event_id, agent_id, resource_id, kind, severity, value, unit, labels_json, payload_json, artifact_ref, source, quality, reason, plugin, agent_version, observed_at, ingested_at FROM %s.%s FINAL WHERE %s ORDER BY observed_at DESC, event_id DESC LIMIT %d FORMAT JSON",
 		c.database, c.eventTable, strings.Join(where, " AND "), f.Limit)
 	raw, err := c.exec(ctx, sql)

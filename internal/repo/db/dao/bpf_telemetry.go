@@ -194,6 +194,9 @@ func (r *BPFTelemetryRepository) ListHistograms(ctx context.Context, f Histogram
 
 // HistogramBucketsFilter 逐桶分布查询条件。
 type HistogramBucketsFilter struct {
+	// PageByID reads from newest to oldest ID for complete evaluation windows.
+	PageByID   bool
+	BeforeID   uint64
 	AgentID    uint64
 	AgentIDs   []uint64
 	ResourceID string
@@ -221,7 +224,8 @@ func (r *BPFTelemetryRepository) ListHistogramBuckets(ctx context.Context, f His
 		query = query.Where("kind = ?", f.Kind)
 	}
 	if f.Quality != "" {
-		query = query.Where("quality = ?", f.Quality)
+		// Quality is stored on the parent sample, never on a bucket.
+		query = query.Where("EXISTS (SELECT 1 FROM bpf_histogram_samples s WHERE s.id = bpf_histogram_buckets.sample_id AND s.quality = ?)", f.Quality)
 	}
 	if !f.From.IsZero() {
 		query = query.Where("observed_at >= ?", f.From)
@@ -233,7 +237,15 @@ func (r *BPFTelemetryRepository) ListHistogramBuckets(ctx context.Context, f His
 		f.Limit = 5000
 	}
 	var rows []*model.BPFHistogramBucket
-	err := query.Order("observed_at ASC, id ASC, le ASC").Limit(f.Limit).Find(&rows).Error
+	if f.PageByID {
+		if f.BeforeID != 0 {
+			query = query.Where("id < ?", f.BeforeID)
+		}
+		query = query.Order("id DESC")
+	} else {
+		query = query.Order("observed_at ASC, id ASC, le ASC")
+	}
+	err := query.Limit(f.Limit).Find(&rows).Error
 	return rows, err
 }
 
@@ -307,15 +319,18 @@ func applyHistogramFilter(query *gorm.DB, f HistogramFilter) *gorm.DB {
 
 // EventFilter 内核事件查询条件。
 type EventFilter struct {
-	AgentIDs   []uint64
-	AgentID    uint64
-	ResourceID string
-	Kind       string
-	Severity   string
-	Quality    string
-	From       time.Time
-	To         time.Time
-	Limit      int
+	PageByEventID    bool
+	BeforeEventID    string
+	BeforeObservedAt time.Time
+	AgentIDs         []uint64
+	AgentID          uint64
+	ResourceID       string
+	Kind             string
+	Severity         string
+	Quality          string
+	From             time.Time
+	To               time.Time
+	Limit            int
 }
 
 // ListKernelEvents 查询内核事件（observed_at 倒序）。
@@ -350,7 +365,15 @@ func (r *BPFTelemetryRepository) ListKernelEvents(ctx context.Context, f EventFi
 		f.Limit = 500
 	}
 	var rows []*model.BPFKernelEvent
-	err := query.Order("observed_at DESC, id DESC").Limit(f.Limit).Find(&rows).Error
+	if f.PageByEventID {
+		if f.BeforeEventID != "" {
+			query = query.Where("(observed_at < ? OR (observed_at = ? AND event_id < ?))", f.BeforeObservedAt, f.BeforeObservedAt, f.BeforeEventID)
+		}
+		query = query.Order("observed_at DESC, event_id DESC")
+	} else {
+		query = query.Order("observed_at DESC, id DESC")
+	}
+	err := query.Limit(f.Limit).Find(&rows).Error
 	return rows, err
 }
 

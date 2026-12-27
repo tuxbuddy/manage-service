@@ -143,7 +143,7 @@ func TestAckAndResolve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	if resolved.State != model.AlertStateResolved || resolved.ResolvedAt == nil {
+	if resolved.State != model.AlertStateClosed || resolved.DiagnosisStatus != "canceled" || resolved.ResolvedAt != nil || resolved.ClosedAt == nil || resolved.ClosedByName != "root" || resolved.ResolutionReason != "manual" {
 		t.Fatalf("resolve state = %+v", resolved)
 	}
 	if create, cancel := link.calls(); create != 0 || cancel != 1 {

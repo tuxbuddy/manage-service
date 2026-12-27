@@ -147,7 +147,7 @@ type AlertConfig struct {
 	// 全部样本超阈。
 	MetricRuleSustained bool `yaml:"metric_rule_sustained"`
 	// AutoResolve 规则型告警自动恢复（ALERT_AUTO_RESOLVE，缺省 false）：开口
-	// 告警连续 2 轮评估未再命中 → 自动 resolved 并发恢复通知。
+	// 告警连续两轮收到同一目标的新正常样本才恢复。缺测和错误会中断计数。
 	AutoResolve bool `yaml:"auto_resolve"`
 	// NotifyAsync 通知异步化（ALERT_NOTIFY_ASYNC，缺省 false）：关闭时在评估
 	// 循环内同步发送；开启后投递有界队列、固定 worker 池发送。

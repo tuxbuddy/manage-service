@@ -26,7 +26,7 @@
    - **指标序列阈值**（`source=metric`，issue #37）：窗口内对 `metric_samples`
      序列按 `comparator` 判定——`above`（窗口最大值 > 阈值，缺省）/
      `below`（窗口最小值 < 阈值）/ `growth`（末样本 − 首样本 > 阈值，
-     至少 2 个样本）。`threshold` 必须显式为正；`severity` 为命中告警的
+     至少 2 个不同时刻的样本）。`threshold` 必须显式为正；`severity` 为命中告警的
      静态严重级（缺省 warning）；`evidence_kind`（可选）挂接同窗口该 kind
      的内核证据事件（`event_id` + `artifact_ref`）写入告警实例 `evidence`
      字段，供控制台回溯取证。窗口内无样本不判定（指标断链宁可漏报）。
@@ -40,7 +40,7 @@
 
 
 2. **防风暴（硬约束，验收第 3 条）**：
-   - **去重**：同一规则 + 同一节点在告警存续期（firing/diagnosing）只有一条
+   - **去重**：同一规则条件、节点和资源目标在告警存续期（firing/diagnosing）只有一条
      开口记录，重复异常只刷新观测值；
    - **冷却**：终态告警关闭后，冷却窗口（规则 `cooldown_sec`，0 = 全局
      `ALERT_COOLDOWN_SEC` 缺省 1800s）内不重建告警、不下发诊断；
@@ -79,25 +79,63 @@
    （tuxbuddy/manage-agent#1 范围）落地前，控制面以节点准入状态先行把关；
    节点侧开关上线后在本联动中补充查询点（`linkDiagnosis` 第 4 级门控）。
 
-6. **状态机与完成回写**：`firing → diagnosing → resolved / failed`
-   （`notified` 不是独立状态，通知结果在 `notified_at` / `notify_error`）。
-   评估引擎每轮回写：联动任务 succeeded → 告警 resolved（摘要携带诊断
-   快照）；failed / canceled → 告警 failed；unknown（探针可能仍在采样，
-   等待卸载确认）不收敛，保持 diagnosing 由人工关闭或后续对账收口。
-   人工关闭（resolve）diagnosing 中的告警会同步取消在途任务（诊断域取消
-   语义保证探针卸载闭环）。
+6. **诊断进度和告警状态**。联动时告警从 `firing` 进入 `diagnosing`。
+   诊断成功、失败、取消或任务记录缺失时，告警回到 `firing`，结果记在
+   `diagnosis_status`。等待卸载确认的 `unknown` 仍保持诊断中。
+   人工关闭会请求取消在途诊断，记录 `closed_at`、关闭人和可选原因，
+   状态为 `closed`，`resolution_reason=manual`，不填 `resolved_at`。
+   历史 `resolved` 缺少恢复来源时，控制台标为恢复未核实。
 
-7. **通知**：控制台事件 = 告警实例本身（列表 / 详情 API）；Webhook 为可
-   配置补充通道（`ALERT_WEBHOOK_URL`，POST JSON，头 `X-Manage-Event:
-   alert.fired`），失败不吞告警（错误写回 `notify_error`，不重试）。
+7. **通知**。触发、恢复和人工关闭分别按 `state` 和 `resolution_reason`
+   识别。通知包含资源标签和最近样本时间。诊断完成本身不产生恢复通知。
+   控制台通过 `notified_at`、`notify_error` 展示通知结果。
 
 8. **审计（验收第 5 条）**：规则 CRUD（`resource_type=alert_rule`）、告警
    命中与联动决策（`alert_instance`：fire / auto_diagnose_dispatched /
-   auto_diagnose_suppressed / ack / resolve）、联动任务下发与取消
+   auto_diagnose_suppressed / ack / close / resolve）、联动任务下发与取消
    （诊断域 `diagnosis_task`，操作者 `alert:rule-<id>`）全程留痕。
 
 9. **保留期**：终态告警记录按 `ALERT_RETENTION_DAYS`（缺省 180，0 = 关闭）
    由评估引擎每小时清理一次；开口告警永不因保留期丢失。
+
+## 恢复条件与规则覆盖
+
+`ALERT_AUTO_RESOLVE` 默认关闭。开启后，同一规则条件、节点和资源目标在
+`firing` 状态下连续两轮都有新的正常样本，才会进入 `resolved`，并标注
+`resolution_reason=observed`。样本时间须晚于告警触发和已见样本。
+两条样本都需落在最近两个评估周期内，过期补报不会触发恢复。
+重复样本、窗口缺测、仅有心跳、证据不足、查询失败或未评估均中断计数。
+服务重启后重新积累两轮证据。事件规则没有新事件时按缺测处理。
+修改判定条件后，旧告警保留为未评估，由值班人员核对并关闭。
+
+| `evaluation_status` | 含义 |
+|---|---|
+| `breached` / `healthy` | 本轮命中 / 本轮有新的正常样本 |
+| `no_data` / `stale` | 窗口无数据 / 没有新的有效时刻 |
+| `insufficient` | 证据不足，例如持续判定窗口内同时有正常和异常样本 |
+| `error` / `not_evaluated` | 本轮查询失败 / 规则停用或原对象、条件已变更 |
+
+每轮固定规则和告警 ID 上界，以主键游标扫描。500 条规则、500 条触发中告警和
+100 条诊断中告警分别是单页大小。新增记录在下一轮纳入。
+项目规则列表的 `coverage` 跨全部分页。`recent` 为近两个周期内尝试过的
+启用规则数，其中 `failed`、`no_data` 和 `no_agents` 需分别检查。
+`pending` 尚未评估，`overdue` 超过两个周期。单轮日志记录应评、已尝试、
+失败、缺测、无节点、跳过和耗时。
+
+## 对象范围与验证
+
+容器指标 `container_*` 自动按 `container_id` 区分，主机计数器
+`container_series_dropped` 除外。其他指标可用 `group_by` 指定 `device`、
+`name`、`pod_uid` 或 `container_id`。按节点统计时规则留空。
+按对象触发的告警只附该对象的指标证据。缺失或重复的身份字段不能用来证明恢复。
+旧容器告警缺少 ID 时保留原记录，需等待带身份的新告警再做对象验证。
+
+从告警创建验证时提交 `case_ref=alert:<id>`。服务端核对项目、节点、资源 UUID、
+指标以及 `target_label` 和 `target_value`。例如容器 A 的平均限流值对应
+`metric:container_cpu_throttled:container_id=A:avg`。阈值引用同一个键。
+基线和验证各自使用左闭右开窗口。对象在每个窗口的前后半段都要有样本。
+对象消失或基线始终不足时返回 `inconclusive`，保留可用的真实样本数。
+详情的 `verification_task_id` 指向最新关联任务。
 
 ## 配置（env，YAML 走 `etc/config-{env}.yaml` / CONFIG_PATH 的 env 覆盖口径）
 
@@ -108,6 +146,7 @@
 | `ALERT_COOLDOWN_SEC` | 1800 | 规则未指定时的冷却窗口 |
 | `ALERT_NODE_CONCURRENCY` | 1 | 单节点并发诊断上限 |
 | `ALERT_GLOBAL_CONCURRENCY` | 10 | 全局并发诊断上限 |
+| `ALERT_AUTO_RESOLVE` | false | 连续两轮新正常样本后自动恢复 |
 | `ALERT_WEBHOOK_URL` | （空） | Webhook 通知地址；空 = 仅控制台 |
 | `ALERT_WEBHOOK_TIMEOUT_SEC` | 10 | 单次 Webhook 超时 |
 | `ALERT_RETENTION_DAYS` | 180 | 终态告警保留天数（0 = 不清理） |
@@ -127,7 +166,7 @@
 | GET | `/api/v1/projects/:project_id/alerts` | 告警实例列表（`?state=&agent_id=`） |
 | GET | `/api/v1/alerts/:alert_id` | 详情（含抑制原因 / 联动任务 ID / 通知结果） |
 | POST | `/api/v1/alerts/:alert_id/ack` | 确认（项目成员，幂等） |
-| POST | `/api/v1/alerts/:alert_id/resolve` | 人工关闭（联动中的任务同步取消） |
+| POST | `/api/v1/alerts/:alert_id/resolve` | 人工关闭，可选 JSON 字段 `reason` 最多 256 字，兼容空请求体 |
 
 规则创建请求体：
 
@@ -163,8 +202,8 @@ Alertmanager webhook / Prometheus 推送经共享令牌鉴权进入闭环「发�
 - **鉴权**：`X-Inbound-Token` 或 `Authorization: Bearer`，值 = `ALERT_INBOUND_TOKEN`；
   令牌未配置 = 端点禁用（404）；不匹配 = 401。跳过控制台 JWT（bootstrap
   RequireAuth skip 与 routeinv `inbound-token` 同一规则）。
-- **幂等**：同 `fingerprint` 开口告警只 `updated` 不重建；`resolved` 收敛开口
-  告警（联动中的诊断任务同步取消）；重复 `resolved` 幂等跳过。未携带
+- **幂等**：同一项目内同 `fingerprint` 开口告警只 `updated` 不重建；`resolved` 收敛开口
+  告警（联动中的诊断任务同步取消）；重复和可识别的过期恢复幂等跳过。上游恢复记为 `resolution_reason=upstream`。未携带
   `fingerprint` 时由 labels 确定性计算（同 labels 必得同指纹）。
 - **绑定**：`labels.project_id` → `ALERT_INBOUND_PROJECT_ID` 缺省回落，两者
   都缺则该条拒绝（原因回显）；节点绑定 `labels.agent_id` → `instance`/
