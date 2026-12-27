@@ -18,6 +18,17 @@ import (
 // alert:<id> is the console's reserved reference. The server, not a hidden
 // form field, binds the alert's agent and immutable instance to both windows.
 func validateAlertBinding(ctx context.Context, agent *model.Agent, ref string, diagnosisID uint64, selectors []Selector) error {
+	// A standalone case may also reference a diagnosis. It must still
+	// identify this exact project, agent, and immutable resource.
+	if diagnosisID != 0 {
+		task, err := dao.NewDiagnosisRepository().GetByID(ctx, diagnosisID)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return apperrors.Wrap(apperrors.CodeDBError, "load diagnosis failed", err)
+		}
+		if task == nil || task.ProjectID != agent.ProjectID || task.AgentID != agent.ID || task.ResourceID == "" || task.ResourceID != agent.AgentUUID {
+			return apperrors.BadRequest("diagnosis does not match project and agent")
+		}
+	}
 	if !strings.HasPrefix(ref, "alert:") {
 		return nil
 	}
