@@ -532,6 +532,17 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	async.GoSafeLabeled("diagnosis-reaper", func() {
 		parityhttp.DiagnosisReaper(app.Context())
 	})
+	// HTTP 处置与后台评估分别拥有通知队列。前者随应用退出，后者随
+	// 每轮领导租约退出，禁止旧任期的异步任务继续向外发送。
+	if services := appservices.Get(); services != nil && services.Alert != nil {
+		notifyCtx, stop := context.WithCancel(app.Context())
+		wait := services.Alert.StartNotificationWorkers(notifyCtx)
+		app.AddResourceTimeout("alert-notifications", 5*time.Second, func(context.Context) error {
+			stop()
+			wait()
+			return nil
+		})
+	}
 	// 告警评估引擎（issue #10）：周期评估规则（去重/冷却防风暴）、L1→L2
 	// 联动任务的完成回写与终态告警保留期清理。
 	// issue #22：评估会产生告警实例与自动诊断任务（创建副作用）⇒ 领导门，

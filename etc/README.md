@@ -69,7 +69,7 @@ export CONFIG_PATH=etc/config-local.yaml
 
 ## SQL 连接池
 
-MySQL 和 PostgreSQL 每个进程默认最多 20 个连接，空闲连接至多 10 个且不超过上限。用 `DB_MAX_OPEN_CONNS` 或本地 YAML 的 `database.max_open_conns` 设置正整数。环境变量覆盖文件，重启进程后生效。SQLite 保留固定上限。
+MySQL 和 PostgreSQL 每个进程默认最多 20 个连接，空闲连接至多 10 个且不超过上限。用 `DB_MAX_OPEN_CONNS` 或本地 YAML 的 `database.max_open_conns` 设置正整数。环境变量覆盖文件，重启进程后生效。SQLite 文件库使用 WAL 模式，连接上限为 8。共享内存库（`:memory:`）串行使用一个连接，避免多个写事务触发 `SQLITE_LOCKED`。
 
 根据数据库可分给 Manage 的连接数除以同时在线的最大进程数，取整后设置上限。计入滚动升级期间多出的实例，另给迁移、备份、管理连接和其他应用留出空间。已有高并发单实例如需更大的池，应根据实测调整。每个副本可在启用鉴权的 `/metrics` 中查看 `go_sql_max_open_connections`、`go_sql_in_use_connections`、`go_sql_wait_count_total` 和 `go_sql_wait_duration_seconds_total`。等待时间持续上升时同时检查慢查询和数据库余量。
 

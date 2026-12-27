@@ -618,7 +618,14 @@ func (s *Service) firstEvaluationDelay(ctx context.Context, period time.Duration
 // RunEvaluator 周期评估循环（bootstrap 拉起，随 ctx 退出）：评估 +
 // 每小时一次的终态告警保留期清理。
 func (s *Service) RunEvaluator(ctx context.Context, logger Logger) {
-	s.startDutyWorker(ctx, logger)
+	ctx, cancel := context.WithCancel(ctx)
+	wait := s.StartNotificationWorkers(ctx)
+	dutyDone := s.startDutyWorker(ctx, logger)
+	defer func() {
+		cancel()
+		wait()
+		<-dutyDone
+	}()
 	period := evalInterval(s.cfg())
 	first, err := s.firstEvaluationDelay(ctx, period)
 	if err != nil {

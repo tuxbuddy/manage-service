@@ -266,7 +266,9 @@ func (s *Service) planAt(ctx context.Context, alerts []*model.AlertInstance, cha
 	run := func(jobctx context.Context) {
 		for start := 0; start < len(ids); start += 100 {
 			if err := s.processDeliveries(jobctx, ids[start:min(start+100, len(ids))]); err != nil {
-				s.queueRecord(ids, "notification dispatch deferred", false)
+				if jobctx.Err() == nil {
+					s.queueRecord(ids, "notification dispatch deferred", false)
+				}
 				return
 			}
 		}
@@ -440,8 +442,10 @@ func deliveryBody(rows []*model.AlertDelivery) ([]byte, error) {
 	return json.Marshal(shared)
 }
 
-func (s *Service) startDutyWorker(ctx context.Context, logger Logger) {
+func (s *Service) startDutyWorker(ctx context.Context, logger Logger) <-chan struct{} {
+	done := make(chan struct{})
 	async.GoSafeLabeled("alert-duty", func() {
+		defer close(done)
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		prune := s.now().Add(time.Hour)
@@ -470,6 +474,7 @@ func (s *Service) startDutyWorker(ctx context.Context, logger Logger) {
 			}
 		}
 	})
+	return done
 }
 
 // recoverRoutes closes the crash window before the first queue insert. The

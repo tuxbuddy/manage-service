@@ -48,9 +48,8 @@ func sqliteDSN(path string) string {
 	if path == "" || strings.HasPrefix(path, "file:") || strings.Contains(path, "?") {
 		return path
 	}
-	// 内存库必须显式 cache=shared：连接池 > 1 时，每个裸 :memory: 连接都是
-	// 一个独立的空库，表会"时有时无"。共享缓存下整个池看到同一份库，
-	// 且连接常驻（sqlite 未设空闲回收），内容不会随连接关闭蒸发。
+	// 保留命名内存库与已有共享缓存协议。裸 :memory: 使用单连接，
+	// 避免异步通知写回和规则评估并发争用 SQLite 共享缓存表锁。
 	// 每次调用用唯一名字命名（memdb-<n>）：同进程多次 Init 得到相互隔离的
 	// 内存库，避免测试间数据串扰。
 	if strings.Contains(path, ":memory:") {
@@ -184,6 +183,12 @@ func IsSQLiteBusy(err error) bool {
 // 交给 database/sql，否则驱动可能将其解释成无限制。
 func sqlPool(cfg *conf.DatabaseConfig) (int, int, error) {
 	if cfg.Driver == "sqlite" {
+		// 共享内存库无法启用 WAL。两个 immediate 写事务会直接返回
+		// SQLITE_LOCKED_SHAREDCACHE，busy_timeout 不生效。由连接池排队，
+		// 并常驻同一个连接以保留内容。磁盘库继续使用 WAL 与原连接上限。
+		if cfg.DBName == ":memory:" {
+			return 1, 1, nil
+		}
 		return sqliteMaxOpenConns, sqliteMaxOpenConns, nil
 	}
 	limit := cfg.MaxOpenConns
