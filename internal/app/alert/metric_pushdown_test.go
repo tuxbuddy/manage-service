@@ -9,6 +9,7 @@ package alert
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -227,8 +228,10 @@ func TestAlertAutoResolve(t *testing.T) {
 	}
 	svc.autoResolve = true
 
-	// 第 1 轮未命中（时钟越过窗口：300s 窗口内已无样本）：miss=1，仍 firing。
+	// 第 1 轮未命中（窗口内有样本但低于阈值）：miss=1，仍 firing。窗口内没有
+	// 样本属于「数据缺失」，不计未命中，见 TestAlertAutoResolveMissingDataIsNotRecovery。
 	(*clock)(now.Add(6 * time.Minute))
+	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 10, now.Add(5*time.Minute))
 	if fired, _ := svc.EvaluateOnce(ctx); fired != 0 {
 		t.Fatalf("clean round fired = %d, want 0", fired)
 	}
@@ -245,14 +248,19 @@ func TestAlertAutoResolve(t *testing.T) {
 		t.Fatalf("breach must reset miss_rounds, got %d", row.MissRounds)
 	}
 
-	// 连续 2 轮未命中：resolved + 恢复通知。
+	// 连续 2 轮未命中（有数据、低于阈值）：resolved + 恢复通知。
 	(*clock)(now.Add(12 * time.Minute))
+	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 10, now.Add(11*time.Minute))
 	_, _ = svc.EvaluateOnce(ctx)
 	(*clock)(now.Add(18 * time.Minute))
+	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 10, now.Add(17*time.Minute))
 	_, _ = svc.EvaluateOnce(ctx)
 	row = latestAlert(t, ctx)
 	if row.State != model.AlertStateResolved {
 		t.Fatalf("state = %s, want resolved after 2 clean rounds", row.State)
+	}
+	if strings.Contains(row.Summary, "数据缺失") {
+		t.Fatalf("resolved by real data must not keep the data-missing marker: %q", row.Summary)
 	}
 	if row.ResolvedAt == nil {
 		t.Fatal("resolved_at missing")
@@ -281,6 +289,91 @@ func TestAlertAutoResolve(t *testing.T) {
 	row2 := latestAlert(t, ctx2)
 	if row2.State != model.AlertStateFiring {
 		t.Fatalf("autoResolve off: state = %s, want firing (legacy)", row2.State)
+	}
+}
+
+// TestAlertAutoResolveMissingDataIsNotRecovery 数据缺失不是恢复（#150）：节点停报后
+// 指标规则在窗口内取不到样本，自动恢复不得把它当作「未命中」收敛——告警保持
+// firing、未命中计数清零、摘要带「数据缺失」标记，不发恢复通知；数据回来后
+// 要么继续命中（摘掉标记），要么从头数未命中。
+func TestAlertAutoResolveMissingDataIsNotRecovery(t *testing.T) {
+	svc, _, notify, admin, project, agent, clock := setup(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	(*clock)(now)
+	if _, err := svc.CreateRule(ctx, admin, project.ID, RuleInput{
+		Name: "cpu", Source: "metric", Kind: "cpu_usage", Threshold: 90, DurationSec: 300,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 99, now.Add(-30*time.Second))
+	if fired, _ := svc.EvaluateOnce(ctx); fired != 1 {
+		t.Fatalf("fired = %d, want 1", fired)
+	}
+	svc.autoResolve = true
+	notified := notify.count()
+
+	// 先攒一轮真实未命中，再停报：缺失轮次把「连续未命中」打断。
+	(*clock)(now.Add(6 * time.Minute))
+	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 10, now.Add(5*time.Minute))
+	_, _ = svc.EvaluateOnce(ctx)
+	if row := latestAlert(t, ctx); row.MissRounds != 1 {
+		t.Fatalf("miss = %d, want 1 after a clean round with data", row.MissRounds)
+	}
+	(*clock)(now.Add(12 * time.Minute))
+	_, _ = svc.EvaluateOnce(ctx)
+	row := latestAlert(t, ctx)
+	if row.State != model.AlertStateFiring || row.MissRounds != 0 {
+		t.Fatalf("no-data round: state=%s miss=%d, want firing/0", row.State, row.MissRounds)
+	}
+	if !strings.HasSuffix(row.Summary, dataMissingSuffix) {
+		t.Fatalf("summary should carry the data-missing marker: %q", row.Summary)
+	}
+
+	// 持续停报：无论多少轮都不收敛，也不重复通知。
+	for k := 18; k <= 60; k += 6 {
+		(*clock)(now.Add(time.Duration(k) * time.Minute))
+		_, _ = svc.EvaluateOnce(ctx)
+	}
+	row = latestAlert(t, ctx)
+	if row.State != model.AlertStateFiring || row.MissRounds != 0 || !strings.HasSuffix(row.Summary, dataMissingSuffix) {
+		t.Fatalf("still firing expected: state=%s miss=%d summary=%q", row.State, row.MissRounds, row.Summary)
+	}
+	if notify.count() != notified {
+		t.Fatalf("notify calls = %d, want %d (no recovery notice without data)", notify.count(), notified)
+	}
+
+	// 数据回来且仍命中：标记摘掉，继续 firing。
+	(*clock)(now.Add(66 * time.Minute))
+	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 95, now.Add(65*time.Minute))
+	_, _ = svc.EvaluateOnce(ctx)
+	row = latestAlert(t, ctx)
+	if row.State != model.AlertStateFiring || strings.Contains(row.Summary, "数据缺失") {
+		t.Fatalf("breach with data again: state=%s summary=%q", row.State, row.Summary)
+	}
+
+	// 再次停报：重新打标记；随后数据回来且低于阈值 → 标记摘掉、miss 从头数。
+	(*clock)(now.Add(72 * time.Minute))
+	_, _ = svc.EvaluateOnce(ctx)
+	if row = latestAlert(t, ctx); !strings.HasSuffix(row.Summary, dataMissingSuffix) {
+		t.Fatalf("marker should be re-applied: %q", row.Summary)
+	}
+	(*clock)(now.Add(78 * time.Minute))
+	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 10, now.Add(77*time.Minute))
+	_, _ = svc.EvaluateOnce(ctx)
+	row = latestAlert(t, ctx)
+	if row.MissRounds != 1 || strings.Contains(row.Summary, "数据缺失") {
+		t.Fatalf("clean round after data returns: miss=%d summary=%q", row.MissRounds, row.Summary)
+	}
+	(*clock)(now.Add(84 * time.Minute))
+	insertMetricSample(t, ctx, agent.ID, "cpu_usage", 10, now.Add(83*time.Minute))
+	_, _ = svc.EvaluateOnce(ctx)
+	row = latestAlert(t, ctx)
+	if row.State != model.AlertStateResolved || strings.Contains(row.Summary, "数据缺失") {
+		t.Fatalf("resolved after 2 clean rounds with data: state=%s summary=%q", row.State, row.Summary)
+	}
+	if notify.count() <= notified {
+		t.Fatalf("notify calls = %d, want > %d (recovery notice once data proves it)", notify.count(), notified)
 	}
 }
 

@@ -107,6 +107,10 @@ func (s *Service) EvaluateOnce(ctx context.Context) (int, error) {
 	}
 	// 命中集合（规则+节点）：自动恢复据此判定「本轮是否仍命中」（#97）。
 	breached := make(map[alertKey]bool)
+	// 数据缺失集合（规则+节点，仅指标规则）：评估窗口内该节点没有该指标的样本。
+	// 自动恢复据此区分「有数据但未超阈」与「没有数据」——后者说明条件是否仍
+	// 成立无从判断，不能当作恢复（#150）。
+	noData := make(map[alertKey]bool)
 	// 风暴聚合（#92）：聚合模式下本轮 fire 的单条通知延迟到轮末合并发送。
 	var firedAlerts []*model.AlertInstance
 	if s.notifyAsync && s.notifyAggregate {
@@ -132,7 +136,13 @@ func (s *Service) EvaluateOnce(ctx context.Context) (int, error) {
 		case model.AlertSourceHistogram:
 			breaches = s.evalHistogramRule(ctx, rule, ids, now)
 		case model.AlertSourceMetric:
-			breaches = s.evalMetricRule(ctx, rule, byID, now)
+			var withData map[uint64]bool
+			breaches, withData = s.evalMetricRule(ctx, rule, byID, now)
+			for id := range byID {
+				if !withData[id] {
+					noData[alertKey{ruleID: rule.ID, agentID: id}] = true
+				}
+			}
 		}
 		for _, b := range breaches {
 			breached[alertKey{ruleID: rule.ID, agentID: b.agentID}] = true
@@ -145,7 +155,7 @@ func (s *Service) EvaluateOnce(ctx context.Context) (int, error) {
 	if s.notifyAsync && s.notifyAggregate {
 		s.flushAggregatedAlerts(ctx, firedAlerts)
 	}
-	s.runAutoResolve(ctx, breached)
+	s.runAutoResolve(ctx, breached, noData)
 	return fired, nil
 }
 
@@ -316,10 +326,12 @@ const maxMetricEvidenceAgents = 20
 // ALERT_METRIC_RULE_SUSTAINED 后 above/below 要求「持续成立」（above=窗口内
 // 全部样本超阈 ⇔ min > 阈值；below ⇔ max < 阈值；缺省关闭 = 任一样本命中，
 // 旧行为）。证据只对命中节点回查（每节点窗口内最新 5 个样本 + 证据事件），
-// 单轮回查节点数有界。
+// 单轮回查节点数有界。第二个返回值是窗口内有该指标样本的节点集合（自动恢复
+// 用它识别「没有数据」的节点，#150）；聚合查询失败时为空——那一轮全部按数据
+// 缺失处理，宁可不收敛也不误报恢复。
 func (s *Service) evalMetricRule(ctx context.Context, rule *model.AlertRule,
 	agentByID map[uint64]*model.Agent, now time.Time,
-) []breach {
+) ([]breach, map[uint64]bool) {
 	window := time.Duration(rule.DurationSec) * time.Second
 	if window <= 0 {
 		window = time.Duration(defaultDurationSec) * time.Second
@@ -333,7 +345,7 @@ func (s *Service) evalMetricRule(ctx context.Context, rule *model.AlertRule,
 	// 由 metric 服务按当前写入存储选路（ClickHouse / 关系库），两库不混读。
 	aggs, err := s.metrics.svc.AgentMetricAggregates(ctx, agentIDs, rule.Kind, from, now)
 	if err != nil {
-		return nil // 查询失败按「本轮无证据」处理，下轮重试
+		return nil, nil // 查询失败按「本轮无证据」处理，下轮重试
 	}
 	comparator := rule.Comparator
 	if comparator == "" {
@@ -343,7 +355,7 @@ func (s *Service) evalMetricRule(ctx context.Context, rule *model.AlertRule,
 	var boundaries map[uint64][2]float64
 	if comparator == model.AlertComparatorGrowth {
 		if boundaries, err = s.metrics.svc.AgentMetricBoundaries(ctx, agentIDs, rule.Kind, from, now); err != nil {
-			return nil
+			return nil, nil
 		}
 	}
 	// 关联证据事件一次查询（仅命中判定需要，配置了 evidence_kind 才查）。
@@ -359,11 +371,16 @@ func (s *Service) evalMetricRule(ctx context.Context, rule *model.AlertRule,
 		}
 	}
 	out := []breach{}
+	withData := make(map[uint64]bool, len(aggs))
 	evidenceAgentsSeen := make(map[uint64]bool, maxMetricEvidenceAgents)
 	for _, agg := range aggs {
-		if _, ok := agentByID[agg.AgentID]; !ok || agg.Count == 0 {
+		if _, ok := agentByID[agg.AgentID]; !ok {
 			continue
 		}
+		if agg.Count == 0 {
+			continue
+		}
+		withData[agg.AgentID] = true
 		var value float64
 		var hit bool
 		switch comparator {
@@ -413,7 +430,7 @@ func (s *Service) evalMetricRule(ctx context.Context, rule *model.AlertRule,
 		}
 		out = append(out, b)
 	}
-	return out
+	return out, withData
 }
 
 // metricEvidence 组装指标规则的结构化证据：窗口内最近 5 个指标样本 +
@@ -468,6 +485,10 @@ func (s *Service) fire(ctx context.Context, rule *model.AlertRule, agent *model.
 		}
 		if open.MissRounds != 0 {
 			fields["miss_rounds"] = 0
+		}
+		if strings.HasSuffix(open.Summary, dataMissingSuffix) {
+			// 数据回来了且仍命中：摘要上的「数据缺失」标记不再成立。
+			fields["summary"] = stripDataMissing(open.Summary)
 		}
 		if len(fields) > 1 {
 			_ = s.rules.UpdateInstance(ctx, open.ID, fields)
@@ -794,9 +815,32 @@ func currentAlertConfig() conf.AlertConfig {
 // （firing）的规则型告警连续 autoResolveMissRounds 轮评估未再命中 → 自动
 // resolved 并发恢复通知；本轮仍命中的（含 fire 刷新路径）不累计。规则被
 // 停用/删除后其存量开口告警同样按未命中收敛。
+//
+// 「未命中」只数有数据的轮次（#150）：指标规则的评估窗口内该节点没有样本时，
+// 条件是否仍成立无从判断——这种轮次不累计，计数清零，告警保持 firing 并在摘要
+// 上带 dataMissingSuffix；数据回来后要么继续命中（fire 刷新路径摘掉标记），要么
+// 从头数未命中。事件/直方图规则不区分：窗口内没有事件本身就是正常态，无法与
+// 缺测分辨，维持原行为。
 const autoResolveMissRounds = 2
 
-func (s *Service) runAutoResolve(ctx context.Context, breached map[alertKey]bool) {
+// dataMissingSuffix 摘要末尾的「数据缺失」标记（固定文案，按后缀识别与摘除）。
+const dataMissingSuffix = "；数据缺失：评估窗口内无该指标样本，不计为恢复"
+
+func stripDataMissing(summary string) string {
+	return strings.TrimSuffix(strings.TrimSpace(summary), dataMissingSuffix)
+}
+
+// withDataMissing 给摘要打上「数据缺失」标记；已带则不重复。基文过长时先截
+// 基文，保证标记完整落在列宽内（截断标记会让后缀识别失效）。
+func withDataMissing(summary string) string {
+	base := stripDataMissing(summary)
+	if room := maxSummaryBytes - len(dataMissingSuffix); len(base) > room {
+		base, _ = stringx.TruncBytes(base, room)
+	}
+	return base + dataMissingSuffix
+}
+
+func (s *Service) runAutoResolve(ctx context.Context, breached, noData map[alertKey]bool) {
 	if !s.autoResolve {
 		return
 	}
@@ -808,18 +852,35 @@ func (s *Service) runAutoResolve(ctx context.Context, breached map[alertKey]bool
 		if row.Source == model.AlertSourceExternal {
 			continue // 外部入站告警的生命周期由入站面对账，不参与自动恢复
 		}
-		if breached[alertKey{ruleID: row.RuleID, agentID: row.AgentID}] {
+		key := alertKey{ruleID: row.RuleID, agentID: row.AgentID}
+		if breached[key] {
 			continue // 本轮仍命中：miss_rounds 已在 fire 刷新路径清零
 		}
-		miss := row.MissRounds + 1
 		now := s.now()
-		if miss < autoResolveMissRounds {
-			_ = s.rules.UpdateInstance(ctx, row.ID, map[string]any{
-				"miss_rounds": miss, "updated_at": now,
-			})
+		if noData[key] {
+			// 数据缺失：不计未命中轮次，已累计的清零（「连续未命中」被打断）。
+			marked := strings.HasSuffix(row.Summary, dataMissingSuffix)
+			if row.MissRounds == 0 && marked {
+				continue // 状态没变就不写（#94：不按评估周期刷写）
+			}
+			fields := map[string]any{"miss_rounds": 0, "updated_at": now}
+			if !marked {
+				fields["summary"] = withDataMissing(row.Summary)
+			}
+			_ = s.rules.UpdateInstance(ctx, row.ID, fields)
 			continue
 		}
-		summary := truncateSummary(row.Summary +
+		base := stripDataMissing(row.Summary)
+		miss := row.MissRounds + 1
+		if miss < autoResolveMissRounds {
+			fields := map[string]any{"miss_rounds": miss, "updated_at": now}
+			if base != row.Summary {
+				fields["summary"] = base // 数据回来了：摘掉「数据缺失」标记
+			}
+			_ = s.rules.UpdateInstance(ctx, row.ID, fields)
+			continue
+		}
+		summary := truncateSummary(base +
 			"；连续 " + strconv.Itoa(autoResolveMissRounds) + " 轮评估未再命中，自动恢复")
 		if err := s.rules.UpdateInstance(ctx, row.ID, map[string]any{
 			"state": model.AlertStateResolved, "resolved_at": now,
