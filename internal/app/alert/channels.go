@@ -459,7 +459,21 @@ func noticeFromPayload(payload []byte) alertNotice {
 		b.WriteString("摘要: " + summary + "\n")
 	}
 	fmt.Fprintf(&b, "规则: %s | 类型: %s | 级别: %s\n", ruleName, kind, severity)
-	fmt.Fprintf(&b, "观测值: %s | 阈值: %s\n", str("value"), str("threshold"))
+	if ids, ok := fields["alert_ids"].([]any); ok && len(ids) > 1 {
+		// Chat and mail deliver text, so their recipients need an explicit
+		// way to find the affected targets too. Keep long batches bounded.
+		shown := make([]string, 0, min(len(ids), 8))
+		for _, id := range ids[:min(len(ids), 8)] {
+			shown = append(shown, fmt.Sprintf("#%v", id))
+		}
+		suffix := ""
+		if len(ids) > len(shown) {
+			suffix = fmt.Sprintf(" 等 %d 条", len(ids))
+		}
+		fmt.Fprintf(&b, "告警编号 %s%s\n", strings.Join(shown, "、"), suffix)
+	} else {
+		fmt.Fprintf(&b, "观测值: %s | 阈值: %s\n", str("value"), str("threshold"))
+	}
 	if s := str("fired_at"); s != "" {
 		b.WriteString("触发时间: " + s + "\n")
 	}

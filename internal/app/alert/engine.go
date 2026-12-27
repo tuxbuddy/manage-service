@@ -598,18 +598,44 @@ func (s *Service) sendCustom(ctx context.Context, row *model.AlertInstance, payl
 	})
 }
 
+// firstEvaluationDelay continues the previous leader's cadence. An overdue
+// receipt requests a single scan of the current data, never a synthetic
+// replay of healthy votes for periods when no evaluator was running.
+func (s *Service) firstEvaluationDelay(ctx context.Context, period time.Duration) (time.Duration, error) {
+	last, found, err := s.rules.FirstEvaluation(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if !found {
+		return period, nil
+	}
+	if last.IsZero() {
+		return 0, nil
+	}
+	return min(period, max(time.Duration(0), last.Add(period).Sub(s.now()))), nil
+}
+
 // RunEvaluator 周期评估循环（bootstrap 拉起，随 ctx 退出）：评估 +
 // 每小时一次的终态告警保留期清理。
 func (s *Service) RunEvaluator(ctx context.Context, logger Logger) {
 	s.startDutyWorker(ctx, logger)
-	ticker := time.NewTicker(evalInterval(s.cfg()))
-	defer ticker.Stop()
+	period := evalInterval(s.cfg())
+	first, err := s.firstEvaluationDelay(ctx, period)
+	if err != nil {
+		logger.Warn("alert evaluation resume failed, scanning now", "error", err.Error())
+	}
+	timer := time.NewTimer(first)
+	defer timer.Stop()
 	lastRetention := s.now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
+			if ctx.Err() != nil {
+				return
+			}
+			timer.Reset(period)
 			fired, err := s.evaluateOnce(ctx, logger)
 			if err != nil {
 				logger.Warn("alert evaluation round failed", "error", err.Error())

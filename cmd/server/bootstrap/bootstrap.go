@@ -528,9 +528,10 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	// issue #22：评估会产生告警实例与自动诊断任务（创建副作用）⇒ 领导门，
 	// 非 leader 副本跳过；coordination.enabled=false 时回退全副本执行。
 	async.GoSafeLabeled("alert-evaluator", func() {
+		beat := alertLeaseInterval(cfg)
 		coord.Supervise(app.Context(),
-			coord.New("alert-evaluator", coord.LeaderTTL(alertEvalInterval(cfg))),
-			alertEvalInterval(cfg),
+			coord.New("alert-evaluator", coord.LeaderTTL(beat)),
+			beat,
 			func(ctx context.Context) { alertapp.NewService().RunEvaluator(ctx, logger) })
 	})
 	// CVE 定时扫描（TuxBuddy#32 分期 1）：vuln.scan_enabled 且 interval>0
@@ -608,8 +609,19 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	}
 }
 
-// alertEvalInterval 告警评估周期（与 alert.evalInterval 同口径：缺省 60s，
-// 收敛到 [10s, 1h]）——供领导门推导租约时长与重试间隔。
+// On shared databases, renew early enough to hand over within a normal
+// evaluation interval. Supervise renews independently of the scan loop.
+// SQLite is the single-instance deployment. Avoid extra lease writes there.
+func alertLeaseInterval(cfg *conf.Config) time.Duration {
+	period := alertEvalInterval(cfg)
+	switch strings.ToLower(strings.TrimSpace(cfg.Database.Driver)) {
+	case "mysql", "postgres", "postgresql":
+		return min(5*time.Second, period/5)
+	}
+	return period
+}
+
+// alertEvalInterval uses the same bounds as the evaluator.
 func alertEvalInterval(cfg *conf.Config) time.Duration {
 	sec := cfg.Alert.EvalIntervalSec
 	if sec <= 0 {

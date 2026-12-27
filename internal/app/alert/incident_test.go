@@ -621,3 +621,42 @@ func TestDutyInvestigationTemplatesSeparateReplayAndCollection(t *testing.T) {
 		}
 	}
 }
+
+func TestDutyGroupedRetryKeepsEveryIDWithoutFirstTarget(t *testing.T) {
+	items := []*model.AlertDelivery{
+		{ID: 51, AlertID: 11, IncidentID: 1, ProjectID: 7, ChannelID: 22, PayloadJSON: `{"project_id":7,"alert_id":11,"rule_id":9,"rule_name":"cpu","threshold":61,"state":"firing","event":"firing","agent_id":6,"fingerprint":"first","fired_at":"yesterday","link":"single","diagnosis_status":"waiting","suppressed_reason":"no_permission","summary":"private","owner_id":8,"target_value":"a"}`},
+		{ID: 64, AlertID: 12, IncidentID: 2, ProjectID: 7, ChannelID: 22, PayloadJSON: `{"project_id":7,"alert_id":12,"rule_id":9,"rule_name":"cpu","threshold":53,"state":"firing","event":"firing","link":"second"}`},
+	}
+	body, err := deliveryBody(items)
+	noDutyError(t, err)
+	var group map[string]any
+	noDutyError(t, json.Unmarshal(body, &group))
+	for _, k := range []string{"agent_id", "fired_at", "delivery_id", "fingerprint", "suppressed_reason", "owner_id", "target_value", "alert_id", "threshold", "diagnosis_status"} {
+		if _, exists := group[k]; exists {
+			t.Fatalf("single field %s in group %s", k, body)
+		}
+	}
+	for k, expected := range map[string]string{"alert_ids": "[11 12]", "delivery_ids": "[51 64]", "rule_id": "9", "rule_name": "cpu", "link": caseLink(7, 0, 0), "links": fmt.Sprint([]string{caseLink(7, 1, 11), caseLink(7, 2, 12)})} {
+		if fmt.Sprint(group[k]) != expected {
+			t.Fatalf("incorrect %s in %s", k, body)
+		}
+	}
+	text := noticeFromPayload(body).Text
+	if !strings.Contains(text, "#11、#12") || strings.Contains(text, "观测值") || strings.Contains(text, "private") {
+		t.Fatal(text)
+	}
+	single, err := deliveryBody(items[1:])
+	noDutyError(t, err)
+	if !strings.Contains(string(single), `"delivery_id":64`) {
+		t.Fatal(string(single))
+	}
+	items[1].StatusOnly = true
+	if _, err = deliveryBody(items); err == nil {
+		t.Error("status channel aggregated")
+	}
+	items[1].StatusOnly = false
+	items[1].ProjectID = 8
+	if _, err = deliveryBody(items); err == nil {
+		t.Error("project combined")
+	}
+}

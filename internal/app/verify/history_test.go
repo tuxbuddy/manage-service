@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -88,6 +89,30 @@ func TestHistorySurvivesRetryRefreshAndHandoff(t *testing.T) {
 	v := page[1]
 	if !v.Archived || v.Evidence == nil || v.EvidenceID != prior.EvidenceID || v.OperatorID != admin.ID || v.Action != input.Action || v.Selectors[0].TargetValue != "A" {
 		t.Fatalf("lost old evidence: %+v", v)
+	}
+	var audit []model.AuditLog
+	if err = db.GetDB().Where("module_id = ? AND resource_id = ?", "verify", fmt.Sprint(orig.ID)).Order("id ASC").Find(&audit).Error; err != nil {
+		t.Fatal(err)
+	}
+	want := []struct {
+		semantic string
+		actor    uint64
+		attempt  int
+	}{
+		{model.SemanticVerificationCreate, admin.ID, 1},
+		{model.SemanticVerificationRetry, user.ID, 2},
+		{model.SemanticVerificationCancel, admin.ID, 2},
+		{model.SemanticVerificationRetry, admin.ID, 3},
+	}
+	if len(audit) != len(want) {
+		t.Fatalf("mutation audit = %+v", audit)
+	}
+	for i, entry := range audit {
+		var d map[string]any
+		w := want[i]
+		if json.Unmarshal([]byte(entry.Detail), &d) != nil || d["attempt_id"] != float64(w.attempt) || entry.UserID != w.actor || entry.ActorID != fmt.Sprint(w.actor) || entry.SemanticAction != w.semantic {
+			t.Fatalf("wrong actor/attempt for %+v: %+v", w, entry)
+		}
 	}
 	if err = db.GetDB().Where("user_id = ?", user.ID).Delete(&model.ProjectMember{}).Error; err != nil {
 		t.Fatal(err)

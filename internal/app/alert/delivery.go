@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -383,27 +384,60 @@ func (s *Service) processDeliveries(ctx context.Context, alertIDs []uint64) erro
 }
 
 func deliveryBody(rows []*model.AlertDelivery) ([]byte, error) {
+	if len(rows) == 0 {
+		return nil, errors.New("empty delivery")
+	}
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(rows[0].PayloadJSON), &payload); err != nil {
 		return nil, err
 	}
-	payload["delivery_id"] = rows[0].ID
-	if len(rows) > 1 {
-		ids := make([]uint64, 0, len(rows))
-		links := make([]string, 0, len(rows))
-		for _, d := range rows {
-			ids = append(ids, d.AlertID)
-			links = append(links, caseLink(d.ProjectID, d.IncidentID, d.AlertID))
-		}
-		payload["alert_ids"] = ids
-		payload["count"] = len(ids)
-		payload["links"] = links
-		payload["summary"] = fmt.Sprintf("同一规则命中 %d 个目标，按告警编号查看各自证据", len(ids))
-		for _, key := range []string{"alert_id", "agent_id", "target_label", "target_value", "resource_id", "incident_id", "value", "diagnosis_task_id", "owner_id", "last_sample_unix"} {
-			delete(payload, key)
+	if payload == nil {
+		return nil, errors.New("empty payload")
+	}
+	if len(rows) == 1 {
+		payload["delivery_id"] = rows[0].ID
+		return json.Marshal(payload)
+	}
+
+	// The first alert's identity, evidence and deep link never describe the
+	// entire group. Only retain shared fields, even if a rule was edited
+	// between attempts. Preserve a stable delivery ID for every item since
+	// a retry may be regrouped or delivered individually.
+	shared := make(map[string]any)
+	for _, key := range []string{"project_id", "rule_id", "rule_name", "source", "kind", "severity", "threshold", "group_name", "event", "state"} {
+		if v, ok := payload[key]; ok {
+			shared[key] = v
 		}
 	}
-	return json.Marshal(payload)
+	ids := make([]uint64, 0, len(rows))
+	receipts := make([]uint64, 0, len(rows))
+	links := make([]string, 0, len(rows))
+	for i, d := range rows {
+		if d.StatusOnly || d.ProjectID != rows[0].ProjectID || d.ChannelID != rows[0].ChannelID {
+			return nil, errors.New("incompatible delivery group")
+		}
+		if i > 0 {
+			var next map[string]any
+			if err := json.Unmarshal([]byte(d.PayloadJSON), &next); err != nil {
+				return nil, err
+			}
+			for k, v := range shared {
+				if !reflect.DeepEqual(next[k], v) {
+					delete(shared, k)
+				}
+			}
+		}
+		ids = append(ids, d.AlertID)
+		receipts = append(receipts, d.ID)
+		links = append(links, caseLink(d.ProjectID, d.IncidentID, d.AlertID))
+	}
+	shared["alert_ids"] = ids
+	shared["delivery_ids"] = receipts
+	shared["count"] = len(ids)
+	shared["links"] = links
+	shared["link"] = caseLink(rows[0].ProjectID, 0, 0)
+	shared["summary"] = fmt.Sprintf("同一规则命中 %d 个目标，按告警编号查看各自证据", len(ids))
+	return json.Marshal(shared)
 }
 
 func (s *Service) startDutyWorker(ctx context.Context, logger Logger) {

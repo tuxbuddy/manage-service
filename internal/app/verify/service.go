@@ -12,6 +12,7 @@ import (
 
 	"github.com/oekit/pkg/stringx"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -177,7 +178,7 @@ func (s *Service) Create(ctx context.Context, operator *model.User,
 	if err := s.tasks.Create(ctx, row); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create verification task failed", err)
 	}
-	s.recordAudit(ctx, operator, row, model.SemanticVerificationCreate)
+	s.recordAudit(ctx, operator, row, row.AttemptID, model.SemanticVerificationCreate)
 	return s.toView(row), nil
 }
 
@@ -261,9 +262,12 @@ func (s *Service) CancelAttempt(ctx context.Context, operator *model.User, taskI
 		if row, err = s.load(ctx, operator, taskID); err != nil {
 			return nil, err
 		}
+		if expected != 0 && row.AttemptID != expected {
+			return nil, apperrors.Conflict("验证轮次已更新，请刷新")
+		}
 		return s.toView(row), nil
 	}
-	s.recordAudit(ctx, operator, mustReload(ctx, s, taskID), model.SemanticVerificationCancel)
+	s.recordAudit(ctx, operator, row, row.AttemptID, model.SemanticVerificationCancel)
 	return s.Get(ctx, operator, taskID)
 }
 
@@ -321,7 +325,7 @@ func (s *Service) RetryAttempt(ctx context.Context, operator *model.User, taskID
 	if !ok {
 		return nil, apperrors.Conflict("verification task state changed, reload and retry")
 	}
-	s.recordAudit(ctx, operator, mustReload(ctx, s, taskID), model.SemanticVerificationRetry)
+	s.recordAudit(ctx, operator, row, row.AttemptID+1, model.SemanticVerificationRetry)
 	return s.Get(ctx, operator, taskID)
 }
 
@@ -632,38 +636,37 @@ func verdictMessage(ev Evidence) string {
 		ev.Verdict, pass, fail, inconclusive, ev.EvidenceID)
 }
 
-// recordAudit 写审计（语义动作 issue #33 分类学）。
+// Attribute the mutation to the caller, including a cancellation by a
+// different responder. The committed attempt is known from the CAS. Loading
+// the task again can already see a later attempt and a different operator.
 func (s *Service) recordAudit(ctx context.Context, operator *model.User,
-	row *model.VerificationTask, semantic string,
+	row *model.VerificationTask, attempt int, semantic string,
 ) {
-	if s.audit == nil || row == nil {
+	if s.audit == nil || row == nil || operator == nil {
 		return
 	}
+	detail, _ := json.Marshal(map[string]any{
+		"human":      fmt.Sprintf("%s verification task %d", semantic, row.ID),
+		"project_id": row.ProjectID, "agent_id": row.AgentID,
+		"case_ref": row.CaseRef, "attempt_id": attempt,
+	})
 	entry := auditsvc.Entry{
-		UserID: row.OperatorID, Username: row.OperatorName,
+		UserID: operator.ID, Username: operatorName(operator),
 		Action: model.AuditActionWrite, Method: "POST",
 		Path:     fmt.Sprintf("/api/v1/verification-tasks/%d", row.ID),
 		ModuleID: "verify", ResourceType: "verification_task",
-		ResourceID: fmt.Sprintf("%d", row.ID), Status: 200,
-		ActorType: model.ActorTypeUser, ActorID: fmt.Sprintf("%d", row.OperatorID),
-		SemanticAction: semantic,
-		Detail: fmt.Sprintf(`{"human":"%s verification task %d","project_id":%d,"agent_id":%d,"case_ref":%q}`,
-			semantic, row.ID, row.ProjectID, row.AgentID, row.CaseRef),
+		ResourceID: fmt.Sprint(row.ID), Status: 200,
+		ActorType: model.ActorTypeUser, ActorID: fmt.Sprint(operator.ID),
+		SemanticAction: semantic, Detail: string(detail),
 	}
-	if operator != nil && operator.ID == 0 {
+	if sa, ok := authsvc.ServiceAccountFrom(ctx); ok && sa != nil {
+		entry.ActorType = model.ActorTypeService
+		entry.ActorID = fmt.Sprintf("svc:%d", sa.ID)
+	} else if operator.ID == 0 {
 		entry.ActorType = model.ActorTypeSystem
-		entry.ActorID = row.OperatorName
+		entry.ActorID = operatorName(operator)
 	}
 	s.audit.Record(ctx, entry)
-}
-
-// mustReload 取取消后的最新行（审计用）。
-func mustReload(ctx context.Context, s *Service, taskID uint64) *model.VerificationTask {
-	row, err := s.tasks.GetByID(ctx, taskID)
-	if err != nil {
-		return nil
-	}
-	return row
 }
 
 // operatorName 展示名优先（与 diagnosis 域同口径）。

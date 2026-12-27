@@ -79,8 +79,26 @@ func (r *AlertRepository) EnabledRulesAfter(ctx context.Context, after, through 
 	return rules, err
 }
 
+// FirstEvaluation returns the oldest enabled receipt at takeover, with
+// never-evaluated rules first. Reading the timestamp column directly also
+// preserves SQLite's time type, unlike the MIN() aggregate.
+func (r *AlertRepository) FirstEvaluation(ctx context.Context) (time.Time, bool, error) {
+	var rows []model.AlertRule
+	err := r.db.WithContext(ctx).Select("last_evaluated_at").Where("enabled = ?", true).
+		Order("CASE WHEN last_evaluated_at IS NULL THEN 0 ELSE 1 END, last_evaluated_at ASC").
+		Limit(1).Find(&rows).Error
+	if err != nil || len(rows) == 0 {
+		return time.Time{}, false, err
+	}
+	if rows[0].LastEvaluatedAt == nil {
+		return time.Time{}, true, nil
+	}
+	return *rows[0].LastEvaluatedAt, true, nil
+}
+
 func (r *AlertRepository) RecordEvaluation(ctx context.Context, ids []uint64, version uint64, status string, at time.Time) error {
 	return r.db.WithContext(ctx).Model(&model.AlertRule{}).Where("id IN ? AND enabled = ? AND condition_version = ?", ids, true, version).
+		Where("last_evaluated_at IS NULL OR last_evaluated_at <= ?", at).
 		UpdateColumns(map[string]any{"last_evaluation": status, "last_evaluated_at": at}).Error
 }
 

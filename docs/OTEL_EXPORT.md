@@ -39,7 +39,6 @@ ClickHouse 镜像面同纪律）；启动时先初始化游标（`MAX(id)`），
 | --- | --- | --- |
 | SQLite、MySQL、PostgreSQL | SQL 原始行和分层聚合。清理受聚合游标保护 | 可选增量推送，核对最近接收与最近失败时间 |
 | ClickHouse | 走 ClickHouse 查询和表 TTL，合并后释放空间 | 此版本未实现 ClickHouse 增量游标。启用请求被拒绝时显示 `unsupported_storage` |
-| SQL 主存储另接 ClickHouse 镜像 | 主存储仍按 SQL 配置清理 | 镜像写入结果不能代表 OTLP 成功，以接口返回的实际运行状态为准 |
 
 `disabled` 表示未打开。`not_started`、`starting` 和 `ready` 均未证明投递成功。`exporting` 表示至少最近一次发送收到了接收确认，须核对时间是否新鲜。队列溢出、发送失败、接收方部分拒绝等情况可导致 `degraded`。检查最近失败阶段和拒收、丢弃计数。修复后用新观测确认恢复。`invalid_config` 表示配置无效，`stopped` 表示该实例已停止导出。Prometheus 的 `/metrics` 独立于上述导出链路。
 
