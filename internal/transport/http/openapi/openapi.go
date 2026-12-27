@@ -53,7 +53,7 @@ func Generate() ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("加载类型信息失败: %w", err)
 	}
-	g := &generator{env: env, components: map[string]any{}}
+	g := &generator{env: env, components: map[string]any{"Error": errorSchema()}}
 	paths := g.buildPaths(inv)
 	doc := map[string]any{
 		"openapi": "3.0.3",
@@ -209,7 +209,13 @@ func (g *generator) buildPaths(inv *routeinv.Inventory) map[string]any {
 		item := map[string]any{}
 		for _, r := range routes {
 			g.totalOps++
-			item[strings.ToLower(r.Method)] = g.operation(r)
+			// OpenAPI 3.0 has no CONNECT field. Keep the proxy route and
+			// all its metadata as an extension for inventory consumers.
+			method := strings.ToLower(r.Method)
+			if method == "connect" {
+				method = "x-connect"
+			}
+			item[method] = g.operation(r)
 		}
 		paths[tpl] = item
 	}
@@ -276,6 +282,21 @@ func (g *generator) operation(r routeinv.Route) map[string]any {
 
 	op["responses"] = g.responses(r, body)
 	return op
+}
+
+// 错误响应可能来自 resp.ErrorWithData 或中间件 Fail。前者可以省略 data，
+// 后者通常返回 null，并携带 trace_id。不要把 data 限制成对象。
+func errorSchema() map[string]any {
+	return map[string]any{
+		"type":     "object",
+		"required": []string{"code", "message"},
+		"properties": map[string]any{
+			"code":     map[string]any{"type": "integer"},
+			"message":  map[string]any{"type": "string"},
+			"data":     map[string]any{},
+			"trace_id": map[string]any{"type": "string"},
+		},
+	}
 }
 
 // responses 构建 200/401 响应；镜像文件面按二进制流给 schema。

@@ -15,6 +15,12 @@
 `GET /version`（构建期注入）。消费方按**仓库 tag** 拉取 `docs/openapi.json`
 pin 契约版本。
 
+OpenAPI 3.0 的标准方法列表没有 `CONNECT`。代理路由用 `x-connect`
+保留对应操作的完整信息。需要与 [路由清单](routes.json) 对账时，把这个扩展
+映射回 `CONNECT`。生成标准客户端时可忽略该扩展。契约中的错误响应引用
+`components.schemas.Error`，必含整数 `code` 和字符串 `message`。
+`data` 可以省略、为 null 或包含业务数据，`trace_id` 为可选字符串。
+
 ## 外部主机预检
 
 `GET /api/v1/agent-observations?project_id=7&agent_ids=41,42` 使用 `serviceAccountAuth`（请求头 `X-API-Key`）。`agents:observe` 账号只能查询签发时绑定的一个项目。一次查询 1 至 100 个不重复的正整数 ID。缺失与项目外记录不会出现在 `data.items` 中，调用方必须逐一核对请求的 ID 和快照时效。返回 `Cache-Control: private, no-store`。
@@ -58,6 +64,7 @@ make gen-openapi
 CI 门禁 = `go test ./...`（`.github/workflows/ci.yml`），其中：
 
 - `TestOpenAPISpec` — 重新生成并与入库文件**逐字节比对**（漂移判红）；
+- `TestPublishedOpenAPI` 在 SDK 打包前检查入库契约的方法名、模型引用和错误结构。
 - `TestSpecStructure` — 结构自检：清单里每条路由都必须出现在 `paths`、
   鉴权映射与 `docs/routes.json` 一致、覆盖率统计自洽；
 - `TestSpecDeterministic` — 两次生成字节一致（杜绝非确定性 diff）。

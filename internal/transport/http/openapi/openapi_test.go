@@ -122,7 +122,11 @@ func TestSpecStructure(t *testing.T) {
 			t.Errorf("路由 %s %s 不在契约 paths 中", r.Method, r.Path)
 			continue
 		}
-		op, ok := item[strings.ToLower(r.Method)].(map[string]any)
+		field := strings.ToLower(r.Method)
+		if r.Method == "CONNECT" {
+			field = "x-connect"
+		}
+		op, ok := item[field].(map[string]any)
 		if !ok {
 			t.Errorf("契约缺少操作 %s %s", r.Method, r.Path)
 			continue

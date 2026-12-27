@@ -1,6 +1,25 @@
 {
   "components": {
     "schemas": {
+      "Error": {
+        "properties": {
+          "code": {
+            "type": "integer"
+          },
+          "data": {},
+          "message": {
+            "type": "string"
+          },
+          "trace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
       "gen.http.model.agent.Agent": {
         "properties": {
           "agent_installed": {
@@ -25907,79 +25926,6 @@
       }
     },
     "/api/v1/projects/{project_id}/relay/ingress/proxy/{path}": {
-      "connect": {
-        "operationId": "connect_api_v1_projects__project_id_relay_ingress_proxy__path",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "code": {
-                      "type": "integer"
-                    },
-                    "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "成功"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "未认证 / 令牌无效或已吊销"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "proxyRelayIngress 透传管理 API 请求到目标节点的 service：",
-        "tags": [
-          "ingress"
-        ],
-        "x-contract": "manual",
-        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress",
-        "x-risk": "write",
-        "x-source": "parity"
-      },
       "delete": {
         "operationId": "delete_api_v1_projects__project_id_relay_ingress_proxy__path",
         "parameters": [
@@ -26493,6 +26439,79 @@
       },
       "trace": {
         "operationId": "trace_api_v1_projects__project_id_relay_ingress_proxy__path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "proxyRelayIngress 透传管理 API 请求到目标节点的 service：",
+        "tags": [
+          "ingress"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyRelayIngress",
+        "x-risk": "write",
+        "x-source": "parity"
+      },
+      "x-connect": {
+        "operationId": "connect_api_v1_projects__project_id_relay_ingress_proxy__path",
         "parameters": [
           {
             "in": "path",
@@ -38410,72 +38429,6 @@
       }
     },
     "/api/v2/ai/{path}": {
-      "connect": {
-        "description": "proxyAIV2 透传 ai-service 的 /api/v2/ai 请求：\n- 请求侧：保留 method / path / query / Content-Type / Accept，注入 Bearer；\n- 响应侧：保留状态码与关键响应头，流式拷贝响应体（SSE 逐块刷新）。",
-        "operationId": "connect_api_v2_ai__path",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "code": {
-                      "type": "integer"
-                    },
-                    "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "成功"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "未认证 / 令牌无效或已吊销"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "proxyAIV2 透传 ai-service 的 /api/v2/ai 请求：",
-        "tags": [
-          "ai_proxy"
-        ],
-        "x-contract": "manual",
-        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyAIV2",
-        "x-risk": "write",
-        "x-source": "parity"
-      },
       "delete": {
         "description": "proxyAIV2 透传 ai-service 的 /api/v2/ai 请求：\n- 请求侧：保留 method / path / query / Content-Type / Accept，注入 Bearer；\n- 响应侧：保留状态码与关键响应头，流式拷贝响应体（SSE 逐块刷新）。",
         "operationId": "delete_api_v2_ai__path",
@@ -38941,6 +38894,72 @@
       "trace": {
         "description": "proxyAIV2 透传 ai-service 的 /api/v2/ai 请求：\n- 请求侧：保留 method / path / query / Content-Type / Accept，注入 Bearer；\n- 响应侧：保留状态码与关键响应头，流式拷贝响应体（SSE 逐块刷新）。",
         "operationId": "trace_api_v2_ai__path",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "proxyAIV2 透传 ai-service 的 /api/v2/ai 请求：",
+        "tags": [
+          "ai_proxy"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.proxyAIV2",
+        "x-risk": "write",
+        "x-source": "parity"
+      },
+      "x-connect": {
+        "description": "proxyAIV2 透传 ai-service 的 /api/v2/ai 请求：\n- 请求侧：保留 method / path / query / Content-Type / Accept，注入 Bearer；\n- 响应侧：保留状态码与关键响应头，流式拷贝响应体（SSE 逐块刷新）。",
+        "operationId": "connect_api_v2_ai__path",
         "parameters": [
           {
             "in": "path",
