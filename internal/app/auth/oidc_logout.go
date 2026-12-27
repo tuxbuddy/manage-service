@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	zeus "code.murphyyi.com/base-services/zeus/sdk"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 )
 
@@ -103,25 +104,22 @@ func (s *Service) OIDCLogoutStart(ctx context.Context, requestOrigin, idTokenHin
 	if err != nil {
 		return nil, apperrors.BadRequest("invalid oidc post logout redirect or origin")
 	}
-	provider, _, err := s.oidcStack(ctx)
+	redirectURI, err := s.resolveRedirectURI(requestOrigin)
 	if err != nil {
 		return nil, err
 	}
-	endSession := strings.TrimSpace(provider.discovery.EndSessionEndpoint)
-	if endSession == "" {
-		return nil, apperrors.New(apperrors.CodeInternalError, "oidc end_session_endpoint missing")
-	}
-	if !validOIDCEndpoint(endSession) {
-		return nil, apperrors.New(apperrors.CodeInternalError, "invalid oidc end_session_endpoint")
+	client, err := s.oidcSDKClient(ctx, redirectURI)
+	if err != nil {
+		return nil, err
 	}
 	state, err := oidcRandomToken()
 	if err != nil {
 		return nil, apperrors.New(apperrors.CodeInternalError, "generate logout state failed")
 	}
-	form := url.Values{}
-	form.Set("post_logout_redirect_uri", postLogout)
-	form.Set("state", state)
-	form.Set("id_token_hint", hint)
+	endSession, form, err := client.EndSession(&zeus.Tokens{IDToken: hint}, postLogout, state)
+	if err != nil {
+		return nil, apperrors.New(apperrors.CodeInternalError, "build oidc end session request failed: "+err.Error())
+	}
 	return &OIDCLogoutParams{EndSessionEndpoint: endSession, Form: form, State: state}, nil
 }
 

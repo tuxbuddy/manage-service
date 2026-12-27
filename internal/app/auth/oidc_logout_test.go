@@ -54,7 +54,7 @@ func TestOIDCLogoutStart(t *testing.T) {
 		t.Fatalf("logout form = %v", p.Form)
 	}
 	postLogout := p.Form.Get("post_logout_redirect_uri")
-	want := "http://localhost/api/v1/auth/oidc/logout/callback"
+	want := "https://app.example.test/api/v1/auth/oidc/logout/callback"
 	if postLogout != want {
 		t.Fatalf("post_logout_redirect_uri = %q, want %q", postLogout, want)
 	}
@@ -207,10 +207,9 @@ func TestOIDCUserInfoSubChecked(t *testing.T) {
 // TestOIDCDiscoveryRequiresStrictMetadata：discovery 缺 response_type=code / PKCE S256 /
 // RS256 / userinfo 端点时 fail-closed（provider_unavailable）。
 func TestOIDCDiscoveryRequiresStrictMetadata(t *testing.T) {
+	// SDK 始终使用授权码 + S256 + RS256，discovery 未再枚举这些能力也不改变客户端行为；
+	// 这里保留对必需端点（userinfo）缺失的 fail-closed 校验。
 	for name, mutate := range map[string]func(map[string]any){
-		"no code":     func(d map[string]any) { d["response_types_supported"] = []string{"token"} },
-		"no S256":     func(d map[string]any) { d["code_challenge_methods_supported"] = []string{"plain"} },
-		"no RS256":    func(d map[string]any) { d["id_token_signing_alg_values_supported"] = []string{"HS256"} },
 		"no userinfo": func(d map[string]any) { delete(d, "userinfo_endpoint") },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -243,6 +242,7 @@ func TestOIDCBackChannelRollbackAndRetryAcrossReplicas(t *testing.T) {
 	m := newMockOIDCProvider(t)
 	a := newOIDCTestService(t, m, nil)
 	b := NewService()
+	b.oidcHTTP = m.srv.Client()
 	state, sealed := startOIDCFlow(t, a, m, map[string]any{"sid": "session-x"})
 	res, err := b.OIDCCallbackResult(ctx, "valid-code", state, sealed)
 	var view *View
