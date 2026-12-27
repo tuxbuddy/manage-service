@@ -152,3 +152,71 @@ func TestCLIPrivateCA(t *testing.T) {
 		t.Fatal("trusted CA did not enable HTTPS request")
 	}
 }
+
+func TestProjectKeyBatchAndBindings(t *testing.T) {
+	keys := map[string]string{"7": "msk_" + strings.Repeat("a", 43), "8": "msk_" + strings.Repeat("b", 43)}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		project := r.URL.Query().Get("project_id")
+		if r.Header.Get("X-API-Key") != keys[project] || keys[project] == "" {
+			t.Error("project key mismatch")
+			w.WriteHeader(403)
+			return
+		}
+		now := time.Now().Unix()
+		v := tuxbuddy.Observation{ID: 41, ProjectID: 7, ClusterID: 2, AgentUUID: "node-a", Arch: "x86_64", AgentInstalled: true, Online: true, LastSeenAt: now, Status: "allowed"}
+		if project == "8" {
+			v.ID = 42
+			v.ProjectID = 8
+			v.AgentUUID = "node-b"
+			v.Arch = "arm64"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": tuxbuddy.Snapshot{SchemaVersion: 1, ProjectID: v.ProjectID, ObservedAt: now, Items: []tuxbuddy.Observation{v}}})
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	env := map[string]string{"TUXBUDDY_URL": srv.URL, "FUXI_TARGET_ENV": "dev", "TUXBUDDY_PROJECT_KEY_DIR": dir}
+	raw, err := os.ReadFile("../../examples/fuxi.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed := strings.Replace(string(raw), `"project": 7, "agent": 42`, `"project": 8, "agent": 42`, 1)
+	invoke := func(input string, rc int, extra ...string) map[string]any {
+		t.Helper()
+		var b bytes.Buffer
+		actual := run(t.Context(), append([]string{"-loopback-http", "-fuxi", "-"}, extra...), func(k string) string { return env[k] }, strings.NewReader(input), &b)
+		var doc map[string]any
+		if actual != rc || json.Unmarshal(b.Bytes(), &doc) != nil || doc["ready"] != (rc == 0) || strings.Contains(b.String(), "node-") || strings.Contains(b.String(), "msk_") {
+			t.Fatalf("exit %d want %d, or unsafe evidence", actual, rc)
+		}
+		return doc
+	}
+	for _, id := range []string{"7", "8"} {
+		invoke(mixed, 1, "-batch")
+		if calls.Load() != 0 {
+			t.Fatal("partial credential lookup reached server")
+		}
+		if err := os.WriteFile(filepath.Join(dir, id), []byte(keys[id]), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := invoke(mixed, 0, "-batch")
+	if got["kind"] != "host_preflight_batch" || len(got["projects"].([]any)) != 2 || calls.Load() != 2 {
+		t.Fatal("missing coverage")
+	}
+	blocked := strings.Replace(mixed, `"agent": 42`, `"agent":42, "arch":"amd64"`, 1)
+	invoke(blocked, 2, "-batch")
+	env["TUXBUDDY_BINDINGS_FILE"] = "../../examples/bindings.json"
+	invoke(string(raw), 0, "-unit", "worker")
+	before := calls.Load()
+	invoke(mixed, 1, "-batch")
+	env["TUXBUDDY_API_KEY"] = keys["7"]
+	invoke(string(raw), 1, "-unit", "worker")
+	delete(env, "TUXBUDDY_API_KEY")
+	env["TUXBUDDY_PROJECT_ID"] = "8"
+	invoke(string(raw), 1, "-unit", "worker")
+	if before != calls.Load() {
+		t.Fatal("policy failure reached service")
+	}
+}

@@ -1,5 +1,16 @@
 # TuxBuddy Manage SDK
 
+## v0.2.0
+
+与 Manage Service v0.8.0 联调，保留 Go 1.26 和快照 schema 1。先升级服务端，再签发项目密钥。
+
+- 新增独立的项目权限 `agents:read`、`repositories:read` 和 `commands:status`。HTTP 与 Kitex 同时校验项目和操作。旧的全局凭据要单独迁移。
+- 新增 `sdk/inventory`。Ark、AI Agent 可保留自己的网络策略与身份验证，复用项目和集群筛选、页长上限、清单完整性校验、主机详情与项目目录。
+- Fuxi 支持主机 UUID、集群和架构校验。可从执行器保护的清单固定目标，冲突即停止。CLI 与 Go 接口共用脱敏报告。
+- `PreflightBatch` 和 `-fuxi ... -batch` 按项目拆分，每次最多 100 台，整单最多 10,000 台。任何一批出错、受阻或过期都不放行。
+- `ProjectKeyDir` 每次请求重读挂载密钥。`rpc.ProjectPool` 共享连接并限制并发，`rpc.KubernetesDNS` 可接入现有 NNS。关闭连接时等待进行中的调用完成。
+- 原单项目接口和默认 CLI 退出码保持不变。命令状态只读，未新增命令下发或部署接口。
+
 ## v0.1.0
 
 适用于 Manage Service v0.6.0，Go 1.26 起。

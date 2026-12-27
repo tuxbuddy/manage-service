@@ -29,6 +29,25 @@ const APIKeyHeader = "X-API-Key"
 // AgentObservationPath 仅观察凭据可用的唯一 HTTP 业务路由。
 const AgentObservationPath = "/api/v1/agent-observations"
 
+// ServiceReadScope maps exact, registered GET paths only. Never authorize
+// unknown subpaths or mutations by path prefix.
+func ServiceReadScope(method, path string) string {
+	if method != "GET" {
+		return ""
+	}
+	switch path {
+	case AgentObservationPath:
+		return authsvc.ScopeObserveAgents
+	case "/api/v1/agents", "/api/v1/agents/:agent_id", "/api/v1/projects", "/api/v1/projects/:project_id/clusters":
+		return authsvc.ScopeReadAgents
+	case "/api/v1/repositories/:repository_id", "/api/v1/repositories/:repository_id/tasks":
+		return authsvc.ScopeReadRepositories
+	case "/api/v1/command-actions/:action_id":
+		return authsvc.ScopeCommandStatus
+	}
+	return ""
+}
+
 // 服务账号限流参数：
 //   - 按 key（成功请求）：10 次/秒、突发 20 —— 与 agent 接入端点同口径；
 //   - 按来源 IP（全部尝试，含伪造）：20 次/秒、突发 20 —— 单 IP 的枚举
@@ -93,8 +112,8 @@ func authenticateServiceAccount(ctx context.Context, c *app.RequestContext,
 	// scope 校验（issue #17 判据 2）：admin ⊇ write ⊇ read，风险级别与
 	// docs/routes.json 的 risk 字段同源（middleware.RiskLevel）。
 	risk := RiskLevel(string(c.Method()), string(c.Path()))
-	observe := string(c.Method()) == "GET" && c.FullPath() == AgentObservationPath
-	if !authsvc.AllowsServiceRequest(sa, risk, observe) {
+	operation := ServiceReadScope(string(c.Method()), c.FullPath())
+	if !authsvc.AllowsServiceOperation(sa, risk, operation) {
 		scopes := authsvc.ParseScopes(sa.Scopes)
 		resp.Fail(ctx, c, apperrors.Forbidden(
 			"api key scope ["+strings.Join(scopes, ",")+"] does not allow "+risk+

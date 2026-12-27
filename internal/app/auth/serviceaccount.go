@@ -13,7 +13,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"math"
-	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +46,10 @@ const (
 	// ScopeObserveAgents 只可按明确的项目和节点 ID 读取主机预检快照。
 	// 必须独占，不加入 read/write/admin 的继承链。
 	ScopeObserveAgents = "agents:observe"
+	// Project scopes are exclusive and never inherit generic reads.
+	ScopeReadAgents       = "agents:read"
+	ScopeReadRepositories = "repositories:read"
+	ScopeCommandStatus    = "commands:status"
 	// ScopeRead 只读：agents / repositories 等查询类端点（GET）。
 	ScopeRead = "read"
 	// ScopeWrite 写入：commands:run、distributions 等数据变更端点。
@@ -60,7 +63,16 @@ const (
 const TokenSourceAPIKey = "api-key"
 
 // validScopes 合法 scope 集合。
-var validScopes = map[string]bool{ScopeRead: true, ScopeWrite: true, ScopeAdmin: true, ScopeObserveAgents: true}
+var validScopes = map[string]bool{ScopeRead: true, ScopeWrite: true, ScopeAdmin: true, ScopeObserveAgents: true,
+	ScopeReadAgents: true, ScopeReadRepositories: true, ScopeCommandStatus: true}
+
+func isProjectScope(scope string) bool {
+	switch scope {
+	case ScopeObserveAgents, ScopeReadAgents, ScopeReadRepositories, ScopeCommandStatus:
+		return true
+	}
+	return false
+}
 
 // ParseScopes 解析逗号分隔的 scope 串，去重保序；未知值忽略（宽容读取
 // 库里历史数据，写入侧一律经 NormalizeScopes 校验）。
@@ -88,7 +100,7 @@ func NormalizeScopes(in []string) ([]string, error) {
 			continue
 		}
 		if !validScopes[s] {
-			return nil, apperrors.BadRequest("invalid scope " + s + " (allowed: agents:observe, read, write, admin)")
+			return nil, apperrors.BadRequest("invalid scope " + s + " (allowed: agents:observe, agents:read, repositories:read, commands:status, read, write, admin)")
 		}
 		if seen[s] {
 			continue
@@ -97,25 +109,83 @@ func NormalizeScopes(in []string) ([]string, error) {
 		out = append(out, s)
 	}
 	if len(out) == 0 {
-		return nil, apperrors.BadRequest("at least one scope is required (agents:observe, read, write, admin)")
+		return nil, apperrors.BadRequest("at least one scope is required (agents:observe, agents:read, repositories:read, commands:status, read, write, admin)")
 	}
-	if len(out) > 1 && slices.Contains(out, ScopeObserveAgents) {
-		return nil, apperrors.BadRequest("agents:observe cannot be combined with other scopes")
+	if len(out) > 1 {
+		for _, scope := range out {
+			if isProjectScope(scope) {
+				return nil, apperrors.BadRequest(scope + " cannot be combined with other scopes")
+			}
+		}
 	}
 	return out, nil
 }
 
-// AllowsServiceRequest 仅观察凭据可走的操作由两端传输层显式标记，不能只看 HTTP 风险等级。
-// 旧 read/write/admin 仍可读取快照，项目边界在领域层按服务账号再次校验。
-func AllowsServiceRequest(sa *model.ServiceAccount, risk string, observeAgents bool) bool {
+// globalScopes accepts only the persisted legacy read/write/admin vocabulary.
+// In particular an unknown or mixed entry must not silently become a global key.
+func globalScopes(sa *model.ServiceAccount) bool {
 	if sa == nil {
 		return false
 	}
-	scopes := ParseScopes(sa.Scopes)
-	if slices.Contains(scopes, ScopeObserveAgents) {
-		return observeAgents && risk == modelRiskRead && sa.ProjectID > 0 && sa.Scopes == ScopeObserveAgents
+	for _, scope := range strings.Split(sa.Scopes, ",") {
+		switch strings.TrimSpace(scope) {
+		case ScopeRead, ScopeWrite, ScopeAdmin:
+		default:
+			return false
+		}
 	}
-	return ScopeAllows(scopes, risk)
+	return true
+}
+
+// AllowsServiceOperation matches a project credential to one explicitly mapped
+// operation. Unmapped routes have an empty operation. Legacy keys retain their
+// existing global risk model.
+func AllowsServiceOperation(sa *model.ServiceAccount, risk, operation string) bool {
+	if sa == nil {
+		return false
+	}
+	if isProjectScope(sa.Scopes) {
+		return risk == modelRiskRead && sa.ProjectID > 0 && sa.ProjectID <= math.MaxInt64 && operation == sa.Scopes
+	}
+	return globalScopes(sa) && ScopeAllows(ParseScopes(sa.Scopes), risk)
+}
+
+// AllowsServiceRequest preserves the observation and generic authorization API.
+func AllowsServiceRequest(sa *model.ServiceAccount, risk string, observeAgents bool) bool {
+	operation := ""
+	if observeAgents {
+		operation = ScopeObserveAgents
+	}
+	return AllowsServiceOperation(sa, risk, operation)
+}
+
+// BoundProject identifies a restricted machine principal. A malformed machine
+// principal is bound to no project and must never fall through to membership.
+func BoundProject(ctx context.Context) (uint64, bool) {
+	sa, ok := ServiceAccountFrom(ctx)
+	if !ok || globalScopes(sa) {
+		return 0, false
+	}
+	if sa == nil || !AllowsServiceOperation(sa, modelRiskRead, sa.Scopes) {
+		return 0, true
+	}
+	return sa.ProjectID, true
+}
+
+// ReadProject returns a project restriction for the requested read capability.
+// A zero ID and nil error leave ordinary user/legacy access checks in place.
+func ReadProject(ctx context.Context, scope string) (uint64, error) {
+	sa, ok := ServiceAccountFrom(ctx)
+	if !ok {
+		return 0, nil
+	}
+	if !AllowsServiceOperation(sa, modelRiskRead, scope) {
+		return 0, apperrors.Forbidden("service account scope does not allow this read")
+	}
+	if isProjectScope(sa.Scopes) {
+		return sa.ProjectID, nil
+	}
+	return 0, nil
 }
 
 // ScopeAllows 判断 scope 集合是否覆盖端点风险级别（admin ⊇ write ⊇ read；
@@ -146,13 +216,13 @@ const (
 
 // ServiceAccountPrincipal 构造服务账号的合成用户主体：审计以服务身份记录
 // （username = svc:<name>），业务 handler 沿用既有 UserFrom(ctx) 口径。
-// 旧通用凭据沿用风险等级校验。仅观察凭据不具有超管身份。
+// 旧通用凭据沿用风险等级校验。独占项目凭据不具有超管身份。
 func ServiceAccountPrincipal(sa *model.ServiceAccount) (*model.User, TokenMeta) {
 	user := &model.User{
 		ID:           sa.ID,
 		Username:     "svc:" + sa.Name,
 		DisplayName:  "service account " + sa.Name,
-		IsSuperAdmin: !slices.Contains(ParseScopes(sa.Scopes), ScopeObserveAgents),
+		IsSuperAdmin: globalScopes(sa),
 		Status:       model.UserStatusActive,
 		CreatedAt:    sa.CreatedAt,
 	}
@@ -269,9 +339,9 @@ func (s *Service) CreateServiceAccount(ctx context.Context, operator *model.User
 	if in.TTLHours < 0 || in.TTLHours > int(math.MaxInt64/time.Hour) {
 		return nil, "", apperrors.BadRequest("invalid ttl_hours")
 	}
-	if scopes[0] == ScopeObserveAgents {
+	if isProjectScope(scopes[0]) {
 		if in.ProjectID == 0 || in.ProjectID > math.MaxInt64 {
-			return nil, "", apperrors.BadRequest("agents:observe requires a project_id")
+			return nil, "", apperrors.BadRequest(scopes[0] + " requires a project_id")
 		}
 		if _, err := dao.NewProjectRepository().GetByID(ctx, in.ProjectID); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {

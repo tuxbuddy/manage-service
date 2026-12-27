@@ -7,7 +7,7 @@
 //   - 凭据校验走同一个 auth.AuthenticateServiceAccount（前缀点查 +
 //     sha256 常量时间比对 + 吊销/过期判定 + last_used 节流刷新），
 //     拒绝文案与 HTTP 面逐字一致（invalid / revoked / expired）；
-//   - scope 比对走 authsvc.AllowsServiceRequest，agents:observe 仅限 ObserveAgents。
+//   - scope 比对走 authsvc.AllowsServiceOperation，agents:observe 仅限 ObserveAgents。
 //     方法风险级别口径与 HTTP 端点风险一致：RunCommand = write，其余业务
 //     方法 = read；
 //   - 成功装载同一套合成主体（svc:<name> + TokenMeta{api-key, 前缀} +
@@ -103,7 +103,7 @@ func authenticateRPC(auth *authsvc.Service, ctx context.Context, method string) 
 		return nil, err
 	}
 	risk := methodRisk(method)
-	if !authsvc.AllowsServiceRequest(sa, risk, method == "ObserveAgents") {
+	if !authsvc.AllowsServiceOperation(sa, risk, methodScope(method)) {
 		return nil, apperrors.Forbidden(
 			"api key scope [" + strings.Join(authsvc.ParseScopes(sa.Scopes), ",") + "] does not allow " +
 				risk + " operations on this method")
@@ -118,6 +118,20 @@ func authenticateRPC(auth *authsvc.Service, ctx context.Context, method string) 
 // apiKeyFromMeta 兼容旧 rpcx 的持久头和独立 SDK 的单跳瞬时头。
 func apiKeyFromMeta(ctx context.Context) (string, bool) {
 	return kitexmeta.Meta(ctx, rpcx.APIKeyMetaKey)
+}
+
+func methodScope(method string) string {
+	switch method {
+	case "ObserveAgents":
+		return authsvc.ScopeObserveAgents
+	case "GetAgent", "ListAgents":
+		return authsvc.ScopeReadAgents
+	case "GetRepository", "ListRepositoryTask":
+		return authsvc.ScopeReadRepositories
+	case "GetCommandAction":
+		return authsvc.ScopeCommandStatus
+	}
+	return ""
 }
 
 // methodRisk 方法 → 风险级别（与 HTTP 端点风险同口径）。

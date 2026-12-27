@@ -2,7 +2,6 @@ package tuxbuddy
 
 import (
 	"context"
-	"io"
 	"os"
 	"strings"
 )
@@ -23,11 +22,7 @@ func APIKeyFile(path string) APIKeySource {
 			return "", ErrCredential
 		}
 		defer func() { _ = f.Close() }()
-		b, err := io.ReadAll(io.LimitReader(f, 257))
-		if err != nil || len(b) > 256 {
-			return "", ErrCredential
-		}
-		return strings.TrimSpace(string(b)), nil
+		return readKeyFile(f)
 	}
 }
 

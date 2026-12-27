@@ -67,6 +67,13 @@ func verifyReads(t *testing.T, clients []reader, a *model.Agent) {
 		if len(agents) != 2 || agents[0].Online || agents[0].LastSeenAt != 0 || agents[1].ID != agent.ID {
 			t.Fatalf("unexpected inventory length or order: %d", len(agents))
 		}
+		q.ClusterID = agent.ClusterID
+		byCluster, err := c.ListAgents(ctx, q)
+		must(t, err)
+		if byCluster.Total != 1 || !reflect.DeepEqual(byCluster.Items, []tuxbuddy.Agent{agent}) {
+			t.Fatal("cluster filtering must precede pagination")
+		}
+		q.ClusterID = 0
 		q.Status = "blocked"
 		empty, err := c.ListAgents(ctx, q)
 		must(t, err)

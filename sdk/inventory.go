@@ -65,6 +65,7 @@ func (p Page[T]) validate(n, size int32) error {
 // AgentQuery is project scoped. Status may be "allowed", "blocked" or empty.
 // Pagination is one-based and defaults to 20 items (maximum 100).
 type AgentQuery struct {
+	ClusterID       int64 // optional, requires Manage v0.8+
 	ProjectID       int64
 	Page, PageSize  int32
 	Keyword, Status string
@@ -74,7 +75,7 @@ type AgentQuery struct {
 // Normalize validates filters and applies page defaults.
 func (q AgentQuery) Normalize() (AgentQuery, error) {
 	q.Keyword = strings.TrimSpace(q.Keyword)
-	if q.ProjectID <= 0 || (q.Status != "" && q.Status != "allowed" && q.Status != "blocked") ||
+	if q.ProjectID <= 0 || q.ClusterID < 0 || (q.Status != "" && q.Status != "allowed" && q.Status != "blocked") ||
 		len(q.Keyword) > 512 || !utf8.ValidString(q.Keyword) || strings.ContainsAny(q.Keyword, "\r\n\x00") {
 		return AgentQuery{}, ErrInvalidArgument
 	}
@@ -93,7 +94,7 @@ func (q AgentQuery) ValidatePage(p Page[Agent]) error {
 		return err
 	}
 	for i, a := range p.Items {
-		if a.Validate(q.ProjectID, a.ID) != nil || (q.OnlineOnly && !a.Online) || (q.Status != "" && a.Status != q.Status) ||
+		if a.Validate(q.ProjectID, a.ID) != nil || (q.ClusterID != 0 && a.ClusterID != q.ClusterID) || (q.OnlineOnly && !a.Online) || (q.Status != "" && a.Status != q.Status) ||
 			(i > 0 && a.ID >= p.Items[i-1].ID) {
 			return ErrInvalidResponse
 		}

@@ -26,6 +26,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/oekit/authx/uidgen"
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	commandsvc "github.com/tuxbuddy/manage-service/internal/app/command"
 	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
@@ -568,6 +569,9 @@ func (s *Service) ListFilteredFor(ctx context.Context, operator *model.User, pro
 	page, pageSize int, filter ListFilter,
 ) ([]*View, int64, int, int, error) {
 	if projectID != 0 {
+		if _, err := authsvc.ReadProject(ctx, authsvc.ScopeReadAgents); err != nil {
+			return nil, 0, 0, 0, err
+		}
 		if _, err := s.projects.Get(ctx, operator, projectID); err != nil {
 			return nil, 0, 0, 0, err
 		}
@@ -586,7 +590,20 @@ func (s *Service) GetFor(ctx context.Context, operator *model.User, agentID uint
 	if err != nil {
 		return nil, err
 	}
-	return s.toView(agent), nil
+	return s.readView(ctx, agent), nil
+}
+
+// Keep heartbeat payloads, contact information and credential state out of
+// the project inventory integration.
+func (s *Service) readView(ctx context.Context, row *model.Agent) *View {
+	v := s.toView(row)
+	if _, restricted := authsvc.BoundProject(ctx); !restricted {
+		return v
+	}
+	return &View{ID: v.ID, AgentUUID: v.AgentUUID, ProjectID: v.ProjectID, ClusterID: v.ClusterID,
+		Hostname: v.Hostname, IP: v.IP, OSName: v.OSName, OSFamily: v.OSFamily, OSVersionID: v.OSVersionID, OSKernel: v.OSKernel,
+		Arch: v.Arch, ServerSubType: v.ServerSubType, AgentInstalled: v.AgentInstalled, CPUCount: v.CPUCount, MemoryKB: v.MemoryKB, DiskKB: v.DiskKB,
+		AgentVersion: v.AgentVersion, Status: v.Status, Online: v.Online, LastSeenAt: v.LastSeenAt, RegisteredAt: v.RegisteredAt}
 }
 
 // visibleAgent 加载节点并按操作者数据范围校验可见性：超管全量；普通用户
@@ -978,6 +995,16 @@ func (s *Service) scopeFor(ctx context.Context, operator *model.User) (bool, []u
 	if operator == nil {
 		return false, nil, apperrors.Unauthorized("login required")
 	}
+	bound, err := authsvc.ReadProject(ctx, authsvc.ScopeReadAgents)
+	if err != nil {
+		return false, nil, err
+	}
+	if bound != 0 {
+		if _, err = s.projects.Get(ctx, operator, bound); err != nil {
+			return false, nil, err
+		}
+		return false, []uint64{bound}, nil
+	}
 	if operator.IsSuperAdmin {
 		return true, nil, nil
 	}
@@ -1322,7 +1349,7 @@ func (s *Service) listScoped(ctx context.Context, ids []uint64, all bool,
 	}
 	views := make([]*View, 0, len(agents))
 	for _, item := range agents {
-		views = append(views, s.toView(item))
+		views = append(views, s.readView(ctx, item))
 	}
 	return views, total, page, pageSize, nil
 }

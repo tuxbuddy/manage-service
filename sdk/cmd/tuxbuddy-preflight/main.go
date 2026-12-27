@@ -36,11 +36,13 @@ func buildVersion() string {
 
 const help = `tuxbuddy-preflight -project 7 -agents 41,42
 tuxbuddy-preflight -plan hosts.json
-tuxbuddy-preflight -fuxi delivery.json [-unit worker]
+tuxbuddy-preflight -fuxi delivery.json [-unit worker] [-batch]
 Read JSON from stdin with -plan - or -fuxi -. Use -version for build information.
 Set TUXBUDDY_URL and one of TUXBUDDY_API_KEY_FILE or TUXBUDDY_API_KEY.
 A legacy TUXBUDDY_TOKEN must be a Manage service API key. Fuxi mode also
 requires FUXI_TARGET_ENV. TUXBUDDY_CA_FILE selects a private PEM trust bundle.
+TUXBUDDY_BINDINGS_FILE pins host identities in Fuxi mode. -batch requires
+TUXBUDDY_PROJECT_KEY_DIR instead of a shared key, with one file per project ID.
 Only use -loopback-http for a local port forward.
 Exit 0 = hosts ready, 2 = hosts blocked, 1 = input, authentication or service error.
 This check excludes Kubernetes, image verification and deployment receipts.
@@ -49,7 +51,7 @@ This check excludes Kubernetes, image verification and deployment receipts.
 type options struct {
 	plan, delivery, unit, agents string
 	project                      int64
-	loopback, showVersion        bool
+	batch, loopback, showVersion bool
 }
 
 func parse(args []string) (options, error) {
@@ -62,6 +64,7 @@ func parse(args []string) (options, error) {
 	f.StringVar(&o.unit, "unit", "", "one Fuxi host unit")
 	f.StringVar(&o.agents, "agents", "", "agent IDs")
 	f.Int64Var(&o.project, "project", 0, "project ID")
+	f.BoolVar(&o.batch, "batch", false, "use project credentials and chunked Fuxi preflight")
 	f.BoolVar(&o.loopback, "loopback-http", false, "allow local loopback")
 	f.BoolVar(&o.showVersion, "version", false, "print version")
 	if err := f.Parse(args); err != nil {
@@ -80,7 +83,7 @@ func parse(args []string) (options, error) {
 	if o.showVersion {
 		modes++
 	}
-	if f.NArg() != 0 || modes != 1 || (o.unit != "" && o.delivery == "") {
+	if f.NArg() != 0 || modes != 1 || ((o.unit != "" || o.batch) && o.delivery == "") {
 		return o, tuxbuddy.ErrInvalidArgument
 	}
 	return o, nil
@@ -125,7 +128,10 @@ func (o options) hosts(in io.Reader, env envFunc) (fuxi.HostPlan, error) {
 	return h, h.Plan.Validate()
 }
 
-func client(o options, env envFunc) (*tuxbuddy.Client, error) {
+func client(ctx context.Context, o options, env envFunc, projectID int64) (*tuxbuddy.Client, error) {
+	if expected := env("TUXBUDDY_PROJECT_ID"); expected != "" && expected != strconv.FormatInt(projectID, 10) {
+		return nil, tuxbuddy.ErrForbidden
+	}
 	opts := []tuxbuddy.Option{tuxbuddy.WithMaxAttempts(2)}
 	if file := env("TUXBUDDY_CA_FILE"); file != "" {
 		opts = append(opts, tuxbuddy.WithCAFile(file))
@@ -134,7 +140,19 @@ func client(o options, env envFunc) (*tuxbuddy.Client, error) {
 		opts = append(opts, tuxbuddy.WithLoopbackHTTP())
 	}
 	key, legacy, file := env("TUXBUDDY_API_KEY"), env("TUXBUDDY_TOKEN"), env("TUXBUDDY_API_KEY_FILE")
+	dir := env("TUXBUDDY_PROJECT_KEY_DIR")
 	switch {
+	case dir != "":
+		if file != "" || key != "" || legacy != "" {
+			return nil, tuxbuddy.ErrCredential
+		}
+		source, err := tuxbuddy.ProjectKeyDir(dir)(ctx, projectID)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, tuxbuddy.WithAPIKeySource(source))
+	case o.batch:
+		return nil, tuxbuddy.ErrCredential
 	case file != "" && key == "" && legacy == "":
 		opts = append(opts, tuxbuddy.WithAPIKeySource(tuxbuddy.APIKeyFile(file)))
 	case file == "" && key != "" && legacy == "":
@@ -147,27 +165,47 @@ func client(o options, env envFunc) (*tuxbuddy.Client, error) {
 	return tuxbuddy.NewClient(env("TUXBUDDY_URL"), opts...)
 }
 
-type result struct {
-	AgentID int64           `json:"agent_id"`
-	Reason  tuxbuddy.Reason `json:"reason"`
+type output struct {
+	fuxi.HostReport
+	Error   string `json:"error,omitempty"`
+	Status  int    `json:"http_status,omitempty"`
+	Code    int    `json:"code,omitempty"`
+	TraceID string `json:"trace_id,omitempty"`
 }
 
-type output struct {
-	SchemaVersion int             `json:"schema_version"`
-	Kind          string          `json:"kind"`
-	Ready         bool            `json:"ready"`
-	Error         string          `json:"error,omitempty"`
-	Status        int             `json:"http_status,omitempty"`
-	Code          int             `json:"code,omitempty"`
-	TraceID       string          `json:"trace_id,omitempty"`
-	Environment   string          `json:"environment,omitempty"`
-	ProjectID     int64           `json:"project_id,omitempty"`
-	ObservedAt    int64           `json:"observed_at,omitempty"`
-	CheckedAt     int64           `json:"checked_at,omitempty"`
-	ValidUntil    int64           `json:"valid_until,omitempty"`
-	Results       []result        `json:"results,omitempty"`
-	Units         []fuxi.HostUnit `json:"host_units,omitempty"`
-	Skipped       int             `json:"skipped_kubernetes,omitempty"`
+func loadBindings(o options, env envFunc) (*fuxi.Bindings, error) {
+	path := env("TUXBUDDY_BINDINGS_FILE")
+	if path == "" {
+		return nil, nil
+	}
+	if o.delivery == "" {
+		return nil, tuxbuddy.ErrInvalidArgument
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, tuxbuddy.ErrInvalidArgument
+	}
+	defer func() { _ = file.Close() }()
+	return fuxi.ReadBindings(file, env("FUXI_TARGET_ENV"))
+}
+
+func batch(ctx context.Context, o options, env envFunc, in io.Reader, b *fuxi.Bindings) (fuxi.DeliveryReport, error) {
+	if o.delivery != "-" {
+		file, err := os.Open(o.delivery)
+		if err != nil {
+			return fuxi.DeliveryReport{}, tuxbuddy.ErrInvalidArgument
+		}
+		defer func() { _ = file.Close() }()
+		in = file
+	}
+	provider := func(ctx context.Context, projectID int64) (tuxbuddy.Observer, error) {
+		c, err := client(ctx, o, env, projectID)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	}
+	return fuxi.CheckDelivery(ctx, in, env("FUXI_TARGET_ENV"), o.unit, b, provider, tuxbuddy.BatchOptions{})
 }
 
 func category(err error) string {
@@ -196,7 +234,7 @@ func category(err error) string {
 }
 
 func run(ctx context.Context, args []string, env envFunc, in io.Reader, out io.Writer) int {
-	reply := output{SchemaVersion: 1, Kind: "host_preflight"}
+	reply := output{HostReport: fuxi.HostReport{SchemaVersion: tuxbuddy.SchemaVersion, Kind: "host_preflight"}}
 	send := func(rc int) int {
 		if json.NewEncoder(out).Encode(reply) != nil {
 			return 1
@@ -225,11 +263,37 @@ func run(ctx context.Context, args []string, env envFunc, in io.Reader, out io.W
 		_, _ = fmt.Fprintln(out, buildVersion())
 		return 0
 	}
+	if o.batch {
+		reply.Kind = "host_preflight_batch"
+	}
+	bindings, err := loadBindings(o, env)
+	if err != nil {
+		return fail(err)
+	}
+	if o.batch {
+		report, err := batch(ctx, o, env, in, bindings)
+		if err != nil && !errors.Is(err, tuxbuddy.ErrNotReady) {
+			return fail(err)
+		}
+		if json.NewEncoder(out).Encode(report) != nil {
+			return 1
+		}
+		if err != nil {
+			return 2
+		}
+		return 0
+	}
 	h, err := o.hosts(in, env)
 	if err != nil {
 		return fail(err)
 	}
-	c, err := client(o, env)
+	if bindings != nil {
+		h, err = bindings.Bind(h)
+		if err != nil {
+			return fail(err)
+		}
+	}
+	c, err := client(ctx, o, env, h.Plan.ProjectID)
 	if err != nil {
 		return fail(err)
 	}
@@ -237,18 +301,14 @@ func run(ctx context.Context, args []string, env envFunc, in io.Reader, out io.W
 	if err != nil && !errors.Is(err, tuxbuddy.ErrNotReady) {
 		return fail(err)
 	}
-	reply.Environment, reply.ProjectID, reply.Units, reply.Skipped = h.Environment, report.ProjectID, h.Units, h.SkippedKubernetes
-	reply.ObservedAt, reply.CheckedAt, reply.ValidUntil = report.ObservedAt, report.CheckedAt, report.ValidUntil
-	for _, v := range report.Results {
-		reply.Results = append(reply.Results, result{AgentID: v.AgentID, Reason: v.Reason})
+	presented, e := h.Present(report, time.Now())
+	if e != nil {
+		return fail(e)
 	}
+	reply.HostReport = presented
 	if err != nil {
 		return send(2)
 	}
-	if !report.ReadyAt(time.Now()) {
-		return fail(tuxbuddy.ErrInvalidResponse)
-	}
-	reply.Ready = true
 	return send(0)
 }
 

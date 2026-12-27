@@ -10,6 +10,7 @@ require (
 	github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel v0.7.19
 	github.com/oekit/nns v0.14.2
 	github.com/oekit/pkg v0.85.0
+	github.com/oekit/registry v0.11.5
 	github.com/oekit/tracing v0.7.0
 )
 
@@ -44,7 +45,6 @@ require (
 	github.com/oekit/concurrency v0.51.0 // indirect
 	github.com/oekit/core v0.23.1 // indirect
 	github.com/oekit/logx v0.15.1 // indirect
-	github.com/oekit/registry v0.11.5 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
 	github.com/tidwall/gjson v1.18.0 // indirect
 	github.com/tidwall/match v1.1.1 // indirect

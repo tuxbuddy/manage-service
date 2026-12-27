@@ -21,6 +21,7 @@ import (
 
 	agenthandler "github.com/tuxbuddy/manage-service/gen/http/handler/agent"
 	commandhandler "github.com/tuxbuddy/manage-service/gen/http/handler/command"
+	projecthandler "github.com/tuxbuddy/manage-service/gen/http/handler/project"
 	repohandler "github.com/tuxbuddy/manage-service/gen/http/handler/repository"
 	"github.com/tuxbuddy/manage-service/internal/app/auth"
 	"github.com/tuxbuddy/manage-service/internal/app/services"
@@ -93,6 +94,8 @@ func TestSDKContract(t *testing.T) {
 	h := server.New(server.WithListener(httpListener))
 	h.Use(middleware.RequireAuth(accounts, nil))
 	parity.RegisterAgentRuntime(h)
+	parity.RegisterInstance(h)
+	h.GET("/api/v1/projects", projecthandler.ListProjects)
 	h.GET("/api/v1/agents", agenthandler.ListAgents)
 	h.GET("/api/v1/agents/:agent_id", agenthandler.GetAgent)
 	h.GET("/api/v1/repositories/:repository_id", repohandler.GetRepository)
@@ -123,6 +126,7 @@ func TestSDKContract(t *testing.T) {
 	must(t, err)
 	fixed, err := rpc.NewClient(rpc.WithAddress(addr), rpc.WithAPIKeySource(keys))
 	must(t, err)
+	t.Cleanup(func() { _ = rc.Close(); _ = fixed.Close() })
 	clients := []tuxbuddy.Observer{hc, rc, fixed}
 	plan := tuxbuddy.Plan{ProjectID: int64(p.ID), Targets: []tuxbuddy.Target{{AgentID: int64(a.ID), ClusterID: 9, Arch: "arm64", AgentUUID: a.AgentUUID}}}
 	var first *tuxbuddy.Observation
@@ -180,6 +184,7 @@ func TestSDKContract(t *testing.T) {
 	must(t, os.WriteFile(keyFile, []byte(readKey), 0600))
 	check(nil)
 	verifyReads(t, readers, a)
+	verifyScopes(t, accounts, admin, p, a, readers, keyFile, "http://"+httpListener.Addr().String())
 }
 
 // The workspace selects server dependencies, so also exercise both released

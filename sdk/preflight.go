@@ -181,7 +181,7 @@ func assess(t Target, a Observation, observedAt, now, maxAge int64) Reason {
 		return Blocked
 	case !a.AgentInstalled:
 		return NotInstalled
-	case t.Arch != "" && arch(t.Arch) != arch(a.Arch):
+	case t.Arch != "" && CanonicalArch(t.Arch) != CanonicalArch(a.Arch):
 		return WrongArch
 	case a.LastSeenAt == 0:
 		return NoHeartbeat
@@ -196,7 +196,8 @@ func assess(t Target, a Observation, observedAt, now, maxAge int64) Reason {
 	}
 }
 
-func arch(v string) string {
+// CanonicalArch normalizes the common Linux and Go names for the same CPU architecture.
+func CanonicalArch(v string) string {
 	switch strings.ToLower(v) {
 	case "amd64", "x86_64":
 		return "amd64"

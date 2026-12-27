@@ -95,7 +95,10 @@ func (h *Handler) ListAgents(ctx context.Context, req *manageapi.ListAgentsReq) 
 	if req.ProjectId < 0 {
 		return nil, apperrors.BadRequest("project_id must not be negative")
 	}
-	filter := agent.ListFilter{Status: req.Status, Keyword: req.Keyword}
+	if req.ClusterId < 0 {
+		return nil, apperrors.BadRequest("cluster_id must not be negative")
+	}
+	filter := agent.ListFilter{Status: req.Status, Keyword: req.Keyword, ClusterID: uint64(req.ClusterId)}
 	if req.OnlineOnly {
 		filter.OnlineState = model.AgentOnline
 	}
@@ -108,7 +111,7 @@ func (h *Handler) ListAgents(ctx context.Context, req *manageapi.ListAgentsReq) 
 	for _, v := range views {
 		items = append(items, agentViewToRPC(v))
 	}
-	return &manageapi.ListAgentsResp{Page: &manageapi.AgentPage{
+	return &manageapi.ListAgentsResp{ClusterId: req.ClusterId, Page: &manageapi.AgentPage{
 		Total: total,
 		Items: items,
 	}}, nil

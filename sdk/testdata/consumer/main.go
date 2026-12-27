@@ -48,11 +48,12 @@ func check() error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = c.Close() }()
 	gate, err := fuxi.NewGate(c, "dev", project)
 	if err != nil {
 		return err
 	}
-	spec := fmt.Sprintf(`{"version":1,"environment":"dev","units":[{"name":"worker","kind":"backend","digest":"sha256:%s","target":{"type":"vm","project":%d,"agent":%d,"service":"worker"}}]}`, strings.Repeat("a", 64), project, agent)
+	spec := fmt.Sprintf(`{"version":1,"environment":"dev","units":[{"name":"worker","kind":"backend","digest":"sha256:%s","target":{"type":"vm","project":%d,"agent":%d,"service":"worker","agent_uuid":"agent-one","cluster_id":9,"arch":"arm64"}}]}`, strings.Repeat("a", 64), project, agent)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	report, err := gate.Check(tuxbuddy.WithRequestID(ctx, "external-consumer"), strings.NewReader(spec), "worker")

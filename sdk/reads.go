@@ -62,6 +62,9 @@ func (c *Client) ListAgents(ctx context.Context, q AgentQuery) (Page[Agent], err
 		return zero, err
 	}
 	params := pageParams(q.ProjectID, q.Page, q.PageSize)
+	if q.ClusterID != 0 {
+		params.Set("cluster_id", decimal(q.ClusterID))
+	}
 	if q.Keyword != "" {
 		params.Set("keyword", q.Keyword)
 	}
@@ -72,15 +75,16 @@ func (c *Client) ListAgents(ctx context.Context, q AgentQuery) (Page[Agent], err
 		params.Set("online_only", "true")
 	}
 	var w struct {
-		Items    []httpAgent `json:"list"`
-		Total    *int64      `json:"total"`
-		Page     int32       `json:"page"`
-		PageSize int32       `json:"page_size"`
+		ClusterID int64       `json:"cluster_id"`
+		Items     []httpAgent `json:"list"`
+		Total     *int64      `json:"total"`
+		Page      int32       `json:"page"`
+		PageSize  int32       `json:"page_size"`
 	}
 	if err := c.get(ctx, "ListAgents", "/api/v1/agents", params, &w); err != nil {
 		return zero, err
 	}
-	if w.Items == nil || w.Total == nil || len(w.Items) > int(q.PageSize) {
+	if w.ClusterID != q.ClusterID || w.Items == nil || w.Total == nil || len(w.Items) > int(q.PageSize) {
 		return zero, ErrInvalidResponse
 	}
 	p := Page[Agent]{Page: w.Page, PageSize: w.PageSize, Total: *w.Total, Items: make([]Agent, len(w.Items))}

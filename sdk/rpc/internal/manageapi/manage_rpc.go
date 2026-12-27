@@ -548,6 +548,7 @@ type ListAgentsReq struct {
 	OnlineOnly bool   `thrift:"online_only,4" frugal:"4,default,bool" json:"online_only"`
 	Page       int32  `thrift:"page,5" frugal:"5,default,i32" json:"page"`
 	PageSize   int32  `thrift:"page_size,6" frugal:"6,default,i32" json:"page_size"`
+	ClusterId  int64  `thrift:"cluster_id,7" frugal:"7,default,i64" json:"cluster_id"`
 }
 
 func NewListAgentsReq() *ListAgentsReq {
@@ -580,6 +581,10 @@ func (p *ListAgentsReq) GetPage() (v int32) {
 func (p *ListAgentsReq) GetPageSize() (v int32) {
 	return p.PageSize
 }
+
+func (p *ListAgentsReq) GetClusterId() (v int64) {
+	return p.ClusterId
+}
 func (p *ListAgentsReq) SetProjectId(val int64) {
 	p.ProjectId = val
 }
@@ -598,6 +603,9 @@ func (p *ListAgentsReq) SetPage(val int32) {
 func (p *ListAgentsReq) SetPageSize(val int32) {
 	p.PageSize = val
 }
+func (p *ListAgentsReq) SetClusterId(val int64) {
+	p.ClusterId = val
+}
 
 func (p *ListAgentsReq) String() string {
 	if p == nil {
@@ -613,10 +621,12 @@ var fieldIDToName_ListAgentsReq = map[int16]string{
 	4: "online_only",
 	5: "page",
 	6: "page_size",
+	7: "cluster_id",
 }
 
 type ListAgentsResp struct {
-	Page *AgentPage `thrift:"page,1" frugal:"1,default,AgentPage" json:"page"`
+	Page      *AgentPage `thrift:"page,1" frugal:"1,default,AgentPage" json:"page"`
+	ClusterId int64      `thrift:"cluster_id,2" frugal:"2,default,i64" json:"cluster_id"`
 }
 
 func NewListAgentsResp() *ListAgentsResp {
@@ -634,8 +644,15 @@ func (p *ListAgentsResp) GetPage() (v *AgentPage) {
 	}
 	return p.Page
 }
+
+func (p *ListAgentsResp) GetClusterId() (v int64) {
+	return p.ClusterId
+}
 func (p *ListAgentsResp) SetPage(val *AgentPage) {
 	p.Page = val
+}
+func (p *ListAgentsResp) SetClusterId(val int64) {
+	p.ClusterId = val
 }
 
 func (p *ListAgentsResp) IsSetPage() bool {
@@ -651,6 +668,7 @@ func (p *ListAgentsResp) String() string {
 
 var fieldIDToName_ListAgentsResp = map[int16]string{
 	1: "page",
+	2: "cluster_id",
 }
 
 type RunCommandReq struct {

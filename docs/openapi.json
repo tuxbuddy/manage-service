@@ -9559,7 +9559,7 @@
         "type": "apiKey"
       },
       "serviceAccountAuth": {
-        "description": "服务账号密钥，主机预检建议使用单项目 agents:observe",
+        "description": "单项目服务账号权限见 x-project-scope。commands:status 必须指定 metadata_only=true。",
         "in": "header",
         "name": "X-API-Key",
         "type": "apiKey"
@@ -9914,6 +9914,7 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.observeAgents",
+        "x-project-scope": "agents:observe",
         "x-risk": "read",
         "x-source": "parity"
       }
@@ -10425,6 +10426,14 @@
           },
           {
             "in": "query",
+            "name": "cluster_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
             "name": "online_only",
             "required": false,
             "schema": {
@@ -10442,7 +10451,35 @@
                       "type": "integer"
                     },
                     "data": {
-                      "$ref": "#/components/schemas/internal.pkg.resp.PageData"
+                      "properties": {
+                        "cluster_id": {
+                          "format": "int64",
+                          "type": "integer"
+                        },
+                        "list": {
+                          "items": {
+                            "$ref": "#/components/schemas/gen.http.model.agent.Agent"
+                          },
+                          "type": "array"
+                        },
+                        "page": {
+                          "type": "integer"
+                        },
+                        "page_size": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "format": "int64",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "list",
+                        "total",
+                        "page",
+                        "page_size"
+                      ],
+                      "type": "object"
                     },
                     "message": {
                       "type": "string"
@@ -10483,6 +10520,7 @@
         ],
         "x-contract": "idl",
         "x-handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.ListAgents",
+        "x-project-scope": "agents:read",
         "x-risk": "read",
         "x-source": "idl"
       }
@@ -10689,6 +10727,7 @@
         ],
         "x-contract": "idl",
         "x-handler": "github.com/tuxbuddy/manage-service/gen/http/handler/agent.GetAgent",
+        "x-project-scope": "agents:read",
         "x-risk": "read",
         "x-source": "idl"
       }
@@ -17903,6 +17942,7 @@
         ],
         "x-contract": "idl",
         "x-handler": "github.com/tuxbuddy/manage-service/gen/http/handler/command.GetCommandAction",
+        "x-project-scope": "commands:status",
         "x-risk": "read",
         "x-source": "idl"
       }
@@ -20647,6 +20687,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "serviceAccountAuth": []
           }
         ],
         "summary": "ListProjects",
@@ -20655,6 +20698,7 @@
         ],
         "x-contract": "idl",
         "x-handler": "github.com/tuxbuddy/manage-service/gen/http/handler/project.ListProjects",
+        "x-project-scope": "agents:read",
         "x-risk": "read",
         "x-source": "idl"
       },
@@ -22738,6 +22782,9 @@
         "security": [
           {
             "bearerAuth": []
+          },
+          {
+            "serviceAccountAuth": []
           }
         ],
         "tags": [
@@ -22745,6 +22792,7 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listClusters",
+        "x-project-scope": "agents:read",
         "x-risk": "read",
         "x-source": "parity"
       },
@@ -28577,6 +28625,7 @@
         ],
         "x-contract": "idl",
         "x-handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.GetRepository",
+        "x-project-scope": "repositories:read",
         "x-risk": "read",
         "x-source": "idl"
       },
@@ -33440,6 +33489,7 @@
         ],
         "x-contract": "idl",
         "x-handler": "github.com/tuxbuddy/manage-service/gen/http/handler/repository.ListTasks",
+        "x-project-scope": "repositories:read",
         "x-risk": "read",
         "x-source": "idl"
       }
