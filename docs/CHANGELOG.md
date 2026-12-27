@@ -99,6 +99,20 @@ LIVE_YAML_PATH="$PWD/live.yaml" GOWORK=off go test ./internal/conf -run TestLive
 （节点停报 / 离线）此后保持 firing 并带标记，需要人工确认或处置——这是有意的：
 告警恢复必须由数据证明。
 
+## 修复：关系库 rollup 聚合在 SQLite / Postgres 上每轮全索引扫描（#156）
+
+rollup worker 从原始样本汇总 5m / 1h 桶的查询只按 `ts_unix` 过滤，而 `ts_unix`
+位于覆盖索引 `idx_metric_epoch_cover` 的第三列（前缀是 `agent_id, metric`），
+全主机汇总带不上这两个前缀——范围条件用不上索引，每轮把整个覆盖索引扫一遍
+（这个 `ts` 范围条件此前只有 MySQL 分支有）。2026-12-27 在 20 环境实测：
+1480 万行的库上每个 5 分钟桶 16–17 秒，磁盘争用时一次 94 秒；长读期间 WAL
+无法回收，随后的一次 checkpoint 持写锁 7.6 秒，两笔 agent 上报等满
+`busy_timeout` 后 500（`SQLITE_BUSY`）。
+
+现在所有方言都先用 `ts` 范围把扫描量限制在本段（`ts` 有独立索引），再由
+`ts_unix` 整数秒精确过滤；同一桶实测 17.4 秒 → 0.6 秒。`ts_unix` 只由写入钩子
+/ 迁移回填按 `ts` 派生，结果不变。无配置变化、无 schema 迁移。
+
 ## 主要变更
 
 ### 1. 接入 oekit 生产基线

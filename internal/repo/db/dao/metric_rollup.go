@@ -18,11 +18,12 @@ func (r *MetricRepository) rawBuckets(ctx context.Context, start, end, step int6
 			"AVG(m.value) AS avg, MIN(m.value) AS min, MAX(m.value) AS max, "+
 			"SUM(m.value) AS sum, COUNT(*) AS cnt", step, step).
 		Where("m.ts_unix >= ? AND m.ts_unix < ?", start, end)
-	if r.db.Name() == "mysql" {
-		// ts_unix 在覆盖索引的第三列，全主机汇总要靠独立 ts 索引限制扫描量。
-		// DATETIME 存储可能舍入到下一秒，边界留余量，仍用整数秒精确过滤。
-		query = query.Where("m.ts >= ? AND m.ts < ?", time.Unix(start-1, 0).UTC(), time.Unix(end+1, 0).UTC())
-	}
+	// ts_unix 在覆盖索引的第三列（前缀 agent_id, metric），全主机汇总带不上这两个
+	// 前缀，只按它过滤在 SQLite/Postgres 上是整表或整个覆盖索引扫描（#156：1480 万行
+	// 的库每 5 分钟扫 16–17s）。ts 有独立索引，所有方言都先用它把扫描量限制在本段；
+	// 边界留余量（SQLite 的 ts 是 TEXT，与绑定值同格式；MySQL DATETIME 可能舍入到
+	// 下一秒），仍由 ts_unix 整数秒精确过滤。
+	query = query.Where("m.ts >= ? AND m.ts < ?", time.Unix(start-1, 0).UTC(), time.Unix(end+1, 0).UTC())
 	return query.Group("bucket, m.agent_id, m.metric")
 }
 

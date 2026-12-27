@@ -62,7 +62,8 @@ func TestRollupWorkerGeneratesAndSeals(t *testing.T) {
 
 	b0 := alignBucket(300, 80) // 80 分钟前的 5m 桶（确保所在 1h 桶已封口，避免跨小时边界抖动）
 	for i := 0; i < 5; i++ {
-		ts := time.Unix(b0+int64(i)*60, 0)
+		// 与写入路径一致用 UTC：SQLite 的 ts 是 TEXT，rollup 按 ts 范围过滤靠字典序。
+		ts := time.Unix(b0+int64(i)*60, 0).UTC()
 		row := &model.MetricSample{AgentID: agent.ID, Metric: "cpu_usage",
 			Value: float64(10 + i), TS: ts, TSUnix: ts.Unix()}
 		if err := svc.metrics.Insert(ctx, []*model.MetricSample{row}); err != nil {
