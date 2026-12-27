@@ -178,8 +178,9 @@ func TestLimitAndClose(t *testing.T) {
 	closed := make(chan error, 1)
 	go func() { closed <- c.Close() }()
 	select {
-	case <-closed:
-		t.Fatal("closed in-flight transport")
+	case err := <-closed:
+		close(release)
+		t.Fatalf("closed in-flight transport: %v", err)
 	case <-time.After(5 * time.Millisecond):
 	}
 	close(release)
