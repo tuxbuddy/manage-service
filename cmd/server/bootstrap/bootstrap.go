@@ -31,6 +31,7 @@ import (
 	ekitmetrics "github.com/oekit/metrics"
 	mw "github.com/oekit/middleware"
 	"github.com/oekit/tracing"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	async "github.com/oekit/concurrency/async"
 	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
@@ -478,7 +479,15 @@ func initDataLayer(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
 		logger.Error("get sql.DB failed", logx.ErrKey, err)
 		return nil, svcDeps{}, err
 	}
+	// 固定逻辑标签，避免向 /metrics 输出数据库名、SQLite 路径或连接串。
+	registry := ekitmetrics.Registry
+	poolStats := collectors.NewDBStatsCollector(sqlDB, "manage")
+	if err := registry.Register(poolStats); err != nil {
+		_ = sqlDB.Close()
+		return nil, svcDeps{}, fmt.Errorf("register database pool metrics: %w", err)
+	}
 	app.AddResourceTimeout("database", 5*time.Second, func(ctx context.Context) error {
+		registry.Unregister(poolStats)
 		return sqlDB.Close()
 	})
 	return sqlDB, svcDeps{auth: authSvc, agent: agentSvc, command: commandSvc}, nil

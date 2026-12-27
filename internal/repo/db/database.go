@@ -180,16 +180,32 @@ func IsSQLiteBusy(err error) bool {
 		strings.Contains(msg, "database table is locked")
 }
 
+// sqlPool 将直接构造的零值配置与 Load 的缺省行为对齐。不能把负值
+// 交给 database/sql，否则驱动可能将其解释成无限制。
+func sqlPool(cfg *conf.DatabaseConfig) (int, int, error) {
+	if cfg.Driver == "sqlite" {
+		return sqliteMaxOpenConns, sqliteMaxOpenConns, nil
+	}
+	limit := cfg.MaxOpenConns
+	if limit == 0 {
+		limit = conf.DefaultSQLMaxOpenConns
+	}
+	if limit < 0 {
+		return 0, 0, fmt.Errorf("database.max_open_conns must be positive")
+	}
+	return limit, min(10, limit), nil
+}
+
 // Init 按驱动打开数据库。
 // sqlite 走 oekit/gormx/sqlitedrv（纯 Go opt-in，避免与 modernc 双注册 panic）。
 // mysql 走 gormx.OpenMySQL（Host/Port fail-fast + 构造期 Ping）。
 // postgres 走 oekit/gormx/postgresdrv（DSN 构造期护栏 + 构造期 Ping + 池默认值）。
 func Init(cfg *conf.DatabaseConfig) error {
-	var (
-		db  *gorm.DB
-		err error
-	)
-
+	maxOpen, maxIdle, err := sqlPool(cfg)
+	if err != nil {
+		return err
+	}
+	var db *gorm.DB
 	switch cfg.Driver {
 	case "mysql":
 		db, err = gormx.OpenMySQL(gormx.MySQLConfig{
@@ -198,19 +214,19 @@ func Init(cfg *conf.DatabaseConfig) error {
 			User:           cfg.User,
 			Password:       cfg.Password,
 			DBName:         cfg.DBName,
-			MaxIdleConns:   10,
-			MaxOpenConns:   100,
+			MaxIdleConns:   maxIdle,
+			MaxOpenConns:   maxOpen,
 			ConnMaxLifeMin: 60,
 		}, gormLoggerOption())
 	case "postgres":
 		db, err = postgresdrv.Open(cfg.DSN(),
-			gormx.WithConnectionPool(100, 10, time.Hour), gormLoggerOption())
+			gormx.WithConnectionPool(maxOpen, maxIdle, time.Hour), gormLoggerOption())
 	case "sqlite":
 		// 多副本并发启动：另一副本可能正持写锁初始化/迁移，建连阶段即使
 		// busy_timeout 已提前也可能等超时；对 SQLITE_BUSY 做有界重试，直到
 		// 迁移锁释放，避免副本直接退出进入 CrashLoopBackOff。
 		dsn := sqliteDSN(cfg.DBName)
-		opt := gormx.WithConnectionPool(sqliteMaxOpenConns, sqliteMaxOpenConns, 0)
+		opt := gormx.WithConnectionPool(maxOpen, maxIdle, 0)
 		deadline := time.Now().Add(30 * time.Second)
 		for {
 			db, err = sqlitedrv.Open(dsn, opt, gormLoggerOption())
@@ -229,15 +245,15 @@ func Init(cfg *conf.DatabaseConfig) error {
 
 	DB = db
 
-	// mysql 的池由 OpenMySQL 默认；postgres 在 Open 时已显式给池。
+	// SQLite 保留已有的固定连接限制。
 	if cfg.Driver == "sqlite" {
 		if sqlDB, err := DB.DB(); err == nil {
-			sqlDB.SetMaxOpenConns(sqliteMaxOpenConns)
-			sqlDB.SetMaxIdleConns(sqliteMaxOpenConns)
+			sqlDB.SetMaxOpenConns(maxOpen)
+			sqlDB.SetMaxIdleConns(maxIdle)
 		}
 	}
 
-	logx.Info("database connected", "driver", cfg.Driver)
+	logx.Info("database connected", "driver", cfg.Driver, "max_open_conns", maxOpen, "max_idle_conns", maxIdle)
 	return nil
 }
 
