@@ -604,9 +604,12 @@ func TestPurgeDoesNotRetryOtherErrors(t *testing.T) {
 // 小时级清理都集中在那一秒触发，SQLite 单写者下会互相撞锁。
 func TestRunRetentionStaggersFirstRun(t *testing.T) {
 	svc, _, _, _ := setup(t)
-	calls := 0
+	firstPurge := make(chan time.Time, 1)
 	hookDeleteSamples(t, func(context.Context, *Service, time.Time, int) (int64, error) {
-		calls++
+		select {
+		case firstPurge <- time.Now():
+		default:
+		}
 		return 0, nil
 	})
 	oldStagger, oldInterval := retentionStagger, retentionInterval
@@ -614,15 +617,24 @@ func TestRunRetentionStaggersFirstRun(t *testing.T) {
 	retentionStagger, retentionInterval = 60*time.Millisecond, 5*time.Millisecond
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go svc.RunRetention(ctx, 48, nopLogger{})
+	done := make(chan struct{})
+	// 等待后台循环退出，再由 t.Cleanup 恢复测试钩子、配置及数据库。
+	defer func() {
+		cancel()
+		<-done
+	}()
+	started := time.Now()
+	go func() {
+		defer close(done)
+		svc.RunRetention(ctx, 48, nopLogger{})
+	}()
 
-	time.Sleep(30 * time.Millisecond)
-	if calls != 0 {
-		t.Fatalf("purge ran %d time(s) before the stagger elapsed", calls)
-	}
-	time.Sleep(90 * time.Millisecond)
-	if calls == 0 {
+	select {
+	case first := <-firstPurge:
+		if elapsed := first.Sub(started); elapsed < retentionStagger {
+			t.Fatalf("purge ran after %s, before the stagger %s elapsed", elapsed, retentionStagger)
+		}
+	case <-time.After(5 * time.Second):
 		t.Fatal("purge never ran after the stagger elapsed")
 	}
 }
