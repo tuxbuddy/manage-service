@@ -2,6 +2,8 @@ package verify
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"time"
 
 	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
@@ -57,12 +59,28 @@ func (p *DefaultPlane) aggregateMetric(ctx context.Context, projectID, agentID u
 	} // pre-upgrade unscoped container task
 	var values []float64
 	var first, last time.Time
+	// Both readers order one agent's series by timestamp. Limit the dedup
+	// index to one timestamp, including across page boundaries. Other tag
+	// sets and genuinely different values at the same time remain samples.
+	type point struct {
+		tags  string
+		value float64
+	}
+	seen := make(map[point]struct{})
 	err := p.metric.WalkAuthorizedSeries(ctx, system, metricsvc.Query{
 		ProjectID: projectID, AgentID: agentID, Metric: sel.Name, From: from, To: to,
 	}, func(row *model.MetricSample) error {
 		if sel.TargetLabel != "" && metricsvc.TargetValue(row.Tags, sel.TargetLabel) != sel.TargetValue {
 			return nil
 		}
+		if !row.TS.Equal(last) {
+			clear(seen)
+		}
+		key := point{tags: orderedTags(row.Tags), value: row.Value}
+		if _, exists := seen[key]; exists {
+			return nil
+		}
+		seen[key] = struct{}{}
 		if len(values) == 0 {
 			first = row.TS
 		}
@@ -81,6 +99,17 @@ func (p *DefaultPlane) aggregateMetric(ctx context.Context, projectID, agentID u
 		summary.Incomplete = !first.Before(middle) || last.Before(middle)
 	}
 	return summary, true, nil
+}
+
+// encodeTags serializes a map as comma-separated pairs and escapes commas
+// in values. Retries may enumerate the same set in a different order.
+func orderedTags(tags string) string {
+	if !strings.Contains(tags, ",") {
+		return tags
+	}
+	parts := strings.Split(tags, ",")
+	slices.Sort(parts)
+	return strings.Join(parts, ",")
 }
 
 // aggregateBPF eBPF 面：整窗单片分位数（slices=1），SampleCount=0 视为无数据。

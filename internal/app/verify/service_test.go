@@ -96,6 +96,15 @@ func TestVerifyPassFlow(t *testing.T) {
 	svc, user, agent, _ := newVerifyEnv(t, plane)
 	_ = clock
 
+	if err := dao.NewDiagnosisRepository().Create(context.Background(), &model.DiagnosisTask{
+		ID: 7, ProjectID: agent.ProjectID, AgentID: agent.ID, ResourceID: agent.AgentUUID,
+		Template:   model.DiagnosisTemplateSchedOffCPU,
+		Status:     model.DiagnosisTaskSucceeded,
+		ParamsJSON: "{}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	view, err := svc.Create(context.Background(), user, agent.ProjectID, CreateInput{
 		AgentID: agent.ID, CaseRef: "INC-42", DiagnosisTaskID: 7,
 		Selectors: testSelectors(), Thresholds: testThresholds(20), // 需降低 ≥20%，实际降 50%
