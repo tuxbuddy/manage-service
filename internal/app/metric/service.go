@@ -560,6 +560,9 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 func (s *Service) purgeRawBatched(ctx context.Context, cutoff time.Time) (int64, error) {
 	total := int64(0)
 	batch := purgeBatchSize
+	// ceiling 本轮批量上限：某个批量被判定过慢后，本轮不再长回去。否则会在
+	// 「慢→减半 / 快→翻倍」之间来回振荡（20 环境一轮清理刷了 46 条 shrunk 告警）。
+	ceiling := purgeBatchMax
 	busy := 0
 	for {
 		start := time.Now()
@@ -590,8 +593,9 @@ func (s *Service) purgeRawBatched(ctx context.Context, cutoff time.Time) (int64,
 			if next < batch {
 				logx.Warn("metric retention purge batch shrunk", "rows", next, "prev_rows", batch,
 					"last_ms", elapsed.Milliseconds())
+				ceiling = next
 			}
-			batch = next
+			batch = min(next, ceiling)
 		}
 		if err := sleepCtx(ctx, purgePause(elapsed)); err != nil {
 			return total, err

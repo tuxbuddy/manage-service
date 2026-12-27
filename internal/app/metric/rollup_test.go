@@ -3,6 +3,7 @@ package metric
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -636,5 +637,40 @@ func TestRunRetentionStaggersFirstRun(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("purge never ran after the stagger elapsed")
+	}
+}
+
+// TestPurgeBatchDoesNotOscillate 被判定过慢的批量本轮不再长回去：慢盘上 2000 行一批
+// 偶尔超过阈值、1000 行又快到翻倍，会在两者之间来回振荡并反复刷 shrunk 告警
+// （20 环境一轮清理 46 条）。
+func TestPurgeBatchDoesNotOscillate(t *testing.T) {
+	svc, _, _, _ := setup(t)
+	old := purgeBatchSize
+	purgeBatchSize = 250
+	t.Cleanup(func() { purgeBatchSize = old })
+
+	var limits []int
+	hookDeleteSamples(t, func(ctx context.Context, s *Service, cutoff time.Time, limit int) (int64, error) {
+		limits = append(limits, limit)
+		switch {
+		case len(limits) < 6 && limit >= 500:
+			// 这块盘扛不住 500 行一批：每到这里都超过收缩阈值。
+			time.Sleep(purgeBatchShrinkOver + 50*time.Millisecond)
+			return int64(limit), nil
+		case len(limits) < 6:
+			return int64(limit), nil
+		}
+		return 0, nil
+	})
+	removed, err := svc.PurgeBefore(context.Background(), time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	// 250（快，翻倍）→ 500（慢，减半并封顶）→ 之后一直是 250，直到没有过期行。
+	if want := []int{250, 500, 250, 250, 250, 250}; !reflect.DeepEqual(limits, want) {
+		t.Fatalf("batch sequence = %v, want %v", limits, want)
+	}
+	if removed != 1500 {
+		t.Fatalf("removed = %d, want 1500", removed)
 	}
 }
