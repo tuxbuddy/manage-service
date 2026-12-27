@@ -9,6 +9,8 @@ trap 'rm -rf "$work"' EXIT
 export GOWORK=off
 GOTOOLCHAIN=$(go env GOVERSION)
 export GOTOOLCHAIN
+# The SDK ships docs/openapi.json verbatim, including on tag-only builds.
+go test -count=1 ./internal/transport/http/openapi
 (
   cd sdk
   go mod tidy -diff
