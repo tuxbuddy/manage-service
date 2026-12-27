@@ -112,13 +112,14 @@ func (r *AlertRepository) UpdateInstance(ctx context.Context, id uint64, fields 
 
 // Transition guards against a late diagnosis/worker overwriting a concurrent manual close.
 func (r *AlertRepository) Transition(ctx context.Context, row *model.AlertInstance, fields map[string]any) (bool, error) {
-	q := r.db.WithContext(ctx).Model(&model.AlertInstance{}).
-		Where("id = ? AND state = ? AND miss_rounds = ? AND last_sample_unix = ?", row.ID, row.State, row.MissRounds, row.LastSampleUnix)
-	if fields["resolution_reason"] == "observed" {
-		q = q.Where("EXISTS (SELECT 1 FROM alert_rules WHERE id = ? AND enabled = ? AND condition_version = ?)", row.RuleID, true, row.ConditionVersion)
-	}
-	res := q.UpdateColumns(fields)
-	return res.RowsAffected == 1, res.Error
+	return r.updateWithEvent(ctx, row, fields, func(tx *gorm.DB) *gorm.DB {
+		q := tx.Model(&model.AlertInstance{}).
+			Where("id = ? AND state = ? AND miss_rounds = ? AND last_sample_unix = ?", row.ID, row.State, row.MissRounds, row.LastSampleUnix)
+		if fields["resolution_reason"] == "observed" {
+			q = q.Where("EXISTS (SELECT 1 FROM alert_rules WHERE id = ? AND enabled = ? AND condition_version = ?)", row.RuleID, true, row.ConditionVersion)
+		}
+		return q.UpdateColumns(fields)
+	})
 }
 
 // LatestTargetInstance 按规则、节点、精确资源值去重与冷却。空标签仅匹配节点行。
@@ -197,6 +198,7 @@ func (r *AlertRepository) InstancesAfter(ctx context.Context, state string, afte
 func (r *AlertRepository) DeleteInstancesBefore(ctx context.Context, cutoff time.Time,
 ) (int64, error) {
 	res := r.db.WithContext(ctx).
+		Where("incident_id = 0 OR incident_id IN (SELECT id FROM incidents WHERE status = ?)", "closed").
 		Where("state IN ? AND created_at < ?",
 			[]string{model.AlertStateResolved, model.AlertStateClosed, model.AlertStateFailed}, cutoff).
 		Delete(&model.AlertInstance{})
@@ -206,7 +208,18 @@ func (r *AlertRepository) DeleteInstancesBefore(ctx context.Context, cutoff time
 // ---- 通知渠道 ----
 
 func (r *AlertRepository) CreateChannel(ctx context.Context, row *model.AlertChannel) error {
-	return r.db.WithContext(ctx).Create(row).Error
+	if row.Enabled {
+		return r.db.WithContext(ctx).Create(row).Error
+	}
+	// GORM applies the historical default:true even to an explicitly false
+	// value on INSERT. The channel must never be visible as enabled.
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(row).Error; err != nil {
+			return err
+		}
+		row.Enabled = false
+		return tx.Model(row).UpdateColumn("enabled", false).Error
+	})
 }
 
 func (r *AlertRepository) GetChannel(ctx context.Context, id uint64) (*model.AlertChannel, error) {
@@ -229,8 +242,20 @@ func (r *AlertRepository) ListEnabledChannels(ctx context.Context) ([]*model.Ale
 	return rows, err
 }
 
-func (r *AlertRepository) UpdateChannel(ctx context.Context, id uint64, fields map[string]any) error {
-	return r.db.WithContext(ctx).Model(&model.AlertChannel{}).Where("id = ?", id).Updates(fields).Error
+func (r *AlertRepository) UpdateChannel(ctx context.Context, id, oldProject uint64, fields map[string]any) error {
+	result := r.db.WithContext(ctx).Model(&model.AlertChannel{}).Where("id = ? AND project_id = ?", id, oldProject).Updates(fields)
+	if result.Error != nil || result.RowsAffected == 1 {
+		return result.Error
+	}
+	// On MySQL an unchanged UPDATE can legitimately report zero.
+	var count int64
+	if err := r.db.WithContext(ctx).Model(&model.AlertChannel{}).Where("id = ? AND project_id = ?", id, oldProject).Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrDutyConflict
+	}
+	return nil
 }
 
 func (r *AlertRepository) DeleteChannel(ctx context.Context, id uint64) error {
@@ -239,10 +264,10 @@ func (r *AlertRepository) DeleteChannel(ctx context.Context, id uint64) error {
 
 // CloseOpen only closes the task binding that the caller actually inspected.
 func (r *AlertRepository) CloseOpen(ctx context.Context, row *model.AlertInstance, fields map[string]any) (bool, error) {
-	res := r.db.WithContext(ctx).Model(&model.AlertInstance{}).
-		Where("id = ? AND state = ? AND COALESCE(diagnosis_task_id, 0) = ?", row.ID, row.State, row.DiagnosisTaskID).
-		Updates(fields)
-	return res.RowsAffected == 1, res.Error
+	return r.updateWithEvent(ctx, row, fields, func(tx *gorm.DB) *gorm.DB {
+		return tx.Model(&model.AlertInstance{}).
+			Where("id = ? AND state = ? AND COALESCE(diagnosis_task_id, 0) = ?", row.ID, row.State, row.DiagnosisTaskID).Updates(fields)
+	})
 }
 
 // RuleCoverage is project-wide even when the rule table is paginated.

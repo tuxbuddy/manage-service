@@ -31,6 +31,27 @@ ClickHouse 镜像面同纪律）；启动时先初始化游标（`MAX(id)`），
 | `otel_export_batches_total` | `signal` ∈ metrics/logs × `result` ∈ exported/failed/dropped | 批次结果（dropped = 队列满丢弃） |
 | `otel_export_rows_total` | 同上 + `result` ∈ unmapped | 行结果；`unmapped` = 指标名未登记 / kind 不在共享命名表（不进导出面） |
 
+### 在告警详情核对实际运行状态
+
+登录后查询 `GET /api/v1/projects/:project_id/telemetry-status`。接口先校验项目成员身份。只返回处理本次请求的控制面进程状态，多个副本的启动时间、游标和统计可能不同。只向超级管理员展示跨项目计数、排队数和最近一次清理结果。响应不含端点、认证信息、样本或底层错误文本。
+
+| 指标主存储 | 查询及过期处理 | 控制面 OTLP |
+| --- | --- | --- |
+| SQLite、MySQL、PostgreSQL | SQL 原始行和分层聚合。清理受聚合游标保护 | 可选增量推送，核对最近接收与最近失败时间 |
+| ClickHouse | 走 ClickHouse 查询和表 TTL，合并后释放空间 | 此版本未实现 ClickHouse 增量游标。启用请求被拒绝时显示 `unsupported_storage` |
+| SQL 主存储另接 ClickHouse 镜像 | 主存储仍按 SQL 配置清理 | 镜像写入结果不能代表 OTLP 成功，以接口返回的实际运行状态为准 |
+
+`disabled` 表示未打开。`not_started`、`starting` 和 `ready` 均未证明投递成功。`exporting` 表示至少最近一次发送收到了接收确认，须核对时间是否新鲜。队列溢出、发送失败、接收方部分拒绝等情况可导致 `degraded`。检查最近失败阶段和拒收、丢弃计数。修复后用新观测确认恢复。`invalid_config` 表示配置无效，`stopped` 表示该实例已停止导出。Prometheus 的 `/metrics` 独立于上述导出链路。
+
+### 存量升级与保留期
+
+建议先在备份副本验证。对 SQL 主存储，可以从 `METRIC_RAW_RETENTION_HOURS=48`、`METRIC_RETENTION_HOURS=720` 起步。5 分钟聚合保留 168 小时，1 小时聚合按总保留期。按最长原始复测窗口、每日写量、节点数与实际磁盘余量调整。总保留时长不大于零会停用定时原始数据清理。
+
+1. 备份并还原到隔离库，核对升级前最早与最新样本、总行数、每日新增量、索引和备份空间。
+2. 先做显式迁移，再检查聚合游标。进程启动先错峰 5 分钟，随后每小时清理一次。第一轮通常在启动后约 65 分钟，积压时只删已聚合范围内的过期行。
+3. 对比 `last.cutoff`、`last.held_back`、`last.duration_ms`、`last.purged` 和 `last.failed`。游标追上前请保留未聚合数据。SQLite 删除后空闲页可复用，文件大小可能保持不变。将备份、WAL 和索引另计入容量预算。
+4. 在控制面源码目录运行 `RETENTION_PROFILE=1 go test -v -run '^TestRetentionUpgradeProfile$' -count=1 ./internal/app/metric`。用例只创建临时 SQLite 库，输出机器可读的清理耗时、游标、页数和复核结果。正式环境仍需单独测量。
+
 ## 1. 资源属性映射（signal → resource）
 
 资源属性描述**被观测的节点**（`service.name` 描述导出方），来源为 `agents`
@@ -59,7 +80,9 @@ ClickHouse 镜像面同纪律）；启动时先初始化游标（`MAX(id)`），
 
 ## 2. 指标映射表（判据 2：与 Prometheus 导出面同名）
 
-**口径**：OTLP 指标名与 manage-agent 的 Prometheus 导出面（`internal/metrics`
+容器表单独对齐 `os_monitor` 原始指标名。`container_cpu_throttled` 与 `container_cpu_usage` 保留百分数。`container_mem_used`、`container_mem_limit` 及 `container_rx_bytes`、`container_tx_bytes` 使用字节。`container_rx_dropped` 和 `container_tx_dropped` 使用包数。网络差值按窗口 Gauge 导出。以上八项需要唯一 `container_id`，网络项还需要接口 `name`。`container_series_dropped` 是节点级计数。身份缺失或无法唯一识别时计入 `unmapped`，不合并到其他容器。
+
+下表的主机指标名与 manage-agent 的 Prometheus 导出面（`internal/metrics`
 `hostMetricDescs` / `desc*`，`manage_agent_*`）**逐字一致**——同一条指标只允许
 一个口径。样本名 → OTel 名的映射由 `internal/app/otelexport/mapping.go`
 的 `promFace` 承载，黄金清单由用例 `TestMetricNamesIdenticalToPrometheusFace`

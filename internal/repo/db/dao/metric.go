@@ -31,10 +31,7 @@ func NewMetricRepository() *MetricRepository {
 }
 
 func (r *MetricRepository) Insert(ctx context.Context, samples []*model.MetricSample) error {
-	if len(samples) == 0 {
-		return nil
-	}
-	return r.db.WithContext(ctx).CreateInBatches(samples, 500).Error
+	return insertTelemetry(ctx, r.db, samples)
 }
 
 // Query 按项目/节点/指标/时间窗口查询原始采样点。

@@ -21,10 +21,7 @@ func NewPluginDataRepository() *PluginDataRepository {
 
 // Insert 批量写入插件指标；调用方负责分批。
 func (r *PluginDataRepository) Insert(ctx context.Context, rows []*model.InstancePluginData) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	return r.db.WithContext(ctx).CreateInBatches(rows, 500).Error
+	return insertTelemetry(ctx, r.db, rows)
 }
 
 // List 查询节点插件数据，按时间倒序；latest 由服务层按 metric 去重。

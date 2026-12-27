@@ -17,6 +17,7 @@ import (
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -535,12 +536,7 @@ func purgePause(elapsed time.Duration) time.Duration {
 
 // isBusyLockErr 判断是否写锁竞争（可退避重试），与 repo/db 的建连重试同口径。
 func isBusyLockErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "sqlite_busy") || strings.Contains(msg, "database is locked") ||
-		strings.Contains(msg, "database table is locked")
+	return db.IsSQLiteBusy(err)
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -644,7 +640,9 @@ func (s *Service) RunRetention(ctx context.Context, retentionHours int, logger i
 				logger.Warn("metric retention purge held back by rollup cursor",
 					"cutoff", cutoff.Format(time.RFC3339))
 			}
+			started := time.Now()
 			purged, err := s.PurgeBefore(ctx, cutoff)
+			s.recordPurge(started, cutoff, purged, heldBack, err)
 			if err != nil {
 				logger.Warn("metric retention purge failed", "error", err, "rows", purged)
 				continue

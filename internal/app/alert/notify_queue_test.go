@@ -145,54 +145,41 @@ func TestStormAggregation(t *testing.T) {
 	})
 }
 
-// TestChannelCacheInvalidation 渠道 CRUD 失效缓存（#92：30s TTL 内的变更
-// 也必须对通知分发立即可见）。
-func TestChannelCacheInvalidation(t *testing.T) {
-	svc, _, notify, admin, project, _, _ := setup(t)
-	_ = project
+// Updated destinations must become effective before dispatch, even on
+// another process with no local invalidation signal.
+func TestChannelDisableVisibleAcrossWorkers(t *testing.T) {
+	svc, _, _, admin, project, _, _ := setup(t)
 	ctx := context.Background()
-	invalidateChannelCache() // 隔离其它用例的缓存状态
-
 	cfg := ChannelConfig{URL: "http://127.0.0.1:1/hook"}
 	ch, err := svc.CreateChannel(ctx, admin, ChannelInput{
-		Name: "cache-case", Type: ChannelTypeWebhook, Config: mustJSON(t, cfg)})
+		ChannelScope: model.ChannelScope{ProjectID: project.ID}, Name: "cache-case", Type: ChannelTypeWebhook, Config: mustJSON(t, cfg)})
 	if err != nil {
 		t.Fatalf("create channel: %v", err)
 	}
-	// 首次读取入缓存。
-	rows, err := listEnabledChannelsCached(ctx, dao.NewAlertRepository())
+	rows, err := dao.NewAlertRepository().ProjectChannels(ctx, project.ID)
 	if err != nil || len(rows) != 1 {
-		t.Fatalf("cached rows = %d err = %v, want 1", len(rows), err)
+		t.Fatalf("project rows = %d err = %v, want 1", len(rows), err)
 	}
-	// 停用 → 缓存失效 → 下一次读取为 0。
 	disabled := false
 	if _, err := svc.UpdateChannel(ctx, admin, ch.ID, ChannelInput{
-		Name: "cache-case", Type: ChannelTypeWebhook, Enabled: &disabled,
+		ChannelScope: model.ChannelScope{ProjectID: project.ID}, Name: "cache-case", Type: ChannelTypeWebhook, Enabled: &disabled,
 		Config: mustJSON(t, cfg)}); err != nil {
 		t.Fatalf("update channel: %v", err)
 	}
-	rows, err = listEnabledChannelsCached(ctx, dao.NewAlertRepository())
+	rows, err = dao.NewAlertRepository().ProjectChannels(ctx, project.ID)
 	if err != nil || len(rows) != 0 {
-		t.Fatalf("after disable cached rows = %d err = %v, want 0", len(rows), err)
+		t.Fatalf("after disable project rows = %d err = %v, want 0", len(rows), err)
 	}
-	_ = notify
 }
 
 // TestChannelRateLimit 每渠道分钟限速（#92）：超限渠道记错误，其余渠道不受影响。
 func TestChannelRateLimit(t *testing.T) {
 	t.Setenv("ALERT_NOTIFY_RATE_PER_MIN", "1")
-	// 本用例不建 DB：直接播种渠道缓存（限速判定发生在发送前）。
-	channelCacheState.mu.Lock()
-	channelCacheState.rows = []*model.AlertChannel{{ID: 1, Name: "hook", Type: ChannelTypeWebhook}}
-	channelCacheState.gen = channelCacheGen.Load()
-	channelCacheState.expires = time.Now().Add(time.Minute)
-	channelCacheState.mu.Unlock()
-	t.Cleanup(invalidateChannelCache)
-
-	n := noticeFromPayload([]byte(`{"rule_name":"r","state":"firing"}`))
+	ch := &model.AlertChannel{ID: 55, Name: "hook", Type: ChannelTypeWebhook, Enabled: true, ChannelScope: model.ChannelScope{ProjectID: 104}}
+	n := noticeFromPayload([]byte(`{"project_id":104,"rule_name":"r","state":"firing"}`))
 	// 第一次放行（发送不可达地址 → 投递失败）；第二次限流拒绝。
-	_ = channelNotifier{}.Notify(context.Background(), mustJSON(t, n.payloadMap()))
-	err := channelNotifier{}.Notify(context.Background(), mustJSON(t, n.payloadMap()))
+	_ = channelNotifier{channel: ch}.Notify(context.Background(), mustJSON(t, n.payloadMap()))
+	err := channelNotifier{channel: ch}.Notify(context.Background(), mustJSON(t, n.payloadMap()))
 	if err == nil {
 		t.Fatal("expected rate-limited dispatch to fail")
 	}

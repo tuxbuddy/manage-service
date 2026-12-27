@@ -26,6 +26,8 @@ var adminPathPrefixes = []string{
 	"/api/v1/service-accounts",
 	// 事件订阅（Webhook 出口配置）：写 hook 到外部 URL 等同数据出口（issue #18）。
 	"/api/v1/event-subscriptions",
+	// Channel binding changes where project data may leave the control plane.
+	"/api/v1/alert-channels",
 }
 
 // adminPathExact 精确匹配的高风险生命周期端点。
@@ -43,6 +45,9 @@ var adminPathExact = []string{
 	"/api/v1/projects/:project_id/relay/acl",
 	"/api/v1/relay/acl/:id",
 	"/api/v1/projects/:project_id/relay/ingress",
+	"/api/v1/projects/:project_id/alert-duty",
+	"/api/v1/projects/:project_id/alert-silences",
+	"/api/v1/projects/:project_id/alert-silences/:silence_id",
 }
 
 // RiskLevel 端点风险级别：GET/HEAD 只读；权限/身份/生命周期写操作为 admin，

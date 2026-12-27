@@ -170,8 +170,8 @@ func gormLoggerOption() gormx.OpenOption {
 	}, maxLoggedSQLLen))
 }
 
-// isSQLiteBusy 判断建连失败是否属于 SQLite 写锁竞争（可重试）。
-func isSQLiteBusy(err error) bool {
+// IsSQLiteBusy 判断错误是否属于 SQLite 写锁竞争。重试前须确认事务未提交。
+func IsSQLiteBusy(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -214,7 +214,7 @@ func Init(cfg *conf.DatabaseConfig) error {
 		deadline := time.Now().Add(30 * time.Second)
 		for {
 			db, err = sqlitedrv.Open(dsn, opt, gormLoggerOption())
-			if err == nil || !isSQLiteBusy(err) || time.Now().After(deadline) {
+			if err == nil || !IsSQLiteBusy(err) || time.Now().After(deadline) {
 				break
 			}
 			logx.Warn("sqlite busy on open, retrying", logx.ErrKey, err)

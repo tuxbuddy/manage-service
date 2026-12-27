@@ -83,3 +83,55 @@ func TestAssetContextVisibilityAndFailure(t *testing.T) {
 		t.Fatal("toggle ignored", e)
 	}
 }
+
+func TestAlertAssetRoundBatchesByProjectAndStopsOnOutage(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q contextQuery
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+			t.Error(err)
+			return
+		}
+		n := calls.Add(1)
+		if n == 1 {
+			if q.Project != "4" || len(q.Targets) != 100 {
+				t.Errorf("bad first page %s/%d", q.Project, len(q.Targets))
+			}
+			for _, target := range q.Targets {
+				if target.ResourceID == "foreign" {
+					t.Error("leaked cross-project resource")
+				}
+			}
+			now := time.Now().UTC()
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": []AssetContext{{AssetRef: q.Targets[0], State: "linked", Synced: &now, Environment: "prod"}}})
+			return
+		}
+		w.WriteHeader(503)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ARK_CONTEXT_URL", srv.URL)
+	t.Setenv("ARK_CONTEXT_TOKEN", strings.Repeat("x", 40))
+	t.Setenv("ARK_CONTEXT_SOURCE", "test")
+	ctx := WithAlertAssetRound(t.Context())
+	nodes := []*model.Agent{}
+	for k := 1; k <= 205; k++ {
+		nodes = append(nodes, &model.Agent{ID: uint64(k), AgentUUID: "resource", ProjectID: 4})
+	}
+	nodes = append(nodes, &model.Agent{ID: 99, AgentUUID: "foreign", ProjectID: 5}, nodes[0])
+	PrepareAlertAssets(ctx, 4, nodes)
+	if calls.Load() != 0 {
+		t.Fatal("prefetch on read")
+	}
+	for j := 0; j < 205; j++ {
+		got := AlertAssetContext(ctx, nodes[j])
+		if j == 0 && got.Environment != "prod" || j != 0 && got.State != "unavailable" {
+			t.Fatalf("wrong identity %d: %+v", j, got)
+		}
+	}
+	if calls.Load() != 2 || AlertAssetContext(ctx, nodes[0]).Environment != "prod" {
+		t.Fatal("ignored outage or lost cache")
+	}
+	if AlertAssetContext(ctx, nodes[205]).Environment != "" {
+		t.Fatal("used a different project's entry")
+	}
+}

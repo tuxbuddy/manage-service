@@ -189,7 +189,7 @@ func TestChannelSenders(t *testing.T) {
 }
 
 func TestChannelNotifierDispatchAndTestChannel(t *testing.T) {
-	svc, _, _, admin, _, _, _ := setup(t)
+	svc, _, _, admin, project, _, _ := setup(t)
 	ctx := context.Background()
 	var mu sync.Mutex
 	var count int
@@ -202,7 +202,7 @@ func TestChannelNotifierDispatchAndTestChannel(t *testing.T) {
 	defer srv.Close()
 
 	view, err := svc.CreateChannel(ctx, admin, ChannelInput{
-		Name: "测试 Webhook", Type: "webhook",
+		Name: "测试 Webhook", Type: "webhook", ChannelScope: model.ChannelScope{ProjectID: project.ID},
 		Config: json.RawMessage(`{"url":"` + srv.URL + `/hook"}`),
 	})
 	if err != nil {
@@ -212,8 +212,12 @@ func TestChannelNotifierDispatchAndTestChannel(t *testing.T) {
 		t.Fatalf("test channel: %v", err)
 	}
 	// 多渠道分发（DB 渠道）应把触发 payload 送达。
-	payload := []byte(`{"rule_name":"磁盘告警","kind":"disk_usage","severity":"critical","state":"firing","value":95,"threshold":90,"summary":"磁盘使用率过高"}`)
-	if err := (channelNotifier{}).Notify(ctx, payload); err != nil {
+	payload := []byte(`{"project_id":1,"rule_name":"磁盘告警","kind":"disk_usage","severity":"critical","state":"firing","value":95,"threshold":90,"summary":"磁盘使用率过高"}`)
+	channel, err := svc.rules.GetChannel(ctx, view.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (channelNotifier{channel: channel}).Notify(ctx, payload); err != nil {
 		t.Fatalf("notify dispatch: %v", err)
 	}
 	mu.Lock()

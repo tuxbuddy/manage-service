@@ -85,7 +85,9 @@ GET /repo/<repository_id>/revisions/<revision_key>/<path>   # 不可变版本
 | 能力 | 说明 |
 |---|---|
 | 通知渠道 | `GET/POST /api/v1/alert-channels`、`PUT/DELETE /api/v1/alert-channels/:id`、`POST .../test`（仅超管）：webhook / email(SMTP) / dingtalk / wecom / feishu；配置含密钥类字段落库 `alert_channels`，API 输出脱敏 `******`，更新时提交脱敏占位或空值表示保留原密钥 |
-| 多渠道分发 | 告警触发/恢复/失败均向全部启用渠道发送（旧 `ALERT_WEBHOOK_URL` 仍作为额外 Webhook 通道兼容）；失败写回告警实例 `notify_error`，不吞告警 |
+| [项目值班](docs/ALERTS.md) | 按项目、责任组、环境和级别选渠道。原有未归属渠道需由超管重新绑定。旧 `ALERT_WEBHOOK_URL` 需同时指定 `ALERT_WEBHOOK_PROJECT_ID`。可在项目内查询投递状态、静默和转派记录 |
+| 故障记录与复测 | 支持认领、交接、候选关联、拆分和重开。按原节点、原目标和任务轮次回看证据，AI 关闭时也能值班 |
+| [遥测运行状态](docs/OTEL_EXPORT.md) | 告警详情可查看接入存储、保留策略和导出状态。全局统计仅超管可见 |
 | 规则模板 | `GET /api/v1/alert-rule-presets`：CPU/内存/磁盘使用率与 1 分钟负载阈值模板（前端「从模板创建」） |
 
 第六阶段已交付 **远程终端（会话式 shell）**：

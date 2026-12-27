@@ -46,6 +46,7 @@ type notifyQueue struct {
 // notifyJob 一次通知投递：payload 入队时构造（行快照），rowIDs 是这条通知
 // 覆盖的告警实例（聚合通知覆盖多条）。
 type notifyJob struct {
+	run     func(context.Context)
 	rowIDs  []uint64
 	payload []byte
 }
@@ -97,12 +98,18 @@ func (q *notifyQueue) enqueue(job notifyJob) {
 	select {
 	case q.ch <- job:
 	default:
-		q.record(job.rowIDs, "notify queue full", false)
+		if job.run == nil {
+			q.record(job.rowIDs, "notify queue full", false)
+		} // durable work is picked up by the next sweep
 	}
 }
 
 // deliver 发送 + 有界重试（指数退避 + 抖动），结果写回实例。
 func (q *notifyQueue) deliver(ctx context.Context, job notifyJob) {
+	if job.run != nil {
+		job.run(ctx)
+		return
+	}
 	var lastErr error
 	for attempt := 0; attempt < q.attempts; attempt++ {
 		if attempt > 0 {
@@ -176,6 +183,10 @@ func (s *Service) queueRecord(rowIDs []uint64, sendErr string, ok bool) {
 // （异步关闭时同步直发），成功后逐条记 notified_at。
 func (s *Service) flushAggregatedAlerts(ctx context.Context, fired []*model.AlertInstance) {
 	if len(fired) == 0 {
+		return
+	}
+	if s.notify == nil {
+		s.planNotifications(ctx, fired, nil)
 		return
 	}
 	byRule := map[uint64][]*model.AlertInstance{}

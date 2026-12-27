@@ -131,6 +131,7 @@ func (r *AgentRepository) Delete(ctx context.Context, id uint64) error {
 			&model.InstanceDisk{},
 			&model.InstancePCIDevice{},
 			&model.InstancePluginData{},
+			&model.EdgePlanRun{},
 			&model.VulnerabilityFinding{},
 			&model.AgentCertificate{},
 		} {
