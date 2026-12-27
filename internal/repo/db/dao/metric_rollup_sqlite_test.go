@@ -208,3 +208,56 @@ func TestRollupPurgeBeforeDeletesOnlyExpiredStep(t *testing.T) {
 		}
 	}
 }
+
+// A second worker can arrive after partial cleanup. Its cursor and rollup
+// must not undo a newer pass. The same exercise also runs on MySQL.
+func checkRollupRepair(t *testing.T, repo *MetricRepository) {
+	t.Helper()
+	ctx := t.Context()
+	const hour int64 = 1800086400
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert := func(value int) {
+		stamp := time.Unix(hour+int64(value), 0).UTC()
+		must(repo.db.Exec("INSERT INTO metric_samples(agent_id, metric, value, ts, ts_unix) VALUES (?, ?, ?, ?, ?)", 9, "late_count", value, stamp, stamp.Unix()).Error)
+	}
+	insert(3)
+	through, err := repo.LastSampleID(ctx)
+	must(err)
+	must(repo.RepairRollupHour(ctx, hour, 3600))
+	insert(7)
+	must(repo.RepairRollupHour(ctx, hour, 3600))
+	check := func() {
+		var row model.MetricRollup
+		must(repo.db.Where("agent_id=? AND metric=? AND step_sec=? AND bucket=?", 9, "late_count", 3600, hour).First(&row).Error)
+		if row.Cnt != 2 || row.Sum != 10 || row.Min != 3 || row.Max != 7 || row.Avg != 5 {
+			t.Fatalf("partial or duplicated rollup: %+v", row)
+		}
+	}
+	check()
+	must(repo.StoreRollupRange(ctx, hour+3600, hour+7200, 3600))
+	if _, err := repo.DeleteSamplesThrough(ctx, time.Unix(hour+3600, 0).UTC(), 5000, through); err != nil {
+		t.Fatal(err)
+	}
+	var left int64
+	must(repo.db.Model(&model.MetricSample{}).Where("metric = ?", "late_count").Count(&left).Error)
+	if left != 1 {
+		t.Fatalf("new arrival was included in old deletion set: %d", left)
+	}
+	must(repo.RepairRollupHour(ctx, hour, 3600))
+	must(repo.StoreRollupRange(ctx, hour, hour+3600, 3600))
+	check()
+	pos, err := repo.RollupStateGet(ctx, 3600)
+	if err != nil || pos == nil || pos.LastBucket != hour+3600 {
+		t.Fatalf("stale worker moved cursor: %+v err=%v", pos, err)
+	}
+}
+
+func TestRollupRepairNeverShrinksHistoricalBuckets(t *testing.T) {
+	_, repo := newRollupTestDB(t)
+	checkRollupRepair(t, repo)
+}

@@ -50,7 +50,7 @@ func TestRetentionUpgradeProfile(t *testing.T) {
 	}
 	result := map[string]any{"before": capacity(), "storage": "sqlite", "raw_hours": 48, "hard_hours": 720}
 	const rows = 100000
-	now := time.Now().UTC().Truncate(5 * time.Minute)
+	now := time.Now().UTC().Truncate(time.Hour)
 	// Four non-overlapping cohorts on either side of the two cutoffs.
 	started := time.Now()
 	for k, age := range []int{72, 50, 47, 1} {
@@ -58,7 +58,7 @@ func TestRetentionUpgradeProfile(t *testing.T) {
 			part := make([]model.MetricSample, 250)
 			for j := range part {
 				n := batch + j
-				ts := now.Add(-time.Duration(age)*time.Hour - time.Duration(n/32)*time.Second)
+				ts := now.Add(-time.Duration(age)*time.Hour - time.Duration(n/32+1)*time.Second)
 				part[j] = model.MetricSample{AgentID: uint64(1 + n%8), Metric: "container_cpu_throttled", Tags: fmt.Sprintf("container_id=canary-%02d", n%32), TS: ts, TSUnix: ts.Unix(), Value: float64(k*10 + n%7)}
 			}
 			check(conn.Create(&part).Error)
@@ -71,27 +71,35 @@ func TestRetentionUpgradeProfile(t *testing.T) {
 	check(db.Migrate())
 	check(db.VerifySchema())
 	result["rerun_schema_ms"] = time.Since(started).Milliseconds()
-	if n, held := svc.retentionCutoff(ctx, now, 720); held || !n.Equal(now.Add(-720*time.Hour)) {
+	if n, held := svc.retentionCutoff(ctx, now, 720); !held || !n.Equal(now.Add(-720*time.Hour)) {
 		t.Fatal("missing cursor shortened retention")
 	}
 	started = time.Now()
 	// Publish actual rollups before advancing the watermark. Simulate a
 	// lagging cursor first, followed by the same worker catching up.
-	check(svc.metrics.StoreRollupRange(ctx, now.Add(-73*time.Hour).Unix(), now.Unix(), 300))
+	for range 12 {
+		for _, step := range rollupStepsArr {
+			check(svc.rollupAt(ctx, step, now.Unix()))
+		}
+	}
 	result["rollup_ms"] = time.Since(started).Milliseconds()
 	if n := measure("select sum(cnt) from metric_rollups where step_sec=300"); n != rows {
 		t.Fatalf("rollup input count %d", n)
 	}
+	if n := measure("select sum(cnt) from metric_rollups where step_sec=3600"); n != rows {
+		t.Fatalf("hourly rollup input count %d", n)
+	}
 	result["ready"] = capacity()
 	for idx, age := range []time.Duration{60 * time.Hour, 10 * time.Minute} {
 		setRollupCursor(t, svc, ctx, age)
-		cutoff, held := svc.retentionCutoff(ctx, now, 720)
+		plan := svc.retentionPlan(ctx, now, 720)
+		held := len(plan.waiting) > 0
 		if held != (idx == 0) {
 			t.Fatalf("bad guard state %t", held)
 		}
 		start := time.Now()
-		count, err := svc.PurgeBefore(ctx, cutoff)
-		svc.recordPurge(start, cutoff, count, held, err)
+		count, err := svc.purgeScheduled(ctx, plan)
+		svc.recordPurge(start, plan, count, err)
 		check(err)
 		if count != rows/4 || svc.StoreStatus(false).Last != nil {
 			t.Fatalf("wrong count or leaked stats: %d", count)
@@ -116,6 +124,10 @@ func TestRetentionUpgradeProfile(t *testing.T) {
 	}
 	result["surviving_rows"] = rows / 2
 	result["rolled_up_rows"] = rows
+	result["hourly_rows"] = measure("select sum(cnt) from metric_rollups where step_sec=3600")
+	if result["hourly_rows"] != int64(rows) {
+		t.Fatal("lost hourly rollups")
+	}
 	result["repeat_removed"] = count
 	data, err := json.Marshal(result)
 	check(err)

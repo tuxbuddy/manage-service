@@ -490,7 +490,7 @@ func (s *Service) PurgeBefore(ctx context.Context, cutoff time.Time) (int64, err
 		}
 		return 0, nil
 	}
-	return s.purgeRawBatched(ctx, cutoff)
+	return s.purgeRawBatched(ctx, cutoff, deleteSamplesBatch)
 }
 
 // 原始样本分批清理的节流参数。SQLite 单写者：一批 DELETE 持写锁期间其余写入
@@ -553,7 +553,9 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 // purgeRawBatched 分批删除过期原始样本（防 SQLite 长锁/长事务）：
 // 先按覆盖索引取主键再按主键删，直至删净；批量随单批耗时自适应，批间让出写锁。
 // 撞锁时退避后重试同一批并减半批量，连续撞锁达到上限才放弃本轮（下个周期接着清）。
-func (s *Service) purgeRawBatched(ctx context.Context, cutoff time.Time) (int64, error) {
+type sampleDeleter func(context.Context, *Service, time.Time, int) (int64, error)
+
+func (s *Service) purgeRawBatched(ctx context.Context, cutoff time.Time, drop sampleDeleter) (int64, error) {
 	total := int64(0)
 	batch := purgeBatchSize
 	// ceiling 本轮批量上限：某个批量被判定过慢后，本轮不再长回去。否则会在
@@ -562,7 +564,7 @@ func (s *Service) purgeRawBatched(ctx context.Context, cutoff time.Time) (int64,
 	busy := 0
 	for {
 		start := time.Now()
-		removed, err := deleteSamplesBatch(ctx, s, cutoff, batch)
+		removed, err := drop(ctx, s, cutoff, batch)
 		elapsed := time.Since(start)
 		if err != nil {
 			if !isBusyLockErr(err) {
@@ -635,14 +637,15 @@ func (s *Service) RunRetention(ctx context.Context, retentionHours int, logger i
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			cutoff, heldBack := s.retentionCutoff(ctx, time.Now().UTC(), retentionHours)
+			plan := s.retentionPlan(ctx, time.Now().UTC(), retentionHours)
+			cutoff, heldBack := plan.cutoff, len(plan.waiting) > 0
 			if heldBack {
 				logger.Warn("metric retention purge held back by rollup cursor",
-					"cutoff", cutoff.Format(time.RFC3339))
+					"cutoff", cutoff.Format(time.RFC3339), "waiting_for_steps", plan.waiting)
 			}
 			started := time.Now()
-			purged, err := s.PurgeBefore(ctx, cutoff)
-			s.recordPurge(started, cutoff, purged, heldBack, err)
+			purged, err := s.purgeScheduled(ctx, plan)
+			s.recordPurge(started, plan, purged, err)
 			if err != nil {
 				logger.Warn("metric retention purge failed", "error", err, "rows", purged)
 				continue
@@ -655,34 +658,74 @@ func (s *Service) RunRetention(ctx context.Context, retentionHours int, logger i
 	}
 }
 
-// retentionCutoff 返回本轮原始样本清理的时间截止点（早于它的样本删除），
-// heldBack 表示截止点因 rollup 游标落后而被压后（游标之前的桶才已汇总）。
-//
-//   - retention_hours 与 raw_retention_hours 取更短的窗口（截止点更晚）：分层开启时
-//     原始样本只保留 raw_retention_hours，更早的数据由 metric_rollups 承载（5m 层
-//     7 天、1h 层跟随 retention_hours）。此前周期清理只按 retention_hours 删，
-//     README / CHANGELOG 宣称的「原始样本 48h 短保留」实际没有生效，关系库里的
-//     原始层比设计多留数倍；分层禁用（raw_retention_hours <= 0）时只剩硬保留窗口。
-//   - 再被 5m rollup 游标压住：游标卡住（rollup 持续失败）时清理停在游标处，宁可
-//     多留原始样本也不删掉还没有汇总的数据。游标读不到时同样不缩短窗口。
-func (s *Service) retentionCutoff(ctx context.Context, now time.Time, retentionHours int) (time.Time, bool) {
-	cutoff := now.Add(-time.Duration(retentionHours) * time.Hour)
+type retentionPlan struct {
+	cutoff          time.Time
+	hard            time.Time
+	fiveMinuteStart time.Time
+	waiting         []int
+}
+
+// A recent 5m cursor says nothing about the hourly worker. Missing or
+// unreadable progress on either layer permits only the full retention TTL.
+func (s *Service) retentionPlan(ctx context.Context, now time.Time, hours int) retentionPlan {
+	hard := now.Add(-time.Duration(hours) * time.Hour)
+	plan := retentionPlan{cutoff: hard, hard: hard, fiveMinuteStart: now.Add(-time.Duration(rollup5mRetentionHours) * time.Hour)}
 	raw := rawRetentionSeconds()
-	if raw <= 0 {
-		return cutoff, false
+	target := now.Add(-time.Duration(raw) * time.Second)
+	if raw <= 0 || !target.After(hard) {
+		return plan
 	}
-	state, err := s.metrics.RollupStateGet(ctx, 300)
-	if err != nil || state == nil || state.LastBucket <= 0 {
-		return cutoff, false
+	plan.cutoff = target
+	for _, step := range rollupStepsArr {
+		state, err := s.metrics.RollupStateGet(ctx, step)
+		boundary := hard
+		if err == nil && state != nil && state.LastBucket > 0 {
+			boundary = time.Unix(state.LastBucket, 0).UTC()
+		}
+		if boundary.Before(target) {
+			plan.waiting = append(plan.waiting, step)
+			if boundary.Before(plan.cutoff) {
+				plan.cutoff = boundary
+			}
+		}
 	}
-	if rawCutoff := now.Add(-time.Duration(raw) * time.Second); rawCutoff.After(cutoff) {
-		cutoff = rawCutoff
+	return plan
+}
+
+// purgeScheduled verifies still-retained history before shortening the TTL.
+// Do not advance either cursor or change the semantics of manual deletion.
+// A failed repair leaves raw samples available for the next attempt.
+func (s *Service) purgeScheduled(ctx context.Context, plan retentionPlan) (int64, error) {
+	if !plan.cutoff.After(plan.hard) {
+		return s.PurgeBefore(ctx, plan.cutoff)
 	}
-	// 游标是最后一个已汇总桶的起点：早于它的样本必然已进 rollup。
-	if watermark := time.Unix(state.LastBucket, 0).UTC(); watermark.Before(cutoff) {
-		return watermark, true
+	through, err := s.metrics.LastSampleID(ctx)
+	if err != nil || through == 0 {
+		return 0, err
 	}
-	return cutoff, false
+	for _, step := range rollupStepsArr {
+		from := plan.hard
+		if step == 300 {
+			from = plan.fiveMinuteStart
+		}
+		for from.Before(plan.cutoff) {
+			first, err := s.metrics.FirstSampleSince(ctx, from)
+			if err != nil {
+				return 0, err
+			}
+			if first.IsZero() || !first.Before(plan.cutoff) {
+				break
+			}
+			hour := first.UTC().Truncate(time.Hour)
+			if err := s.metrics.RepairRollupHour(ctx, hour.Unix(), step); err != nil {
+				return 0, err
+			}
+			from = hour.Add(time.Hour)
+		}
+	}
+	return s.purgeRawBatched(ctx, plan.cutoff, func(ctx context.Context, s *Service, t time.Time, n int) (int64, error) {
+		return s.metrics.DeleteSamplesThrough(ctx, t, n, through)
+	})
 }
 
 func encodeTags(tags map[string]string) string {

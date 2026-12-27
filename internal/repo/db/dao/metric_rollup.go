@@ -56,17 +56,30 @@ func (r *MetricRepository) StoreRollupRange(ctx context.Context, start, end int6
 		}
 		return nil
 	}
-	rows, err := r.AggregateRawBucketRange(ctx, start, end, width)
-	if err != nil {
-		return err
+	// Bound memory on initial catch-up. A long window can otherwise expand
+	// to 240 complete snapshots of every active metric on every node.
+	for start < end {
+		next := min(end, start+12*width)
+		rows, err := r.AggregateRawBucketRange(ctx, start, next, width)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			row.StepSec = step
+		}
+		for len(rows) > 0 {
+			n := min(len(rows), 900)
+			if err := r.UpsertRollups(ctx, rows[:n]); err != nil {
+				return err
+			}
+			rows = rows[n:]
+		}
+		if err := r.advanceRollup(ctx, step, next-width); err != nil {
+			return err
+		}
+		start = next
 	}
-	for _, row := range rows {
-		row.StepSec = step
-	}
-	if err := r.UpsertRollups(ctx, rows); err != nil {
-		return err
-	}
-	return r.RollupStateSet(ctx, step, end-width)
+	return nil
 }
 
 func (r *MetricRepository) storeMySQLRollups(ctx context.Context, start, end int64, step int) error {
@@ -78,7 +91,13 @@ func (r *MetricRepository) storeMySQLRollups(ctx context.Context, start, end int
 			(agent_id, metric, step_sec, bucket, avg, min, max, sum, cnt, updated_at)
 			SELECT b.agent_id, b.metric, ?, b.bucket, b.avg, b.min, b.max, b.sum, b.cnt, ?
 			FROM (?) AS b
-			ON DUPLICATE KEY UPDATE avg=b.avg, min=b.min, max=b.max, sum=b.sum, cnt=b.cnt, updated_at=?`,
+			ON DUPLICATE KEY UPDATE
+                avg=IF(b.cnt>=metric_rollups.cnt,b.avg,metric_rollups.avg),
+                min=IF(b.cnt>=metric_rollups.cnt,b.min,metric_rollups.min),
+                max=IF(b.cnt>=metric_rollups.cnt,b.max,metric_rollups.max),
+                sum=IF(b.cnt>=metric_rollups.cnt,b.sum,metric_rollups.sum),
+                updated_at=IF(b.cnt>=metric_rollups.cnt,?,metric_rollups.updated_at),
+                cnt=GREATEST(b.cnt,metric_rollups.cnt)`,
 			step, now, agg, now).Error
 		if err != nil {
 			return err
@@ -105,8 +124,21 @@ func (r *MetricRepository) UpsertRollups(ctx context.Context, rows []*model.Metr
 		batch[i].ID = 0
 		batch[i].UpdatedAt = now
 	}
-	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
+	columns := []string{"avg", "min", "max", "sum", "updated_at", "cnt"}
+	onConflict := clause.OnConflict{
 		Columns:   []clause.Column{{Name: "agent_id"}, {Name: "metric"}, {Name: "step_sec"}, {Name: "bucket"}},
-		DoUpdates: clause.AssignmentColumns([]string{"avg", "min", "max", "sum", "cnt", "updated_at"}),
-	}).CreateInBatches(batch, 90).Error
+		DoUpdates: clause.AssignmentColumns(columns),
+	}
+	// A worker retry can start after another replica began deleting raw
+	// rows. A partial replay must not shrink the completed snapshot.
+	if r.db.Name() == "mysql" {
+		// MySQL evaluates assignments left to right. Compare cnt before
+		// assigning it, including when a second replica already wrote.
+		for i, col := range columns {
+			onConflict.DoUpdates[i].Value = gorm.Expr("IF(VALUES(cnt)>=cnt,VALUES(" + col + ")," + col + ")")
+		}
+	} else {
+		onConflict.Where = clause.Where{Exprs: []clause.Expression{gorm.Expr("excluded.cnt >= metric_rollups.cnt")}}
+	}
+	return r.db.WithContext(ctx).Clauses(onConflict).CreateInBatches(batch, 90).Error
 }

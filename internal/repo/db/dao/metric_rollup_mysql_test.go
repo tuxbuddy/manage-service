@@ -91,6 +91,10 @@ func TestRollupMySQLBuckets(t *testing.T) {
 		if err := conn.Model(&model.MetricRollup{}).Where("step_sec = ? AND bucket = ?", 300, start+600).Count(&count).Error; err != nil || count != 0 {
 			t.Fatalf("uncommitted snapshot persisted: count=%d, err=%v", count, err)
 		}
+		if err := conn.Exec("ALTER TABLE metric_rollup_states RENAME COLUMN absent TO last_bucket").Error; err != nil {
+			return err
+		}
+		checkRollupRepair(t, repo)
 		return nil
 	})
 	if err != nil {

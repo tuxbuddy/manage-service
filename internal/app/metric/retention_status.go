@@ -8,12 +8,13 @@ import (
 )
 
 type RetentionRun struct {
-	EndedAt    time.Time `json:"ended_at"`
-	Cutoff     time.Time `json:"cutoff"`
-	DurationMS int64     `json:"duration_ms"`
-	Purged     int64     `json:"purged"`
-	HeldBack   bool      `json:"held_back"`
-	Failed     bool      `json:"failed"`
+	EndedAt         time.Time `json:"ended_at"`
+	Cutoff          time.Time `json:"cutoff"`
+	DurationMS      int64     `json:"duration_ms"`
+	Purged          int64     `json:"purged"`
+	HeldBack        bool      `json:"held_back"`
+	WaitingForSteps []int     `json:"waiting_for_steps,omitempty"`
+	Failed          bool      `json:"failed"`
 }
 type StoreStatus struct {
 	Storage        string        `json:"storage"`
@@ -60,6 +61,6 @@ func (s *Service) StoreStatus(admin bool) StoreStatus {
 	return v
 }
 
-func (s *Service) recordPurge(start, cutoff time.Time, n int64, held bool, err error) {
-	latestPurge.Store(&RetentionRun{EndedAt: time.Now().UTC(), DurationMS: time.Since(start).Milliseconds(), Cutoff: cutoff, Purged: n, HeldBack: held, Failed: err != nil})
+func (s *Service) recordPurge(start time.Time, plan retentionPlan, n int64, err error) {
+	latestPurge.Store(&RetentionRun{EndedAt: time.Now().UTC(), DurationMS: time.Since(start).Milliseconds(), Cutoff: plan.cutoff, Purged: n, HeldBack: len(plan.waiting) > 0, WaitingForSteps: plan.waiting, Failed: err != nil})
 }
