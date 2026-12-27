@@ -660,3 +660,94 @@ func TestDutyGroupedRetryKeepsEveryIDWithoutFirstTarget(t *testing.T) {
 		t.Error("project combined")
 	}
 }
+
+func TestDutyQueuePreviewsBeforeClaimAcrossPages(t *testing.T) {
+	s, _, _, admin, p, n, clock := setup(t)
+	ctx := t.Context()
+	start := s.now()
+	a := dutyAlert(t, s, n, "container_cpu_throttled")
+	noDutyError(t, db.GetDB().Model(a).Updates(map[string]any{"target_label": "container_id", "target_value": "orders-1", "detail_json": "private payload"}).Error)
+	foreign := *n
+	foreign.ProjectID++
+	dutyAlert(t, s, &foreign, "foreign-project")
+	other := *n
+	other.AgentUUID = "different-uuid"
+	dutyAlert(t, s, &other, "wrong-uuid")
+	other = *n
+	other.ID++
+	dutyAlert(t, s, &other, "wrong-node")
+	closed := dutyAlert(t, s, n, "already-closed")
+	_, err := s.Act(ctx, admin, p.ID, closed.IncidentID, DutyAction{Action: "close", Version: 1, Note: "recorded"})
+	noDutyError(t, err)
+	(*clock)(start.Add(10 * time.Minute))
+	b := dutyAlert(t, s, n, "disk_util")
+	(*clock)(start.Add(10*time.Minute + time.Second))
+	dutyAlert(t, s, n, "too-late")
+	(*clock)(start.Add(25 * time.Minute))
+	claimed, err := s.Act(ctx, admin, p.ID, a.IncidentID, DutyAction{Action: "claim", Version: 1})
+	noDutyError(t, err)
+	rows, total, err := s.ListIncidents(ctx, admin, p.ID, "mine", 1, 1)
+	noDutyError(t, err)
+	if total != 1 || len(rows) != 1 || rows[0].ID != a.IncidentID || rows[0].Preview == nil {
+		t.Fatalf("missing queue row %+v", rows)
+	}
+	v := rows[0].Preview
+	if v.AlertCount != 1 || v.ActiveCount != 1 || v.TargetLabel != "container_id" || v.TargetValue != "orders-1" || v.AlertID != a.ID || !v.FiredAt.Equal(start) || v.More || len(v.Peers) != 1 || v.Peers[0].IncidentID != b.IncidentID || v.Peers[0].AlertID != b.ID {
+		t.Fatalf("incorrect cross-page preview %+v", v)
+	}
+	raw, err := json.Marshal(rows)
+	noDutyError(t, err)
+	for _, hidden := range []string{"private", "original", "different-uuid", "foreign-project", "too-late", "resource_id", "evidence_json", "already-closed"} {
+		if strings.Contains(string(raw), hidden) {
+			t.Fatalf("unexpected preview data %q", hidden)
+		}
+	}
+	_, _, err = s.ListIncidents(ctx, dutyUser(t, 0, "noaccess"), p.ID, "open", 1, 1)
+	mustBeDenied(t, err)
+	_, err = s.Act(ctx, admin, p.ID, a.IncidentID, DutyAction{Action: "merge", Version: claimed.Version, RelatedID: b.IncidentID, RelatedVersion: 1, Note: "compare"})
+	noDutyError(t, err)
+	noDutyError(t, db.GetDB().Model(b).UpdateColumn("state", model.AlertStateResolved).Error)
+	rows, _, err = s.ListIncidents(ctx, admin, p.ID, "mine", 1, 1)
+	noDutyError(t, err)
+	v = rows[0].Preview
+	if v == nil || v.AlertCount != 2 || v.ActiveCount != 1 || v.AlertID != b.ID || v.State != model.AlertStateResolved {
+		t.Fatalf("group must show both total and active alerts %+v", v)
+	}
+	noDutyError(t, db.GetDB().Where("incident_id=?", a.IncidentID).Delete(&model.AlertInstance{}).Error)
+	rows, _, err = s.ListIncidents(ctx, admin, p.ID, "mine", 1, 1)
+	noDutyError(t, err)
+	if len(rows) != 1 || rows[0].Preview != nil {
+		t.Fatal("retained case should have no live preview")
+	}
+}
+
+func TestDutyQueuePreviewLimitsPerIncident(t *testing.T) {
+	s, _, _, admin, p, n, _ := setup(t)
+	ctx := t.Context()
+	for j := 0; j < 101; j++ {
+		dutyAlert(t, s, n, fmt.Sprintf("symptom-%03d", j))
+	}
+	rows, total, err := s.ListIncidents(ctx, admin, p.ID, "open", 1, 100)
+	noDutyError(t, err)
+	if total != 101 || len(rows) != 100 {
+		t.Fatal(total, len(rows))
+	}
+	for _, row := range rows {
+		v := row.Preview
+		if v == nil || !v.More || len(v.Peers) != 3 {
+			t.Fatalf("preview is not independently bounded: %+v", v)
+		}
+		seen := map[uint64]bool{row.ID: true}
+		for _, peer := range v.Peers {
+			if seen[peer.IncidentID] {
+				t.Fatal("duplicate/self candidate")
+			}
+			seen[peer.IncidentID] = true
+		}
+	}
+	tail, total, err := s.ListIncidents(ctx, admin, p.ID, "open", 2, 100)
+	noDutyError(t, err)
+	if total != 101 || len(tail) != 1 || tail[0].Preview.Peers[0].IncidentID != rows[0].ID {
+		t.Fatal("end of queue lost preceding-page candidate")
+	}
+}

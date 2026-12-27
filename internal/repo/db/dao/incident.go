@@ -188,13 +188,13 @@ func (r *AlertRepository) IncidentEvents(ctx context.Context, project, id, befor
 // Candidates are limited to the same concrete node. A coincidence in time
 // without a shared resource is not sufficient evidence of a relationship.
 func (r *AlertRepository) Candidates(ctx context.Context, ref *model.AlertInstance) ([]model.AlertInstance, error) {
-	if ref.ResourceID == "" {
+	if ref.AgentID == 0 || ref.ResourceID == "" || ref.FiredAt.IsZero() {
 		return []model.AlertInstance{}, nil
 	}
 	var rows []model.AlertInstance
 	q := r.db.WithContext(ctx).Omit("DetailJSON", "EvidenceJSON").
 		Where("project_id = ? AND agent_id = ? AND resource_id = ? AND id <> ?", ref.ProjectID, ref.AgentID, ref.ResourceID, ref.ID).
-		Where("fired_at BETWEEN ? AND ?", ref.FiredAt.Add(-10*time.Minute), ref.FiredAt.Add(10*time.Minute))
+		Where("fired_at BETWEEN ? AND ?", ref.FiredAt.Add(-candidateWindow), ref.FiredAt.Add(candidateWindow))
 	if ref.IncidentID != 0 {
 		q = q.Where("incident_id <> ?", ref.IncidentID)
 	}

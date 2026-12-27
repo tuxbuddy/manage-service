@@ -112,7 +112,12 @@ func (s *Service) Adopt(ctx context.Context, u *model.User, alertID uint64) (*mo
 	return i, dutyError(err)
 }
 
-func (s *Service) ListIncidents(ctx context.Context, u *model.User, project uint64, status string, page, size int) ([]model.Incident, int64, error) {
+type IncidentListItem struct {
+	model.Incident
+	Preview *dao.IncidentPreview `json:"preview"`
+}
+
+func (s *Service) ListIncidents(ctx context.Context, u *model.User, project uint64, status string, page, size int) ([]IncidentListItem, int64, error) {
 	if _, err := s.dutyAccess(ctx, u, project); err != nil {
 		return nil, 0, err
 	}
@@ -128,7 +133,18 @@ func (s *Service) ListIncidents(ctx context.Context, u *model.User, project uint
 		return nil, 0, apperrors.BadRequest("invalid page")
 	}
 	items, total, err := s.rules.Incidents(ctx, project, u.ID, status, size, (page-1)*size)
-	return items, total, dutyError(err)
+	if err != nil {
+		return nil, 0, dutyError(err)
+	}
+	previews, err := s.rules.IncidentPreviews(ctx, project, items)
+	if err != nil {
+		return nil, 0, dutyError(err)
+	}
+	out := make([]IncidentListItem, len(items))
+	for j := range items {
+		out[j] = IncidentListItem{Incident: items[j], Preview: previews[items[j].ID]}
+	}
+	return out, total, nil
 }
 
 func (s *Service) GetIncident(ctx context.Context, u *model.User, project, id, ref, before uint64) (*IncidentView, error) {
