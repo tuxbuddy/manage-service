@@ -52,23 +52,82 @@ func (r *AlertRepository) DueDeliveries(ctx context.Context, now time.Time, aler
 	return rows, err
 }
 
+// An in-flight status must finish or expire before another status for the
+// same destination and case starts. The lock exists only while reserving a
+// lease. No database connection is held during HTTP. SQLite starts an
+// immediate write transaction instead of using FOR UPDATE.
+func statusChannelBusy(tx *gorm.DB, row *model.AlertDelivery, now time.Time) (bool, error) {
+	query := tx.Model(&model.AlertDelivery{}).
+		Where("project_id = ? AND channel_id = ? AND status_only = ? AND status = ? AND next_at > ? AND id <> ?",
+			row.ProjectID, row.ChannelID, true, "sending", now, row.ID)
+	lock := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id")
+	var locked *gorm.DB
+	if row.IncidentID != 0 {
+		locked = lock.Where("project_id = ? AND id = ?", row.ProjectID, row.IncidentID).Find(&model.Incident{})
+		query = query.Where("incident_id = ?", row.IncidentID)
+	} else {
+		locked = lock.Where("project_id = ? AND id = ?", row.ProjectID, row.AlertID).Find(&model.AlertInstance{})
+		query = query.Where("alert_id = ?", row.AlertID)
+	}
+	if locked.Error != nil {
+		return false, locked.Error
+	}
+	var other []uint64
+	err := query.Limit(1).Pluck("id", &other).Error
+	return len(other) > 0, err
+}
+
 // A lease outlives a channel's bounded send timeout. An interrupted process
 // can be taken over, while a late result is fenced by the attempt number.
 func (r *AlertRepository) ClaimDelivery(ctx context.Context, row *model.AlertDelivery, now time.Time) (bool, error) {
-	lease := now.Add(2 * time.Minute)
-	res := r.db.WithContext(ctx).Model(&model.AlertDelivery{}).
-		Where("id = ? AND status = ? AND attempts = ? AND next_at <= ?", row.ID, row.Status, row.Attempts, now).
-		UpdateColumns(map[string]any{"status": "sending", "attempts": row.Attempts + 1, "next_at": lease, "updated_at": now})
-	if res.Error != nil || res.RowsAffected != 1 {
-		return false, res.Error
+	db := r.db.WithContext(ctx)
+	claimed := false
+	take := func(tx *gorm.DB) error {
+		if row.StatusOnly {
+			if busy, err := statusChannelBusy(tx, row, now); err != nil || busy {
+				return err
+			}
+		}
+		res := tx.Model(&model.AlertDelivery{}).
+			Where("id = ? AND status = ? AND attempts = ? AND next_at <= ?", row.ID, row.Status, row.Attempts, now).
+			UpdateColumns(map[string]any{"status": "sending", "attempts": row.Attempts + 1, "next_at": now.Add(2 * time.Minute), "updated_at": now})
+		claimed = res.RowsAffected == 1
+		return res.Error
+	}
+	var err error
+	if row.StatusOnly {
+		err = db.Transaction(take)
+	} else {
+		err = take(db)
+	}
+	if err != nil || !claimed {
+		return false, err
 	}
 	row.Attempts++
 	return true, nil
 }
 
+// NewerDutyRoute uses the transaction's event ID, not wall time or the case
+// version. Notes, edits to the handoff and unrelated member alerts never
+// invalidate a delivery. Reassigning to the same group is still a transition.
+func (r *AlertRepository) NewerDutyRoute(ctx context.Context, row *model.AlertDelivery, eventID uint64) (bool, error) {
+	var newer []uint64
+	err := r.db.WithContext(ctx).Model(&model.IncidentEvent{}).
+		Where("project_id = ? AND incident_id = ? AND id > ?", row.ProjectID, row.IncidentID, eventID).
+		Where("(action IN ? OR (alert_id = ? AND action IN ?))", dutyRouteActions, row.AlertID, []string{model.AlertStateResolved, model.AlertStateClosed}).
+		Limit(1).Pluck("id", &newer).Error
+	return len(newer) != 0, err
+}
+
 func (r *AlertRepository) EndDelivery(ctx context.Context, row *model.AlertDelivery, now time.Time) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		fields := map[string]any{"status": row.Status, "reason": row.Reason, "next_at": row.NextAt, "silence_id": row.SilenceID, "updated_at": now}
+		// A lease is fenced with the incremented attempt number even if the
+		// final route check prevented an outbound call. Do not count that
+		// reservation as a send in the finished receipt or retry budget.
+		if row.Status == "skipped" || row.Status == "silenced" || row.Status == "pending" {
+			fields["attempts"] = row.Attempts - 1
+		}
 		if row.NextAt == nil {
 			fields["payload_json"] = ""
 		}

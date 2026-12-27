@@ -337,10 +337,6 @@ func (s *Service) processDeliveries(ctx context.Context, alertIDs []uint64) erro
 			return err
 		}
 		for _, d := range groups[k] {
-			ch, mute, err := s.dispatchRoute(ctx, routes, d)
-			if err != nil {
-				return err
-			}
 			ok, err := s.rules.ClaimDelivery(ctx, d, s.now())
 			if err != nil {
 				return err
@@ -348,9 +344,26 @@ func (s *Service) processDeliveries(ctx context.Context, alertIDs []uint64) erro
 			if !ok {
 				continue
 			}
+			// Read the latest state after acquiring the lease. A different
+			// replica may have sent a newer update while we waited for it.
+			ch, mute, err := s.dispatchRoute(ctx, routes, d)
+			if err != nil {
+				// No HTTP call has been made for this group yet. Release
+				// the leases for a short retry on transient read failures.
+				for _, unsent := range append(claimed, d) {
+					again := s.now().Add(5 * time.Second)
+					unsent.Status, unsent.Reason, unsent.NextAt = "pending", "route_unavailable", &again
+					err = errors.Join(err, s.rules.EndDelivery(ctx, unsent, s.now()))
+				}
+				return err
+			}
 			switch {
 			case ch == nil:
-				err = s.finishDelivery(ctx, d, "skipped", "route_changed")
+				reason := "route_changed"
+				if d.Reason == "superseded" {
+					reason = d.Reason
+				}
+				err = s.finishDelivery(ctx, d, "skipped", reason)
 			case mute != 0:
 				d.SilenceID = mute
 				err = s.finishDelivery(ctx, d, "silenced", "maintenance")
@@ -554,6 +567,42 @@ func (s *Service) dispatchRoute(ctx context.Context, r *routeSet, d *model.Alert
 		}
 		if i.Status == "merged" || effectiveGroup(i, r.policy) != d.GroupName {
 			return nil, 0, nil
+		}
+		if raw, change := strings.CutPrefix(d.EventKey, "change-"); change {
+			eventID, err := strconv.ParseUint(raw, 10, 64)
+			if err != nil || eventID == 0 {
+				return nil, 0, nil
+			}
+			newer, err := s.rules.NewerDutyRoute(ctx, d, eventID)
+			if err != nil {
+				return nil, 0, err
+			}
+			if newer {
+				d.Reason = "superseded"
+				return nil, 0, nil
+			}
+		}
+		// A terminal signal may need to reach a receiver even after the
+		// human case was closed or reopened. Retain the signal's identity
+		// and timing, but never re-emit an outdated incident disposition.
+		if d.Event == model.AlertStateClosed || d.Event == model.AlertStateResolved {
+			if d.Event != a.State {
+				d.Reason = "superseded"
+				return nil, 0, nil
+			}
+			var fields map[string]json.RawMessage
+			if json.Unmarshal([]byte(d.PayloadJSON), &fields) != nil || fields == nil {
+				return nil, 0, nil
+			}
+			fields["incident_status"], _ = json.Marshal(i.Status)
+			if !d.StatusOnly {
+				fields["owner_id"], _ = json.Marshal(i.OwnerID)
+			}
+			raw, err := json.Marshal(fields)
+			if err != nil {
+				return nil, 0, err
+			}
+			d.PayloadJSON = string(raw)
 		}
 		if i.Status == "closed" && d.Event != "close" && d.Event != "closed" && d.Event != "resolved" || i.Status == "open" && d.Event == "close" {
 			return nil, 0, nil

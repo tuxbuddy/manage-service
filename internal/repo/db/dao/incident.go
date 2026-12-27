@@ -3,6 +3,7 @@ package dao
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -211,13 +212,14 @@ func reserveIncident(tx *gorm.DB, i *model.Incident) error {
 		Select("*").Omit("id", "project_id", "created_at").Updates(i))
 }
 
+var dutyRouteActions = []string{"claim", "assign", "transfer", "escalate", "reopen", "close"}
+
 func (r *AlertRepository) UpdateIncident(ctx context.Context, i *model.Incident, e *model.IncidentEvent) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := reserveIncident(tx, i); err != nil {
 			return err
 		}
-		switch e.Action {
-		case "claim", "assign", "transfer", "escalate", "reopen", "close":
+		if slices.Contains(dutyRouteActions, e.Action) {
 			retry := e.CreatedAt.Add(30 * time.Second)
 			e.RouteAt = &retry
 		}
