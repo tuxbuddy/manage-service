@@ -33,6 +33,7 @@ import (
 const DiscoveryName = "manage-service-rpc"
 
 type options struct {
+	limit   int
 	nns     *nnsclient.ServiceClient
 	address string
 	timeout time.Duration
@@ -65,6 +66,19 @@ func WithAddress(addr string) Option {
 			return tuxbuddy.ErrInvalidArgument
 		}
 		o.address = addr
+		return nil
+	}
+}
+
+// WithMaxInFlight bounds active RPCs, including key resolution, across a
+// standalone client or all views of a pool. Waiting uses the same timeout.
+// Pools default to 16, standalone clients retain the original unbounded setting.
+func WithMaxInFlight(n int) Option {
+	return func(o *options) error {
+		if n < 1 || n > 1024 || o.limit != 0 {
+			return tuxbuddy.ErrInvalidArgument
+		}
+		o.limit = n
 		return nil
 	}
 }
@@ -104,16 +118,20 @@ func WithAPIKeySource(s tuxbuddy.APIKeySource) Option {
 
 // Client is a concurrency-safe read client. Reuse it per upstream.
 type Client struct {
-	raw     manageservice.Client
-	keys    tuxbuddy.APIKeySource
-	timeout time.Duration
+	life      *lifecycle
+	projectID int64
+	raw       manageservice.Client
+	keys      tuxbuddy.APIKeySource
+	timeout   time.Duration
 }
 
 var _ tuxbuddy.Observer = (*Client)(nil)
 
 // NewClient requires explicit service discovery and credentials. TTHeader is
 // plaintext: use a trusted service mesh or a secure tunnel for network privacy.
-func NewClient(opts ...Option) (*Client, error) {
+func NewClient(opts ...Option) (*Client, error) { return newClient(false, opts...) }
+
+func newClient(pool bool, opts ...Option) (*Client, error) {
 	o := options{timeout: 6 * time.Second}
 	for _, f := range opts {
 		if f == nil {
@@ -123,7 +141,7 @@ func NewClient(opts ...Option) (*Client, error) {
 			return nil, err
 		}
 	}
-	if o.keys == nil {
+	if (!pool && o.keys == nil) || (pool && o.keys != nil) {
 		return nil, tuxbuddy.ErrCredential
 	}
 	var dial client.Option
@@ -140,13 +158,20 @@ func NewClient(opts ...Option) (*Client, error) {
 	config := []client.Option{dial, client.WithRPCTimeout(o.timeout),
 		client.WithConnectTimeout(min(time.Second, o.timeout)),
 		client.WithLoadBalancer(loadbalance.NewWeightedRoundRobinBalancer(), &lbcache.Options{Cacheable: false})}
-	config = append(config, kitexotel.NewTracingClientOptions()...)
+	config = append(config, client.WithSuite(kitexotel.NewClientTracingSuite()))
 	config = append(config, ekit.WithBizErrorBridge())
-	raw, err := manageservice.NewClient(DiscoveryName, config...)
+	raw, closer, err := manageservice.NewManagedClient(DiscoveryName, config...)
 	if err != nil {
 		return nil, tuxbuddy.ErrUnavailable
 	}
-	return &Client{raw: raw, keys: o.keys, timeout: o.timeout}, nil
+	life := &lifecycle{closer: closer}
+	if pool && o.limit == 0 {
+		o.limit = tuxbuddy.MaxConcurrency
+	}
+	if o.limit > 0 {
+		life.slots = make(chan struct{}, o.limit)
+	}
+	return &Client{raw: raw, keys: o.keys, timeout: o.timeout, life: life}, nil
 }
 
 // metadata strips inherited identities, then adds the Manage credential as
@@ -181,9 +206,29 @@ func metadata(ctx context.Context, key string) context.Context {
 func invoke[T any](ctx context.Context, c *Client, op string, fn func(context.Context, callopt.Option) (*T, error)) (*T, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
+	if c.life != nil {
+		if c.life.slots != nil {
+			select {
+			case c.life.slots <- struct{}{}:
+				defer func() { <-c.life.slots }()
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if c.life.isClosed() {
+			return nil, tuxbuddy.ErrUnavailable
+		}
+	}
 	key, err := c.keys.Load(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if c.life != nil {
+		c.life.mu.RLock()
+		defer c.life.mu.RUnlock()
+		if c.life.closed {
+			return nil, tuxbuddy.ErrUnavailable
+		}
 	}
 	deadline, _ := ctx.Deadline()
 	remaining := time.Until(deadline)
@@ -221,6 +266,9 @@ func invoke[T any](ctx context.Context, c *Client, op string, fn func(context.Co
 func (c *Client) ObserveAgents(ctx context.Context, q tuxbuddy.Query) (tuxbuddy.Snapshot, error) {
 	if err := q.Validate(); err != nil {
 		return tuxbuddy.Snapshot{}, err
+	}
+	if c.projectID != 0 && c.projectID != q.ProjectID {
+		return tuxbuddy.Snapshot{}, tuxbuddy.ErrForbidden
 	}
 	resp, err := invoke(ctx, c, "ObserveAgents", func(ctx context.Context, opt callopt.Option) (*gen.ObserveAgentsResp, error) {
 		return c.raw.ObserveAgents(ctx, &gen.ObserveAgentsReq{ProjectId: q.ProjectID, AgentIds: q.AgentIDs}, opt)

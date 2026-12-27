@@ -138,11 +138,11 @@ manage-service/
 
 ### Fuxi 和其他服务接入
 
-[独立 Go SDK 与流水线示例](sdk/README.md) 支持单项目批量主机预检、资产分页、仓库任务和已有命令的状态查询。SDK v0.1.0 对应服务端 v0.6.0。主机预检使用单独的 `agents:observe` 凭据。
+[独立 Go SDK 与流水线示例](sdk/README.md) 支持 Fuxi 跨项目分批预检、Ark 资产目录同步和 AI Agent 主机查询。SDK v0.2.0 对应服务端 v0.8.0。预检、资产、仓库和命令状态分别使用 `agents:observe`、`agents:read`、`repositories:read`、`commands:status` 项目凭据。
 
 ```bash
-go get github.com/tuxbuddy/manage-service/sdk/rpc@v0.1.0
-go install github.com/tuxbuddy/manage-service/sdk/cmd/tuxbuddy-preflight@v0.1.0
+go get github.com/tuxbuddy/manage-service/sdk/rpc@v0.2.0
+go install github.com/tuxbuddy/manage-service/sdk/cmd/tuxbuddy-preflight@v0.2.0
 ```
 
 已配置 `TUXBUDDY_URL`、`TUXBUDDY_API_KEY_FILE` 和 `FUXI_TARGET_ENV` 的外部流水线可以运行 `tuxbuddy-preflight -fuxi sdk/examples/fuxi.json -unit worker`。服务间调用复用 NNS 客户端，接入 `sdk/rpc` 和 `sdk/fuxi`。

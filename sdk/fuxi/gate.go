@@ -13,6 +13,7 @@ type Gate struct {
 	observer    tuxbuddy.Observer
 	environment string
 	projectID   int64
+	bindings    *Bindings
 }
 
 // NewGate accepts a Kitex client or a test double through the Observer interface.
@@ -21,6 +22,20 @@ func NewGate(observer tuxbuddy.Observer, environment string, projectID int64) (*
 		return nil, tuxbuddy.ErrInvalidArgument
 	}
 	return &Gate{observer: observer, environment: environment, projectID: projectID}, nil
+}
+
+// NewBoundGate requires runner-owned identity records for every selected host.
+// Plan input can add constraints but cannot weaken or override those records.
+func NewBoundGate(observer tuxbuddy.Observer, environment string, projectID int64, bindings *Bindings) (*Gate, error) {
+	g, err := NewGate(observer, environment, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if bindings == nil || bindings.environment != environment || len(bindings.projects[projectID]) == 0 {
+		return nil, tuxbuddy.ErrForbidden
+	}
+	g.bindings = bindings
+	return g, nil
 }
 
 // Check reads a delivery plan and samples its selected hosts in one call.
@@ -36,6 +51,12 @@ func (g *Gate) Check(ctx context.Context, r io.Reader, unit string) (tuxbuddy.Re
 	}
 	if h.Plan.ProjectID != g.projectID {
 		return tuxbuddy.Report{}, tuxbuddy.ErrForbidden
+	}
+	if g.bindings != nil {
+		h, err = g.bindings.Bind(h)
+		if err != nil {
+			return tuxbuddy.Report{}, err
+		}
 	}
 	return tuxbuddy.Preflight(ctx, g.observer, h.Plan)
 }
