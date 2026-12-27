@@ -3,6 +3,16 @@
 > 本文件由 `scripts/gen-changelog.sh` 从 git tag + 提交信息自动生成，请勿手工编辑。
 > 发版流程见 docs/RELEASE.md：`--new vX.Y.Z` 生成待发版段 → 提交 → 立刻打 tag。
 
+## [v0.9.0] - 2026-12-27
+
+### 修复
+
+- require fresh recovery evidence, scope verification and scan all rules (b8f2455)
+
+### 测试
+
+- synchronize the first retention tick and wait for shutdown (13bb453)
+
 ## [v0.8.2] - 2026-12-27
 
 ### 修复
