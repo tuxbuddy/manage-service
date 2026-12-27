@@ -1885,6 +1885,91 @@
         ],
         "type": "object"
       },
+      "internal.app.alert.IncidentListItem": {
+        "properties": {
+          "assignment_source": {
+            "type": "string"
+          },
+          "claim_by": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "closed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "escalated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "impact": {
+            "type": "string"
+          },
+          "merged_into": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "next_step": {
+            "type": "string"
+          },
+          "owner_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "owner_name": {
+            "type": "string"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/internal.repo.db.dao.IncidentPreview"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "status",
+          "version",
+          "title",
+          "impact",
+          "next_step",
+          "group_name",
+          "owner_id",
+          "owner_name",
+          "assignment_source",
+          "created_at",
+          "updated_at",
+          "preview"
+        ],
+        "type": "object"
+      },
       "internal.app.alert.RulePage": {
         "properties": {
           "coverage": {
@@ -6325,6 +6410,96 @@
         ],
         "type": "object"
       },
+      "internal.repo.db.dao.IncidentPeer": {
+        "properties": {
+          "alert_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "incident_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "rule_name": {
+            "type": "string"
+          },
+          "target_label": {
+            "type": "string"
+          },
+          "target_value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "incident_id",
+          "alert_id",
+          "rule_name",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "internal.repo.db.dao.IncidentPreview": {
+        "properties": {
+          "active_count": {
+            "type": "integer"
+          },
+          "agent_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "alert_count": {
+            "type": "integer"
+          },
+          "alert_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "fired_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "peers": {
+            "items": {
+              "$ref": "#/components/schemas/internal.repo.db.dao.IncidentPeer"
+            },
+            "type": "array"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "target_label": {
+            "type": "string"
+          },
+          "target_value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "alert_id",
+          "alert_count",
+          "active_count",
+          "kind",
+          "severity",
+          "state",
+          "fired_at",
+          "peers",
+          "more"
+        ],
+        "type": "object"
+      },
       "internal.repo.db.dao.PluginGroup": {
         "properties": {
           "count": {
@@ -7461,87 +7636,6 @@
           "next_attempt_at",
           "last_error",
           "last_status",
-          "created_at",
-          "updated_at"
-        ],
-        "type": "object"
-      },
-      "internal.repo.db.model.Incident": {
-        "properties": {
-          "assignment_source": {
-            "type": "string"
-          },
-          "claim_by": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "closed_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "escalated_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "group_name": {
-            "type": "string"
-          },
-          "id": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "impact": {
-            "type": "string"
-          },
-          "merged_into": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "next_step": {
-            "type": "string"
-          },
-          "owner_id": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "owner_name": {
-            "type": "string"
-          },
-          "project_id": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "status": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "updated_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "version": {
-            "format": "int64",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "id",
-          "project_id",
-          "status",
-          "version",
-          "title",
-          "impact",
-          "next_step",
-          "group_name",
-          "owner_id",
-          "owner_name",
-          "assignment_source",
           "created_at",
           "updated_at"
         ],
@@ -24695,7 +24789,7 @@
                       "properties": {
                         "list": {
                           "items": {
-                            "$ref": "#/components/schemas/internal.repo.db.model.Incident"
+                            "$ref": "#/components/schemas/internal.app.alert.IncidentListItem"
                           },
                           "type": "array"
                         },
