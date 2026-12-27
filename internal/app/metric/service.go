@@ -492,18 +492,58 @@ func (s *Service) PurgeBefore(ctx context.Context, cutoff time.Time) (int64, err
 	return s.purgeRawBatched(ctx, cutoff)
 }
 
+// 原始样本分批清理的节流参数。SQLite 单写者：一批 DELETE 持写锁期间其余写入
+// 都在等（busy_timeout 5s）。快速盘上 5000 行一批只要几十毫秒；慢盘上（20 环境
+// 实测单条 UPDATE 就要 1s）同样批次会逼近超时，大存量首清时尤其明显。按上一批
+// 的实际耗时在 [min, max] 间调节批量，并在批间让出写锁。
+const (
+	purgeBatchMax        = 5000
+	purgeBatchMin        = 250
+	purgeBatchShrinkOver = 400 * time.Millisecond // 单批超过它：减半
+	purgeBatchGrowUnder  = 100 * time.Millisecond // 单批低于它且未满量：加倍
+	purgeBatchPause      = 20 * time.Millisecond  // 批间让出，给等待的写入者机会
+)
+
+// nextPurgeBatchSize 按上一批的耗时给出下一批的行数上限。
+func nextPurgeBatchSize(prev int, elapsed time.Duration) int {
+	switch {
+	case elapsed > purgeBatchShrinkOver && prev > purgeBatchMin:
+		return max(purgeBatchMin, prev/2)
+	case elapsed < purgeBatchGrowUnder && prev < purgeBatchMax:
+		return min(purgeBatchMax, prev*2)
+	default:
+		return prev
+	}
+}
+
 // purgeRawBatched 分批删除过期原始样本（防 SQLite 长锁/长事务）：
-// 先按覆盖索引取主键再按主键删，直至删净。
+// 先按覆盖索引取主键再按主键删，直至删净；批量随单批耗时自适应，批间让出写锁。
 func (s *Service) purgeRawBatched(ctx context.Context, cutoff time.Time) (int64, error) {
 	total := int64(0)
+	batch := purgeBatchSize
 	for {
-		removed, err := s.metrics.DeleteSamplesBatch(ctx, cutoff, purgeBatchSize)
+		start := time.Now()
+		removed, err := s.metrics.DeleteSamplesBatch(ctx, cutoff, batch)
+		elapsed := time.Since(start)
 		if err != nil {
 			return total, err
 		}
 		total += removed
-		if removed < int64(purgeBatchSize) {
+		if removed < int64(batch) {
 			return total, nil
+		}
+		if next := nextPurgeBatchSize(batch, elapsed); next != batch {
+			// 只在减小时记日志：它说明这块盘扛不住当前批量，是排查写入卡顿的线索。
+			if next < batch {
+				logx.Warn("metric retention purge batch shrunk", "rows", next, "prev_rows", batch,
+					"last_ms", elapsed.Milliseconds())
+			}
+			batch = next
+		}
+		select {
+		case <-ctx.Done():
+			return total, ctx.Err()
+		case <-time.After(purgeBatchPause):
 		}
 	}
 }

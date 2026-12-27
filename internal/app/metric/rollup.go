@@ -159,8 +159,9 @@ func (s *Service) rollupPurge() {
 	}
 }
 
-// purgeBatchSize 单批清理的原始样本行数（测试可注入小值验证分批循环）。
-var purgeBatchSize = 5000
+// purgeBatchSize 原始样本清理的起始批量，随后按单批耗时在
+// [purgeBatchMin, purgeBatchMax] 间自适应（测试可注入小值验证分批循环）。
+var purgeBatchSize = purgeBatchMax
 
 // mergeRollupWithRawTail 桶级合并：原始层优先（更新鲜、未降精度），
 // rollup 只补原始层没有的桶；结果按桶升序。

@@ -66,7 +66,9 @@ LIVE_YAML_PATH="$PWD/live.yaml" GOWORK=off go test ./internal/conf -run TestLive
 汇总的数据；读不到游标时维持原行为。
 
 **升级影响**：升级后一小时内的首次清理会分批删除早于原始窗口的存量样本
-（每批 5000 行、批间让出 20ms）。存量越多，这段后台 IO 持续越久，库落在慢速
+（每批最多 5000 行，按上一批耗时自适应减半、最低 250 行，批间让出 20ms——
+慢速存储上单批持写锁的时长有界；日志出现 `metric retention purge batch shrunk`
+说明这块盘扛不住当前批量）。存量越多，这段后台 IO 持续越久，库落在慢速
 存储上的环境建议避开高峰升级；库文件不会因此变小（空闲页由后续写入复用）。
 日志可见 `metric retention purged samples`（带 `cutoff`）；出现
 `metric retention purge held back by rollup cursor` 说明 rollup 没有推进，应先

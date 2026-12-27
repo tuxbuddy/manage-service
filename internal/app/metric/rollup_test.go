@@ -241,6 +241,64 @@ func TestPurgeBatches(t *testing.T) {
 	}
 }
 
+// TestNextPurgeBatchSize 批量随单批耗时自适应：慢则减半到下限，快则加倍到上限，居中不变。
+func TestNextPurgeBatchSize(t *testing.T) {
+	cases := []struct {
+		prev    int
+		elapsed time.Duration
+		want    int
+	}{
+		{5000, time.Second, 2500},
+		{2500, 900 * time.Millisecond, 1250},
+		{300, 5 * time.Second, 250},
+		{250, 10 * time.Second, 250}, // 已在下限：不再减
+		{250, 10 * time.Millisecond, 500},
+		{2500, 20 * time.Millisecond, 5000},
+		{5000, time.Millisecond, 5000},       // 已在上限：不再增
+		{1000, 200 * time.Millisecond, 1000}, // 舒适区：不变
+	}
+	for _, c := range cases {
+		if got := nextPurgeBatchSize(c.prev, c.elapsed); got != c.want {
+			t.Fatalf("nextPurgeBatchSize(%d, %v) = %d, want %d", c.prev, c.elapsed, got, c.want)
+		}
+	}
+}
+
+// TestPurgeThrottledStillRemovesAll 自适应批量 + 批间让出不会漏删：行数多于起始批量时
+// 仍逐批删净，且只删过期行。
+func TestPurgeThrottledStillRemovesAll(t *testing.T) {
+	svc, _, _, agent := setup(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	old := purgeBatchSize
+	purgeBatchSize = purgeBatchMin
+	t.Cleanup(func() { purgeBatchSize = old })
+
+	for i := 0; i < 2*purgeBatchMin+37; i++ {
+		age := 72 * time.Hour
+		if i%3 == 0 {
+			age = 100 * time.Hour
+		}
+		insertAgedSample(t, svc, agent, age)
+	}
+	insertAgedSample(t, svc, agent, time.Hour)
+	insertAgedSample(t, svc, agent, 47*time.Hour)
+
+	removed, err := svc.PurgeBefore(ctx, now.Add(-48*time.Hour))
+	if err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	if want := int64(2*purgeBatchMin + 37); removed != want {
+		t.Fatalf("expected %d purged, got %d", want, removed)
+	}
+	var remain int64
+	_ = db.GetDB().WithContext(ctx).Model(&model.MetricSample{}).Count(&remain).Error
+	if remain != 2 {
+		t.Fatalf("1h/47h samples should survive, got %d rows", remain)
+	}
+}
+
 // TestRollupWaitsForGraceAndReplays 重放完整桶时按原始数据覆盖，不能累加旧结果。
 func TestRollupWaitsForGraceAndReplays(t *testing.T) {
 	svc, _, _, agent := setup(t)
