@@ -179,10 +179,18 @@ func (s *Service) projectAgentIDs(ctx context.Context, operator *model.User,
 // 桶分布（验收第 2 条）。kind 为空时返回全部 kind 的分布。
 func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q HistogramQuery,
 ) ([]*HistogramDistribution, error) {
+	labels := make([][2]string, 0, len(q.LabelFilters))
+	for _, filter := range q.LabelFilters {
+		key, value, ok := strings.Cut(filter, "=")
+		if !ok || strings.TrimSpace(key) == "" {
+			return nil, apperrors.BadRequest("直方图标签需为键=值，多组标签用逗号分隔")
+		}
+		labels = append(labels, [2]string{strings.TrimSpace(key), strings.TrimSpace(value)})
+	}
 	// 存储层 rollup（issue #44）：窗口超出原始层保留期时走 rollup 层。
 	// rollup 关闭时不选层——长窗口回落原始层，避免选到没有数据的层返回空结果。
 	// 汇总行没有标签，带标签的查询只能使用仍留存的原始批次。
-	if rollupEnabled() && len(q.LabelFilters) == 0 {
+	if rollupEnabled() && len(labels) == 0 {
 		if granularity := selectRollupGranularity(q.window(), rawRetentionHours(),
 			rollupRetentionHours); granularity != "" {
 			return s.queryHistogramsFromRollup(ctx, operator, q, granularity)
@@ -206,7 +214,7 @@ func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q H
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "query bpf histograms failed", err)
 	}
-	samples = filterByLabels(samples, q.LabelFilters)
+	samples = filterByLabels(samples, labels)
 	// 分布与分母必须同源（issue #45）：摘要取「最新 N 个」，桶按这 N 个摘要的
 	// sample_id 取。原先两条查询各自截断（摘要 limit=500 倒序、桶 limit=20000
 	// 正序）会落到**不同的样本集合**上——分母取最新 500 个批次的总量，分布却
@@ -375,18 +383,7 @@ func quantiles(buckets []BucketPoint, total uint64) (float64, float64, float64) 
 
 // filterByLabels 按标签过滤摘要行（内存匹配，结果集有界）。每个过滤器为
 // k=v；值匹配同时兼容字符串/数值/布尔三种 JSON 形态。
-func filterByLabels(samples []*model.BPFHistogramSample, filters []string) []*model.BPFHistogramSample {
-	if len(filters) == 0 {
-		return samples
-	}
-	parsed := make([][2]string, 0, len(filters))
-	for _, filter := range filters {
-		key, value, ok := strings.Cut(filter, "=")
-		if !ok || strings.TrimSpace(key) == "" {
-			continue
-		}
-		parsed = append(parsed, [2]string{strings.TrimSpace(key), strings.TrimSpace(value)})
-	}
+func filterByLabels(samples []*model.BPFHistogramSample, parsed [][2]string) []*model.BPFHistogramSample {
 	if len(parsed) == 0 {
 		return samples
 	}

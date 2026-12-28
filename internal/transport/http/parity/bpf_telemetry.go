@@ -22,19 +22,17 @@ func RegisterBPFTelemetry(h *server.Hertz) {
 	g.GET("/projects/:project_id/bpf/kinds", listBPFKinds)
 }
 
-// bpfLabelFilters 解析 label 过滤参数：label=k=v,k2=v2（逗号分隔多对）。
-func bpfLabelFilters(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
+// Repeated parameters and comma-separated pairs both mean conjunction.
+// Retain malformed entries so the application can reject the whole filter.
+func bpfLabelFilters(values []string) []string {
+	if len(values) == 1 && values[0] == "" {
 		return nil
 	}
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part = strings.TrimSpace(part); part != "" && strings.Contains(part, "=") {
-			out = append(out, part)
-		}
+	var filters []string
+	for _, value := range values {
+		filters = append(filters, strings.Split(value, ",")...)
 	}
-	return out
+	return filters
 }
 
 // queryBPFHistograms 查询直方图。from 和 to 接受 Unix 秒或 RFC3339。label 支持以逗号分隔的键值对，只匹配留存原始批次。
@@ -49,13 +47,13 @@ func queryBPFHistograms(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	var q struct {
-		AgentID    string `query:"agent_id"`
-		ResourceID string `query:"resource_id"`
-		Kind       string `query:"kind"`
-		Label      string `query:"label"`
-		Limit      string `query:"limit"`
-		From       string `query:"from"`
-		To         string `query:"to"`
+		AgentID    string   `query:"agent_id"`
+		ResourceID string   `query:"resource_id"`
+		Kind       string   `query:"kind"`
+		Label      []string `query:"label"`
+		Limit      string   `query:"limit"`
+		From       string   `query:"from"`
+		To         string   `query:"to"`
 	}
 	if err := c.BindQuery(&q); err != nil {
 		resp.Fail(ctx, c, apperrors.BadRequest("invalid histogram query"))
