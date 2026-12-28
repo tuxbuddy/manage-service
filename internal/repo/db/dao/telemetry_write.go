@@ -75,7 +75,13 @@ func writeTelemetryOnce[T any](g *gorm.DB, rows []T) (safe bool, err error) {
 	}()
 	writer := tx.Session(&gorm.Session{SkipDefaultTransaction: true})
 	if err := writer.CreateInBatches(&rows, telemetryBatchSize).Error; err != nil {
-		if rollbackErr := tx.Rollback().Error; rollbackErr != nil {
+		rollbackErr := tx.Rollback().Error
+		// database/sql 会在请求取消后自行回滚，此时显式回滚可能返回
+		// sql.ErrTxDone。保留取消原因和数据库错误，不能重放整批上报。
+		if cause := g.Statement.Context.Err(); cause != nil {
+			return false, errors.Join(cause, err, rollbackErr)
+		}
+		if rollbackErr != nil {
 			return false, errors.Join(err, rollbackErr)
 		}
 		return true, err
