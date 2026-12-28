@@ -22,7 +22,10 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
-const maxBatch = 5000
+// v0.5.0 和 v0.6.0 Agent 会把失败批次与新样本合并重传，最多保留
+// 10,000 条。服务端上限若更小，断网积压越过上限后就无法自行恢复。
+// HTTP 请求体和内存预算仍单独生效，关系库写入继续分小批执行。
+const maxBatch = 10_000
 
 // ===== issue #69：指标读并发闸 =====
 
