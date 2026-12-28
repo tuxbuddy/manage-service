@@ -743,7 +743,7 @@ type BPFTelemetryConfig struct {
 	// RetentionHours 直方图/事件保留小时数；0 表示不自动清理，缺省 720（30 天）。
 	RetentionHours int `yaml:"retention_hours"`
 	// MaxItemsPerPayload 单批直方图/事件条数上限；缺省 1000（与节点侧
-	// 批量分片对齐，超出部分截断并计数）。
+	// 批量分片对齐，超限整批拒收并计数）。
 	MaxItemsPerPayload int `yaml:"max_items_per_payload"`
 	// RollupEnabled 启用存储层降采样（issue #44）；缺省开启。关闭后只写
 	// 原始层，长窗口查询无 rollup 可用（退化为原始层查询）。

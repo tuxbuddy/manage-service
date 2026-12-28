@@ -213,7 +213,9 @@ parity HTTP 与旧 `/api/v1/ai` 兼容入口计数（见上表）。
   合并桶分布 + p50/p95/p99 + quality 计数）、`GET /projects/:id/bpf/kernel-events`
   （kind/severity/quality/时间范围过滤）、`GET /projects/:id/bpf/kinds`。
 - **指标**：`bpf_telemetry_items_total{type,result}`（accepted/duplicate/stale/rejected_invalid/
-  dropped_over_limit）+ 未知 data_type 计数。
+  rejected_oversize/write_failed）+ 未知 data_type 计数。
+- 单次上报超过 `BPF_MAX_ITEMS_PER_PAYLOAD`（默认 1000）时，整批拒收并返回 HTTP 413。请同步调整采集端分片。每个直方图的摘要、原始分桶及启用的分层汇总在同一事务提交。多条上报中途失败可重试整批，已写入的完整事件只确认一次。
+- 去重会核对分桶。升级前遗留的缺桶记录不会自动覆盖或累加汇总。界面标注原始分布排除的批次数 `incomplete_samples`，告警在该窗口暂缓判定。长窗口汇总为近似值。核查告警时使用相同节点、时间和原始批次，带标签的查询只查留存的原始记录。
 - resource_id 已作为可选身份字段透传入库（对齐 #6 Resource Contract 的渐进迁移）。
 
 ## 全量路由清单统计（issue #13）

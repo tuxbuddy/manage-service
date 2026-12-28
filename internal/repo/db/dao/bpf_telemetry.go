@@ -65,14 +65,16 @@ func (r *BPFTelemetryRepository) InsertKernelEvent(ctx context.Context,
 
 // RollupFilter rollup 层查询条件（时间范围 + 维度）。
 type RollupFilter struct {
-	Granularity string
-	AgentIDs    []uint64
-	AgentID     uint64
-	ResourceID  string
-	Kind        string
-	From        time.Time
-	To          time.Time
-	Limit       int
+	// For a distribution, group the entire time range before limiting the output.
+	ByAgentAndBound bool
+	Granularity     string
+	AgentIDs        []uint64
+	AgentID         uint64
+	ResourceID      string
+	Kind            string
+	From            time.Time
+	To              time.Time
+	Limit           int
 }
 
 // InsertRollups 写入 rollup 行；同一唯一键的 count 按累加合并（跨批次落到
@@ -125,7 +127,7 @@ func rollupCountAddExpr(dialect string) string {
 	}
 }
 
-// ListRollupBuckets 查询 rollup 分布行与总量行（按 observed_at 升序）。
+// ListRollupBuckets 查询 rollup 分布行与总量行，默认按 observed_at 升序。
 func (r *BPFTelemetryRepository) ListRollupBuckets(ctx context.Context, f RollupFilter,
 ) ([]*model.BPFHistogramRollup, error) {
 	q := r.db.WithContext(ctx).Model(&model.BPFHistogramRollup{}).
@@ -151,7 +153,13 @@ func (r *BPFTelemetryRepository) ListRollupBuckets(ctx context.Context, f Rollup
 		q = q.Limit(f.Limit)
 	}
 	var rows []*model.BPFHistogramRollup
-	if err := q.Order("observed_at ASC").Find(&rows).Error; err != nil {
+	if f.ByAgentAndBound {
+		q = q.Select("agent_id,kind,le,SUM(count) AS count,SUM(terminated_total) AS terminated_total").
+			Group("agent_id,kind,le").Order("kind, agent_id, le")
+	} else {
+		q = q.Order("observed_at ASC")
+	}
+	if err := q.Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, nil

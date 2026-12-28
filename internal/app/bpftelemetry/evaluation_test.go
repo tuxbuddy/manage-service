@@ -82,9 +82,9 @@ func TestEvaluationHistogramPagesAndParentQuality(t *testing.T) {
 	now := time.Now().UTC()
 	const kind = "sched.runqlat"
 	samples := []model.BPFHistogramSample{
-		{AgentID: 1, EventID: "tail", Kind: kind, Unit: "us", ObservedAt: now, IngestedAt: now, Quality: model.BPFQualityValid},
-		{AgentID: 2, EventID: "busy", Kind: kind, Unit: "us", ObservedAt: now, IngestedAt: now, Quality: model.BPFQualityValid},
-		{AgentID: 3, EventID: "stale", Kind: kind, Unit: "us", ObservedAt: now, IngestedAt: now, Quality: model.BPFQualityStale},
+		{AgentID: 1, EventID: "tail", BucketCount: 1, TotalCount: 1, Kind: kind, Unit: "us", ObservedAt: now, IngestedAt: now, Quality: model.BPFQualityValid},
+		{AgentID: 2, EventID: "busy", BucketCount: 20001, TotalCount: 20001, Kind: kind, Unit: "us", ObservedAt: now, IngestedAt: now, Quality: model.BPFQualityValid},
+		{AgentID: 3, EventID: "stale", BucketCount: 1, TotalCount: 1, Kind: kind, Unit: "us", ObservedAt: now, IngestedAt: now, Quality: model.BPFQualityStale},
 	}
 	if err := db.GetDB().Create(&samples).Error; err != nil {
 		t.Fatal(err)
@@ -93,18 +93,18 @@ func TestEvaluationHistogramPagesAndParentQuality(t *testing.T) {
 	for i, sample := range samples {
 		n := 1
 		if i == 1 {
-			n = 20000
+			n = 20001
 		}
 		for j := 0; j < n; j++ {
 			buckets = append(buckets, model.BPFHistogramBucket{SampleID: sample.ID, AgentID: sample.AgentID,
-				Kind: kind, LE: float64(j + 1), Count: 1, ObservedAt: now, IngestedAt: now})
+				Kind: kind, LE: float64(j + 1), Count: uint64(j + 1), ObservedAt: now, IngestedAt: now})
 		}
 	}
 	if err := db.GetDB().CreateInBatches(buckets, 500).Error; err != nil {
 		t.Fatal(err)
 	}
 	series, err := svc.AgentQuantileSeries(context.Background(), []uint64{1, 2, 3}, kind, now.Add(-time.Minute), now, 1)
-	if err != nil || len(series) != 2 || series[0].AgentID != 1 || series[1].AgentID != 2 || series[1].Slices[0].TotalCount != 20000 || series[0].Slices[0].LastUnix != now.Unix() {
+	if err != nil || len(series) != 2 || series[0].AgentID != 1 || series[1].AgentID != 2 || series[1].Slices[0].TotalCount != 20001 || series[1].Slices[0].P95 != 19001 || series[0].Slices[0].LastUnix != now.Unix() {
 		t.Fatalf("incomplete window: %+v err=%v", series, err)
 	}
 }

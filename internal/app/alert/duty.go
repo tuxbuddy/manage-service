@@ -16,6 +16,7 @@ import (
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
+	"github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
 	"github.com/tuxbuddy/manage-service/internal/app/metric"
 	"github.com/tuxbuddy/manage-service/internal/app/otelexport"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
@@ -260,12 +261,13 @@ func responsibleGroup(ark agentsvc.AssetContext, channels []*model.AlertChannel,
 }
 
 type TelemetryView struct {
-	Traffic      *ingestguard.TrafficStatus   `json:"agent_traffic,omitempty"`
-	HostReplay   *metric.HostReplayStatus     `json:"host_replay,omitempty"`
-	SQLiteWrites *dao.SQLiteWriteStatus       `json:"sqlite_writes,omitempty"`
-	Ingest       *ingestguard.Status          `json:"ingest,omitempty"`
-	Export       otelexport.OperationalStatus `json:"export"`
-	Store        metric.StoreStatus           `json:"store"`
+	Histograms   *bpftelemetry.HistogramWriteStatus `json:"histogram_writes,omitempty"`
+	Traffic      *ingestguard.TrafficStatus         `json:"agent_traffic,omitempty"`
+	HostReplay   *metric.HostReplayStatus           `json:"host_replay,omitempty"`
+	SQLiteWrites *dao.SQLiteWriteStatus             `json:"sqlite_writes,omitempty"`
+	Ingest       *ingestguard.Status                `json:"ingest,omitempty"`
+	Export       otelexport.OperationalStatus       `json:"export"`
+	Store        metric.StoreStatus                 `json:"store"`
 }
 
 func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project uint64) (*TelemetryView, error) {
@@ -274,6 +276,8 @@ func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project ui
 	}
 	view := &TelemetryView{Export: otelexport.Current(u.IsSuperAdmin), Store: s.metrics.svc.StoreStatus(u.IsSuperAdmin)}
 	if u.IsSuperAdmin {
+		histograms := bpftelemetry.HistogramWrites()
+		view.Histograms = &histograms
 		replay := metric.HostReplaySnapshot()
 		view.HostReplay = &replay
 		view.Ingest = ingestguard.Snapshot()

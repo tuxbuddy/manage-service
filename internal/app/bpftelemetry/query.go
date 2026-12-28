@@ -15,6 +15,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/tuxbuddy/manage-service/internal/app/bpfevent"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -67,15 +68,15 @@ type HistogramDistribution struct {
 	Granularity string `json:"granularity,omitempty"`
 	// Truncated 标注本次纳入的样本数少于窗口内该 kind 的样本数（受标签过滤
 	// 或行数上限影响）——结果是窗口内的子集，消费方据此判断覆盖度。
-	Truncated bool `json:"truncated,omitempty"`
+	Truncated         bool `json:"truncated,omitempty"`
+	IncompleteSamples int  `json:"incomplete_samples,omitempty"`
 }
 
 // queryHistogramsFromRollup 从 rollup 层计算分布与分位。
 //
-// 口径与原始层一致：rollup 行存累计值，按 le 相加即得窗口内累计分布
-// （merged[kind][le] += count），分母取总量行（LE = model.RollupTotalLE）
-// 之和——与原始层的 TotalCount 之和等价。因此同一窗口下 rollup 层与
-// 原始层算出的 P50/P95/P99 应一致（差异仅来自原始层保留期外的批次）。
+// 计数按节点与边界合并，总量来自 LE = model.RollupTotalLE 的行。
+// 降采样会丢失逐批标签与稀疏边界的细节，窗口边缘也可能包含相交
+// 时间桶内的其他批次。告警判定使用原始批次，不使用这些近似分位数。
 //
 // rollup 层不含 summary 统计（min/max/sum/quality 分布），这些字段留空。
 func (s *Service) queryHistogramsFromRollup(ctx context.Context, operator *model.User,
@@ -99,10 +100,14 @@ func (s *Service) queryHistogramsFromRollup(ctx context.Context, operator *model
 	rows, err := s.repo.ListRollupBuckets(ctx, dao.RollupFilter{
 		Granularity: granularity,
 		AgentIDs:    agentIDs, AgentID: q.AgentID, ResourceID: q.ResourceID,
-		Kind: q.Kind, From: from, To: q.To, Limit: rollupRowLimit,
+		Kind: q.Kind, From: from, To: q.To, ByAgentAndBound: true, Limit: rollupRowLimit + 1,
 	})
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "query bpf histogram rollups failed", err)
+	}
+	if len(rows) > rollupRowLimit {
+		// A partially read distribution has no reliable quantiles.
+		return nil, apperrors.Conflict("直方图的节点和分桶过多，请缩小节点或指标范围")
 	}
 	// 节点级累计分布 → 合并（issue #46）：rollup 行是跨时间桶聚合后的
 	// 计数，合并时按节点结转并补回「在该 le 处终止」的批次总量（详见 merge.go）。
@@ -142,6 +147,9 @@ func (s *Service) queryHistogramsFromRollup(ctx context.Context, operator *model
 	out := make([]*HistogramDistribution, 0, len(merged))
 	for kind, bucketsByLE := range merged {
 		dist := &HistogramDistribution{Kind: kind, Granularity: granularity}
+		if spec, ok := bpfevent.KindOf(kind); ok {
+			dist.Unit = spec.Unit
+		}
 		for le, count := range bucketsByLE {
 			dist.Buckets = append(dist.Buckets, BucketPoint{LE: le, Count: count})
 		}
@@ -203,7 +211,8 @@ func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q H
 ) ([]*HistogramDistribution, error) {
 	// 存储层 rollup（issue #44）：窗口超出原始层保留期时走 rollup 层。
 	// rollup 关闭时不选层——长窗口回落原始层，避免选到没有数据的层返回空结果。
-	if rollupEnabled() {
+	// 汇总行没有标签，带标签的查询只能使用仍留存的原始批次。
+	if rollupEnabled() && len(q.LabelFilters) == 0 {
 		if granularity := selectRollupGranularity(q.window(), rawRetentionHours(),
 			rollupRetentionHours); granularity != "" {
 			return s.queryHistogramsFromRollup(ctx, operator, q, granularity)
@@ -248,27 +257,22 @@ func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q H
 		}
 		bucketsBySample[bucket.SampleID][bucket.LE] = bucket.Count
 	}
-	// 只有带桶的样本能进入分布；没有桶行的样本（摄取时摘要与桶是两次写入，
-	// 中途失败会留下无桶摘要）若把总量算进分母、却不进分布，分位分母就会
-	// 高于分布实际覆盖的样本数 —— 一并排除，保持「分母 = 分布覆盖的样本」，
-	// 不静默产出偏高/失真的分位。
+	// Older versions could leave a summary without a complete set of buckets.
+	// Keep the affected kind visible without counting incomplete evidence.
+	byKind := map[string]*HistogramDistribution{}
 	mergeable := make([]*model.BPFHistogramSample, 0, len(samples))
 	for _, sample := range samples {
-		if len(bucketsBySample[sample.ID]) == 0 {
+		dist := byKind[sample.Kind]
+		if dist == nil {
+			dist = &HistogramDistribution{Kind: sample.Kind, Unit: sample.Unit,
+				Granularity: GranularityRaw, Buckets: []BucketPoint{}, QualityCounts: map[string]int{}}
+			byKind[sample.Kind] = dist
+		}
+		if sample.BucketCount <= 0 || len(bucketsBySample[sample.ID]) != sample.BucketCount {
+			dist.IncompleteSamples++
 			continue
 		}
 		mergeable = append(mergeable, sample)
-	}
-	samples = mergeable
-	byKind := map[string]*HistogramDistribution{}
-	for _, sample := range samples {
-		dist, ok := byKind[sample.Kind]
-		if !ok {
-			dist = &HistogramDistribution{Kind: sample.Kind, Unit: sample.Unit,
-				Granularity: GranularityRaw,
-				Buckets:     []BucketPoint{}, QualityCounts: map[string]int{}}
-			byKind[sample.Kind] = dist
-		}
 		dist.SampleCount++
 		dist.TotalCount += sample.TotalCount
 		dist.Sum += sample.Sum
@@ -283,6 +287,7 @@ func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q H
 	// 逐桶归并（issue #46）：按**样本**组装累计分布后向前结转再相加，
 	// 合并曲线单调且与分母严格一致（详见 merge.go）。桶行取自被纳入的摘要
 	// 行，因此标签过滤同时作用于分布与分位（口径同源）。
+	samples = mergeable
 	samplesByKind := map[string][]*sampleCDF{}
 	for _, sample := range samples {
 		samplesByKind[sample.Kind] = append(samplesByKind[sample.Kind],
@@ -320,7 +325,7 @@ func (s *Service) QueryHistograms(ctx context.Context, operator *model.User, q H
 		})
 		p50, p95, p99 := quantiles(dist.Buckets, dist.TotalCount)
 		dist.P50, dist.P95, dist.P99 = p50, p95, p99
-		dist.Truncated = windowCounts[dist.Kind] > selectedCounts[dist.Kind]
+		dist.Truncated = windowCounts[dist.Kind] > selectedCounts[dist.Kind] || dist.IncompleteSamples > 0
 		out = append(out, dist)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Kind < out[j].Kind })
@@ -508,13 +513,14 @@ const maxEvalSlices = 10
 
 // AgentQuantileSlice 单个节点在单个时间片上的分位数快照。
 type AgentQuantileSlice struct {
-	LastUnix int64 `json:"last_unix,omitempty"`
+	Incomplete bool  `json:"incomplete,omitempty"`
+	LastUnix   int64 `json:"last_unix,omitempty"`
 	// Slice 时间片序号（0 = 最早一片）。
 	Slice int     `json:"slice"`
 	P50   float64 `json:"p50"`
 	P95   float64 `json:"p95"`
 	P99   float64 `json:"p99"`
-	// TotalCount 片内桶累计计数（分位数的分母口径）。
+	// TotalCount 是所有完整批次的样本总数，每个批次只计一次。
 	TotalCount uint64 `json:"total_count"`
 	// SampleCount 片内去重样本批次数（=0 表示该片无遥测数据）。
 	SampleCount int `json:"sample_count"`
@@ -526,7 +532,65 @@ type AgentQuantileSeries struct {
 	Slices  []AgentQuantileSlice `json:"slices"`
 }
 
-// AgentQuantileSeries 把 [from, to) 均分为 slices 个时间片，返回每个节点
+// histogramSlice accumulates per-interval frequencies, then derives a
+// cumulative distribution once. This carries intermediate and trailing
+// sparse bounds forward without double counting cumulative buckets.
+type histogramSlice struct {
+	AgentQuantileSlice
+	unit        string
+	frequencies map[float64]uint64
+}
+
+func (s *histogramSlice) add(sample dao.HistogramPart, buckets []BucketPoint) {
+	if s.Incomplete {
+		return
+	}
+	if len(buckets) == 0 || sample.BucketCount != len(buckets) || s.SampleCount > 0 && sample.Unit != s.unit ||
+		sample.TotalCount > math.MaxUint64-s.TotalCount {
+		s.Incomplete = true
+		return
+	}
+	sort.Slice(buckets, func(i, j int) bool { return buckets[i].LE < buckets[j].LE })
+	var prev uint64
+	for i, b := range buckets {
+		if b.Count < prev || b.Count > sample.TotalCount || i > 0 && b.LE == buckets[i-1].LE {
+			s.Incomplete = true
+			return
+		}
+		s.frequencies[b.LE] += b.Count - prev
+		prev = b.Count
+	}
+	if prev != sample.TotalCount {
+		s.Incomplete = true
+		return
+	}
+	if prev == 0 {
+		return
+	}
+	s.unit = sample.Unit
+	s.TotalCount += sample.TotalCount
+	s.SampleCount++
+	s.LastUnix = max(s.LastUnix, sample.ObservedAt.Unix())
+}
+
+func (s *histogramSlice) result() AgentQuantileSlice {
+	if s.Incomplete {
+		return AgentQuantileSlice{Slice: s.Slice, Incomplete: true}
+	}
+	points := make([]BucketPoint, 0, len(s.frequencies))
+	for le, count := range s.frequencies {
+		points = append(points, BucketPoint{LE: le, Count: count})
+	}
+	sort.Slice(points, func(i, j int) bool { return points[i].LE < points[j].LE })
+	for i := 1; i < len(points); i++ {
+		points[i].Count += points[i-1].Count
+	}
+	out := s.AgentQuantileSlice
+	out.P50, out.P95, out.P99 = quantiles(points, s.TotalCount)
+	return out
+}
+
+// AgentQuantileSeries 把 [from, to] 均分为 slices 个时间片，返回每个节点
 // 每片的桶归并分位数（告警持续窗口判定用）。slices 会被收敛到 [1, 10]。
 // 无数据的节点/时间片返回 SampleCount=0，由调用方判定证据充分性。
 func (s *Service) AgentQuantileSeries(ctx context.Context, agentIDs []uint64, kind string,
@@ -541,66 +605,48 @@ func (s *Service) AgentQuantileSeries(ctx context.Context, agentIDs []uint64, ki
 	if len(agentIDs) == 0 || !from.Before(to) {
 		return []AgentQuantileSeries{}, nil
 	}
-	span := to.Sub(from) / time.Duration(slices)
-	type groupKey struct {
-		agent uint64
-		slice int
+	span := max(time.Nanosecond, to.Sub(from)/time.Duration(slices))
+	groups := make(map[uint64]map[int]*histogramSlice)
+	var parent dao.HistogramPart
+	var batch []BucketPoint
+	flush := func() {
+		if parent.SampleID == 0 {
+			return
+		}
+		idx := max(0, min(slices-1, int(parent.ObservedAt.Sub(from)/span)))
+		if groups[parent.AgentID] == nil {
+			groups[parent.AgentID] = map[int]*histogramSlice{}
+		}
+		group := groups[parent.AgentID][idx]
+		if group == nil {
+			group = &histogramSlice{AgentQuantileSlice: AgentQuantileSlice{Slice: idx}, frequencies: make(map[float64]uint64)}
+			groups[parent.AgentID][idx] = group
+		}
+		group.add(parent, batch)
+		batch = batch[:0]
 	}
-	// merged[group][le] = 累计计数；samples[group] = 去重样本批次 id 集合。
-	latest := map[groupKey]int64{}
-	merged := map[groupKey]map[float64]uint64{}
-	samples := map[groupKey]map[uint64]bool{}
-	agents := map[uint64]bool{}
-	filter := dao.HistogramBucketsFilter{AgentIDs: agentIDs, Kind: kind, From: from, To: to,
-		Limit: 20000, Quality: model.BPFQualityValid, PageByID: true}
-	for {
-		buckets, err := s.repo.ListHistogramBuckets(ctx, filter)
-		if err != nil {
-			return nil, apperrors.Wrap(apperrors.CodeDBError, "query agent quantile series failed", err)
+	filter := dao.HistogramFilter{AgentIDs: agentIDs, Kind: kind, From: from, To: to, Quality: model.BPFQualityValid}
+	if err := s.repo.WalkHistogramParts(ctx, filter, func(row dao.HistogramPart) {
+		if row.SampleID != parent.SampleID {
+			flush()
+			parent = row
 		}
-		for _, bucket := range buckets {
-			idx := int(bucket.ObservedAt.Sub(from) / span)
-			if idx >= slices {
-				idx = slices - 1
-			}
-			if idx < 0 {
-				idx = 0
-			}
-			key := groupKey{bucket.AgentID, idx}
-			latest[key] = max(latest[key], bucket.ObservedAt.Unix())
-			if merged[key] == nil {
-				merged[key] = map[float64]uint64{}
-				samples[key] = map[uint64]bool{}
-			}
-			merged[key][bucket.LE] += bucket.Count
-			samples[key][bucket.SampleID] = true
-			agents[bucket.AgentID] = true
+		if row.BucketID != 0 {
+			batch = append(batch, BucketPoint{LE: row.LE, Count: row.Count})
 		}
-
-		if len(buckets) < filter.Limit {
-			break
-		}
-		filter.BeforeID = buckets[len(buckets)-1].ID
+	}); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "query agent quantile series failed", err)
 	}
-	out := make([]AgentQuantileSeries, 0, len(agents))
-	for agentID := range agents {
-		series := AgentQuantileSeries{AgentID: agentID,
-			Slices: make([]AgentQuantileSlice, 0, slices)}
-		for i := 0; i < slices; i++ {
-			slice := AgentQuantileSlice{Slice: i, LastUnix: latest[groupKey{agentID, i}]}
-			if counts, ok := merged[groupKey{agentID, i}]; ok {
-				points := make([]BucketPoint, 0, len(counts))
-				total := uint64(0)
-				for le, count := range counts {
-					points = append(points, BucketPoint{LE: le, Count: count})
-					total += count
-				}
-				sort.Slice(points, func(a, b int) bool { return points[a].LE < points[b].LE })
-				slice.P50, slice.P95, slice.P99 = quantiles(points, total)
-				slice.TotalCount = total
-				slice.SampleCount = len(samples[groupKey{agentID, i}])
+	flush()
+	out := make([]AgentQuantileSeries, 0, len(groups))
+	for id, data := range groups {
+		series := AgentQuantileSeries{AgentID: id, Slices: make([]AgentQuantileSlice, slices)}
+		for i := range series.Slices {
+			if g := data[i]; g != nil {
+				series.Slices[i] = g.result()
+			} else {
+				series.Slices[i].Slice = i
 			}
-			series.Slices = append(series.Slices, slice)
 		}
 		out = append(out, series)
 	}

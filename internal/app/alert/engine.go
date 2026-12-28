@@ -200,7 +200,12 @@ func (s *Service) evalHistogramRule(ctx context.Context, rule *model.AlertRule,
 		var last int64
 		clean := true
 		breached, evidence, value, dataSlices := true, []map[string]any{}, 0.0, 0
+		incomplete := false
 		for _, slice := range series.Slices {
+			if slice.Incomplete {
+				incomplete = true
+				break
+			}
 			if slice.SampleCount == 0 || slice.TotalCount == 0 {
 				continue // 无遥测数据的片不算证据
 			}
@@ -208,7 +213,7 @@ func (s *Service) evalHistogramRule(ctx context.Context, rule *model.AlertRule,
 			last = max(last, slice.LastUnix)
 			q := pick(slice)
 			evidence = append(evidence, map[string]any{
-				"slice": slice.Slice, "quantile": q, "samples": slice.SampleCount,
+				"slice": slice.Slice, "quantile": q, "samples": slice.SampleCount, "observations": slice.TotalCount,
 			})
 			if q > value {
 				value = q
@@ -220,6 +225,10 @@ func (s *Service) evalHistogramRule(ctx context.Context, rule *model.AlertRule,
 			}
 		}
 		key := target{agentID: series.AgentID}
+		if incomplete {
+			result.record(key, evalInsufficient, last)
+			continue
+		}
 		if dataSlices < minEvidenceSlices(slices) || !breached {
 			status := evalInsufficient
 			if clean && dataSlices >= minEvidenceSlices(slices) && last >= now.Add(-window/time.Duration(slices)).Unix() {
