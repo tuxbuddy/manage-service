@@ -1,0 +1,596 @@
+{
+  "ku_sha256": "c2c2e683690bed5b7acfbde2194cfadba3940c071e4d8ab792f8c97204794b52",
+  "b08_sha256": "0694c69a83ac4f808800117e246048a320480ad33a374c58fd6eea4db68f5646",
+  "positive": [
+    {
+      "case": "control",
+      "trace": "case-control",
+      "result": {
+        "display": "matched",
+        "evidence": "E01",
+        "host": "dce3c720-9e75-420b-9553-8aaaff244f12",
+        "container_id": "4373572f2951c7e7e9b01b4fa397ea3b07eb9339df49a89b8b449d6fc83ae564",
+        "at_ns": 1798446997935758568,
+        "delta_throttled": 0
+      }
+    },
+    {
+      "case": "pulse",
+      "trace": "case-pulse",
+      "result": {
+        "display": "matched",
+        "evidence": "E02",
+        "host": "9bc60c66-1344-4bf9-9caa-a1c2365bcde7",
+        "container_id": "67e705e999c9733093c721ea74413aba59f9525ed04265c4af116fb318490345",
+        "at_ns": 1798447002588446342,
+        "delta_throttled": 41
+      }
+    },
+    {
+      "case": "control-after",
+      "trace": "case-control-after",
+      "result": {
+        "display": "matched",
+        "evidence": "E03",
+        "host": "dce3c720-9e75-420b-9553-8aaaff244f12",
+        "container_id": "4373572f2951c7e7e9b01b4fa397ea3b07eb9339df49a89b8b449d6fc83ae564",
+        "at_ns": 1798447003104235208,
+        "delta_throttled": 0
+      }
+    },
+    {
+      "case": "rebuilt",
+      "trace": "case-rebuilt",
+      "result": {
+        "display": "matched",
+        "evidence": "E04",
+        "host": "9bc60c66-1344-4bf9-9caa-a1c2365bcde7",
+        "container_id": "881914d2fba832b7bcd1bb1822c151d579bd5ea4eea1c0d2a333604a80ac30ee",
+        "at_ns": 1798447004929959318,
+        "delta_throttled": 0
+      }
+    },
+    {
+      "case": "rescheduled",
+      "trace": "case-rescheduled",
+      "result": {
+        "display": "matched",
+        "evidence": "E05",
+        "host": "84d55f5d-bc47-424e-99e3-4bf0160c4eff",
+        "container_id": "ce767c7575f4f7f8fd1820c0576805e2509280be93aeedf9ee073a4b19c5b017",
+        "at_ns": 1798447007827681453,
+        "delta_throttled": 0
+      }
+    },
+    {
+      "case": "short",
+      "trace": "case-short",
+      "result": {
+        "display": "matched",
+        "evidence": "E06",
+        "host": "dce3c720-9e75-420b-9553-8aaaff244f12",
+        "container_id": "88c62f483bb5fa1ca022e3992044b60dd8521a1a806cdf513a822030c0914418",
+        "at_ns": 1798447010204970251,
+        "delta_throttled": 0
+      }
+    },
+    {
+      "case": "new-root",
+      "trace": "case-new-root",
+      "result": {
+        "display": "matched",
+        "evidence": "E07",
+        "host": "dce3c720-9e75-420b-9553-8aaaff244f12",
+        "container_id": "05540a19230a1ded15627f279f2215c8f4822ad4b10818b93323d3ad7f83812d",
+        "at_ns": 1798447027584683180,
+        "delta_throttled": 0
+      }
+    },
+    {
+      "case": "still-authorized",
+      "trace": "case-still-authorized",
+      "result": {
+        "display": "matched",
+        "evidence": "E08",
+        "host": "dce3c720-9e75-420b-9553-8aaaff244f12",
+        "container_id": "05540a19230a1ded15627f279f2215c8f4822ad4b10818b93323d3ad7f83812d",
+        "at_ns": 1798447028260776062,
+        "delta_throttled": 0
+      }
+    },
+    {
+      "case": "re-enabled",
+      "trace": "case-re-enabled",
+      "result": {
+        "display": "matched",
+        "evidence": "E09",
+        "host": "84d55f5d-bc47-424e-99e3-4bf0160c4eff",
+        "container_id": "ce767c7575f4f7f8fd1820c0576805e2509280be93aeedf9ee073a4b19c5b017",
+        "at_ns": 1798447028765657054,
+        "delta_throttled": 0
+      }
+    }
+  ],
+  "denied": [
+    {
+      "case": "wrong-audience",
+      "trace": "case-wrong-audience",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "wrong-reader",
+      "trace": "case-wrong-reader",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "wrong-use",
+      "trace": "case-wrong-use",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "revoked",
+      "trace": "case-revoked",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "no-policy",
+      "trace": "case-no-policy",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "history-revoked",
+      "trace": "case-history-revoked",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "rebound",
+      "trace": "case-rebound",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "disabled",
+      "trace": "case-disabled",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "unknown-account",
+      "trace": "case-unknown-account",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "login-changed",
+      "trace": "case-login-changed",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "actor-changed",
+      "trace": "case-actor-changed",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "tenant-changed",
+      "trace": "case-tenant-changed",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "incomplete",
+      "trace": "case-incomplete",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "expired",
+      "trace": "case-expired",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "reimported",
+      "trace": "case-reimported",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "new-source",
+      "trace": "case-new-source",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "other-cluster",
+      "trace": "case-other-cluster",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "new-revision",
+      "trace": "case-new-revision",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "recreated",
+      "trace": "case-recreated",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "parent-replaced",
+      "trace": "case-parent-replaced",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "window-moved",
+      "trace": "case-window-moved",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "retry-after-loss",
+      "trace": "case-retry-after-loss",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "already-consumed",
+      "trace": "case-already-consumed",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "stopped",
+      "trace": "case-stopped",
+      "reason": "no-selection",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-session",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-organization",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-mapped_subject",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-audience",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-service",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-purpose",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-enabled",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-source_still_authorized",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-historical_read",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-audit_available",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-contract_supported",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-projects",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-hosts",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-age_s",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-valid_s",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-expanded",
+      "trace": "case-pulse",
+      "reason": "access",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-source",
+      "trace": "case-pulse",
+      "reason": "binding-count",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-registration",
+      "trace": "case-pulse",
+      "reason": "binding-count",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-anchor",
+      "trace": "case-pulse",
+      "reason": "binding-count",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-revision",
+      "trace": "case-pulse",
+      "reason": "binding-invalid",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-namespace",
+      "trace": "case-pulse",
+      "reason": "binding-count",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-root_uid",
+      "trace": "case-pulse",
+      "reason": "placement-count",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-replica_set_uid",
+      "trace": "case-pulse",
+      "reason": "placement-count",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-pod_uid",
+      "trace": "case-pulse",
+      "reason": "placement-count",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-container",
+      "trace": "case-pulse",
+      "reason": "placement-count",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-clock",
+      "trace": "case-pulse",
+      "reason": "split-window",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-withdrawn",
+      "trace": "case-pulse",
+      "reason": "binding-invalid",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-different-site",
+      "trace": "case-pulse",
+      "reason": "binding-invalid",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-ambiguous",
+      "trace": "case-pulse",
+      "reason": "binding-count",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-restart",
+      "trace": "case-pulse",
+      "reason": "placement-count",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-short-id",
+      "trace": "case-pulse",
+      "reason": "instance-incomplete",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-orphan",
+      "trace": "case-pulse",
+      "reason": "node-reassigned",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-unknown-runtime",
+      "trace": "case-pulse",
+      "reason": "sample-count-or-quality",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-conflict",
+      "trace": "case-pulse",
+      "reason": "sample-count-or-quality",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-incomplete",
+      "trace": "case-pulse",
+      "reason": "sample-count-or-quality",
+      "result": {
+        "display": "unavailable"
+      }
+    },
+    {
+      "case": "manage-moved",
+      "trace": "case-pulse",
+      "reason": "moved",
+      "result": {
+        "display": "unavailable"
+      }
+    }
+  ]
+}
