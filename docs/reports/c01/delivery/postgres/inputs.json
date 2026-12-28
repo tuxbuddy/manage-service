@@ -1,0 +1,73 @@
+{
+  "b01": "6ad229212d2270e9b99f62558748c9a9c1132b70",
+  "db": "postgres",
+  "smoke": true,
+  "app": "2136bd0f5760d6e714a3832e940eff9075fc9f8621ac64d2f0d70d83a94f0018",
+  "config": "03bb0d210641de3d0fbdaf9104c2172717f887055024e764d161f6f4617e6802",
+  "images": {
+    "base": "alpine@sha256:b5ac4df5e99669dffdfe70f57cf3002dc86c84de66424814811c8c035428ed4a",
+    "postgres": "postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
+    "mysql": "mysql@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b",
+    "redis": "redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
+  },
+  "args": [
+    "-capacity",
+    "-base",
+    "http://edge:18080",
+    "-json-out",
+    "/out/report.json",
+    "-agents",
+    "12",
+    "-setup-workers",
+    "4",
+    "-duration",
+    "12s",
+    "-heartbeat-every",
+    "4s",
+    "-metrics-every",
+    "2s",
+    "-telemetry-every",
+    "4s",
+    "-console-workers",
+    "1",
+    "-console-every",
+    "50ms",
+    "-task-every",
+    "2s",
+    "-bucket",
+    "2s"
+  ],
+  "load": "fbaa8920576d3bf55e7578051286458e7f4a9b1d6222fbb76ee245ea333cb083",
+  "edge": "1190b9823c9d43ce2d93839fbd1bc01af7ce2f00c653287a942dd9e53098742c",
+  "limits": {
+    "db": [
+      2,
+      "1280m"
+    ],
+    "cache": [
+      1,
+      "256m"
+    ],
+    "load": [
+      2,
+      "768m"
+    ],
+    "r1": [
+      2,
+      "1280m"
+    ],
+    "r2": [
+      2,
+      "1280m"
+    ],
+    "r3": [
+      2,
+      "1280m"
+    ],
+    "edge": [
+      2,
+      "512m"
+    ]
+  },
+  "delivery_control": true
+}

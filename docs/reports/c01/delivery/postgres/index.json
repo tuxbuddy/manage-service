@@ -1,0 +1,26 @@
+{
+  "name": "delivery-postgres",
+  "digest": "sha256:36f193cdd379b0c7af598f45c98fe61e2031df0034cc83dfef736daa3504bbd7",
+  "size_in_bytes": 15332,
+  "id": 18058815909,
+  "created_at": "2026-12-28T14:25:10Z",
+  "run": 52312444363,
+  "head": "9239eb42e881da683ca2ea0eef65f73027ab88f5",
+  "job": 161786154329,
+  "source": "e2dfab61947fa416f93568bc189269da06bb0d7d",
+  "files": {
+    "environment.txt": "f52f50c8e92b09c75070e672ce40c9b5d4b0c998074b5fd48150aa4b257cb12b",
+    "inputs.json": "2756844a7051c156f97ffe9029a3470d5f8d0509888e97e83d9b783e42e50432",
+    "requests.tsv": "c610021211ad56cf5947c2d5b2ba456b943ded68c4c92f39ea02941c1d4e8efb",
+    "cut.json": "419fa2eb2f325737edaa128d389ed61a2c066ea20568e73ace9e84ac4988c05b",
+    "inflight.tsv": "01aaff6c9d469504359ba2fd449f9cfe2f25fbf0537d48c67b1ab11f2966de77",
+    "tasks.tsv": "59ec92f60a3a447a11938573aedcca02b02198fb1de90298bd8c4d560e2c4916",
+    "leases.tsv": "42e089cff20760248971dbbf889302ed0ef341759dbf15f721369bf906ce816f",
+    "effects.tsv": "4b6ced6c6262ff78c87e0e00b0d3c2fe5dfca31ca527174936e1e9eda4f3f7c1",
+    "audit.tsv": "aea281ceb746840bdb68450cba71ea2ea4c3402c6cfeeb68614aacd8a10d2d0e",
+    "edge.tsv": "a25fff6c7bf3fefa9ecfdb44f635818115d2a57a5d29cbf6ffc65604467ecbf5",
+    "redis.txt": "5b473d71a9543b3bcb6ed1b54c996033fed3025a6afb18e83454d4ffb334d382",
+    "version.tsv": "ae7feb1dd0f0fb59722e0d0c1c2fd7ba1d88892f68f86129fc8eef14242dc7c5",
+    "controls.csv": "65009b35a9aab6a1cf5913f5d24bd42362ad248c901c3df254e7e3b46674c819"
+  }
+}

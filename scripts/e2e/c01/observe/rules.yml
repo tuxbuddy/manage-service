@@ -1,0 +1,11 @@
+groups:
+  - name: c01
+    rules:
+      - alert: AuditBacklog
+        expr: app_audit_queue_depth >= 1024
+        for: 10s
+      - alert: AuditDrop
+        expr: app_audit_queue_dropped_total > 0
+      - alert: ReplicaUnavailable
+        expr: up{job="replicas"} == 0
+        for: 10s

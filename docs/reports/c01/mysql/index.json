@@ -1,0 +1,32 @@
+{
+  "name": "c01-mysql",
+  "digest": "sha256:61117c87a6b537561a898213b904a080028f4c9d67086b88879527907968cf61",
+  "size_in_bytes": 620559,
+  "id": 18049558946,
+  "created_at": "2026-12-28T12:34:41Z",
+  "run": 52289007741,
+  "head": "4f84074f9615880600aff5b62ade6b3fdab67e34",
+  "job": 161707611032,
+  "source": "8fba7f7f0819327ee135ee5053fb7fd2adc8c683",
+  "files": {
+    "environment.txt": "d1935fee17f29a66638f6a4da5133903e1bc17f77dbde1feee76b64747aeabc8",
+    "inputs.json": "862030a46f10b5b66b8b8a7b1ceb3bfeac83d33c98be7c3fabd18f14e3f5fe90",
+    "report.json": "421cad151120d22f89d5dd24011cdc81351f1dd7e523cf4c627a3b8cf1d02350",
+    "cut.json": "cebd782b74129d5f2b723a2f40c89c0a1b7ffaffcc6f872aa070182bbe8a8366",
+    "held": "ef91ac45e30915c9018a9884f6a0e00c3a722e229a2253e8afb1982a6ee22514",
+    "resumed": "1d150b5d792e34397978ca1c2043eed241d11afe2f0acef3d76b23350220f315",
+    "controls.csv": "3d7bec15b04b113682939668aed73511b902d75ed318e31ff3467f3a1870a549",
+    "effects.tsv": "1dd9920b908231c7294f0f6aac5df73f4d9d380513a3ffaa44503f8da33f5d7b",
+    "audit.tsv": "90192b6d4555ed21a287131909c2f36b5063f1c04884cba4f57302491d7cf1c1",
+    "tasks.tsv": "80a2ef1e0c7d0221ff51922199983665204ff6614c886755a71ef340723f0ca8",
+    "inflight.tsv": "b5009e3a2889cb2ab848538cd6fdf44d86042c6a2f36def1b72597949aa7807d",
+    "leases.tsv": "d8d25d8a8cc6f153c0ecec2cff765fc56de16f1d5235fdee267c2a00d158b783",
+    "edge.tsv": "c3b6eec303e4b165b4c6571d6915aae469978f9b5a6e3fb47679bba3724e33c9",
+    "redis.txt": "71fcca8998a6af8a4cecdcf168a032b46e0adbc971462c332f8a1f2c1da6c118",
+    "version.tsv": "f970ac65c6a5169e951014fd121fbf42aaaa3665b133e6409afa2d2df48b37f1",
+    "availability.csv": "500bed86cabbedf69efc86fdff0c215531c3a3f7a6f102f58c07c6e19e03c52d",
+    "r1.csv": "522599c18780be61ea7a5f59e97bd777b618f05c1cbb3604a61f266272fc8dd5",
+    "r2.csv": "3df440a3d074152c19e327f5c48057cb3dbf61f7fa6b1ae00cdb0bae90e765f1",
+    "r3.csv": "ca70ed705dc8b2e73e06935d604bfd695cac2c2e063d9f659a695eb20e3afd21"
+  }
+}

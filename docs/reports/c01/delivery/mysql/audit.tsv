@@ -1,0 +1,10 @@
+20	c01-lost-pull	200	ops.create	user
+31	c01-create-confirm	200		user
+36	c01-lost-create	200	ops.create	user
+37	c01-lost-result	200	ops.create	user
+42	c01-pull-blocked	409	ops.retry	user
+43	c01-receipt-reconcile	200		user
+44	c01-pull-final	200		user
+45	c01-receipt-blocked	409	ops.retry	user
+46	c01-pull-reconcile	200		user
+47	c01-receipt-final	200		user

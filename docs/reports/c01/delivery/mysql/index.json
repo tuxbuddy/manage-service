@@ -1,0 +1,26 @@
+{
+  "name": "delivery-mysql",
+  "digest": "sha256:869d82df025bb245de8c36149ebf306b304ac7456282349cfa35a8481c0a5439",
+  "size_in_bytes": 15116,
+  "id": 18058131733,
+  "created_at": "2026-12-28T14:25:32Z",
+  "run": 52312444363,
+  "head": "9239eb42e881da683ca2ea0eef65f73027ab88f5",
+  "job": 161786154499,
+  "source": "e2dfab61947fa416f93568bc189269da06bb0d7d",
+  "files": {
+    "environment.txt": "f52f50c8e92b09c75070e672ce40c9b5d4b0c998074b5fd48150aa4b257cb12b",
+    "inputs.json": "87123a9a5aab91756eeb486469242a59726587f38ae9943ca6306d2420462fec",
+    "requests.tsv": "c610021211ad56cf5947c2d5b2ba456b943ded68c4c92f39ea02941c1d4e8efb",
+    "cut.json": "78ca35f1cb168c77f12a215c0e183c10040ceab02c0aeaf398166d5881b93db4",
+    "inflight.tsv": "54a03c40c8975e6634296631be44e3211e0c94e301276296854cde762a0024ca",
+    "tasks.tsv": "485906f23582449f7b0b34924462754c2a88a203704edf28e58188c4b235f669",
+    "leases.tsv": "6de125b73fff8121a49f93f9c6e3a828ceb201512e9dc3aa502322c3cc624b04",
+    "effects.tsv": "670dee0910255fe7290cce7eae91e7aeb6a6b25e85806b1eb0bc2e943fce4fc1",
+    "audit.tsv": "b28649ba1813818a2fdfddfba7247354c1ad8e1244ca3bea00c8c643d86af872",
+    "edge.tsv": "04344fdbaf48ac9cabd48ff539e49cd730d1f683795adc8dfae5faa8d45fcfb9",
+    "redis.txt": "c943786df8026258cee3f23cef40fbefee9847ded2ca767e2cd953f510224696",
+    "version.tsv": "f970ac65c6a5169e951014fd121fbf42aaaa3665b133e6409afa2d2df48b37f1",
+    "controls.csv": "ad96cbd32fce92508dc10504fd6ba311ad728cd8844d0d3e95c231b9c906f767"
+  }
+}
