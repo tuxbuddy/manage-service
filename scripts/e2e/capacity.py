@@ -106,7 +106,15 @@ def main():
 
         print(name, args.driver, flush=True)
         try:
-            run("up", "-d", "--wait", "--wait-timeout", "900", "service", timeout=1500)
+            try:
+                run("up", "-d", "--wait", "--wait-timeout", "900", "service", timeout=1500)
+            except subprocess.CalledProcessError:
+                lines = run("logs", "--no-log-prefix", "--tail", "30", "service", capture=True)
+                # Never forward raw logs, config, SQL queries or environment values.
+                hints = ["permission denied", "no such file", "connection refused", "access denied",
+                         "timeout", "invalid configuration", "migration failed", "no such host"]
+                print("Startup diagnostics:", [h for h in hints if h in lines.lower()], flush=True)
+                raise
             run("run", "--rm", "--no-deps", "-T", "load", timeout=4200)
             for tag, q in QUERIES.items():
                 sql = ('MYSQL_PWD="$MYSQL_PASSWORD" mysql -N -B -u bench bench -e "$1"'

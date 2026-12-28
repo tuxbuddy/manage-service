@@ -19,6 +19,8 @@ curl -fsSL --retry 4 --max-time 300 -o "$tmp/service" \
   https://github.com/tuxbuddy/manage-service/releases/download/v0.9.0/manage-service-linux-arm64
 curl -fsSL --retry 4 --max-time 90 -o "$tmp/config.yaml" \
   https://raw.githubusercontent.com/tuxbuddy/deploy/58896d547b145e16489c1433e360a6ddfc3dc32e/configs/manage-service.yaml
+# The app has no DAC override. This pinned, public template has no credentials.
+chmod 0444 "$tmp/config.yaml"
 chmod 0555 "$tmp/service"
 export GOWORK=off CGO_ENABLED=0
 go test -count=1 ./cmd/perf1000
