@@ -3488,6 +3488,29 @@
         ],
         "type": "object"
       },
+      "internal.app.metric.IngestResult": {
+        "properties": {
+          "accepted": {
+            "type": "integer"
+          },
+          "deduplicated": {
+            "type": "integer"
+          },
+          "inserted": {
+            "type": "integer"
+          },
+          "replay_protected": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "accepted",
+          "inserted",
+          "deduplicated",
+          "replay_protected"
+        ],
+        "type": "object"
+      },
       "internal.app.metric.Sample": {
         "properties": {
           "metric": {
@@ -12586,12 +12609,7 @@
                       "type": "integer"
                     },
                     "data": {
-                      "properties": {
-                        "accepted": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
+                      "$ref": "#/components/schemas/internal.app.metric.IngestResult"
                     },
                     "message": {
                       "type": "string"
