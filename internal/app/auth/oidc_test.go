@@ -826,7 +826,7 @@ func TestOIDCBackChannelLogout(t *testing.T) {
 		t.Fatalf("未知 sid（含 sub）应幂等成功: %v", err)
 	}
 
-	// 缺 sid 的 logout token 由 SDK 拒绝（Zeus 的 back-channel 通知必带 sid）。
+	// 缺 sid 的 logout token 由本服务拒绝（Zeus 的 back-channel 通知必带 sid）。
 	if err := s.OIDCBackChannelLogout(ctx, signLogoutTokenFor(t, m, m.sub, "")); err == nil {
 		t.Fatal("缺 sid 的 logout token 应拒绝")
 	}
