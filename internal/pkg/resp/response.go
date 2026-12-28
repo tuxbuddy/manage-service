@@ -61,7 +61,10 @@ func failBiz(c *app.RequestContext, err *ektErrors.BizError) {
 // 错误链携带 Retry-After（apperrors.RetryAfterer，issue #71 登录分层节流）
 // 时先补响应头再写出——前端据此显示倒计时；秒数向上取整。
 func Fail(ctx context.Context, c *app.RequestContext, err error) {
-	if secs, ok := errors.RetryAfterOf(err); ok {
+	if errors.IsRefusedIngest(err) {
+		c.Header("Retry-After", "1")
+		c.Header("X-Manage-Ingest", "refused")
+	} else if secs, ok := errors.RetryAfterOf(err); ok {
 		if n := int(math.Ceil(secs.Seconds())); n > 0 {
 			c.Response.Header.Set("Retry-After", strconv.Itoa(n))
 		}

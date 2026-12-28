@@ -23,9 +23,7 @@ func ingestGuard(reserve func(int64) (func(), bool)) app.HandlerFunc {
 		if string(c.Method()) == "POST" && (path == "/api/v1/agents/:agent_id/metrics" || path == "/api/v1/agents/:agent_id/plugin-data") {
 			release, ok := reserve(int64(len(c.Request.Body())))
 			if !ok {
-				c.Header("Retry-After", "1")
-				c.Header("X-Manage-Ingest", "refused")
-				resp.Fail(ctx, c, apperrors.New(apperrors.CodeServiceUnavailable, "memory pressure: batch not accepted; retry later"))
+				resp.Fail(ctx, c, apperrors.RefusedIngest("memory pressure: batch not accepted; retry later", nil))
 				c.Abort()
 				return
 			}

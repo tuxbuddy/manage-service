@@ -42,9 +42,14 @@ func TestTelemetrySQLiteWriteContention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	start := TelemetryWriteStatus()
 	sample := &model.InstancePluginData{AgentID: 1, Plugin: "os_monitor", MetricName: "cpu", TS: time.Now().UTC()}
 	if err := (&PluginDataRepository{db: g}).Insert(t.Context(), []*model.InstancePluginData{sample}); err != nil {
 		t.Fatal(err)
+	}
+	end := TelemetryWriteStatus()
+	if end.Retries != start.Retries+1 || end.Recovered != start.Recovered+1 || end.Refused != start.Refused {
+		t.Fatalf("unexpected retry totals: %+v -> %+v", start, end)
 	}
 	var n int64
 	if err := g.Model(&model.InstancePluginData{}).Count(&n).Error; err != nil || n != 1 || observed != 1 || sample.ID == 0 {
@@ -90,7 +95,7 @@ func TestTelemetrySQLiteRetryBoundaries(t *testing.T) {
 				rows[i] = &model.MetricSample{AgentID: 1, Metric: "cpu", Value: float64(i), TS: ts}
 			}
 			err = repo.Insert(ctx, rows)
-			if !errors.Is(err, tc.want) || calls != tc.batches {
+			if !errors.Is(err, tc.want) || calls != tc.batches || errors.Is(err, ErrTelemetryNotWritten) != tc.persistent {
 				t.Fatalf("err=%v calls=%d", err, calls)
 			}
 			var n int64
@@ -179,7 +184,7 @@ func TestTelemetrySQLiteCancellationAfterAutomaticRollback(t *testing.T) {
 			if e := g.Model(table).Count(&count).Error; e != nil {
 				t.Fatal(e)
 			}
-			if !errors.Is(err, context.Canceled) || !errors.Is(err, busy) || !errors.Is(err, sql.ErrTxDone) ||
+			if errors.Is(err, ErrTelemetryNotWritten) || !errors.Is(err, context.Canceled) || !errors.Is(err, busy) || !errors.Is(err, sql.ErrTxDone) ||
 				calls != 2 || count != 0 || firstID != 0 {
 				t.Fatalf("calls=%d persisted=%d firstID=%d error=%v", calls, count, firstID, err)
 			}
@@ -198,7 +203,7 @@ func TestTelemetrySQLiteNoRetryInsideOwnerTransaction(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&MetricRepository{db: tx}).Insert(t.Context(), []*model.MetricSample{{Metric: "load"}}); !db.IsSQLiteBusy(err) || calls != 1 {
+	if err := (&MetricRepository{db: tx}).Insert(t.Context(), []*model.MetricSample{{Metric: "load"}}); !db.IsSQLiteBusy(err) || errors.Is(err, ErrTelemetryNotWritten) || calls != 1 {
 		t.Fatalf("calls=%d err=%v", calls, err)
 	}
 }

@@ -27,6 +27,17 @@ func insertTelemetry[T any](ctx context.Context, conn *gorm.DB, rows []*T) error
 		// 外层事务的提交和重试由调用方管理。
 		return g.CreateInBatches(rows, telemetryBatchSize).Error
 	}
+	// 多个采集请求共用一个 SQLite 写者。先在连接池外排队，把剩余
+	// 连接留给心跳、查询和通知。独立进程的锁竞争仍由 SQLite 处理。
+	pool, err := g.DB()
+	if err != nil {
+		return err
+	}
+	release, err := telemetryWriters.acquire(ctx, pool, 6*time.Second)
+	if err != nil {
+		return err
+	}
+	defer release()
 	// 默认 busy_timeout 为 5s。允许一次完整超时后再排队，不无期限占用连接。
 	started := time.Now()
 	pending := make([]T, len(rows))
@@ -41,15 +52,30 @@ func insertTelemetry[T any](ctx context.Context, conn *gorm.DB, rows []*T) error
 			}
 			pending[i] = *row
 		}
+		if attempt > 0 {
+			telemetryWriters.retry()
+		}
 		safe, err := writeTelemetryOnce(g, pending)
 		if err == nil {
+			if attempt > 0 {
+				telemetryWriters.recovered()
+			}
 			for i, row := range rows {
 				*row = pending[i]
 			}
 			return nil
 		}
-		if !safe || !db.IsSQLiteBusy(err) || attempt >= 2 || time.Since(started) >= 6*time.Second {
+		if !safe || !db.IsSQLiteBusy(err) {
 			return err
+		}
+		if cause := ctx.Err(); cause != nil {
+			return errors.Join(cause, err)
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		if attempt >= 2 || time.Since(started) >= 6*time.Second {
+			return telemetryWriters.refused(err)
 		}
 		timer := time.NewTimer((25 * time.Millisecond) << attempt)
 		select {

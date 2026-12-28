@@ -215,6 +215,26 @@ func GetErrorCode(err error) int {
 // 确保 stderrors 仍被引用（包装链协作测试用 stdlib Is/As）。
 var _ = stderrors.Is
 
+// Only the owner of the whole upload may signal a safe replay. A sub-write
+// wrapped in another operation (for example, metric projection after plugin
+// data has committed) cannot make the entire request safe to repeat.
+type refusedIngest struct{ biz *ektErrors.BizError }
+
+func (e *refusedIngest) Error() string { return e.biz.Error() }
+func (e *refusedIngest) Unwrap() error { return e.biz }
+
+func RefusedIngest(message string, cause error) error {
+	if cause == nil {
+		return &refusedIngest{biz: New(CodeServiceUnavailable, message)}
+	}
+	return &refusedIngest{biz: Wrap(CodeServiceUnavailable, message, cause)}
+}
+
+func IsRefusedIngest(err error) bool {
+	_, ok := err.(*refusedIngest)
+	return ok
+}
+
 // RetryAfterer 标记「带 Retry-After 建议等待时长」的限流错误（issue #71 登录
 // 分层节流）。HTTP 出口（resp.Fail）在写出响应前据此补 Retry-After 头，供
 // 前端显示倒计时；业务码 / 状态 / 文案与普通 429 完全一致。

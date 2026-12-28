@@ -150,7 +150,11 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, samples []Sample) 
 	if len(rows) == 0 {
 		return apperrors.BadRequest("no valid samples")
 	}
-	return s.InsertSamples(ctx, rows)
+	err = s.InsertSamples(ctx, rows)
+	if errors.Is(err, dao.ErrTelemetryNotWritten) {
+		return apperrors.RefusedIngest("sqlite busy: metric batch not accepted; retry later", err)
+	}
+	return err
 }
 
 // InsertSamples 按指标面**选层**写入样本：ClickHouse 启用时只写镜像面，

@@ -260,9 +260,10 @@ func responsibleGroup(ark agentsvc.AssetContext, channels []*model.AlertChannel,
 }
 
 type TelemetryView struct {
-	Ingest *ingestguard.Status          `json:"ingest,omitempty"`
-	Export otelexport.OperationalStatus `json:"export"`
-	Store  metric.StoreStatus           `json:"store"`
+	SQLiteWrites *dao.SQLiteWriteStatus       `json:"sqlite_writes,omitempty"`
+	Ingest       *ingestguard.Status          `json:"ingest,omitempty"`
+	Export       otelexport.OperationalStatus `json:"export"`
+	Store        metric.StoreStatus           `json:"store"`
 }
 
 func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project uint64) (*TelemetryView, error) {
@@ -272,6 +273,10 @@ func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project ui
 	view := &TelemetryView{Export: otelexport.Current(u.IsSuperAdmin), Store: s.metrics.svc.StoreStatus(u.IsSuperAdmin)}
 	if u.IsSuperAdmin {
 		view.Ingest = ingestguard.Snapshot()
+		if view.Store.Storage == "sqlite" {
+			status := dao.TelemetryWriteStatus()
+			view.SQLiteWrites = &status
+		}
 	}
 	return view, nil
 }
