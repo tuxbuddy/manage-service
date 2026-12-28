@@ -22,6 +22,34 @@ func hostSnapshot(ts int64, node string) []Sample {
 	return samples
 }
 
+func TestNoMetricReceiptForInvalidSuffix(t *testing.T) {
+	svc, _, _, agent := setup(t)
+	start := HostReplaySnapshot()
+	valid := hostSnapshot(time.Now().Unix()-10, "ledger")
+	for _, name := range []string{"", "    ", strings.Repeat("x", 65), strings.Repeat("分", 22)} {
+		damaged := append(append([]Sample{}, valid...), Sample{Metric: name, TS: valid[0].TS, Value: 1})
+		r, e := svc.IngestWithResult(t.Context(), agent.ID, damaged)
+		if e == nil || r != (IngestResult{}) {
+			t.Errorf("invalid suffix acknowledged: %+v %v", r, e)
+		}
+	}
+	for _, table := range []any{&model.MetricSample{}, &model.MetricUploadReceipt{}} {
+		var n int64
+		if e := db.GetDB().Model(table).Count(&n).Error; e != nil || n != 0 {
+			t.Errorf("partial %T writes: %d, %v", table, n, e)
+		}
+	}
+	if HostReplaySnapshot().Batches != start.Batches {
+		t.Error("invalid payload issued a receipt")
+	}
+	for _, want := range []int{len(valid), 0} {
+		r, e := svc.IngestWithResult(t.Context(), agent.ID, valid)
+		if e != nil || r.Accepted != len(valid) || r.Inserted != want || r.Inserted+r.Deduplicated != r.Accepted || !r.Protected {
+			t.Fatalf("valid retry: %+v %v", r, e)
+		}
+	}
+}
+
 func TestHostReceiptsAfterLostReplies(t *testing.T) {
 	svc, _, _, agent := setup(t)
 	ctx := t.Context()

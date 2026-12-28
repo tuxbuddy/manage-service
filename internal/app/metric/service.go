@@ -143,10 +143,12 @@ func (s *Service) ingest(ctx context.Context, agentID uint64, samples []Sample, 
 	}
 	now := time.Now().UTC()
 	rows := make([]*model.MetricSample, 0, len(samples))
-	for _, sample := range samples {
+	for i, sample := range samples {
 		name := strings.TrimSpace(sample.Metric)
 		if name == "" || len(name) > 64 {
-			continue
+			// A positive receipt covers every sample, including retries. Reject
+			// mixed packets before inserting a prefix into any storage backend.
+			return apperrors.BadRequest(fmt.Sprintf("samples[%d].metric must contain 1 to 64 bytes after trimming", i))
 		}
 		ts := now
 		if sample.TS > 0 {
@@ -159,9 +161,6 @@ func (s *Service) ingest(ctx context.Context, agentID uint64, samples []Sample, 
 		rows = append(rows, &model.MetricSample{
 			AgentID: agentID, Metric: name, Value: sample.Value, Tags: encodeTags(sample.Tags), TS: ts,
 		})
-	}
-	if len(rows) == 0 {
-		return apperrors.BadRequest("no valid samples")
 	}
 	err = s.insertBatch(ctx, samples, rows, now, result)
 	if errors.Is(err, dao.ErrTelemetryNotWritten) {

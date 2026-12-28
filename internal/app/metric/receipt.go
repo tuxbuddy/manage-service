@@ -105,6 +105,9 @@ func hostBatchPrefixes(samples []Sample, now time.Time, store string) [][sha256.
 }
 
 func (s *Service) insertBatch(ctx context.Context, samples []Sample, rows []*model.MetricSample, now time.Time, result *IngestResult) error {
+	if len(samples) != len(rows) {
+		return apperrors.BadRequest("cannot acknowledge a partial metric batch")
+	}
 	result.Accepted = len(samples) // keep the pre-existing HTTP field
 	result.Inserted = len(rows)
 	store := "sql"
@@ -112,9 +115,6 @@ func (s *Service) insertBatch(ctx context.Context, samples []Sample, rows []*mod
 	if s.ch != nil {
 		store = "clickhouse/" + s.ch.database + "/" + s.ch.table
 		external = s.ch.Insert
-	}
-	if len(samples) != len(rows) {
-		return s.InsertSamples(ctx, rows)
 	}
 	prefixes := hostBatchPrefixes(samples, now, store)
 	if prefixes == nil {
