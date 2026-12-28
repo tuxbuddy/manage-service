@@ -20,6 +20,10 @@ jobs:
         run: |
           python3 -B scripts/review/c04/replay.py
           python3 -B -m unittest discover -s scripts/review/c04
+      - name: Review advice, feedback and independent post-action windows
+        run: |
+          python3 -B scripts/review/c05/replay.py
+          python3 -B -m unittest discover -s scripts/review/c05
 
   c01-evidence:
     runs-on: ubuntu-24.04
