@@ -5931,6 +5931,9 @@
           "before": {
             "$ref": "#/components/schemas/internal.app.verify.Summary"
           },
+          "delta_basis": {
+            "type": "string"
+          },
           "delta_pct": {
             "format": "double",
             "type": "number"
@@ -6145,6 +6148,9 @@
             "type": "integer"
           },
           "resource_id": {
+            "type": "string"
+          },
+          "review_reason": {
             "type": "string"
           },
           "selectors": {

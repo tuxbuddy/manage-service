@@ -69,6 +69,8 @@ type CreateInput struct {
 
 // View 验证任务视图（解析 JSON 列）。
 type View struct {
+	// ReviewReason 非空时保留原始状态和证据用于审计，交班前须重新核对。
+	ReviewReason      string             `json:"review_reason,omitempty"`
 	Archived          bool               `json:"archived,omitempty"`
 	Action            string             `json:"action,omitempty"`
 	AttemptStartedAt  *time.Time         `json:"attempt_started_at,omitempty"`
@@ -152,6 +154,9 @@ func (s *Service) Create(ctx context.Context, operator *model.User,
 		}
 	}
 
+	if !coversAlert(in.CaseRef, in.Selectors, in.Thresholds) {
+		return nil, apperrors.BadRequest("alert verification requires exactly one threshold per selected aggregate")
+	}
 	if err := validateAlertBinding(ctx, agent, strings.TrimSpace(in.CaseRef), in.DiagnosisTaskID, in.Selectors); err != nil {
 		return nil, err
 	}
@@ -311,6 +316,13 @@ func (s *Service) RetryAttempt(ctx context.Context, operator *model.User, taskID
 	if err != nil || agent.ProjectID != row.ProjectID || agent.AgentUUID != row.ResourceID {
 		return nil, apperrors.Conflict("verification target is no longer in this project")
 	}
+	thresholds, err := parseThresholds(row.ThresholdsJSON)
+	if err != nil {
+		return nil, err
+	}
+	if !coversAlert(row.CaseRef, selectors, thresholds) {
+		return nil, apperrors.BadRequest("create a new alert verification with one threshold per selected aggregate")
+	}
 	if err = validateAlertBinding(ctx, agent, row.CaseRef, row.DiagnosisTaskID, selectors); err != nil {
 		return nil, err
 	}
@@ -445,7 +457,11 @@ func (s *Service) sampleBaseline(ctx context.Context, row *model.VerificationTas
 	// verify_at + verify_window_sec。存量在途行存的正是该值，无需迁移
 	//（issue #117 兼容策略：worker 按「起点锚 + 窗长」解释即可）。
 	verifyAt := now.Add(time.Duration(row.VerifyAfterSec) * time.Second)
-	ok, err := s.tasks.MarkRunning(ctx, row.ID, row.AttemptID, marshalJSON(summaries), now, verifyAt)
+	baseline, err := json.Marshal(summaries)
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeInternalError, "encode verification baseline", err)
+	}
+	ok, err := s.tasks.MarkRunning(ctx, row.ID, row.AttemptID, string(baseline), now, verifyAt)
 	if err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "mark verification running failed", err)
 	}
@@ -483,6 +499,11 @@ func (s *Service) sampleVerifyAndFinish(ctx context.Context, row *model.Verifica
 	if err != nil {
 		return err
 	}
+	if !coversAlert(row.CaseRef, selectors, thresholds) {
+		// A legacy task may already be in progress with a partially covered
+		// selector list. Its individual observations are still useful.
+		evidence.Verdict = VerdictInconclusive
+	}
 	bindEvidence(&evidence, selectors)
 	// 证据记录实际采样范围（issue #117 验收）：两个窗口均为半开 [From, To)。
 	if row.BaselineAt != nil {
@@ -500,8 +521,12 @@ func (s *Service) sampleVerifyAndFinish(ctx context.Context, row *model.Verifica
 	case VerdictInconclusive:
 		status = model.VerifyStatusInconclusive
 	}
+	raw, err := json.Marshal(evidence)
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeInternalError, "encode verification evidence", err)
+	}
 	ok, err := s.tasks.Finish(ctx, row.ID, row.AttemptID, status, evidenceID,
-		marshalJSON(evidence), verdictMessage(evidence), now)
+		string(raw), verdictMessage(evidence), now)
 	if err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "finish verification failed", err)
 	}
@@ -582,6 +607,7 @@ func (s *Service) toView(row *model.VerificationTask) *View {
 			view.Evidence = &ev
 		}
 	}
+	view.ReviewReason = reviewReason(view)
 	return view
 }
 
@@ -754,6 +780,7 @@ func (s *Service) History(ctx context.Context, operator *model.User, alertID uin
 				return nil, 0, apperrors.Wrap(apperrors.CodeInternalError, "invalid archived attempt", err)
 			}
 		}
+		v.ReviewReason = reviewReason(v)
 		v.Archived = row.SnapshotJSON != ""
 		if v.ID != row.ID || v.AttemptID != row.SequenceID || v.ProjectID != a.ProjectID || v.AgentID != a.AgentID || v.ResourceID != a.ResourceID || v.CaseRef != fmt.Sprintf("alert:%d", a.ID) {
 			return nil, 0, apperrors.Conflict("verification history scope mismatch")
