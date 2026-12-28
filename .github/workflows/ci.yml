@@ -27,10 +27,10 @@ jobs:
       - name: Exercise load balancer without external dependencies
         run: go test -race -count=1 ./scripts/e2e/c01/edge
 
-  c01-observed:
+  c01-delivery:
     if: github.event_name == 'pull_request' && github.head_ref == 'test/c01-replica-takeover' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 75
+    timeout-minutes: 35
     permissions:
       contents: read
     strategy:
@@ -50,15 +50,15 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Verify isolated alert delivery, then stop one replica during the same load
+      - name: Separate missing creation, delivery and result confirmations through a scheduler stop
         env:
           C01_DISPOSABLE: 'yes'
-          C01_OBSERVED: 'yes'
+          C01_DELIVERY: 'yes'
         run: bash scripts/e2e/c01/run.sh ${{ matrix.database }} pinned-b01 "$RUNNER_TEMP/c01"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: c01-${{ matrix.database }}
+          name: delivery-${{ matrix.database }}
           path: ${{ runner.temp }}/c01
           retention-days: 3
           if-no-files-found: warn

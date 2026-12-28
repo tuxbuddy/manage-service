@@ -47,11 +47,18 @@ def save_inputs(out, driver, smoke, tmp, base, private):
         cap_drop=["ALL"], security_opt=["no-new-privileges"])
     if os.getenv("C01_OBSERVED") == "yes":
         monitor.configure(services, private)
+    if os.getenv("C01_DELIVERY") == "yes":
+        if not smoke or os.getenv("C01_OBSERVED") == "yes":
+            raise ValueError("use a separate disposal run for delivery controls")
+        services["load"]["environment"]["C01_DELIVERY"] = "yes"
     cmd = services["load"]["command"]
     cmd[cmd.index("-base")+1] = "http://edge:18080"
-    dump(out / "inputs.json", dict(b01=PIN, db=driver, smoke=smoke, app=base["APP_SHA"],
+    record = dict(b01=PIN, db=driver, smoke=smoke, app=base["APP_SHA"],
          config=base["CONFIG_SHA"], images=base["IMAGES"], args=cmd, load=digest(tmp / "load"),
-         edge=digest(tmp / "edge"), limits={k: [v["cpus"], v["mem_limit"]] for k, v in services.items()}))
+         edge=digest(tmp / "edge"), limits={k: [v["cpus"], v["mem_limit"]] for k, v in services.items()})
+    if os.getenv("C01_DELIVERY") == "yes":
+        record["delivery_control"] = True
+    dump(out / "inputs.json", record)
     return manifest
 
 
@@ -89,15 +96,19 @@ class Lab:
                     raise RuntimeError("driver did not reach " + path)
                 time.sleep(.025)
 
-        # The driver publishes a complete report after each window, starting with warmup.
-        wait_for("report.json", 900)
-        if json.loads((out / "report.json").read_text())["windows"][-1]["name"] != "warmup":
-            raise RuntimeError("missed first checkpoint")
-        print("steady window, three live processes", flush=True)
-        time.sleep(1 if smoke else 180)
-        self.snapshot()
-        (out / "armed").touch(exist_ok=False)
-        wait_for("held", 9 if smoke else 35)
+        delivery = os.getenv("C01_DELIVERY") == "yes"
+        if delivery:
+            wait_for("ready-loss", 180)
+        else:
+            # The driver publishes a complete report after each window, starting with warmup.
+            wait_for("report.json", 900)
+            if json.loads((out / "report.json").read_text())["windows"][-1]["name"] != "warmup":
+                raise RuntimeError("missed first checkpoint")
+            print("steady window, three live processes", flush=True)
+            time.sleep(1 if smoke else 180)
+            self.snapshot()
+            (out / "armed").touch(exist_ok=False)
+            wait_for("held", 9 if smoke else 35)
         leases = self.snapshot()
         holder, token, *_ = leases["repo-scheduler"]
         member = holder.split("-")[0]
@@ -119,7 +130,7 @@ class Lab:
         if code != "137":
             raise RuntimeError("uncertain stop")
         print("stopped", member, "token", token, "in-flight snapshot", len(pending.splitlines()), flush=True)
-        finish = time.monotonic() + (10 if smoke else 290)
+        finish = time.monotonic() + (10 if smoke and not delivery else 290)
         while time.monotonic() < finish and process.poll() is None:
             self.snapshot()
             time.sleep(1)
@@ -129,7 +140,14 @@ class Lab:
             # First boot runs migrations before any other server opens this database.
             for name in (*MEMBERS, "edge"):
                 self.run("up", "-d", "--wait", "--wait-timeout", "300", name, timeout=380)
-            self.snapshot()
+            leases = self.snapshot()
+            if os.getenv("C01_DELIVERY") == "yes":
+                end = time.monotonic() + 90
+                while "repo-scheduler" not in leases or "node-task-reaper" not in leases:
+                    if time.monotonic() > end:
+                        raise RuntimeError("no active leases before control")
+                    time.sleep(1)
+                    leases = self.snapshot()
             observing = os.getenv("C01_OBSERVED") == "yes"
             if observing:
                 monitor.start(self)
@@ -147,6 +165,9 @@ class Lab:
             if observing:
                 monitor.capture(self)
             sql = dict(base["QUERIES"])
+            if os.getenv("C01_DELIVERY") == "yes":
+                sql["requests"] = ("SELECT id,attempt_id,action,payload_json FROM ops_tasks "
+                                   "WHERE action='config_fetch' ORDER BY id")
             sql["audit"] = sql["audit"].replace("LIKE 'perf1000-%'", "LIKE 'perf1000-%' OR request_id LIKE 'c01-%'")
             for label, q in sql.items():
                 (self.out / (label + ".tsv")).write_text(self.query(q))

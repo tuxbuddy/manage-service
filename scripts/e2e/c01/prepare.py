@@ -1,5 +1,6 @@
 """Build a test-only copy of B01's simulator with the three instrumentation hooks."""
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -36,6 +37,12 @@ def prepare(source, dest):
         shutil.copyfile(src, dest / f)
     shutil.copyfile(HERE / "driver/probe.go", dest / "probe.go")
     shutil.copyfile(HERE / "driver/probe_test.go", dest / "probe_test.go")
+    if os.getenv("C01_DELIVERY") == "yes":
+        for f in ("delivery.go", "delivery_test.go"):
+            shutil.copyfile(HERE / "driver" / f, dest / f)
+        before(dest / "capacity.go", "\tledger := &taskLedger{",
+               '\tif os.Getenv("C01_DELIVERY") == "yes" { return runDelivery(a, s, c) }')
+        return
     before(dest / "capacity.go", "\tledger := &taskLedger{",
            "\tstopObserving := observe(a)\n\tdefer stopObserving()\n"
            "\tcontrols := beginControls(a, s.nodes[0], c.project, steady < 15*time.Minute)")

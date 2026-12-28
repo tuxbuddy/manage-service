@@ -13,6 +13,10 @@ tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 src="$(cd "$(dirname "$0")" && pwd)"
 cd "$src/../../.."
+if [[ "${C01_DELIVERY:-}" == yes && "${C01_OBSERVED:-}" == yes ]]; then
+  echo "choose either the delivery controls or the monitored load" >&2
+  exit 2
+fi
 export GOWORK=off CGO_ENABLED=0
 python3 -B "$src/prepare.py" "$base" "$tmp/driver"
 (
@@ -56,5 +60,9 @@ fi
   docker compose version
   git rev-parse HEAD
 } >"$out/environment.txt"
+if [[ "${C01_DELIVERY:-}" == yes ]]; then
+  python3 -Bu "$src/lab.py" "$1" "$base" "$tmp" "$out/delivery" --smoke
+  exit
+fi
 python3 -Bu "$src/lab.py" "$1" "$base" "$tmp" "$out/smoke" --smoke
 python3 -Bu "$src/lab.py" "$1" "$base" "$tmp" "$out/full"
