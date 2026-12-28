@@ -73,6 +73,10 @@ func TestOIDCLogoutStart(t *testing.T) {
 	}
 
 	// 带 fragment 的配置被拒绝（zeus 不接受 `#`）。
+	s.oidc.PostLogoutRedirectURL = "http://console.example.com/logout"
+	if _, err := s.OIDCLogoutStart(ctx, "http://localhost", "header.payload.sig"); err == nil {
+		t.Fatal("insecure post_logout_redirect_uri must be rejected")
+	}
 	s.oidc.PostLogoutRedirectURL = "http://localhost/#/manage/login"
 	if _, err := s.OIDCLogoutStart(ctx, "http://localhost", "header.payload.sig"); err == nil {
 		t.Fatal("fragment-bearing post_logout_redirect_uri must be rejected")
@@ -164,14 +168,22 @@ func TestOIDCIncompleteConfiguration(t *testing.T) {
 	s := newOIDCTestService(t, newMockOIDCProvider(t), nil)
 	base := s.oidc
 	for name, change := range map[string]func(*conf.AuthOIDCConfig){
-		"secret":   func(c *conf.AuthOIDCConfig) { c.ClientSecret = " " },
-		"issuer":   func(c *conf.AuthOIDCConfig) { c.IssuerURL = "missing-host" },
-		"callback": func(c *conf.AuthOIDCConfig) { c.RedirectURL = "" },
+		"secret":              func(c *conf.AuthOIDCConfig) { c.ClientSecret = " " },
+		"issuer":              func(c *conf.AuthOIDCConfig) { c.IssuerURL = "missing-host" },
+		"callback":            func(c *conf.AuthOIDCConfig) { c.RedirectURL = "" },
+		"insecure callback":   func(c *conf.AuthOIDCConfig) { c.RedirectURL = "http://console.example.com/cb" },
+		"callback with query": func(c *conf.AuthOIDCConfig) { c.RedirectURL += "?return=foo" },
+		"insecure origin": func(c *conf.AuthOIDCConfig) {
+			c.RedirectURL = ""
+			c.PublicOrigins = []string{"http://console.example.com"}
+		},
 		"fragment": func(c *conf.AuthOIDCConfig) { c.RedirectURL += "#/login" },
 		"origins": func(c *conf.AuthOIDCConfig) {
 			c.RedirectURL = ""
 			c.PublicOrigins = []string{"https://example.org/path"}
 		},
+		"duplicate scope": func(c *conf.AuthOIDCConfig) { c.Scopes = []string{"openid", "openid"} },
+		"combined scope":  func(c *conf.AuthOIDCConfig) { c.Scopes = []string{"openid", "profile email"} },
 		"no openid scope": func(c *conf.AuthOIDCConfig) { c.Scopes = []string{"profile", "email"} },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -207,10 +219,20 @@ func TestOIDCUserInfoSubChecked(t *testing.T) {
 // TestOIDCDiscoveryRequiresStrictMetadata：discovery 缺 response_type=code / PKCE S256 /
 // RS256 / userinfo 端点时 fail-closed（provider_unavailable）。
 func TestOIDCDiscoveryRequiresStrictMetadata(t *testing.T) {
-	// SDK 始终使用授权码 + S256 + RS256，discovery 未再枚举这些能力也不改变客户端行为；
-	// 这里保留对必需端点（userinfo）缺失的 fail-closed 校验。
 	for name, mutate := range map[string]func(map[string]any){
-		"no userinfo": func(d map[string]any) { delete(d, "userinfo_endpoint") },
+		"no code":                     func(d map[string]any) { d["response_types_supported"] = []string{"token"} },
+		"no S256":                     func(d map[string]any) { d["code_challenge_methods_supported"] = []string{"plain"} },
+		"no RS256":                    func(d map[string]any) { d["id_token_signing_alg_values_supported"] = []string{"HS256"} },
+		"unsupported auth":            func(d map[string]any) { d["token_endpoint_auth_methods_supported"] = []string{"none"} },
+		"other issuer":                func(d map[string]any) { d["issuer"] = "https://other.example.test" },
+		"cross-origin token endpoint": func(d map[string]any) { d["token_endpoint"] = "https://other.example.test/token" },
+		"cross-origin UserInfo":       func(d map[string]any) { d["userinfo_endpoint"] = "https://other.example.test/userinfo" },
+		"cross-origin logout":         func(d map[string]any) { d["end_session_endpoint"] = "https://other.example.test/end" },
+		"token endpoint query":        func(d map[string]any) { d["token_endpoint"] = "https://id.example.test/token?client_id=other" },
+		"insecure token endpoint":     func(d map[string]any) { d["token_endpoint"] = "http://id.example.test/token" },
+		"no JWKS":                     func(d map[string]any) { delete(d, "jwks_uri") },
+		"no end session":              func(d map[string]any) { delete(d, "end_session_endpoint") },
+		"no userinfo":                 func(d map[string]any) { delete(d, "userinfo_endpoint") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMockOIDCProvider(t)

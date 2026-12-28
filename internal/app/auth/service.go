@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	zeus "code.murphyyi.com/base-services/zeus/sdk"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/oekit/logx"
 	"github.com/oekit/pkg/cache"
@@ -84,13 +83,11 @@ type Service struct {
 	// serviceAccounts 服务账号（API Key）仓储（issue #17）：签发/吊销/
 	// 轮换与请求鉴权共用同一句柄（见 serviceaccount.go）。
 	serviceAccounts *dao.ServiceAccountRepository
-	// oidc OIDC RP 登录配置与 SDK 客户端缓存（issue #23，见 oidc.go）。
+	// oidc OIDC RP 登录配置与发现文档缓存（issue #23，见 oidc.go）。
 	oidc conf.AuthOIDCConfig
-	// oidcMu 保护 oidcClients：按 redirect_uri 缓存 zeus SDK Client（多 origin
-	// 部署时每个回调地址对应一个 Client；discovery 结果已缓存在 Client 内）。
-	oidcMu      sync.Mutex
-	oidcClients map[string]*zeus.Client
-	// oidcHTTP 透传给 zeus SDK 的 HTTP 客户端（测试可注入 mock IdP 的 TLS 证书）。
+	// 同一 issuer 的发现文档、JWKS 和 HTTP 连接池跨入口复用。
+	oidcMu            sync.Mutex
+	provider          *oidcProvider
 	oidcHTTP          *http.Client
 	oidcStateCipher   cipher.AEAD // state Cookie AES-256-GCM（NewService 派生一次）
 	oidcSessionCipher cipher.AEAD // 会话 id_token AES-256-GCM（NewService 派生一次）
