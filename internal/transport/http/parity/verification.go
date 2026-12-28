@@ -11,6 +11,8 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 
 	verifyapp "github.com/tuxbuddy/manage-service/internal/app/verify"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
@@ -65,6 +67,7 @@ func createVerificationTask(ctx context.Context, c *app.RequestContext) {
 	resp.Success(c, map[string]any{"task": view})
 }
 
+// listVerificationTasks 按项目和状态分页查询验证任务。默认每页 20 条，最多 100 条。
 func listVerificationTasks(ctx context.Context, c *app.RequestContext) {
 	user, ok := requireUser(ctx, c)
 	if !ok {
@@ -75,9 +78,18 @@ func listVerificationTasks(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	page, pageSize := queryPaging(c, 20, 100)
+	var q struct {
+		Status   string `query:"status"`
+		Page     string `query:"page"`
+		PageSize string `query:"page_size"`
+	}
+	if err := c.BindQuery(&q); err != nil {
+		resp.Fail(ctx, c, apperrors.BadRequest("invalid verification filters"))
+		return
+	}
+	page, pageSize := paging.Normalize(queryIntOr(q.Page, 1), queryIntOr(q.PageSize, 20), 20, 100)
 	views, total, err := S().Verify.List(ctx, user, projectID,
-		c.Query("status"), page, pageSize)
+		q.Status, page, pageSize)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -158,6 +170,7 @@ func retryVerificationTask(ctx context.Context, c *app.RequestContext) {
 	resp.Success(c, map[string]any{"task": view})
 }
 
+// listAlertVerifications 查询原告警下所有可见验证尝试，按最近一次优先分页。
 func listAlertVerifications(ctx context.Context, c *app.RequestContext) {
 	user, ok := requireUser(ctx, c)
 	if !ok {
@@ -168,7 +181,15 @@ func listAlertVerifications(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	page, size := queryPaging(c, 20, 100)
+	var q struct {
+		Page     string `query:"page"`
+		PageSize string `query:"page_size"`
+	}
+	if err := c.BindQuery(&q); err != nil {
+		resp.Fail(ctx, c, apperrors.BadRequest("invalid verification history query"))
+		return
+	}
+	page, size := paging.Normalize(queryIntOr(q.Page, 1), queryIntOr(q.PageSize, 20), 20, 100)
 	views, total, err := S().Verify.History(ctx, user, id, page, size)
 	if err != nil {
 		resp.Fail(ctx, c, err)

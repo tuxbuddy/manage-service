@@ -48,7 +48,24 @@ func TestIncidentHTTPAuthorizationAndCAS(t *testing.T) {
 	if request(token, "GET", p+"incidents", "", 200)["total"] != float64(0) {
 		t.Fatal("read created an incident")
 	}
-	request(token, "GET", p+"alert-deliveries?before=-2", "", 400)
+	for _, endpoint := range []string{"alert-deliveries?before=-2", "alert-deliveries?alert_id=0", "alert-deliveries?incident_id=x"} {
+		request(token, "GET", p+endpoint, "", 400)
+	}
+	for _, endpoint := range []string{p + "incidents", p + "verification-tasks", alert + "/verifications"} {
+		r := request(token, "GET", endpoint+"?page=2&page_size=111", "", 200)
+		if r["page"] != float64(2) || r["page_size"] != float64(100) {
+			t.Fatalf("page limits %s: %v", endpoint, r)
+		}
+	}
+	for _, req := range [][2]string{
+		{"PUT", p + "alert-duty"}, {"POST", p + "alert-silences"}, {"DELETE", p + "alert-silences/1"},
+		{"GET", p + "incidents/1"}, {"POST", p + "incidents/1/actions"}, {"POST", alert + "/incident"},
+	} {
+		request("", req[0], req[1], "{}", 401)
+	}
+	if hs, ok := request(token, "GET", p+"telemetry-status", "", 200)["histogram_writes"].(map[string]any); !ok || hs["failed_total"] == nil {
+		t.Fatal("missing replica histogram status")
+	}
 	request(token, "GET", p+"incidents?status=bogus", "", 400)
 	request(token, "GET", alert+"/investigation?window=bad", "", 400)
 	request(token, "POST", alert+"/incident", "{}", 200)
@@ -58,6 +75,7 @@ func TestIncidentHTTPAuthorizationAndCAS(t *testing.T) {
 		t.Fatalf("unexpected result %v", i)
 	}
 	request(token, "GET", path+"?alert_id=bad", "", 400)
+	request(token, "GET", path+"?before=0", "", 400)
 	request(token, "POST", path+"/actions", `{"version":1,"action":"claim"}`, 200)
 	request(token, "POST", path+"/actions", `{"version":1,"action":"claim"}`, 409)
 	request(token, "POST", path+"/actions", `{"version":2,"action":"handoff","impact":"A","next_step":"follow up"}`, 200)
@@ -71,9 +89,9 @@ func TestIncidentHTTPAuthorizationAndCAS(t *testing.T) {
 	if policy["project_id"] != float64(1) || policy["default_group"] != "orders" {
 		t.Fatalf("policy id injection: %v", policy)
 	}
-	silence := fmt.Sprintf(`{"starts_at":%q,"ends_at":%q,"reason":"upgrade","project_id":9}`, time.Now().UTC().Add(-time.Minute).Format(time.RFC3339), time.Now().UTC().Add(time.Hour).Format(time.RFC3339))
+	silence := fmt.Sprintf(`{"starts_at":%q,"ends_at":%q,"reason":"upgrade","project_id":9,"created_by_id":12345,"canceled_at":"2026-01-01T00:00:00Z"}`, time.Now().UTC().Add(-time.Minute).Format(time.RFC3339), time.Now().UTC().Add(time.Hour).Format(time.RFC3339))
 	mute := request(token, "POST", p+"alert-silences", silence, 200)
-	if mute["project_id"] != float64(1) {
+	if mute["project_id"] != float64(1) || mute["created_by_id"] == float64(12345) || mute["canceled_at"] != nil {
 		t.Fatal("silence id injection")
 	}
 	request(token, "DELETE", p+"alert-silences/"+fmt.Sprint(mute["id"]), "", 200)

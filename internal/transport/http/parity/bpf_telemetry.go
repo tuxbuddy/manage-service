@@ -10,6 +10,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 
 	bpfsvc "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
 )
 
@@ -36,6 +37,7 @@ func bpfLabelFilters(raw string) []string {
 	return out
 }
 
+// queryBPFHistograms 查询直方图。from 和 to 接受 Unix 秒或 RFC3339。label 支持以逗号分隔的键值对，只匹配留存原始批次。
 func queryBPFHistograms(ctx context.Context, c *app.RequestContext) {
 	user, ok := requireUser(ctx, c)
 	if !ok {
@@ -46,25 +48,38 @@ func queryBPFHistograms(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	from, err := parseTime(c.Query("from"))
+	var q struct {
+		AgentID    string `query:"agent_id"`
+		ResourceID string `query:"resource_id"`
+		Kind       string `query:"kind"`
+		Label      string `query:"label"`
+		Limit      string `query:"limit"`
+		From       string `query:"from"`
+		To         string `query:"to"`
+	}
+	if err := c.BindQuery(&q); err != nil {
+		resp.Fail(ctx, c, apperrors.BadRequest("invalid histogram query"))
+		return
+	}
+	from, err := parseTime(q.From)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	to, err := parseTime(c.Query("to"))
+	to, err := parseTime(q.To)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	agentID, err := queryAgentID(c)
+	agentID, err := parseAgentIDQuery(q.AgentID)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
 	distributions, err := S().BPF.QueryHistograms(ctx, user, bpfsvc.HistogramQuery{
-		ProjectID: projectID, AgentID: agentID, ResourceID: strings.TrimSpace(c.Query("resource_id")),
-		Kind: strings.TrimSpace(c.Query("kind")), LabelFilters: bpfLabelFilters(c.Query("label")),
-		From: from, To: to, Limit: queryInt(c, "limit", 500),
+		ProjectID: projectID, AgentID: agentID, ResourceID: strings.TrimSpace(q.ResourceID),
+		Kind: strings.TrimSpace(q.Kind), LabelFilters: bpfLabelFilters(q.Label),
+		From: from, To: to, Limit: queryIntOr(q.Limit, 500),
 	})
 	if err != nil {
 		resp.Fail(ctx, c, err)

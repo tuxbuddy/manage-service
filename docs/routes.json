@@ -1230,7 +1230,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.alertDutyAction.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.adoptAlertIncident"
     },
     {
       "method": "GET",
@@ -1243,7 +1243,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.alertDutyAction.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.investigateAlert"
     },
     {
       "method": "POST",
@@ -2309,7 +2309,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlertDeliveries"
     },
     {
       "method": "GET",
@@ -2322,7 +2322,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getDutyPolicy"
     },
     {
       "method": "PUT",
@@ -2335,7 +2335,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateDutyPolicy"
     },
     {
       "method": "GET",
@@ -2374,7 +2374,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createAlertSilence"
     },
     {
       "method": "DELETE",
@@ -2387,7 +2387,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.cancelAlertSilence"
     },
     {
       "method": "GET",
@@ -2777,7 +2777,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getIncident"
     },
     {
       "method": "POST",
@@ -2790,7 +2790,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.applyIncidentAction"
     },
     {
       "method": "GET",
@@ -3349,7 +3349,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectTelemetryStatus"
     },
     {
       "method": "GET",

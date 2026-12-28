@@ -117,6 +117,73 @@ func TestDutyQueuePublishedContract(t *testing.T) {
 		}
 		return get(obj, "properties")
 	}
+	const project = "/api/v1/projects/{project_id}/"
+	const alert = "/api/v1/alerts/{alert_id}/"
+	dataFor := func(path, method string) map[string]any {
+		t.Helper()
+		return properties(get(doc, "paths", path, method, "responses", "200", "content", "application/json", "schema", "properties", "data"))
+	}
+	bodyFor := func(path, method string) map[string]any {
+		t.Helper()
+		return properties(get(doc, "paths", path, method, "requestBody", "content", "application/json", "schema"))
+	}
+	memberFields := func(at map[string]any, keys ...string) {
+		t.Helper()
+		for _, key := range keys {
+			get(at, key)
+		}
+	}
+	for path, params := range map[string][]string{
+		project + "incidents":               {"status", "page", "page_size"},
+		project + "incidents/{incident_id}": {"alert_id", "before"},
+		project + "alert-deliveries":        {"incident_id", "alert_id", "before"},
+		alert + "investigation":             {"window"},
+		alert + "verifications":             {"page", "page_size"},
+		project + "verification-tasks":      {"status", "page", "page_size"},
+		project + "bpf/histograms":          {"agent_id", "kind", "resource_id", "from", "to", "label", "limit"},
+	} {
+		op := get(doc, "paths", path, "get")
+		keys := map[string]bool{}
+		for _, raw := range op["parameters"].([]any) {
+			p := raw.(map[string]any)
+			if p["in"] == "query" {
+				keys[p["name"].(string)] = true
+			}
+		}
+		for _, key := range params {
+			if !keys[key] {
+				t.Errorf("%s is missing query parameter %s", path, key)
+			}
+		}
+	}
+	policy := bodyFor(project+"alert-duty", "put")
+	memberFields(policy, "version", "default_group", "escalation_group", "claim_timeout_sec", "external_only")
+	silence := bodyFor(project+"alert-silences", "post")
+	memberFields(silence, "starts_at", "ends_at", "reason", "group_name", "agent_id")
+	for _, body := range []map[string]any{policy, silence} {
+		for _, key := range []string{"id", "project_id", "created_by_id", "updated_by_id", "canceled_at", "canceled_by_id"} {
+			if _, exists := body[key]; exists {
+				t.Errorf("server-assigned field %s in request", key)
+			}
+		}
+	}
+	memberFields(bodyFor(project+"incidents/{incident_id}/actions", "post"), "version", "action", "related_version", "next_step")
+	memberFields(dataFor(project+"alert-duty", "get"), "groups", "active_channels", "policy", "silences")
+	memberFields(dataFor(project+"incidents/{incident_id}", "get"), "can_manage", "alerts", "events", "incident", "candidates")
+	memberFields(dataFor(alert+"incident", "post"), "version", "status", "group_name", "owner_id")
+	memberFields(dataFor(alert+"investigation", "get"), "series", "comparisons", "judgment", "impact", "next_step")
+	status := dataFor(project+"telemetry-status", "get")
+	memberFields(status, "store", "export", "host_replay", "agent_traffic", "sqlite_writes", "ingest")
+	memberFields(properties(get(status, "histogram_writes")), "accepted_total", "failed_total", "duplicate_total", "last_failure", "rollups_enabled")
+	distribution := properties(get(dataFor(project+"bpf/histograms", "get"), "list", "items"))
+	memberFields(distribution, "buckets", "granularity", "sample_count", "total_count", "truncated", "incomplete_samples")
+	delivery := properties(get(dataFor(project+"alert-deliveries", "get"), "items", "items"))
+	memberFields(delivery, "status", "reason", "alert_id", "incident_id", "attempts")
+	for _, field := range []string{"url", "config", "payload", "response", "token", "secret"} {
+		if _, present := delivery[field]; present {
+			t.Errorf("delivery contract exposes %s", field)
+		}
+	}
 	entry := properties(get(doc, "paths", "/api/v1/projects/{project_id}/incidents",
 		"get", "responses", "200", "content", "application/json", "schema",
 		"properties", "data", "properties", "list", "items"))
