@@ -1,0 +1,31 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 3s
+  evaluation_interval: 5s
+rule_files:
+  - /lab-rules.yml
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['notifications:9093']
+scrape_configs:
+  - job_name: replicas
+    authorization:
+      credentials_file: /lab-metrics
+    static_configs:
+      - targets: ['r1:18080', 'r2:18080', 'r3:18080']
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'app_audit_queue_depth|app_audit_queue_dropped_total'
+        action: keep
+  - job_name: control
+    metrics_path: /fixture
+    static_configs:
+      - targets: ['edge:18081']
+  - job_name: observer
+    static_configs:
+      - targets: ['127.0.0.1:9090']
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'prometheus_rule_evaluation_failures_total|prometheus_rule_group_iterations_missed_total|prometheus_notifications_errors_total|prometheus_notifications_dropped_total'
+        action: keep

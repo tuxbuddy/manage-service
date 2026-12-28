@@ -38,6 +38,14 @@ images = runpy.run_path(str(p))["IMAGES"]
 for name in ("base", "redis", sys.argv[2]):
     subprocess.run(["docker", "pull", "--platform", "linux/arm64", images[name]], check=True)
 PY
+if [[ "${C01_OBSERVED:-}" == yes ]]; then
+  python3 -B - "$src" <<'PY'
+import runpy, subprocess, sys
+config = runpy.run_path(sys.argv[1] + "/monitor.py")
+for image in (config["PROM"], config["ALERT"]):
+    subprocess.run(["docker", "pull", "--platform", "linux/arm64", image], check=True)
+PY
+fi
 {
   uname -srm
   grep -E '^(NAME|VERSION_ID)=' /etc/os-release

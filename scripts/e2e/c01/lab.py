@@ -11,6 +11,7 @@ import subprocess as sp
 import tempfile
 import time
 
+import monitor
 from prepare import PIN
 
 MEMBERS = ("r1", "r2", "r3")
@@ -29,7 +30,7 @@ def stamp():
     return time.time_ns() // 1000
 
 
-def save_inputs(out, driver, smoke, tmp, base):
+def save_inputs(out, driver, smoke, tmp, base, private):
     digest = base["digest"]
     if digest(tmp / "service") != base["APP_SHA"] or digest(tmp / "config.yaml") != base["CONFIG_SHA"]:
         raise ValueError("candidate mismatch")
@@ -44,6 +45,8 @@ def save_inputs(out, driver, smoke, tmp, base):
         "wget -q -O /dev/null http://127.0.0.1:18080/ready", entrypoint=["/edge"],
         volumes=[f"{tmp / 'edge'}:/edge:ro", f"{out}:/out"], user=f"{os.getuid()}:{os.getgid()}",
         cap_drop=["ALL"], security_opt=["no-new-privileges"])
+    if os.getenv("C01_OBSERVED") == "yes":
+        monitor.configure(services, private)
     cmd = services["load"]["command"]
     cmd[cmd.index("-base")+1] = "http://edge:18080"
     dump(out / "inputs.json", dict(b01=PIN, db=driver, smoke=smoke, app=base["APP_SHA"],
@@ -127,6 +130,9 @@ class Lab:
             for name in (*MEMBERS, "edge"):
                 self.run("up", "-d", "--wait", "--wait-timeout", "300", name, timeout=380)
             self.snapshot()
+            observing = os.getenv("C01_OBSERVED") == "yes"
+            if observing:
+                monitor.start(self)
             process = sp.Popen(self.cmd + ["run", "--rm", "--no-deps", "-T", "load"])
             try:
                 self.interrupt(process, smoke)
@@ -138,6 +144,8 @@ class Lab:
                     process.wait(timeout=20)
             self.snapshot()
             time.sleep(3)
+            if observing:
+                monitor.capture(self)
             sql = dict(base["QUERIES"])
             sql["audit"] = sql["audit"].replace("LIKE 'perf1000-%'", "LIKE 'perf1000-%' OR request_id LIKE 'c01-%'")
             for label, q in sql.items():
@@ -146,11 +154,11 @@ class Lab:
             (self.out / "redis.txt").write_text("\n".join(s for s in info.splitlines()
                 if s.startswith(("redis_version:", "total_commands_processed:", "evicted_keys:", "rejected_connections:"))) + "\n")
         except Exception:
-            for name in (*MEMBERS, "edge"):
+            for name in (*MEMBERS, "edge", "observer", "notifications"):
                 try:
                     lines = self.run("logs", "--no-log-prefix", "--tail", "40", name, capture=True)
                     hints = ["permission denied", "no such file", "connection refused", "access denied",
-                             "timeout", "invalid configuration", "migration failed", "no such host", "too many connections"]
+                             "timeout", "invalid configuration", "migration failed", "no such host", "too many connections", "parsing", "loading config", "unknown", "level=error"]
                     print(name, [s for s in hints if s in lines.lower()], flush=True)
                 except sp.SubprocessError:
                     pass
@@ -178,7 +186,7 @@ def main():
     out.mkdir(exist_ok=False)
     with tempfile.TemporaryDirectory() as d:
         spec = Path(d) / "compose.json"
-        dump(spec, save_inputs(out, a.db, a.smoke, a.tmp.resolve(), base))
+        dump(spec, save_inputs(out, a.db, a.smoke, a.tmp.resolve(), base, Path(d)))
         Lab(a.db, out, spec).trial(a.smoke, base)
 
 

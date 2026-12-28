@@ -153,7 +153,7 @@ def edge_status(rows, cut):
         elif event == "health":
             flags[name].append((at, value))
         else:
-            require(event in ("transport", "no-backend"), "unknown edge event")
+            require(event in ("transport", "no-backend", "upstream"), "unknown edge event")
             faults[event + ":" + value] += 1
     require(set(intervals) == set(flags) == MEMBERS, "missing LB member")
     volumes = {}

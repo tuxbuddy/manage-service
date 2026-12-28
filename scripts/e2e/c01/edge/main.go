@@ -64,6 +64,9 @@ func member(name string) *server {
 		emit("%d\t%s\ttransport\t%s-%s", time.Now().UnixMilli(), name, r.Method, kind)
 		http.Error(w, "upstream unavailable", http.StatusBadGateway)
 	}
+	if observed {
+		p.ModifyResponse = upstreamStatus(s)
+	}
 	s.proxy = p
 	go func() {
 		c := &http.Client{Timeout: time.Second}
@@ -94,6 +97,18 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+	if observed {
+		s := selectLive(r.URL.Path == "/metrics")
+		if s == nil {
+			emit("%d\t-\tno-backend\t1", time.Now().UnixMilli())
+			http.Error(w, "no ready upstream", http.StatusServiceUnavailable)
+			return
+		}
+		s.requests.Add(1)
+		w.Header().Set("X-C01-Replica", s.name)
+		s.proxy.ServeHTTP(w, r)
+		return
+	}
 	start := int(sequence.Add(1)-1) % len(pool)
 	// Keep B01's per-process metrics on a single replica. The separate observer
 	// records all three directly and keeps stopped processes as unavailable.
@@ -113,6 +128,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "no ready upstream", http.StatusServiceUnavailable)
 }
 func main() {
+	observed = os.Getenv("C01_OBSERVED") == "yes"
+	if observed {
+		go collect()
+	}
 	var err error
 	events, err = os.OpenFile("/out/edge.tsv", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
