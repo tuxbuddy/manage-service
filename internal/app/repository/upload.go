@@ -205,7 +205,9 @@ func (s *Service) CompletePackageUpload(ctx context.Context, operator *model.Use
 	if err := os.Rename(tmpPath, target); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "move package failed", err)
 	}
-	metadataPath, err := s.writeUploadMetadata(repo, upload, name, version, release, arch, location,
+	// The DB key is relative to packages/, but both package indexes are
+	// relative to the published revision. Match the layout used by sync.
+	metadataPath, err := s.writeUploadMetadata(repo, upload, name, version, release, arch, "packages/"+location,
 		upload.Size, checksum)
 	if err != nil {
 		return nil, err
