@@ -1,0 +1,63 @@
+at_us,event,task,attempt,agent,target,status
+1798467194414956,create-response-omitted,0,0,1,0,HTTP 200
+1798467194419181,lost-create-received,1,1,1,1,received
+1798467194421945,result,1,1,1,1,success
+1798467194423427,create-confirm,1,1,1,1,success/success
+1798467194427282,lost-pull,2,1,2,2,created
+1798467194430533,pull-response-omitted,2,1,2,2,HTTP 200
+1798467194432374,lost-result,3,1,3,3,created
+1798467194433858,lost-result-received,3,1,3,3,received
+1798467194433892,result-withheld,3,1,3,3,not sent
+1798467194435609,pull-initial,2,1,2,2,pending/sent
+1798467194436673,receipt-initial,3,1,3,3,pending/sent
+1798467314862576,pull-120s,2,1,2,2,pending/sent
+1798467314864894,receipt-120s,3,1,3,3,pending/sent
+1798467844950316,pull-wait,2,1,2,2,pending/sent
+1798467844953016,receipt-wait,3,1,3,3,pending/sent
+1798467847955861,pull-wait,2,1,2,2,pending/sent
+1798467847957082,receipt-wait,3,1,3,3,pending/sent
+1798467850962284,pull-wait,2,1,2,2,pending/sent
+1798467850963786,receipt-wait,3,1,3,3,pending/sent
+1798467853967606,pull-wait,2,1,2,2,pending/sent
+1798467853969123,receipt-wait,3,1,3,3,pending/sent
+1798467856973047,pull-wait,2,1,2,2,pending/sent
+1798467856973944,receipt-wait,3,1,3,3,pending/sent
+1798467859976034,pull-wait,2,1,2,2,pending/sent
+1798467859977146,receipt-wait,3,1,3,3,pending/sent
+1798467862980956,pull-wait,2,1,2,2,pending/sent
+1798467862982734,receipt-wait,3,1,3,3,pending/sent
+1798467865986236,pull-wait,2,1,2,2,pending/sent
+1798467865987113,receipt-wait,3,1,3,3,pending/sent
+1798467868990018,pull-wait,2,1,2,2,pending/sent
+1798467868991237,receipt-wait,3,1,3,3,pending/sent
+1798467871992794,pull-wait,2,1,2,2,pending/sent
+1798467871994220,receipt-wait,3,1,3,3,pending/sent
+1798467874997957,pull-wait,2,1,2,2,pending/sent
+1798467874998689,receipt-wait,3,1,3,3,pending/sent
+1798467878002934,pull-wait,2,1,2,2,pending/sent
+1798467878004191,receipt-wait,3,1,3,3,pending/sent
+1798467881006003,pull-wait,2,1,2,2,pending/sent
+1798467881007446,receipt-wait,3,1,3,3,pending/sent
+1798467884010782,pull-wait,2,1,2,2,pending/sent
+1798467884011607,receipt-wait,3,1,3,3,pending/sent
+1798467887015125,pull-wait,2,1,2,2,pending/sent
+1798467887016436,receipt-wait,3,1,3,3,pending/sent
+1798467890021493,pull-wait,2,1,2,2,pending/sent
+1798467890022810,receipt-wait,3,1,3,3,pending/sent
+1798467893026773,pull-wait,2,1,2,2,pending/sent
+1798467893028170,receipt-wait,3,1,3,3,pending/sent
+1798467896030812,pull-wait,2,1,2,2,pending/sent
+1798467896032025,receipt-wait,3,1,3,3,pending/sent
+1798467899035862,pull-wait,2,1,2,2,pending/sent
+1798467899037313,receipt-wait,3,1,3,3,pending/sent
+1798467902040939,pull-wait,2,1,2,2,pending/sent
+1798467902041734,receipt-wait,3,1,3,3,pending/sent
+1798467905045778,pull-wait,2,1,2,2,unknown/unknown
+1798467905047191,receipt-wait,3,1,3,3,unknown/unknown
+1798467905048171,pull-blocked,2,1,2,2,HTTP 409
+1798467905049182,receipt-blocked,3,1,3,3,HTTP 409
+1798467905050364,pull-reconcile,2,1,2,2,unknown/unknown
+1798467905051425,receipt-reconcile,3,1,3,3,unknown/unknown
+1798467905053929,result,3,1,3,3,success
+1798467905055236,receipt-final,3,1,3,3,success/success
+1798467905056382,pull-final,2,1,2,2,unknown/unknown

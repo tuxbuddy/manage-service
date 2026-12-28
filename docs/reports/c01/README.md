@@ -1,5 +1,9 @@
 # C01 · 三副本停主与在途任务核对
 
+**本页保留首轮基线。** [存活副本轮询与告警复测](observed/README.md)中，停主前的任务仍可核对，后续突发暴露了创建未确认和目标未决，两档全程对账均未通过。另见[三种响应或回执丢失对照](delivery/README.md)与[两轮延迟曲线](comparison.svg)。
+
+## 首轮结果
+
 **2026-12-28 UTC，两档的模拟任务均收敛。** 每档停主前捕获 151 个在途目标，最终 11,100 个负载目标无丢失、无重复模拟执行。切换时两档各丢了一次指标上报请求，集中突发有大量错误。此结果支持受控的进程接管验证，不能承诺无中断或高可用。
 
 [任务 #118](https://github.com/tuxbuddy/manage-service/issues/118) · [B01 单副本基线](https://github.com/tuxbuddy/manage-service/blob/6ad229212d2270e9b99f62558748c9a9c1132b70/docs/reports/b01/README.md) · [C02 节点故障](https://github.com/tuxbuddy/deploy/issues/28) · [C09 证据索引](https://github.com/tuxbuddy/TuxBuddy/issues/36) · [C03 交付核验](https://github.com/tuxbuddy/deploy/issues/57)

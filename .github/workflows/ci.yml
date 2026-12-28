@@ -16,9 +16,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Verify both takeover ledgers and time series offline
+      - name: Verify takeover ledgers, delivery controls, notifications and latency curves offline
         run: |
           python3 -B scripts/e2e/c01/verify.py
+          python3 -B scripts/e2e/c01/curve.py
+          python3 -B scripts/e2e/c01/delivery_review.py
           python3 -B -m unittest discover -s scripts/e2e/c01
       - uses: actions/setup-go@v7
         with:
@@ -27,41 +29,22 @@ jobs:
       - name: Exercise load balancer without external dependencies
         run: go test -race -count=1 ./scripts/e2e/c01/edge
 
-  c01-delivery:
-    if: github.event_name == 'pull_request' && github.head_ref == 'test/c01-replica-takeover' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 35
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        database: [mysql, postgres]
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - uses: actions/checkout@v7
         with:
           ref: 6ad229212d2270e9b99f62558748c9a9c1132b70
           path: pinned-b01
           persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version: '1.27.5'
-          cache: false
-      - name: Separate missing creation, delivery and result confirmations through a scheduler stop
+          sparse-checkout: cmd/perf1000
+      - name: Compile and race-test both driver modes with the pinned simulator
         env:
-          C01_DISPOSABLE: 'yes'
-          C01_DELIVERY: 'yes'
-        run: bash scripts/e2e/c01/run.sh ${{ matrix.database }} pinned-b01 "$RUNNER_TEMP/c01"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: delivery-${{ matrix.database }}
-          path: ${{ runner.temp }}/c01
-          retention-days: 3
-          if-no-files-found: warn
+          GOPROXY: 'off'
+          GOWORK: 'off'
+        run: |
+          for mode in yes no; do
+            dest="$RUNNER_TEMP/driver-$mode"
+            C01_DELIVERY="$mode" python3 -B scripts/e2e/c01/prepare.py pinned-b01 "$dest"
+            (cd "$dest" && go test -race -mod=readonly -count=1 -tags c01lab .)
+          done
 
   sdk:
     runs-on: ubuntu-latest

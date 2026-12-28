@@ -1,0 +1,4 @@
+redis_version:7.4.12
+total_commands_processed:1136770
+rejected_connections:0
+evicted_keys:0

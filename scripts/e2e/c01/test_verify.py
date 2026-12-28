@@ -1,7 +1,10 @@
 import json
+from pathlib import Path
+import tempfile
 import unittest
 
-from verify import (ARCHIVE, balance, check_archive, controls, observe_client, phase,
+from curve import series
+from verify import (ARCHIVE, balance, check_archive, controls, edge_status, micros, observe_client, phase,
                     table, take_over, text, tsv, verify_inputs)
 
 
@@ -29,6 +32,19 @@ class Evidence(unittest.TestCase):
                 {"seconds": 180, "errors": {"ingest/metrics": 1}}])
             self.assertGreater(r["phases"]["burst"]["errors"], 0)
             self.assertIn("HTTP 409", r["controls"]["refused"])
+
+    def test_edge_events_are_distinct_from_driver_errors(self):
+        rows = tsv(self.root, "edge")
+        windows = self.report["windows"]
+        begin = micros(windows[1]["start"]) // 1000 + 1
+        rows.extend([[str(begin), "r2", "upstream", "409"], ["1", "r1", "upstream", "503"]])
+        result = edge_status(rows, self.cut, windows)
+        self.assertEqual(result["events_by_window"]["steady"]["upstream:409"], 1)
+        self.assertEqual(result["events_by_window"]["outside"]["upstream:503"], 1)
+        self.assertEqual(phase(windows[1])["errors"], 1)
+        rows[-1][-1] = "200"
+        with self.assertRaisesRegex(ValueError, "upstream status"):
+            edge_status(rows, self.cut, windows)
 
     def test_duplicate_effect_masks_missing(self):
         def change(rows):
@@ -85,12 +101,40 @@ class Evidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mixed versions"):
             verify_inputs(self.root, "postgres", self.report)
 
+    def test_same_limits_and_driver_options_are_required(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for section, key, value in (("args", -1, "1s"), ("limits", "db", [8, "4g"])):
+                manifest = json.loads(text(self.root, "inputs.json"))
+                manifest[section][key] = value
+                (root / "inputs.json").write_text(json.dumps(manifest))
+                with self.assertRaisesRegex(ValueError, "options or resource limits"):
+                    verify_inputs(root, "mysql", self.report)
+
+    def test_baseline_cannot_be_relabelled_as_observed(self):
+        with self.assertRaisesRegex(ValueError, "resource limits"):
+            verify_inputs(self.root, "mysql", self.report, observed=True)
+
     def test_drop_error_from_time_series(self):
         window = json.loads(text(self.root, "report.json"))["windows"][1]
         for point in window["curve"]:
             point.pop("errors", None)
         with self.assertRaisesRegex(ValueError, "inconsistent request"):
             phase(window)
+
+    def test_curve_rejects_incomplete_or_misdated_buckets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for scenario in ("missing", "duplicate"):
+                report = json.loads(text(self.root, "report.json"))
+                samples = report["windows"][1]["curve"]
+                if scenario == "missing":
+                    samples[0]["p99_ns"].popitem()
+                else:
+                    samples[1]["seconds"] = samples[0]["seconds"]
+                (root / "report.json").write_text(json.dumps(report))
+                with self.assertRaisesRegex(ValueError, "latency data|10s series"):
+                    series(root)
 
 
 if __name__ == "__main__":

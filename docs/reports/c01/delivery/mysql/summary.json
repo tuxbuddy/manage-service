@@ -1,0 +1,121 @@
+{
+  "cases": {
+    "lost-create": {
+      "key": [
+        1,
+        1,
+        3,
+        1
+      ],
+      "effects": 1,
+      "final": "success"
+    },
+    "lost-pull": {
+      "key": [
+        2,
+        1,
+        2,
+        2
+      ],
+      "effects": 0,
+      "final": "unknown"
+    },
+    "lost-result": {
+      "key": [
+        3,
+        1,
+        4,
+        3
+      ],
+      "effects": 1,
+      "final": "success"
+    }
+  },
+  "audit_ids": {
+    "lost-pull": 20,
+    "create-confirm": 31,
+    "lost-create": 36,
+    "lost-result": 37,
+    "pull-blocked": 42,
+    "receipt-reconcile": 43,
+    "pull-final": 44,
+    "receipt-blocked": 45,
+    "pull-reconcile": 46,
+    "receipt-final": 47
+  },
+  "timing": {
+    "poll_pairs": 21,
+    "last_sent_first_unknown_from_stop_ms": {
+      "pull": [
+        707518.011,
+        710523.934
+      ],
+      "receipt": [
+        707520.354,
+        710527.361
+      ]
+    },
+    "final_check_from_stop_ms": 710553.954
+  },
+  "cut": {
+    "start_us": 1798467215390797,
+    "stopped_us": 1798467215554839,
+    "confirmed_us": 1798467215566848,
+    "exit_code": 137,
+    "name": "r1",
+    "holder": "r1-1-6a624c49",
+    "token": 1
+  },
+  "leases": {
+    "alert-evaluator": {
+      "owner_before": "r1-1-6a624c49",
+      "token_before": 1,
+      "final_owner": "r3-1-8c4c09c4",
+      "final_token": 2,
+      "samples": 271,
+      "next_owner": "r3-1-8c4c09c4",
+      "next_token": 2,
+      "old_expiry_ms": 164676.203,
+      "takeover_bounds_ms": [
+        179723.366,
+        181050.1
+      ],
+      "first_seen_ms": 181050.1,
+      "updated_ms": 180033.203
+    },
+    "node-task-reaper": {
+      "owner_before": "r1-1-6a624c49",
+      "token_before": 1,
+      "final_owner": "r2-1-f0eb26cf",
+      "final_token": 2,
+      "samples": 271,
+      "next_owner": "r2-1-f0eb26cf",
+      "next_token": 2,
+      "old_expiry_ms": 164676.203,
+      "takeover_bounds_ms": [
+        166739.736,
+        168070.067
+      ],
+      "first_seen_ms": 168070.067,
+      "updated_ms": 167920.203
+    },
+    "repo-scheduler": {
+      "owner_before": "r1-1-6a624c49",
+      "token_before": 1,
+      "final_owner": "r2-1-f0eb26cf",
+      "final_token": 2,
+      "samples": 271,
+      "next_owner": "r2-1-f0eb26cf",
+      "next_token": 2,
+      "old_expiry_ms": 74676.203,
+      "takeover_bounds_ms": [
+        77926.903,
+        79252.086
+      ],
+      "first_seen_ms": 79252.086,
+      "updated_ms": 79062.203
+    }
+  },
+  "blocked_retries": 2,
+  "reconciled": false
+}

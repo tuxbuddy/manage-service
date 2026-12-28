@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 import re
 
+import scope
+
 ARCHIVE = Path(__file__).resolve().parents[3] / "docs/reports/c01"
 MEMBERS = {"r1", "r2", "r3"}
 WINDOWS = {"warmup": 120, "steady": 1800, "terminal-off": 120, "idle-terminal": 120,
@@ -18,6 +20,12 @@ ISSUED = Counter(warmup=60, steady=900, burst=30, **{"terminal-off": 60, "idle-t
 PIN = "6ad229212d2270e9b99f62558748c9a9c1132b70"
 BINARY = "2136bd0f5760d6e714a3832e940eff9075fc9f8621ac64d2f0d70d83a94f0018"
 CONFIG = "03bb0d210641de3d0fbdaf9104c2172717f887055024e764d161f6f4617e6802"
+LIMITS = {**{name: [2, "1280m"] for name in MEMBERS | {"db"}}, "cache": [1, "256m"],
+          "load": [2, "768m"], "edge": [2, "512m"]}
+MONITORS = {"notifications": [0.5, "128m"], "observer": [0.5, "512m"]}
+LOAD_ARGS = ("-capacity -base http://edge:18080 -json-out /out/report.json -agents 1000 -setup-workers 12 "
+             "-duration 30m -heartbeat-every 60s -metrics-every 15s -telemetry-every 30s -console-workers 16 "
+             "-console-every 50ms -task-every 2s -bucket 10s").split()
 IMAGES = {
     "base": "alpine@sha256:b5ac4df5e99669dffdfe70f57cf3002dc86c84de66424814811c8c035428ed4a",
     "postgres": "postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
@@ -60,14 +68,14 @@ def unique(items):
     return all(n == 1 for n in Counter(items).values())
 
 
-def verify_inputs(root, engine, report):
+def verify_inputs(root, engine, report, observed=False):
     p = json.loads(text(root, "inputs.json"))
-    args = p["args"]
     require(p["b01"] == PIN and p["db"] == engine and p["smoke"] is False
             and p["app"] == BINARY and p["config"] == CONFIG and p["images"] == IMAGES,
             "mixed versions or smoke input")
-    require(args.count("-base") == 1 and args[args.index("-base")+1] == "http://edge:18080"
-            and set(p["limits"]) >= MEMBERS | {"edge", "load", "cache"}, "no three-way balance")
+    require(p["args"] == LOAD_ARGS and p["limits"] == (LIMITS | MONITORS if observed else LIMITS),
+            "unexpected client options or resource limits")
+    require(all(re.fullmatch(r"[a-f0-9]{64}", p[k]) for k in ("edge", "load")), "missing executable digest")
     db = text(root, "version.tsv").strip()
     require(("PostgreSQL 16.16" if engine == "postgres" else "8.0.46") in db, "wrong engine")
     s, params = report["setup"], report["params"]
@@ -143,8 +151,13 @@ def observe_client(rows, cut, steady):
                 before=dict(Counter(r[3] for r in left)), after=dict(Counter(r[3] for r in right)))
 
 
-def edge_status(rows, cut):
+def edge_status(rows, cut, windows=None):
     intervals, faults, flags = defaultdict(list), Counter(), defaultdict(list)
+    ranges = [(micros(w["start"]), micros(w["start"]) + w["wall_ns"] // 1000, w["name"])
+              for w in (windows or ())]
+    require(all(a[1] <= b[0] for a, b in zip(ranges, ranges[1:])), "overlapping client windows")
+    grouped = {k: Counter() for _, _, k in ranges}
+    grouped["outside"] = Counter()
     for when, name, event, value, *extra in rows:
         at = int(when) * 1000
         require(name in MEMBERS or (name == "-" and event == "no-backend"), "bad edge member")
@@ -154,7 +167,14 @@ def edge_status(rows, cut):
             flags[name].append((at, value))
         else:
             require(event in ("transport", "no-backend", "upstream"), "unknown edge event")
-            faults[event + ":" + value] += 1
+            if event == "upstream":
+                require(windows and name in MEMBERS and 400 <= int(value) <= 599, "invalid upstream status")
+            key = event + ":" + value
+            faults[key] += 1
+            # An edge response covers every consumer, including the deliberate
+            # conflict probe. Do not subtract these from client-side failures.
+            group = next((k for start, end, k in ranges if start <= at < end), "outside")
+            grouped[group][key] += 1
     require(set(intervals) == set(flags) == MEMBERS, "missing LB member")
     volumes = {}
     for name, series in sorted(intervals.items()):
@@ -166,7 +186,10 @@ def edge_status(rows, cut):
     lost = flags[cut["name"]]
     require(lost[0][1] == "true" and lost[-1][1] == "false" and lost[-1][0] >= cut["start_us"] - 1000,
             "missing LB withdrawal")
-    return dict(withdrawal_from_start_ms=ms(lost[-1][0]-cut["start_us"]), events=dict(faults), volumes=volumes)
+    result = dict(withdrawal_from_start_ms=ms(lost[-1][0]-cut["start_us"]), events=dict(faults), volumes=volumes)
+    if windows:
+        result["events_by_window"] = {k: dict(v) for k, v in grouped.items()}
+    return result
 
 
 def metrics(root, cut, steady):
@@ -213,17 +236,22 @@ def controls(rows, cut):
                 retry_window=[fixed[8][0], fixed[9][0]])
 
 
-def balance(ledger, sql, audits, observations, inflight, held, resumed, cut, tests):
+def balance(ledger, sql, audits, observations, inflight, held, resumed, cut, tests, windows=None):
     """Compare every key with multiplicity. Never collapse a duplicate into a successful retry."""
     created, acknowledgements = ledger["created"], ledger["receipts"]
-    require(re.fullmatch(r"perf1000-[a-f0-9]+", ledger["run"]) and Counter(t["phase"] for t in created) == ISSUED,
-            "incomplete creation schedule")
+    require(re.fullmatch(r"perf1000-[a-f0-9]+", ledger["run"]), "invalid run")
+    if windows:
+        skipped = scope.check_dispatch(created, ledger["run"], ISSUED, windows)
+    else:
+        require(Counter(t["phase"] for t in created) == ISSUED, "incomplete creation schedule")
+    confirmed = [t for t in created if t["task_id"]] if windows else created
     requests = Counter(t["request_id"] for t in created)
-    require(unique(t["task_id"] for t in created) and unique(t["request_id"] for t in created)
-            and all(t["request_id"].startswith(ledger["run"] + "-") and t["attempt_id"] == 1
-                    and t["task_id"] > 0 and len(t["agents"]) == len(set(t["agents"])) == 10 for t in created),
+    require(unique(t["task_id"] for t in confirmed) and unique(t["request_id"] for t in created)
+            and all(t["task_id"] > 0 and t["attempt_id"] == 1 for t in confirmed)
+            and all(t["request_id"].startswith(ledger["run"] + "-") and min(t["agents"]) > 0
+                    and len(t["agents"]) == len(set(t["agents"])) == 10 for t in created),
             "creation identity collision")
-    ordinary = Counter((t["task_id"], t["attempt_id"], a) for t in created for a in t["agents"])
+    ordinary = Counter((t["task_id"], t["attempt_id"], a) for t in confirmed for a in t["agents"])
     require(min(a for _, _, a in ordinary) > 0, "invalid node")
     specials = {tests[name]: name for name in ("failed", "late", "retry")}
     require(len(specials) == 3 and not ({x[0] for x in specials} & {t["task_id"] for t in created}),
@@ -284,11 +312,17 @@ def balance(ledger, sql, audits, observations, inflight, held, resumed, cut, tes
         failed_before_effect=effects[tests["failed"]], missing_audit=sum((requests-logged).values()),
         extra_audit=sum((logged-requests).values()), invalid_audit=bad_audit,
         orphan_inflight=sum((pending-targets).values()), missing_inflight_effect=sum((pending-effects).values()))
+    extra = {}
+    if windows:
+        view = scope.inspect(created, sql, audits, pending, effects, acknowledgements, specials, tests["late"], skipped)
+        problems.update(skipped_creates=skipped, unconfirmed_creates=len(created)-len(confirmed),
+                        unresolved_inflight=len(view["switch"]["unresolved"]))
+        extra["breakdown"] = view
     return dict(tasks=len(created), load_targets=sum(regular_targets.values()), receipts=len(acknowledgements),
         load_audits=sum(logged.values()), effects_including_controls=len(real),
         inflight=sum(pending.values()), inflight_states=dict(Counter(r[-1] for r in inflight)),
         held_key=list(held_key), hold_ms=ms(resumed-held[0]), controls=control_audit,
-        discrepancies=problems, reconciled=not any(problems.values()))
+        discrepancies=problems, reconciled=not any(problems.values()), **extra)
 
 
 def phase(w):
@@ -319,7 +353,8 @@ def phase(w):
 
 def analyze(root, engine):
     report = json.loads(text(root, "report.json"))
-    version = verify_inputs(root, engine, report)
+    observed = any(root.glob("observer.json*")) or any(root.glob("notifications.tsv*"))
+    version = verify_inputs(root, engine, report, observed)
     cut = json.loads(text(root, "cut.json"))
     steady = micros(report["windows"][1]["start"])
     require(steady + 179_000_000 <= cut["start_us"] < cut["stopped_us"] < steady + 240_000_000,
@@ -327,10 +362,10 @@ def analyze(root, engine):
     guard = controls(table(root, "controls", "at_us event task attempt agent target status"), cut)
     ledger = balance(report["tasks"], tsv(root, "tasks"), tsv(root, "audit"), tsv(root, "effects"),
                      tsv(root, "inflight"), tuple(map(int, text(root, "held").split())),
-                     int(text(root, "resumed")), cut, guard)
+                     int(text(root, "resumed")), cut, guard, report["windows"] if observed else None)
     leases = take_over(tsv(root, "leases"), cut)
     probes = observe_client(table(root, "availability", "start_us end_us status replica"), cut, steady)
-    edge = edge_status(tsv(root, "edge"), cut)
+    edge = edge_status(tsv(root, "edge"), cut, report["windows"] if observed else None)
     processes = metrics(root, cut, steady)
     windows = {w["name"]: phase(w) for w in report["windows"]}
     totals = Counter()
@@ -341,9 +376,14 @@ def analyze(root, engine):
             "dispatch requests not covered by ledger")
     redis = dict(s.split(":", 1) for s in text(root, "redis.txt").splitlines() if ":" in s)
     require(redis.get("rejected_connections") == redis.get("evicted_keys") == "0", "cache losses")
-    return dict(engine=engine, version=version, cut=cut, kill_command_ms=ms(cut["stopped_us"]-cut["start_us"]),
+    result = dict(engine=engine, version=version, cut=cut, kill_command_ms=ms(cut["stopped_us"]-cut["start_us"]),
         after_steady_ms=ms(cut["start_us"]-steady), leases=leases, client=probes, edge=edge, processes=processes,
         controls=guard, reconciliation=ledger, phases=windows, requests=sum(totals.values()))
+    if observed:
+        from alert_review import inspect
+        result["monitoring"] = inspect(json.loads(text(root, "observer.json")),
+                                       tsv(root, "notifications"), cut, steady)
+    return result
 
 
 def endpoints(root):
@@ -362,26 +402,44 @@ def endpoints(root):
     return stream.getvalue()
 
 
+def archive_key(folder, engine, prefix, extras=frozenset()):
+    index = json.loads((folder / "index.json").read_text())
+    require(index["name"] == prefix + engine and index["source"] == text(folder, "environment.txt").splitlines()[-1]
+            and all(re.fullmatch("[a-f0-9]{40}", index[key]) for key in ("head", "source"))
+            and re.fullmatch("sha256:[a-f0-9]{64}", index["digest"]),
+            "wrong environment record")
+    manifest = json.loads(text(folder, "inputs.json"))
+    expected = index["files"]
+    generated = {"index.json", "summary.json"} | extras
+    require({p.name.removesuffix(".gz") for p in folder.iterdir() if p.name not in generated}
+            == set(expected), "unindexed evidence")
+    for name, digest in expected.items():
+        require(Path(name).name == name and sha256(text(folder, name).encode()).hexdigest() == digest,
+                "archive drift " + name)
+    return index["run"], index["head"], index["source"], manifest["load"], manifest["edge"]
+
+
 def check_archive(root=ARCHIVE):
     results = {}
+    runs = set()
     for engine in ("mysql", "postgres"):
         folder = root / engine
-        index = json.loads((folder / "index.json").read_text())
-        require(index["name"] == "c01-" + engine and index["source"] in text(folder, "environment.txt"),
-                "wrong environment record")
-        expected = index["files"]
-        generated = {"index.json", "summary.json", "endpoints.csv"}
-        require({p.name.removesuffix(".gz") for p in folder.iterdir() if p.name not in generated}
-                == set(expected), "unindexed evidence")
-        for name, digest in expected.items():
-            require(Path(name).name == name and sha256(text(folder, name).encode()).hexdigest() == digest,
-                    "archive drift " + name)
+        runs.add(archive_key(folder, engine, "c01-", {"endpoints.csv"}))
         result = analyze(folder, engine)
         require(text(folder, "endpoints.csv") == endpoints(folder), "endpoint table changed")
         require(json.loads(json.dumps(result)) == json.loads((folder / "summary.json").read_text()),
                 "different summary")
-        require(result["reconciliation"]["reconciled"], "unreconciled ledger")
+        require(("monitoring" in result) == (root.name == "observed"), "wrong monitoring scope")
+        ledger = result["reconciliation"]
+        if root.name == "observed":
+            # The second run is a retained counterexample. Check scope and
+            # polarity, not just equality between a re-render and its JSON.
+            require(not ledger["reconciled"] and ledger["breakdown"]["switch"]["reconciled"],
+                    "changed scope of the recorded burst failures")
+        else:
+            require(ledger["reconciled"], "unreconciled baseline ledger")
         results[engine] = result
+    require(len(runs) == 1, "database trials from different builds or runs")
     return results
 
 
@@ -392,7 +450,16 @@ if __name__ == "__main__":
     args = parser.parse_args()
     require(bool(args.trial) == bool(args.db), "provide both --trial and --db or neither")
     if args.trial:
-        print(json.dumps(analyze(args.trial, args.db), indent=2))
+        result = analyze(args.trial, args.db)
+        print(json.dumps(result, indent=2))
+        if not result["reconciliation"]["reconciled"]:
+            raise SystemExit("unreconciled run, inspect the breakdown and discrepancies")
     else:
-        for name, data in check_archive().items():
-            print(name, data["reconciliation"]["reconciled"], data["leases"]["repo-scheduler"]["takeover_bounds_ms"])
+        for root in (ARCHIVE, ARCHIVE / "observed"):
+            for name, data in check_archive(root).items():
+                ledger = data["reconciliation"]
+                print(root.name, name, "whole run reconciled", ledger["reconciled"],
+                      "switch reconciled", ledger.get("breakdown", {}).get("switch", {}).get("reconciled",
+                                                                                              ledger["reconciled"]),
+                      "takeover ms", data["leases"]["repo-scheduler"]["takeover_bounds_ms"],
+                      "no observed audit backlog", data.get("monitoring", {}).get("no_observed_backlog", "unmeasured"))
