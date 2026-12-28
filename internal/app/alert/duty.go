@@ -260,6 +260,7 @@ func responsibleGroup(ark agentsvc.AssetContext, channels []*model.AlertChannel,
 }
 
 type TelemetryView struct {
+	Traffic      *ingestguard.TrafficStatus   `json:"agent_traffic,omitempty"`
 	HostReplay   *metric.HostReplayStatus     `json:"host_replay,omitempty"`
 	SQLiteWrites *dao.SQLiteWriteStatus       `json:"sqlite_writes,omitempty"`
 	Ingest       *ingestguard.Status          `json:"ingest,omitempty"`
@@ -276,6 +277,7 @@ func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project ui
 		replay := metric.HostReplaySnapshot()
 		view.HostReplay = &replay
 		view.Ingest = ingestguard.Snapshot()
+		view.Traffic = ingestguard.CurrentTraffic().Snapshot()
 		if view.Store.Storage == "sqlite" {
 			status := dao.TelemetryWriteStatus()
 			view.SQLiteWrites = &status

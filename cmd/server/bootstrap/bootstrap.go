@@ -313,6 +313,7 @@ func Run() error {
 		h.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken, cfg.Agent.OnetimeTokenOnly))
 		auditSvc = auditsvc.NewService()
 		h.Use(authmw.IngestGuard())
+		h.Use(authmw.AgentTraffic())
 		h.Use(authmw.Audit(auditSvc))
 
 		// 业务写接口幂等键（issue #29）：命令下发 / 运维任务创建重试 /
@@ -484,6 +485,7 @@ func initDataLayer(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
 		logger.Error("get sql.DB failed", logx.ErrKey, err)
 		return nil, svcDeps{}, err
 	}
+	ingestguard.ConfigureTraffic(sqlDB, db.GetDB().Dialector.Name())
 	// 固定逻辑标签，避免向 /metrics 输出数据库名、SQLite 路径或连接串。
 	registry := ekitmetrics.Registry
 	poolStats := collectors.NewDBStatsCollector(sqlDB, "manage")
@@ -823,6 +825,7 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 	ah.Use(authmw.RequireAgentCertMatch(cfg.Agent.RequireClientCert))
 	ah.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken, cfg.Agent.OnetimeTokenOnly))
 	ah.Use(authmw.IngestGuard())
+	ah.Use(authmw.AgentTraffic())
 
 	// agent 接入端点路由：与路由清单采集共用 RegisterAgentRoutes（issue #13）。
 	RegisterAgentRoutes(ah, sqlDB)

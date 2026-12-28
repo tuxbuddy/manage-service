@@ -32,3 +32,44 @@ func ingestGuard(reserve func(int64) (func(), bool)) app.HandlerFunc {
 		c.Next(ctx)
 	}
 }
+
+// AgentTraffic is placed after authentication and the memory reservation.
+// Only the four short routes below are limited. Task reports, streams,
+// interactive sessions and console queries never enter these queues.
+func AgentTraffic() app.HandlerFunc {
+	return agentTraffic(ingestguard.CurrentTraffic())
+}
+
+func agentTraffic(guard *ingestguard.Traffic) app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		if guard == nil {
+			c.Next(ctx)
+			return
+		}
+		var class ingestguard.TrafficClass
+		switch string(c.Method()) + " " + c.FullPath() {
+		case "POST /api/v1/agents/:agent_id/metrics", "POST /api/v1/agents/:agent_id/plugin-data":
+			class = ingestguard.Upload
+		case "POST /api/v1/agents/:agent_id/heartbeat":
+			class = ingestguard.Heartbeat
+		case "GET /api/v1/agents/:agent_id/ops-tasks":
+			class = ingestguard.TaskPull
+		default:
+			c.Next(ctx)
+			return
+		}
+		release, ok := guard.Enter(ctx, class)
+		if !ok {
+			if class == ingestguard.Upload {
+				resp.Fail(ctx, c, apperrors.RefusedIngest("upload capacity exhausted; batch not accepted", nil))
+			} else {
+				c.Response.Header.Set("Retry-After", "1")
+				resp.Fail(ctx, c, apperrors.New(apperrors.CodeServiceUnavailable, "agent request capacity exhausted"))
+			}
+			c.Abort()
+			return
+		}
+		defer release()
+		c.Next(ctx)
+	}
+}
