@@ -112,6 +112,19 @@ type Sample struct {
 
 // Ingest 由 agent 上报；ts 缺省为服务端当前时间。
 func (s *Service) Ingest(ctx context.Context, agentID uint64, samples []Sample) error {
+	_, err := s.IngestWithResult(ctx, agentID, samples)
+	return err
+}
+
+func (s *Service) IngestWithResult(ctx context.Context, agentID uint64, samples []Sample) (IngestResult, error) {
+	var result IngestResult
+	if err := s.ingest(ctx, agentID, samples, &result); err != nil {
+		return IngestResult{}, err
+	}
+	return result, nil
+}
+
+func (s *Service) ingest(ctx context.Context, agentID uint64, samples []Sample, result *IngestResult) error {
 	state, err := metricCache.loadAgentState(ctx, s.agents, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -150,7 +163,7 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, samples []Sample) 
 	if len(rows) == 0 {
 		return apperrors.BadRequest("no valid samples")
 	}
-	err = s.InsertSamples(ctx, rows)
+	err = s.insertBatch(ctx, samples, rows, now, result)
 	if errors.Is(err, dao.ErrTelemetryNotWritten) {
 		return apperrors.RefusedIngest("sqlite busy: metric batch not accepted; retry later", err)
 	}
@@ -171,6 +184,11 @@ func (s *Service) InsertSamples(ctx context.Context, rows []*model.MetricSample)
 	} else if err := s.metrics.Insert(ctx, rows); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "insert metrics failed", err)
 	}
+	s.afterInsert(ctx, rows)
+	return nil
+}
+
+func (s *Service) afterInsert(ctx context.Context, rows []*model.MetricSample) {
 	if s.ch == nil {
 		// 轻量分层：关系库路径顺手维护每节点×指标最新值缓存（O(series) 点查
 		// 供 KPI/最新值卡），失败不阻断上报。
@@ -185,7 +203,6 @@ func (s *Service) InsertSamples(ctx context.Context, rows []*model.MetricSample)
 	if err := s.registerCatalog(ctx, rows); err != nil {
 		logx.Warn("ensure metric catalog failed", "error", err)
 	}
-	return nil
 }
 
 // registerCatalog 按样本行所属节点反查项目并登记指标名维度（issue #68）。
@@ -748,6 +765,7 @@ func encodeTags(tags map[string]string) string {
 		}
 		parts = append(parts, key+"="+strings.ReplaceAll(value, ",", "%2C"))
 	}
+	sort.Strings(parts)
 	return strings.Join(parts, ",")
 }
 

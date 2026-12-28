@@ -27,6 +27,34 @@ func insertTelemetry[T any](ctx context.Context, conn *gorm.DB, rows []*T) error
 		// 外层事务的提交和重试由调用方管理。
 		return g.CreateInBatches(rows, telemetryBatchSize).Error
 	}
+	var pending []T
+	err := withSQLiteWriter(ctx, g, func() (bool, error) {
+		if pending == nil {
+			pending = make([]T, len(rows))
+		}
+		// Rebuild the batch for every attempt. GORM populates IDs even if a
+		// later chunk fails and this transaction subsequently rolls back.
+		for i, row := range rows {
+			if row == nil {
+				return false, gorm.ErrInvalidData
+			}
+			pending[i] = *row
+		}
+		return telemetryTransaction(g, func(tx *gorm.DB) error {
+			return tx.CreateInBatches(&pending, telemetryBatchSize).Error
+		})
+	})
+	if err == nil {
+		for i, row := range rows {
+			*row = pending[i]
+		}
+	}
+	return err
+}
+
+// withSQLiteWriter serializes a complete transaction and only retries after a
+// confirmed non-commit. The callback controls whether a retry would be safe.
+func withSQLiteWriter(ctx context.Context, g *gorm.DB, write func() (bool, error)) error {
 	// 多个采集请求共用一个 SQLite 写者。先在连接池外排队，把剩余
 	// 连接留给心跳、查询和通知。独立进程的锁竞争仍由 SQLite 处理。
 	pool, err := g.DB()
@@ -40,28 +68,17 @@ func insertTelemetry[T any](ctx context.Context, conn *gorm.DB, rows []*T) error
 	defer release()
 	// 默认 busy_timeout 为 5s。允许一次完整超时后再排队，不无期限占用连接。
 	started := time.Now()
-	pending := make([]T, len(rows))
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// GORM 会回填每一批的自增 ID 和时间戳。失败批次绝不能带入下一次尝试。
-		for i, row := range rows {
-			if row == nil {
-				return gorm.ErrInvalidData
-			}
-			pending[i] = *row
-		}
 		if attempt > 0 {
 			telemetryWriters.retry()
 		}
-		safe, err := writeTelemetryOnce(g, pending)
+		safe, err := write()
 		if err == nil {
 			if attempt > 0 {
 				telemetryWriters.recovered()
-			}
-			for i, row := range rows {
-				*row = pending[i]
 			}
 			return nil
 		}
@@ -88,7 +105,7 @@ func insertTelemetry[T any](ctx context.Context, conn *gorm.DB, rows []*T) error
 }
 
 // 返回值 safe 仅表示能确定本次尝试没有提交。
-func writeTelemetryOnce[T any](g *gorm.DB, rows []T) (safe bool, err error) {
+func telemetryTransaction(g *gorm.DB, write func(*gorm.DB) error) (safe bool, err error) {
 	tx := g.Begin()
 	if tx.Error != nil {
 		return true, tx.Error
@@ -100,7 +117,7 @@ func writeTelemetryOnce[T any](g *gorm.DB, rows []T) (safe bool, err error) {
 		}
 	}()
 	writer := tx.Session(&gorm.Session{SkipDefaultTransaction: true})
-	if err := writer.CreateInBatches(&rows, telemetryBatchSize).Error; err != nil {
+	if err := write(writer); err != nil {
 		rollbackErr := tx.Rollback().Error
 		// database/sql 会在请求取消后自行回滚，此时显式回滚可能返回
 		// sql.ErrTxDone。保留取消原因和数据库错误，不能重放整批上报。

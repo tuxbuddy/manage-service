@@ -260,6 +260,7 @@ func responsibleGroup(ark agentsvc.AssetContext, channels []*model.AlertChannel,
 }
 
 type TelemetryView struct {
+	HostReplay   *metric.HostReplayStatus     `json:"host_replay,omitempty"`
 	SQLiteWrites *dao.SQLiteWriteStatus       `json:"sqlite_writes,omitempty"`
 	Ingest       *ingestguard.Status          `json:"ingest,omitempty"`
 	Export       otelexport.OperationalStatus `json:"export"`
@@ -272,6 +273,8 @@ func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project ui
 	}
 	view := &TelemetryView{Export: otelexport.Current(u.IsSuperAdmin), Store: s.metrics.svc.StoreStatus(u.IsSuperAdmin)}
 	if u.IsSuperAdmin {
+		replay := metric.HostReplaySnapshot()
+		view.HostReplay = &replay
 		view.Ingest = ingestguard.Snapshot()
 		if view.Store.Storage == "sqlite" {
 			status := dao.TelemetryWriteStatus()
