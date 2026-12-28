@@ -9,6 +9,41 @@ permissions:
   contents: read
 
 jobs:
+  c01-live:
+    if: github.event_name == 'pull_request' && github.head_ref == 'test/c01-replica-takeover' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [mysql, postgres]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 6ad229212d2270e9b99f62558748c9a9c1132b70
+          path: pinned-b01
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Isolated process cut, two control cases and steady load
+        env:
+          C01_DISPOSABLE: 'yes'
+        run: bash scripts/e2e/c01/run.sh ${{ matrix.database }} pinned-b01 "$RUNNER_TEMP/c01"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: c01-${{ matrix.database }}
+          path: ${{ runner.temp }}/c01
+          retention-days: 3
+          if-no-files-found: warn
+
   sdk:
     runs-on: ubuntu-latest
     timeout-minutes: 20
