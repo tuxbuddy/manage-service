@@ -210,3 +210,91 @@ func TestHistogramRollupsDoNotBroadenFilteredScope(t *testing.T) {
 		t.Fatalf("mixed filter results %v err=%v", dist, err)
 	}
 }
+
+// A sparse sample can skip an intermediate LE even though another
+// sample on the very same node contributes to it. Adding the cumulative
+// counts by LE loses previous buckets' contributions.
+func TestHistogramSparseRollupsPreserveEveryQuantile(t *testing.T) {
+	id, user := newBPFTestEnv(t)
+	cfg := &conf.GlobalConfig.BPFTelemetry
+	cfg.RollupEnabled = true
+	cfg.RetentionHours = 1
+	cfg.Rollup1mRetentionHours = 3
+	cfg.Rollup5mRetentionHours = 6
+	cfg.Rollup1hRetentionHours = 72
+	base := time.Now().UTC().Truncate(time.Hour).Add(-time.Minute)
+	svc := NewService()
+	ctx := t.Context()
+	q := HistogramQuery{ProjectID: projectIDOf(t, id), Kind: "blockio.latency", To: base.Add(time.Minute), From: base.Add(-time.Minute)}
+	rows := []plugindata.TypedItem{
+		histogramItemWithBuckets(t, rfc3339(base), nil, map[float64]uint64{10: 95, 100: 100}),
+		histogramItemWithBuckets(t, rfc3339(base.Add(time.Second)), nil, map[float64]uint64{5: 5, 50: 10}),
+	}
+	payload := &plugindata.TypedPayload{Plugin: "ebpf_sensor", DataType: plugindata.DataTypeBPFHistogram, Items: rows}
+	for i, want := range []int{2, 0} {
+		if n, err := svc.IngestTyped(ctx, id, payload); err != nil || n != want {
+			t.Fatalf("post %d got %d: %v", i, n, err)
+		}
+	}
+	for hours, layer := range map[int]string{2: Granularity1m, 4: Granularity5m, 48: Granularity1h} {
+		q.From = q.To.Add(-time.Duration(hours) * time.Hour)
+		dist, err := svc.QueryHistograms(ctx, user, q)
+		if err != nil || len(dist) != 1 {
+			t.Fatalf("%s: %v", layer, err)
+		}
+		d := dist[0]
+		if d.Granularity != layer || d.LegacyRollup || d.TotalCount != 110 || d.P50 != 10 || d.P95 != 50 || d.P99 != 100 || len(d.Buckets) != 4 || d.Buckets[2].Count != 105 {
+			t.Errorf("sparse rollup %s: %+v", layer, d)
+		}
+	}
+}
+
+// The old service continues to accumulate count and terminated_total
+// without bucket_delta. Mixed data must never be advertised as exact.
+func TestHistogramLegacyMixedRollupAndCorruption(t *testing.T) {
+	id, user := newBPFTestEnv(t)
+	ctx := t.Context()
+	svc := NewService()
+	cfg := &conf.GlobalConfig.BPFTelemetry
+	cfg.RollupEnabled = true
+	cfg.RetentionHours = 1
+	cfg.Rollup1mRetentionHours = 720
+	base := time.Now().UTC().Truncate(time.Minute).Add(-time.Minute)
+	q := HistogramQuery{ProjectID: projectIDOf(t, id), Kind: "blockio.latency", From: base.Add(-48 * time.Hour), To: base.Add(time.Minute)}
+	add := func(at time.Time, bounds map[float64]uint64) {
+		t.Helper()
+		data := &plugindata.TypedPayload{Plugin: "ebpf_sensor", DataType: plugindata.DataTypeBPFHistogram,
+			Items: []plugindata.TypedItem{histogramItemWithBuckets(t, rfc3339(at), nil, bounds)}}
+		if n, err := svc.IngestTyped(ctx, id, data); n != 1 || err != nil {
+			t.Fatalf("post %d: %v", n, err)
+		}
+	}
+	add(base, map[float64]uint64{10: 95, 100: 100})
+	if err := db.GetDB().Exec("UPDATE bpf_histogram_rollups SET bucket_delta=0").Error; err != nil {
+		t.Fatal(err)
+	}
+	legacy := func(total uint64) {
+		t.Helper()
+		dist, err := svc.QueryHistograms(ctx, user, q)
+		if err != nil || len(dist) != 1 || !dist[0].LegacyRollup || dist[0].TotalCount != total || dist[0].Buckets[len(dist[0].Buckets)-1].Count != total {
+			t.Fatalf("legacy total=%d %v %v", total, dist, err)
+		}
+	}
+	legacy(100)
+	add(base.Add(time.Second), map[float64]uint64{5: 5, 50: 10})
+	legacy(110)
+	add(base.Add(2*time.Second), map[float64]uint64{10: 7, 100: 9})
+	legacy(119)
+	if err := db.GetDB().Exec("DELETE FROM bpf_histogram_rollups WHERE le=50").Error; err != nil {
+		t.Fatal(err)
+	}
+	if dist, err := svc.QueryHistograms(ctx, user, q); err == nil || len(dist) != 0 {
+		t.Fatalf("partial rollup %+v %v", dist, err)
+	}
+	// Losing a rollup does not affect the short-window evidence.
+	q.From = base.Add(-time.Minute)
+	dist, err := svc.QueryHistograms(ctx, user, q)
+	if err != nil || len(dist) != 1 || dist[0].LegacyRollup || dist[0].TotalCount != 119 {
+		t.Fatalf("raw distribution %v %v", dist, err)
+	}
+}

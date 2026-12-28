@@ -176,7 +176,7 @@ func TestDutyQueuePublishedContract(t *testing.T) {
 	memberFields(status, "store", "export", "host_replay", "agent_traffic", "sqlite_writes", "ingest")
 	memberFields(properties(get(status, "histogram_writes")), "accepted_total", "failed_total", "duplicate_total", "last_failure", "rollups_enabled")
 	distribution := properties(get(dataFor(project+"bpf/histograms", "get"), "list", "items"))
-	memberFields(distribution, "buckets", "granularity", "sample_count", "total_count", "truncated", "incomplete_samples")
+	memberFields(distribution, "buckets", "granularity", "sample_count", "total_count", "truncated", "incomplete_samples", "legacy_rollup")
 	delivery := properties(get(dataFor(project+"alert-deliveries", "get"), "items", "items"))
 	memberFields(delivery, "status", "reason", "alert_id", "incident_id", "attempts")
 	for _, field := range []string{"url", "config", "payload", "response", "token", "secret"} {

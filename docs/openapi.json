@@ -2542,6 +2542,9 @@
           "kind": {
             "type": "string"
           },
+          "legacy_rollup": {
+            "type": "boolean"
+          },
           "max": {
             "format": "double",
             "type": "number"

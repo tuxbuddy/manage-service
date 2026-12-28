@@ -70,12 +70,13 @@ type HistogramDistribution struct {
 	// 或行数上限影响）——结果是窗口内的子集，消费方据此判断覆盖度。
 	Truncated         bool `json:"truncated,omitempty"`
 	IncompleteSamples int  `json:"incomplete_samples,omitempty"`
+	LegacyRollup      bool `json:"legacy_rollup,omitempty"`
 }
 
 // queryHistogramsFromRollup 从 rollup 层计算分布与分位。
 //
 // 计数按节点与边界合并，总量来自 LE = model.RollupTotalLE 的行。
-// 降采样会丢失逐批标签与稀疏边界的细节，窗口边缘也可能包含相交
+// 降采样不保留逐批标签。旧汇总可能缺少稀疏分桶的增量，边缘也可能包含相交
 // 时间桶内的其他批次。告警判定使用原始批次，不使用这些近似分位数。
 //
 // rollup 层不含 summary 统计（min/max/sum/quality 分布），这些字段留空。
@@ -109,58 +110,27 @@ func (s *Service) queryHistogramsFromRollup(ctx context.Context, operator *model
 		// A partially read distribution has no reliable quantiles.
 		return nil, apperrors.Conflict("直方图的节点和分桶过多，请缩小节点或指标范围")
 	}
-	// 节点级累计分布 → 合并（issue #46）：rollup 行是跨时间桶聚合后的
-	// 计数，合并时按节点结转并补回「在该 le 处终止」的批次总量（详见 merge.go）。
-	groups := map[string]map[uint64]*rollupCDF{}
-	rollupCDFOf := func(kind string, agentID uint64) *rollupCDF {
-		byAgent, ok := groups[kind]
-		if !ok {
-			byAgent = map[uint64]*rollupCDF{}
-			groups[kind] = byAgent
+	// SQL has grouped the selected rows by kind, agent and LE. Do not
+	// accept a truncated or inconsistent denominator as a distribution.
+	out := make([]*HistogramDistribution, 0)
+	for len(rows) > 0 {
+		kind := rows[0].Kind
+		n := 1
+		for n < len(rows) && rows[n].Kind == kind {
+			n++
 		}
-		group, ok := byAgent[agentID]
-		if !ok {
-			group = newRollupCDF(agentID, kind)
-			byAgent[agentID] = group
+		points, total, legacy, err := mergeRollupBuckets(rows[:n])
+		if err != nil {
+			return nil, apperrors.Conflict(err.Error())
 		}
-		return group
-	}
-	totals := map[string]uint64{}
-	for _, row := range rows {
-		group := rollupCDFOf(row.Kind, row.AgentID)
-		if row.LE == model.RollupTotalLE {
-			group.total += row.Count
-			totals[row.Kind] += row.Count
-			continue
-		}
-		group.add(row.LE, row.Count, row.TerminatedTotal)
-	}
-	merged := map[string]map[float64]uint64{}
-	for kind, byAgent := range groups {
-		list := make([]*rollupCDF, 0, len(byAgent))
-		for _, group := range byAgent {
-			list = append(list, group)
-		}
-		mergedCDF, _ := mergeRollupCDFs(list)
-		merged[kind] = mergedCDF
-	}
-	out := make([]*HistogramDistribution, 0, len(merged))
-	for kind, bucketsByLE := range merged {
-		dist := &HistogramDistribution{Kind: kind, Granularity: granularity}
+		rows = rows[n:]
+		dist := &HistogramDistribution{Kind: kind, Granularity: granularity, LegacyRollup: legacy, TotalCount: total, Buckets: points}
 		if spec, ok := bpfevent.KindOf(kind); ok {
 			dist.Unit = spec.Unit
 		}
-		for le, count := range bucketsByLE {
-			dist.Buckets = append(dist.Buckets, BucketPoint{LE: le, Count: count})
-		}
-		sort.Slice(dist.Buckets, func(i, j int) bool {
-			return dist.Buckets[i].LE < dist.Buckets[j].LE
-		})
-		dist.TotalCount = totals[kind]
-		dist.P50, dist.P95, dist.P99 = quantiles(dist.Buckets, dist.TotalCount)
+		dist.P50, dist.P95, dist.P99 = quantiles(points, total)
 		out = append(out, dist)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Kind < out[j].Kind })
 	return out, nil
 }
 
@@ -577,14 +547,7 @@ func (s *histogramSlice) result() AgentQuantileSlice {
 	if s.Incomplete {
 		return AgentQuantileSlice{Slice: s.Slice, Incomplete: true}
 	}
-	points := make([]BucketPoint, 0, len(s.frequencies))
-	for le, count := range s.frequencies {
-		points = append(points, BucketPoint{LE: le, Count: count})
-	}
-	sort.Slice(points, func(i, j int) bool { return points[i].LE < points[j].LE })
-	for i := 1; i < len(points); i++ {
-		points[i].Count += points[i-1].Count
-	}
+	points := cumulativePoints(s.frequencies)
 	out := s.AgentQuantileSlice
 	out.P50, out.P95, out.P99 = quantiles(points, s.TotalCount)
 	return out

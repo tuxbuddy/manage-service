@@ -93,9 +93,21 @@ func (r *BPFTelemetryRepository) InsertRollups(ctx context.Context,
 		DoUpdates: clause.Assignments(map[string]any{
 			"count":            gorm.Expr(rollupCountAddExpr(r.db.Name())),
 			"terminated_total": gorm.Expr(rollupTerminatedAddExpr(r.db.Name())),
+			"bucket_delta":     gorm.Expr(rollupDeltaAddExpr(r.db.Name())),
 		}),
 	}
 	return r.db.WithContext(ctx).Clauses(conflict).CreateInBatches(rows, 200).Error
+}
+
+func rollupDeltaAddExpr(dialect string) string {
+	switch dialect {
+	case "mysql":
+		return "bucket_delta + VALUES(bucket_delta)"
+	case "postgres":
+		return `bpf_histogram_rollups."bucket_delta" + excluded."bucket_delta"`
+	default:
+		return "bucket_delta + excluded.bucket_delta"
+	}
 }
 
 // rollupTerminatedAddExpr 返回「terminated_total + 新值」的 SQL 表达式
@@ -154,7 +166,7 @@ func (r *BPFTelemetryRepository) ListRollupBuckets(ctx context.Context, f Rollup
 	}
 	var rows []*model.BPFHistogramRollup
 	if f.ByAgentAndBound {
-		q = q.Select("agent_id,kind,le,SUM(count) AS count,SUM(terminated_total) AS terminated_total").
+		q = q.Select("agent_id,kind,le,SUM(count) AS count,SUM(terminated_total) AS terminated_total,SUM(bucket_delta) AS bucket_delta").
 			Group("agent_id,kind,le").Order("kind, agent_id, le")
 	} else {
 		q = q.Order("observed_at ASC")
