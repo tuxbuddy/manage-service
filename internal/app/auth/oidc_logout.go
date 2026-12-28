@@ -22,7 +22,6 @@ import (
 	"strings"
 	"time"
 
-	zeus "code.murphyyi.com/base-services/zeus/sdk"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 )
 
@@ -77,14 +76,9 @@ func (s *Service) oidcPostLogoutRedirectURI(requestOrigin string) (string, error
 	return validatePostLogoutURI(u.Scheme + "://" + u.Host + "/api/v1/auth/oidc/logout/callback")
 }
 
-// validatePostLogoutURI 与 zeus ValidRedirect 同口径：绝对 http(s) 地址、
-// 无 userinfo、不得带 fragment（zeus 明确拒绝 `#`——这正是需要中转端点的原因）。
+// 退出回调与登录回调使用相同的 HTTPS 约束。
 func validatePostLogoutURI(raw string) (string, error) {
-	if strings.ContainsAny(raw, "#\\") {
-		return "", errors.New("oidc post logout redirect must not contain fragment or backslash")
-	}
-	u, err := url.Parse(raw)
-	if err != nil || !validOIDCURL(u) {
+	if !validOIDCEndpoint(raw) {
 		return "", errors.New("oidc post logout redirect is invalid")
 	}
 	return raw, nil
@@ -104,11 +98,7 @@ func (s *Service) OIDCLogoutStart(ctx context.Context, requestOrigin, idTokenHin
 	if err != nil {
 		return nil, apperrors.BadRequest("invalid oidc post logout redirect or origin")
 	}
-	redirectURI, err := s.resolveRedirectURI(requestOrigin)
-	if err != nil {
-		return nil, err
-	}
-	client, err := s.oidcSDKClient(ctx, redirectURI)
+	p, err := s.oidcProviderFor(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -116,11 +106,8 @@ func (s *Service) OIDCLogoutStart(ctx context.Context, requestOrigin, idTokenHin
 	if err != nil {
 		return nil, apperrors.New(apperrors.CodeInternalError, "generate logout state failed")
 	}
-	endSession, form, err := client.EndSession(&zeus.Tokens{IDToken: hint}, postLogout, state)
-	if err != nil {
-		return nil, apperrors.New(apperrors.CodeInternalError, "build oidc end session request failed: "+err.Error())
-	}
-	return &OIDCLogoutParams{EndSessionEndpoint: endSession, Form: form, State: state}, nil
+	form := url.Values{"id_token_hint": {hint}, "post_logout_redirect_uri": {postLogout}, "state": {state}}
+	return &OIDCLogoutParams{EndSessionEndpoint: p.endSession, Form: form, State: state}, nil
 }
 
 // OIDCLogoutCallback 校验 zeus 回跳携带的 logout state 与本浏览器发起登出时
