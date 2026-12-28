@@ -2,24 +2,21 @@ package auth
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
+	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
-	authjwt "github.com/oekit/authx/jwt"
-	"github.com/oekit/authx/jwt/jwks"
-	"golang.org/x/oauth2"
+	zeus "code.murphyyi.com/base-services/zeus/sdk"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 )
 
-// oidc_provider.go OIDC RP 的最小平移实现：discovery 拉取 + JWKS 验签。
+// oidc_provider.go 把 OIDC 协议细节委托给 Zeus SDK v0.2.0（zeus.New 的
+// Begin / Exchange / UserInfo / VerifyLogout / EndSession）。
 //
-// 用 oekit/authx/jwt（RS256-only、强制 exp/iss/aud）+ authx/jwt/jwks
-// （JWKS 拉取/缓存/kid 轮换/未知 kid 限流刷新）替代直接依赖
-// coreos/go-oidc；换票仍由 golang.org/x/oauth2 完成。
+// 本服务保留自己的登录态、用户映射和 Cookie 会话：SDK Client 只管协议，不
+// 接管浏览器会话存储。AUTH_OIDC_PUBLIC_ORIGINS 支持多入口时，每个回调地址
+// 各缓存一个 Client（SDK 的 RedirectURL 是 Client 级配置）。
 
 const oidcDiscoveryTimeout = 10 * time.Second
 
@@ -38,175 +35,95 @@ var oidcHTTPClient = &http.Client{
 	},
 }
 
-// oidcDiscoveryDocument 是 OIDC discovery 文档中本服务实际消费的字段。
-type oidcDiscoveryDocument struct {
-	Issuer                string `json:"issuer"`
-	AuthorizationEndpoint string `json:"authorization_endpoint"`
-	TokenEndpoint         string `json:"token_endpoint"`
-	UserinfoEndpoint      string `json:"userinfo_endpoint"`
-	JWKSURI               string `json:"jwks_uri"`
-	EndSessionEndpoint    string `json:"end_session_endpoint"`
-
-	ResponseTypesSupported            []string `json:"response_types_supported"`
-	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
-	IDTokenSigningAlgValuesSupported  []string `json:"id_token_signing_alg_values_supported"`
-	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
-}
-
-// validOIDCEndpoint 校验 discovery 返回的端点地址是绝对 http(s) URL（无凭据/片段）。
-func validOIDCEndpoint(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	return err == nil && validOIDCURL(u)
-}
-
-// containsString 报告 list 是否含 want（逐字匹配，大小写敏感）。
-func containsString(list []string, want string) bool {
-	for _, v := range list {
-		if v == want {
-			return true
+// oidcSDKClient 返回绑定指定 redirect_uri 的 SDK Client；首次调用完成 discovery，
+// 之后按 redirect_uri 复用（多副本之间 discovery 缓存各自独立，不影响协议结果）。
+func (s *Service) oidcSDKClient(ctx context.Context, redirectURI string) (*zeus.Client, error) {
+	if !s.OIDCEnabled() {
+		return nil, oidcError(OIDCErrSSODisabled, apperrors.Forbidden("OIDC login is disabled"))
+	}
+	redirectURI = strings.TrimSpace(redirectURI)
+	if redirectURI == "" {
+		return nil, oidcError(OIDCErrInternal, apperrors.New(apperrors.CodeInternalError, "oidc redirect_uri missing"))
+	}
+	// 持锁完成首次 discovery：并发登录共享同一个 Client（只拉一次 discovery），
+	// 与旧实现的 SingleFlight 语义一致。
+	s.oidcMu.Lock()
+	defer s.oidcMu.Unlock()
+	if s.oidcClients != nil {
+		if c := s.oidcClients[redirectURI]; c != nil {
+			return c, nil
 		}
 	}
-	return false
+
+	httpClient := s.oidcHTTP
+	if httpClient == nil {
+		httpClient = oidcHTTPClient
+	}
+	discoveryCtx, cancel := context.WithTimeout(ctx, oidcDiscoveryTimeout)
+	defer cancel()
+	client, err := zeus.New(discoveryCtx, zeus.Config{
+		Issuer:       s.oidc.IssuerURL,
+		ClientID:     s.oidc.ClientID,
+		ClientSecret: s.oidc.ClientSecret,
+		RedirectURL:  redirectURI,
+		Scopes:       s.oidcScopes(),
+		HTTPClient:   httpClient,
+	})
+	if err != nil {
+		return nil, oidcError(OIDCErrProviderUnavailable,
+			apperrors.Wrap(apperrors.CodeInternalError, "oidc discovery failed", err))
+	}
+	if s.oidcClients == nil {
+		s.oidcClients = make(map[string]*zeus.Client)
+	}
+	s.oidcClients[redirectURI] = client
+	return client, nil
 }
 
-// oidcRPProvider 缓存 discovery 结果与 JWKS 验签器。
-type oidcRPProvider struct {
-	issuer    string
-	discovery oidcDiscoveryDocument
-	verifier  *jwks.JWKSVerifier
+// oidcAnySDKClient 返回任意一个可用的 SDK Client（back-channel 通知只依赖
+// issuer/JWKS/client_id，与 redirect_uri 无关）。
+func (s *Service) oidcAnySDKClient(ctx context.Context) (*zeus.Client, error) {
+	redirectURI, err := s.oidcDefaultRedirectURI()
+	if err != nil {
+		return nil, oidcError(OIDCErrInternal, apperrors.New(apperrors.CodeInternalError, "oidc redirect_uri missing"))
+	}
+	return s.oidcSDKClient(ctx, redirectURI)
 }
 
-// oidcVerifiedClaims 是验签通过的 OIDC token 的规范化视图。
-type oidcVerifiedClaims struct {
-	Issuer    string
-	Subject   string
-	ExpiresAt time.Time
-	IssuedAt  time.Time
-	Header    map[string]any
-	Claims    map[string]any
-}
-
-// newOIDCProvider 拉取 issuer 的 discovery 文档并构造验签器；任何字段缺失/
-// issuer 不一致/网络失败都 fail-closed 返回 error（由调用方映射错误码）。
-func newOIDCProvider(ctx context.Context, issuerURL string) (*oidcRPProvider, error) {
-	issuer := strings.TrimRight(strings.TrimSpace(issuerURL), "/")
-	if issuer == "" {
-		return nil, fmt.Errorf("oidc discovery: issuer is empty")
+// oidcDefaultRedirectURI 返回固定回调优先、否则白名单首个入口的同源回调。
+func (s *Service) oidcDefaultRedirectURI() (string, error) {
+	if raw := strings.TrimSpace(s.oidc.RedirectURL); raw != "" {
+		return raw, nil
 	}
-	wellKnown := issuer + "/.well-known/openid-configuration"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, wellKnown, nil)
-	if err != nil {
-		return nil, fmt.Errorf("oidc discovery request: %w", err)
-	}
-	resp, err := oidcHTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("oidc discovery fetch: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, fmt.Errorf("oidc discovery read: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("oidc discovery %s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	var doc oidcDiscoveryDocument
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, fmt.Errorf("oidc discovery decode: %w", err)
-	}
-	if doc.Issuer != issuer {
-		return nil, fmt.Errorf("oidc discovery issuer mismatch: configured %q, discovered %q", issuer, doc.Issuer)
-	}
-	for _, ep := range []struct{ name, value string }{
-		{"authorization_endpoint", doc.AuthorizationEndpoint},
-		{"token_endpoint", doc.TokenEndpoint},
-		{"userinfo_endpoint", doc.UserinfoEndpoint},
-		{"jwks_uri", doc.JWKSURI},
-	} {
-		if !validOIDCEndpoint(ep.value) {
-			return nil, fmt.Errorf("oidc discovery missing or invalid %s", ep.name)
+	for _, origin := range s.oidc.PublicOrigins {
+		if n := normalizeOrigin(origin); n != "" {
+			return n + "/api/v1/auth/oidc/callback", nil
 		}
 	}
-	if doc.EndSessionEndpoint != "" && !validOIDCEndpoint(doc.EndSessionEndpoint) {
-		return nil, fmt.Errorf("oidc discovery invalid end_session_endpoint")
-	}
-	// 严格 OIDC：只接受授权码 + PKCE S256 + RS256 id_token 的 IdP（zeus 对接标准 §2）。
-	if !containsString(doc.ResponseTypesSupported, "code") {
-		return nil, fmt.Errorf("oidc discovery does not advertise response_type=code")
-	}
-	if !containsString(doc.CodeChallengeMethodsSupported, "S256") {
-		return nil, fmt.Errorf("oidc discovery does not advertise PKCE S256")
-	}
-	if !containsString(doc.IDTokenSigningAlgValuesSupported, "RS256") {
-		return nil, fmt.Errorf("oidc discovery does not advertise RS256 id_token")
-	}
-	if len(doc.TokenEndpointAuthMethodsSupported) > 0 &&
-		!containsString(doc.TokenEndpointAuthMethodsSupported, "client_secret_basic") &&
-		!containsString(doc.TokenEndpointAuthMethodsSupported, "client_secret_post") {
-		return nil, fmt.Errorf("oidc discovery token endpoint does not support client_secret_basic/post")
-	}
-	verifier, err := jwks.NewJWKSVerifier(doc.JWKSURI, jwks.WithHTTPClient(oidcHTTPClient))
-	if err != nil {
-		return nil, fmt.Errorf("oidc jwks verifier: %w", err)
-	}
-	return &oidcRPProvider{issuer: issuer, discovery: doc, verifier: verifier}, nil
+	return "", errors.New("oidc redirect_url is not configured")
 }
 
-// Endpoint 返回 oauth2 换票/授权端点。
-func (p *oidcRPProvider) Endpoint() oauth2.Endpoint {
-	return oauth2.Endpoint{
-		AuthURL:  p.discovery.AuthorizationEndpoint,
-		TokenURL: p.discovery.TokenEndpoint,
+// classifyOIDCProtocolError 把 SDK 的哨兵/OAuth 错误映射为既有白名单错误码。
+func classifyOIDCProtocolError(err error) error {
+	if err == nil {
+		return nil
 	}
-}
-
-// verifyToken 校验 RS256 签名、iss、aud、exp（零 leeway，保持原有严格语义），
-// 并把注册声明与业务 claim 合并为 map 供调用方读取 nonce/sid/email 等字段。
-func (p *oidcRPProvider) verifyToken(ctx context.Context, rawToken, clientID string) (*oidcVerifiedClaims, error) {
-	claims, err := authjwt.Parse(rawToken, nil,
-		authjwt.WithKeyIDResolver(p.verifier.ResolveKey),
-		authjwt.WithExpectedIssuer(p.issuer),
-		authjwt.WithAudience(clientID),
-		authjwt.WithLeeway(0),
-	)
-	if err != nil {
-		return nil, err
+	if errors.Is(err, zeus.ErrSubject) || errors.Is(err, zeus.ErrToken) {
+		return oidcError(OIDCErrIDTokenInvalid, apperrors.Unauthorized("oidc token validation failed: "+err.Error()))
 	}
-	out := &oidcVerifiedClaims{
-		Issuer:  claims.Issuer,
-		Subject: claims.Subject,
-		Header:  claims.Header,
-		Claims:  make(map[string]any, len(claims.Extra)+8),
+	if errors.Is(err, zeus.ErrAccessDenied) {
+		return oidcError(OIDCErrIDPError, apperrors.Unauthorized("oidc access denied"))
 	}
-	for k, v := range claims.Extra {
-		out.Claims[k] = v
+	if errors.Is(err, zeus.ErrCallback) {
+		return oidcError(OIDCErrExchangeFailed, apperrors.Unauthorized("oidc callback invalid or expired"))
 	}
-	if claims.ExpiresAt != nil {
-		out.ExpiresAt = claims.ExpiresAt.Time
-		out.Claims["exp"] = claims.ExpiresAt.Unix()
+	var oauthErr *zeus.OAuthError
+	if errors.As(err, &oauthErr) {
+		if oauthErr.Code == "temporarily_unavailable" || oauthErr.Status >= 500 {
+			return oidcError(OIDCErrProviderUnavailable, apperrors.New(apperrors.CodeInternalError,
+				"oidc provider temporarily unavailable: "+oauthErr.Error()))
+		}
+		return oidcError(OIDCErrExchangeFailed, apperrors.Unauthorized("oidc token request failed: "+oauthErr.Error()))
 	}
-	if claims.IssuedAt != nil {
-		out.IssuedAt = claims.IssuedAt.Time
-		out.Claims["iat"] = claims.IssuedAt.Unix()
-	}
-	if claims.NotBefore != nil {
-		out.Claims["nbf"] = claims.NotBefore.Unix()
-	}
-	if claims.ID != "" {
-		out.Claims["jti"] = claims.ID
-	}
-	if claims.Issuer != "" {
-		out.Claims["iss"] = claims.Issuer
-	}
-	if claims.Subject != "" {
-		out.Claims["sub"] = claims.Subject
-	}
-	switch len(claims.Audience) {
-	case 0:
-	case 1:
-		out.Claims["aud"] = claims.Audience[0]
-	default:
-		out.Claims["aud"] = []string(claims.Audience)
-	}
-	return out, nil
+	return oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError, "oidc provider request failed", err))
 }

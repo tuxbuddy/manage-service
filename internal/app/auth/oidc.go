@@ -34,14 +34,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	zeus "code.murphyyi.com/base-services/zeus/sdk"
 	"github.com/oekit/logx"
-	"golang.org/x/oauth2"
 	"gorm.io/gorm"
 
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -431,64 +429,6 @@ func (s *Service) OIDCStatus(requestOrigin string) map[string]any {
 	}
 }
 
-// oidcStack 惰性构造 discovery provider + oauth2 配置（成功才缓存——
-// IdP 暂时不可用时不把失败固化，下次请求重试发现）。
-// 并发首次登录只允许一个协程拉取 discovery，其余等待同一结果（合并惊群）；
-// 等待方支持 ctx 取消；发现请求用独立超时上下文，单个调用方取消不毒化其他等待者。
-func (s *Service) oidcStack(ctx context.Context) (*oidcRPProvider, *oauth2.Config, error) {
-	if !s.OIDCEnabled() {
-		return nil, nil, oidcError(OIDCErrSSODisabled, apperrors.Forbidden("OIDC login is disabled"))
-	}
-	for {
-		s.oidcMu.Lock()
-		if s.oidcProvider != nil {
-			provider, cfg := s.oidcProvider, s.oidcOAuth
-			s.oidcMu.Unlock()
-			return provider, cfg, nil
-		}
-		if wait := s.oidcFetching; wait != nil {
-			s.oidcMu.Unlock()
-			select {
-			case <-wait:
-				continue
-			case <-ctx.Done():
-				return nil, nil, oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError,
-					"oidc discovery wait canceled", ctx.Err()))
-			}
-		}
-		fetch := make(chan struct{})
-		s.oidcFetching = fetch
-		s.oidcMu.Unlock()
-
-		discoveryCtx, cancel := context.WithTimeout(context.Background(), oidcDiscoveryTimeout)
-		provider, err := newOIDCProvider(discoveryCtx, s.oidc.IssuerURL)
-		cancel()
-
-		var cfg *oauth2.Config
-		if err == nil {
-			cfg = &oauth2.Config{
-				ClientID:     s.oidc.ClientID,
-				ClientSecret: s.oidc.ClientSecret,
-				Endpoint:     provider.Endpoint(),
-				RedirectURL:  s.oidc.RedirectURL,
-				Scopes:       s.oidcScopes(),
-			}
-		}
-		s.oidcMu.Lock()
-		if err == nil {
-			s.oidcProvider, s.oidcOAuth = provider, cfg
-		}
-		s.oidcFetching = nil
-		close(fetch)
-		s.oidcMu.Unlock()
-		if err != nil {
-			return nil, nil, oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError,
-				"oidc discovery failed", err))
-		}
-		return provider, cfg, nil
-	}
-}
-
 // OIDCAuthorizeURL 生成跳转 IdP 的授权地址、待写入浏览器 Cookie 的 state
 // 密文与会话 state 值（调用方据此派生 Cookie 名并 Set-Cookie，见 parity/oidc.go）。
 // 选定的 redirect_uri 与校验后的 return_to 一并加密写入 state，回调换票只使用
@@ -505,40 +445,19 @@ func (s *Service) OIDCAuthorizeURL(ctx context.Context, opts ...OIDCAuthorizeOpt
 	if err != nil {
 		return "", "", "", err
 	}
-	_, cfg, err := s.oidcStack(ctx)
+	client, err := s.oidcSDKClient(ctx, redirectURI)
 	if err != nil {
 		return "", "", "", err
 	}
-	returnTo := SanitizeReturnTo(opt.ReturnTo)
-	state, err = oidcRandomToken()
-	if err != nil {
-		return "", "", "", apperrors.New(apperrors.CodeInternalError, "generate state failed")
-	}
-	nonce, err := oidcRandomToken()
-	if err != nil {
-		return "", "", "", apperrors.New(apperrors.CodeInternalError, "generate nonce failed")
-	}
-	verifier, err := oidcRandomToken()
-	if err != nil {
-		return "", "", "", apperrors.New(apperrors.CodeInternalError, "generate code verifier failed")
-	}
+	login := client.Begin()
 	sealed, err := s.sealOIDCState(oidcState{
-		State: state, Nonce: nonce, Verifier: verifier,
-		RedirectURI: redirectURI, ReturnTo: returnTo, CreatedAt: time.Now(),
+		State: login.State, Nonce: login.Nonce, Verifier: login.Verifier,
+		RedirectURI: redirectURI, ReturnTo: SanitizeReturnTo(opt.ReturnTo), CreatedAt: time.Now(),
 	})
 	if err != nil {
 		return "", "", "", apperrors.New(apperrors.CodeInternalError, "seal state failed")
 	}
-	sum := sha256.Sum256([]byte(verifier))
-	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-	// AuthCodeURL 使用配置副本的 RedirectURL（与 state 内保存值一致）。
-	authCfg := *cfg
-	authCfg.RedirectURL = redirectURI
-	return authCfg.AuthCodeURL(state,
-		oauth2.SetAuthURLParam("nonce", nonce),
-		oauth2.SetAuthURLParam("code_challenge", challenge),
-		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
-	), sealed, state, nil
+	return login.URL, sealed, login.State, nil
 }
 
 // OIDCCallbackResult 回调成功后的完整结果（含站内回跳目标）。
@@ -552,15 +471,13 @@ type OIDCCallbackResult struct {
 }
 
 // OIDCCallbackResult 解封并校验 state Cookie（与 query state 比对、TTL、篡改拒绝）→
-// PKCE 换 token（redirect_uri 只用 state 内保存值）→ 验签 + nonce 比对 → 用户映射
-// → 签发 JWT（Src=oidc，入 jti 吊销索引）。sealedState 来自回调请求携带的
+// 通过 Zeus SDK Exchange（PKCE、验签、nonce）与 UserInfo sub 核对 → 用户映射 →
+// 签发本服务 JWT（Src=oidc，入 jti 吊销索引）。sealedState 来自回调请求携带的
 // OIDCStateCookieNameFor(state) Cookie。失败错误带 OIDCError 错误码。
 func (s *Service) OIDCCallbackResult(ctx context.Context, code, state, sealedState string) (*OIDCCallbackResult, error) {
-	var res *OIDCCallbackResult
 	if !s.OIDCEnabled() {
 		return nil, oidcError(OIDCErrSSODisabled, apperrors.Forbidden("OIDC login is disabled"))
 	}
-	// state 必须与 Cookie 内密文一致、未过期、且不可被篡改（伪造/篡改一律 state_invalid）。
 	if strings.TrimSpace(state) == "" || strings.TrimSpace(sealedState) == "" {
 		return nil, oidcError(OIDCErrStateInvalid, apperrors.Unauthorized("invalid or expired state"))
 	}
@@ -568,97 +485,60 @@ func (s *Service) OIDCCallbackResult(ctx context.Context, code, state, sealedSta
 	if err != nil || subtle.ConstantTimeCompare([]byte(rec.State), []byte(state)) != 1 {
 		return nil, oidcError(OIDCErrStateInvalid, apperrors.Unauthorized("invalid or expired state"))
 	}
-	// state 验真后即保留回跳目标：后续缺 code/换票/验签失败时回调页仍能带着
-	// redirect 展示重试入口，不让用户丢掉原深链。
-	res = &OIDCCallbackResult{ReturnTo: SanitizeReturnTo(rec.ReturnTo)}
+	res := &OIDCCallbackResult{ReturnTo: SanitizeReturnTo(rec.ReturnTo)}
 	if strings.TrimSpace(code) == "" {
 		return res, oidcError(OIDCErrExchangeFailed, apperrors.BadRequest("code is required"))
 	}
-	provider, cfg, err := s.oidcStack(ctx)
+	client, err := s.oidcSDKClient(ctx, rec.RedirectURI)
 	if err != nil {
 		return res, err
 	}
-	redirectURI := strings.TrimSpace(rec.RedirectURI)
-	if redirectURI == "" {
-		return res, oidcError(OIDCErrInternal, apperrors.New(apperrors.CodeInternalError, "oidc redirect_uri missing in state"))
+	login := zeus.Login{
+		State: rec.State, Nonce: rec.Nonce, Verifier: rec.Verifier,
+		ExpiresAt: rec.CreatedAt.Add(oidcStateTTL),
 	}
-	exchangeCfg := *cfg
-	exchangeCfg.RedirectURL = redirectURI
-	// PKCE：换 token 时带上 code_verifier，IdP 侧校验与授权请求一致。
-	token, err := exchangeCfg.Exchange(ctx, code, oauth2.VerifierOption(rec.Verifier))
+	tokens, err := client.Exchange(ctx, login, url.Values{"code": {code}, "state": {state}})
 	if err != nil {
-		return res, oidcError(classifyOIDCExchangeError(err),
-			apperrors.Unauthorized("oidc code exchange failed: "+err.Error()))
+		return res, classifyOIDCProtocolError(err)
 	}
-	rawIDToken, ok := token.Extra("id_token").(string)
-	if !ok || rawIDToken == "" {
-		return res, oidcError(OIDCErrIDTokenInvalid, apperrors.Unauthorized("id_token missing"))
+	// SDK 的 UserInfo 核对 sub 与已验签 ID Token 一致；失败时不建立会话。
+	if _, err := client.UserInfo(ctx, tokens); err != nil {
+		return res, classifyOIDCProtocolError(err)
 	}
-	verified, err := provider.verifyToken(ctx, rawIDToken, s.oidc.ClientID)
-	if err != nil {
-		return res, oidcError(OIDCErrIDTokenInvalid, apperrors.Unauthorized("invalid id_token: "+err.Error()))
-	}
-	claims := verified.Claims
-	// nonce 必须与授权请求一致（防 IdP/中间人重放旧 id_token）。
-	if got, _ := claims["nonce"].(string); got == "" || got != rec.Nonce {
-		return res, oidcError(OIDCErrIDTokenInvalid, apperrors.Unauthorized("nonce mismatch"))
-	}
-	// zeus 对接标准 §4.1.5：用 UserInfo 核对 sub 与 ID Token 一致（令牌只留后端）。
-	if err := s.verifyUserInfoSub(ctx, provider.discovery.UserinfoEndpoint, token.AccessToken, verified.Subject); err != nil {
-		return res, err
-	}
-	issuer := verified.Issuer
+	claims := oidcIDTokenClaims(tokens.IDToken)
+	issuer := strings.TrimSpace(tokens.User.Issuer)
 	if issuer == "" {
 		issuer, _ = claims["iss"].(string)
 	}
-	sid, _ := claims["sid"].(string)
-	user, err := s.upsertOIDCUser(ctx, issuer, verified.Subject, claims)
+	subject := strings.TrimSpace(tokens.User.Subject)
+	user, err := s.upsertOIDCUser(ctx, issuer, subject, claims)
 	if err != nil {
 		return res, err
 	}
-	// 与口令登录同一套签发路径：jti 恒写入、Src=oidc、进批量吊销索引。
 	tokenStr, meta, err := s.issue(ctx, user, TokenSourceOIDC)
 	if err != nil {
 		return res, oidcError(OIDCErrInternal, apperrors.New(apperrors.CodeInternalError, "issue token failed"))
 	}
-	meta.OIDCIssuer, meta.OIDCSub, meta.OIDCSID = issuer, verified.Subject, sid
-	res.View, res.Token, res.Meta, res.OIDCIDToken = toView(user), tokenStr, meta, rawIDToken
+	meta.OIDCIssuer, meta.OIDCSub, meta.OIDCSID = issuer, subject, strings.TrimSpace(tokens.SessionID)
+	res.View, res.Token, res.Meta, res.OIDCIDToken = toView(user), tokenStr, meta, tokens.IDToken
 	return res, nil
 }
 
-// verifyUserInfoSub 调用 OIDC UserInfo（Bearer access_token）并核对 sub 与 ID Token 一致
-// （zeus 对接标准 §4.1 步骤 5）。网络/非 200/解析失败 → provider_unavailable；
-// sub 不一致 → id_token_invalid（不建立会话）。原始细节只进服务端日志，不外泄给浏览器。
-func (s *Service) verifyUserInfoSub(ctx context.Context, endpoint, accessToken, expectedSub string) error {
-	if strings.TrimSpace(accessToken) == "" {
-		return oidcError(OIDCErrExchangeFailed, apperrors.Unauthorized("oidc token response missing access_token"))
+// oidcIDTokenClaims 从 SDK 已验签的 ID Token 中取 payload claims（仅作账号映射用）。
+func oidcIDTokenClaims(raw string) map[string]any {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return map[string]any{}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError, "oidc userinfo request build failed", err))
+		return map[string]any{}
 	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-	req.Header.Set("Accept", "application/json")
-	resp, err := oidcHTTPClient.Do(req)
-	if err != nil {
-		return oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError, "oidc userinfo request failed", err))
+	var claims map[string]any
+	if json.Unmarshal(payload, &claims) != nil {
+		return map[string]any{}
 	}
-	defer func() { _ = resp.Body.Close() }()
-	const maxUserInfoBody = 1 << 20
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxUserInfoBody+1))
-	if err != nil || resp.StatusCode != http.StatusOK || len(body) > maxUserInfoBody {
-		return oidcError(OIDCErrProviderUnavailable, apperrors.New(apperrors.CodeInternalError, "oidc userinfo unavailable"))
-	}
-	var info struct {
-		Sub string `json:"sub"`
-	}
-	if err := json.Unmarshal(body, &info); err != nil {
-		return oidcError(OIDCErrProviderUnavailable, apperrors.Wrap(apperrors.CodeInternalError, "oidc userinfo decode failed", err))
-	}
-	if subtle.ConstantTimeCompare([]byte(info.Sub), []byte(expectedSub)) != 1 {
-		return oidcError(OIDCErrIDTokenInvalid, apperrors.Unauthorized("oidc userinfo sub mismatch"))
-	}
-	return nil
+	return claims
 }
 
 // OIDCStateReturnTo 从已验真的加密 state Cookie 中取出回跳路径（不改动 Cookie）；
@@ -828,61 +708,23 @@ func truncateRunes(s string, max int) string {
 	return strings.TrimSpace(string(rs[:max]))
 }
 
-// OIDCBackChannelLogout 处理 IdP 发来的 back-channel logout token：
-// 校验 typ=logout+jwt、RS256 签名、iss、aud 含本 client_id、exp/iat、events、
-// 禁 nonce、jti 去重（跨副本账本，重放幂等无副作用）。吊销作用域按 sid 精确
-// 定位 OIDC 会话（并联动该会话签发的 JWT），保留其他设备与本地口令会话；
-// 仅在 sid 缺失时按 (iss, sub) 降级吊销该用户的 OIDC 会话。未知会话幂等成功。
+// OIDCBackChannelLogout 处理 IdP 发来的 back-channel logout token。
+// Zeus SDK 校验 typ=logout+jwt、RS256 签名、iss、aud、iat/exp、events、禁 nonce；
+// 返回的 jti 去重（跨副本账本，重放幂等无副作用）与按 sid 精确吊销 OIDC 会话及
+// 其 JWT 由本服务完成，保留其他设备和本地口令会话。未知会话幂等成功。
 func (s *Service) OIDCBackChannelLogout(ctx context.Context, rawToken string) error {
 	if !s.OIDCEnabled() {
 		return apperrors.Forbidden("OIDC login is disabled")
 	}
-	provider, _, err := s.oidcStack(ctx)
+	client, err := s.oidcAnySDKClient(ctx)
 	if err != nil {
 		return err
 	}
-	// aud 必须指向本 client（OIDC Back-Channel Logout §2.6）；iss/exp/签名
-	// 仍由 Verifier 强制。typ 从验签后的 header 读取（去掉验签前的重复解析）。
-	verified, err := provider.verifyToken(ctx, rawToken, s.oidc.ClientID)
+	ev, err := client.VerifyLogout(ctx, strings.TrimSpace(rawToken))
 	if err != nil {
 		return apperrors.Unauthorized("invalid logout token: " + err.Error())
 	}
-	if typ, _ := verified.Header["typ"].(string); typ != "logout+jwt" {
-		return apperrors.Unauthorized("invalid logout token type")
-	}
-	if verified.IssuedAt.IsZero() {
-		return apperrors.Unauthorized("logout token missing iat")
-	}
-	claims := verified.Claims
-	// Back-Channel Logout §2.4：logout token 绝不得包含 nonce。
-	if _, hasNonce := claims["nonce"]; hasNonce {
-		return apperrors.Unauthorized("logout token must not contain nonce")
-	}
-	events, _ := claims["events"].(map[string]any)
-	if _, ok := events[backChannelLogoutEvent].(map[string]any); !ok {
-		return apperrors.Unauthorized("logout token missing back-channel-logout event")
-	}
-	jti, _ := claims["jti"].(string)
-	if jti == "" {
-		return apperrors.Unauthorized("logout token missing jti")
-	}
-	expiresAt := time.Now().Add(5 * time.Minute)
-	if !verified.ExpiresAt.IsZero() {
-		expiresAt = verified.ExpiresAt
-	}
-	issuer := verified.Issuer
-	if issuer == "" {
-		issuer, _ = claims["iss"].(string)
-	}
-	sid, _ := claims["sid"].(string)
-	sub := verified.Subject
-	if sub == "" {
-		sub, _ = claims["sub"].(string)
-	}
-	if sid == "" && sub == "" {
-		return apperrors.Unauthorized("logout token missing sid and sub")
-	}
-	rows, err := s.oidcRepo.ApplyLogout(ctx, jti, expiresAt, issuer, sid, sub)
+	rows, err := s.oidcRepo.ApplyLogout(ctx, ev.EventID, time.Now().Add(5*time.Minute), s.oidc.IssuerURL, ev.SessionID, "")
 	if err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "apply oidc logout failed", err)
 	}
