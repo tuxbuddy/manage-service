@@ -111,7 +111,13 @@ func authenticateServiceAccount(ctx context.Context, c *app.RequestContext,
 	}
 	// scope 校验（issue #17 判据 2）：admin ⊇ write ⊇ read，风险级别与
 	// docs/routes.json 的 risk 字段同源（middleware.RiskLevel）。
-	risk := RiskLevel(string(c.Method()), string(c.Path()))
+	// Use the registered route just like routeinv. A concrete project or
+	// resource ID would never match parameterized administrative routes.
+	path := c.FullPath()
+	if path == "" {
+		path = string(c.Path())
+	}
+	risk := RiskLevel(string(c.Method()), path)
 	operation := ServiceReadScope(string(c.Method()), c.FullPath())
 	if !authsvc.AllowsServiceOperation(sa, risk, operation) {
 		scopes := authsvc.ParseScopes(sa.Scopes)

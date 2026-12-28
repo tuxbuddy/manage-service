@@ -3,10 +3,10 @@
 // OTLP/HTTP protobuf（/v1/metrics、/v1/logs）周期导出。
 //
 // 三条口径（docs/OTEL_EXPORT.md 展开）：
-//   - 指标名与 Prometheus 导出面**逐字一致**（判据 2，避免双口径）：
+//   - 主机与 Agent 指标名与 Prometheus 导出面**逐字一致**（判据 2，避免双口径）：
 //     映射表的 Name 取自 manage-agent internal/metrics 的 Prometheus 面
 //     （sources.go hostMetricDescs / process.go desc*），未登记的样本名
-//     **不进导出面**（与「未登记的样本名不进入指标面」同口径）并计数；
+//     不进导出面并计数。os-monitor 容器指标使用插件原名与单位；
 //   - 内核事件与 Evidence Contract 的 kind **1:1**（判据 1）：日志记录
 //     event.name = kind，不引入第二套事件语义；
 //   - 缺省关闭（Enabled=false → New 返回 nil，bootstrap 不拉起协程，零
@@ -34,8 +34,7 @@ const ServiceNameAttr = "manage-service"
 
 // metricDef 是一条已登记指标的 OTel 定义。
 type metricDef struct {
-	// Name 是 OTel 指标名——与 Prometheus 导出面（manage-agent
-	// internal/metrics）**逐字一致**（判据 2）。
+	// Name 是 OTel 指标名，取自 Agent Prometheus 面或 os-monitor 插件。
 	Name string
 	// Unit 是 OTLP 单位（UCUM 简写：% / By / s；空串 = 无单位）。
 	Unit string
@@ -89,7 +88,10 @@ var promFace = map[string]metricDef{
 
 // metricDefOf 查样本名的 OTel 定义；未登记返回 (zero, false)。
 func metricDefOf(sample string) (metricDef, bool) {
-	def, ok := promFace[sample]
+	if def, ok := promFace[sample]; ok {
+		return def, true
+	}
+	def, ok := containerFace[sample]
 	return def, ok
 }
 

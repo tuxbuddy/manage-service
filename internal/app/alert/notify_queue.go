@@ -46,6 +46,7 @@ type notifyQueue struct {
 // notifyJob 一次通知投递：payload 入队时构造（行快照），rowIDs 是这条通知
 // 覆盖的告警实例（聚合通知覆盖多条）。
 type notifyJob struct {
+	run     func(context.Context)
 	rowIDs  []uint64
 	payload []byte
 }
@@ -71,24 +72,33 @@ func newNotifyQueue(send func([]byte) error, record func([]uint64, string, bool)
 	}
 }
 
-// start 幂等拉起 worker 池（RunEvaluator 用应用 ctx；懒启动用后台 ctx——
-// 进程级常驻，随进程退出）。
-func (q *notifyQueue) start(ctx context.Context) {
+// start 将 worker 绑定到首次拉起者的生命周期。只有创建者等待这些
+// worker 退出，已入库但来不及执行的任务由下一任的持久化扫描接手。
+func (q *notifyQueue) start(ctx context.Context) func() {
+	wait := func() {}
 	q.startOnce.Do(func() {
+		var workers sync.WaitGroup
+		workers.Add(q.workers)
+		wait = workers.Wait
 		for i := 0; i < q.workers; i++ {
 			worker := i
 			async.GoSafeLabeled(fmt.Sprintf("alert-notify-worker-%d", worker), func() {
+				defer workers.Done()
 				for {
 					select {
 					case <-ctx.Done():
 						return
 					case job := <-q.ch:
+						if ctx.Err() != nil {
+							return
+						}
 						q.deliver(ctx, job)
 					}
 				}
 			})
 		}
 	})
+	return wait
 }
 
 // enqueue 投递通知；队列满 = 丢弃并在实例上留 notify_error（通知失败不吞
@@ -97,12 +107,18 @@ func (q *notifyQueue) enqueue(job notifyJob) {
 	select {
 	case q.ch <- job:
 	default:
-		q.record(job.rowIDs, "notify queue full", false)
+		if job.run == nil {
+			q.record(job.rowIDs, "notify queue full", false)
+		} // durable work is picked up by the next sweep
 	}
 }
 
 // deliver 发送 + 有界重试（指数退避 + 抖动），结果写回实例。
 func (q *notifyQueue) deliver(ctx context.Context, job notifyJob) {
+	if job.run != nil {
+		job.run(ctx)
+		return
+	}
 	var lastErr error
 	for attempt := 0; attempt < q.attempts; attempt++ {
 		if attempt > 0 {
@@ -133,12 +149,18 @@ func (q *notifyQueue) deliver(ctx context.Context, job notifyJob) {
 	}
 }
 
-// ensureNotifyQueue 懒启动（首次投递时；RunEvaluator 也会显式启动）。
-func (s *Service) ensureNotifyQueue() {
+// StartNotificationWorkers 供 HTTP 服务在进程启动时调用，评估服务则
+// 每个领导任期创建独立实例。首次调用者可在取消 ctx 后等待投递结束。
+func (s *Service) StartNotificationWorkers(ctx context.Context) func() {
 	if s.queue == nil {
-		return
+		return func() {}
 	}
-	s.queue.start(context.Background())
+	return s.queue.start(ctx)
+}
+
+// 独立构造 Service 的调用者仍可懒启动。已托管的服务不会更换 ctx。
+func (s *Service) ensureNotifyQueue() {
+	s.StartNotificationWorkers(context.Background())
 }
 
 // enqueueNotify 异步投递一条通知；队列满落 notify_error（不吞告警）。
@@ -176,6 +198,10 @@ func (s *Service) queueRecord(rowIDs []uint64, sendErr string, ok bool) {
 // （异步关闭时同步直发），成功后逐条记 notified_at。
 func (s *Service) flushAggregatedAlerts(ctx context.Context, fired []*model.AlertInstance) {
 	if len(fired) == 0 {
+		return
+	}
+	if s.notify == nil {
+		s.planNotifications(ctx, fired, nil)
 		return
 	}
 	byRule := map[uint64][]*model.AlertInstance{}

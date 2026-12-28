@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -156,4 +157,111 @@ func lookupAssets(ctx context.Context, base, token string, query contextQuery) (
 		}
 	}
 	return records, res.StatusCode
+}
+
+// AlertAssetContext accepts a server-resolved agent, never user-supplied owner
+// labels. Only an exact project, cluster and resource match may affect routing.
+func AlertAssetContext(ctx context.Context, row *model.Agent) AssetContext {
+	if row == nil || row.ProjectID == 0 || row.ID == 0 || row.AgentUUID == "" {
+		return AssetContext{State: "unlinked"}
+	}
+	endpoint := os.Getenv("ARK_CONTEXT_URL")
+	if endpoint == "" {
+		return AssetContext{State: "disabled"}
+	}
+	key := assetKey(row)
+	if batch, _ := ctx.Value(assetRoundKey{}).(*assetRound); batch != nil {
+		return batch.resolve(ctx, endpoint, row.ProjectID, key)
+	}
+	entries, _ := lookupAssets(ctx, endpoint, os.Getenv("ARK_CONTEXT_TOKEN"), contextQuery{Source: os.Getenv("ARK_CONTEXT_SOURCE"), Project: fmt.Sprint(row.ProjectID), Targets: []AssetRef{key}})
+	if entry, ok := entries[key]; ok {
+		return entry
+	}
+	return AssetContext{State: "unavailable"}
+}
+
+func assetKey(a *model.Agent) AssetRef {
+	return AssetRef{fmt.Sprint(a.ID), a.AgentUUID, fmt.Sprint(a.ClusterID)}
+}
+
+type assetRoundKey struct{}
+type assetRound struct {
+	mu      sync.Mutex
+	budget  time.Duration
+	entries map[uint64]map[AssetRef]AssetContext
+	pending map[uint64][]AssetRef
+}
+
+// WithAlertAssetRound scopes the optional Ark latency budget and identity cache
+// to one evaluation. A down integration must not add one timeout per alert.
+func WithAlertAssetRound(ctx context.Context) context.Context {
+	if os.Getenv("ARK_CONTEXT_URL") == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, assetRoundKey{}, &assetRound{budget: 2 * time.Second, entries: map[uint64]map[AssetRef]AssetContext{}, pending: map[uint64][]AssetRef{}})
+}
+
+// PrepareAlertAssets queues only breached agents. No network request occurs
+// unless a new incident actually needs to be assigned.
+func PrepareAlertAssets(ctx context.Context, p uint64, rows []*model.Agent) {
+	r, _ := ctx.Value(assetRoundKey{}).(*assetRound)
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	seen := make(map[AssetRef]bool)
+	pending := make([]AssetRef, 0, len(rows))
+	for _, a := range rows {
+		if a == nil || a.ProjectID != p || a.AgentUUID == "" || a.ID == 0 {
+			continue
+		}
+		key := assetKey(a)
+		if _, ok := r.entries[p][key]; ok || seen[key] {
+			continue
+		}
+		pending = append(pending, key)
+		seen[key] = true
+	}
+	r.pending[p] = pending
+}
+
+func (r *assetRound) resolve(ctx context.Context, endpoint string, p uint64, key AssetRef) AssetContext {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.entries[p] == nil {
+		r.entries[p] = make(map[AssetRef]AssetContext)
+	}
+	if v, ok := r.entries[p][key]; ok {
+		return v
+	}
+	if r.budget <= 0 {
+		return AssetContext{State: "unavailable"}
+	}
+	targets := []AssetRef{key}
+	rest := r.pending[p]
+	for len(rest) > 0 && len(targets) < 100 {
+		k := rest[0]
+		rest = rest[1:]
+		if k != key {
+			targets = append(targets, k)
+		}
+	}
+	r.pending[p] = rest
+	start := time.Now()
+	call, cancel := context.WithTimeout(ctx, r.budget)
+	defer cancel()
+	result, _ := lookupAssets(call, endpoint, os.Getenv("ARK_CONTEXT_TOKEN"), contextQuery{Source: os.Getenv("ARK_CONTEXT_SOURCE"), Project: fmt.Sprint(p), Targets: targets})
+	r.budget -= time.Since(start)
+	if result == nil {
+		r.budget = 0
+	}
+	for _, k := range targets {
+		entry, ok := result[k]
+		if !ok {
+			entry = AssetContext{State: "unavailable"}
+		}
+		r.entries[p][k] = entry
+	}
+	return r.entries[p][key]
 }

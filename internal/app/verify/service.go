@@ -12,6 +12,7 @@ import (
 
 	"github.com/oekit/pkg/stringx"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
+	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
@@ -55,6 +56,7 @@ func newService(plane Plane) *Service {
 
 // CreateInput 创建验证任务入参。
 type CreateInput struct {
+	Action            string
 	AgentID           uint64
 	CaseRef           string
 	DiagnosisTaskID   uint64
@@ -67,19 +69,25 @@ type CreateInput struct {
 
 // View 验证任务视图（解析 JSON 列）。
 type View struct {
-	ID                uint64      `json:"id"`
-	ProjectID         uint64      `json:"project_id"`
-	AgentID           uint64      `json:"agent_id"`
-	ResourceID        string      `json:"resource_id"`
-	CaseRef           string      `json:"case_ref,omitempty"`
-	DiagnosisTaskID   uint64      `json:"diagnosis_task_id,omitempty"`
-	Status            string      `json:"status"`
-	BaselineWindowSec int         `json:"baseline_window_sec"`
-	VerifyWindowSec   int         `json:"verify_window_sec"`
-	VerifyAfterSec    int         `json:"verify_after_sec"`
-	Selectors         []Selector  `json:"selectors"`
-	Thresholds        []Threshold `json:"thresholds"`
-	BaselineAt        *time.Time  `json:"baseline_at,omitempty"`
+	Archived          bool               `json:"archived,omitempty"`
+	Action            string             `json:"action,omitempty"`
+	AttemptStartedAt  *time.Time         `json:"attempt_started_at,omitempty"`
+	CanceledByID      uint64             `json:"canceled_by_id,omitempty"`
+	CanceledByName    string             `json:"canceled_by_name,omitempty"`
+	Baseline          map[string]Summary `json:"baseline,omitempty"`
+	ID                uint64             `json:"id"`
+	ProjectID         uint64             `json:"project_id"`
+	AgentID           uint64             `json:"agent_id"`
+	ResourceID        string             `json:"resource_id"`
+	CaseRef           string             `json:"case_ref,omitempty"`
+	DiagnosisTaskID   uint64             `json:"diagnosis_task_id,omitempty"`
+	Status            string             `json:"status"`
+	BaselineWindowSec int                `json:"baseline_window_sec"`
+	VerifyWindowSec   int                `json:"verify_window_sec"`
+	VerifyAfterSec    int                `json:"verify_after_sec"`
+	Selectors         []Selector         `json:"selectors"`
+	Thresholds        []Threshold        `json:"thresholds"`
+	BaselineAt        *time.Time         `json:"baseline_at,omitempty"`
 	// VerifyAt 验证窗「起点锚」= 基线采样时刻 + verify_after（issue #117）。
 	// 判定完成时刻 = VerifyAt + VerifyWindowSec（界面提示「预计完成时间」按
 	// 此计算）；采样范围固定为 [VerifyAt, VerifyAt+VerifyWindowSec)，worker
@@ -147,8 +155,13 @@ func (s *Service) Create(ctx context.Context, operator *model.User,
 	if err := validateAlertBinding(ctx, agent, strings.TrimSpace(in.CaseRef), in.DiagnosisTaskID, in.Selectors); err != nil {
 		return nil, err
 	}
+	in.Action = strings.TrimSpace(in.Action)
+	if len([]rune(in.Action)) > 512 || len([]rune(strings.TrimSpace(in.CaseRef))) > 128 {
+		return nil, apperrors.BadRequest("verification action or reference too long")
+	}
 	now := s.now()
 	row := &model.VerificationTask{
+		Action: in.Action, AttemptStartedAt: &now,
 		ProjectID: projectID, AgentID: in.AgentID, ResourceID: agent.AgentUUID,
 		CaseRef: strings.TrimSpace(in.CaseRef), DiagnosisTaskID: in.DiagnosisTaskID,
 		Status:            model.VerifyStatusPending,
@@ -165,7 +178,7 @@ func (s *Service) Create(ctx context.Context, operator *model.User,
 	if err := s.tasks.Create(ctx, row); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create verification task failed", err)
 	}
-	s.recordAudit(ctx, operator, row, model.SemanticVerificationCreate)
+	s.recordAudit(ctx, operator, row, row.AttemptID, model.SemanticVerificationCreate)
 	return s.toView(row), nil
 }
 
@@ -225,15 +238,22 @@ func (s *Service) Get(ctx context.Context, operator *model.User, taskID uint64) 
 func (s *Service) Cancel(ctx context.Context, operator *model.User,
 	taskID uint64, message string,
 ) (*View, error) {
+	return s.CancelAttempt(ctx, operator, taskID, 0, message)
+}
+
+func (s *Service) CancelAttempt(ctx context.Context, operator *model.User, taskID uint64, expected int, message string) (*View, error) {
 	row, err := s.load(ctx, operator, taskID)
 	if err != nil {
 		return nil, err
+	}
+	if expected != 0 && expected != row.AttemptID {
+		return nil, apperrors.Conflict("验证轮次已更新，请刷新")
 	}
 	if isVerifyTerminal(row.Status) {
 		return s.toView(row), nil
 	}
 	now := s.now()
-	ok, err := s.tasks.Cancel(ctx, taskID, truncate(message, 500), now)
+	ok, err := s.tasks.Cancel(ctx, taskID, row.AttemptID, operator.ID, operatorName(operator), truncate(message, 500), now)
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "cancel verification task failed", err)
 	}
@@ -242,19 +262,35 @@ func (s *Service) Cancel(ctx context.Context, operator *model.User,
 		if row, err = s.load(ctx, operator, taskID); err != nil {
 			return nil, err
 		}
+		if expected != 0 && row.AttemptID != expected {
+			return nil, apperrors.Conflict("验证轮次已更新，请刷新")
+		}
 		return s.toView(row), nil
 	}
-	s.recordAudit(ctx, operator, mustReload(ctx, s, taskID), model.SemanticVerificationCancel)
+	s.recordAudit(ctx, operator, row, row.AttemptID, model.SemanticVerificationCancel)
 	return s.Get(ctx, operator, taskID)
 }
 
 // Retry 失败/不确定后再次触发取证（闭环第 3 阶段，判据 3）：
 // 回到 pending、清空证据、attempt_id+1。
-func (s *Service) Retry(ctx context.Context, operator *model.User, taskID uint64,
-) (*View, error) {
+func (s *Service) Retry(ctx context.Context, operator *model.User, taskID uint64) (*View, error) {
+	return s.RetryAttempt(ctx, operator, taskID, 0, "")
+}
+
+func (s *Service) RetryAttempt(ctx context.Context, operator *model.User, taskID uint64, expected int, action string) (*View, error) {
 	row, err := s.load(ctx, operator, taskID)
 	if err != nil {
 		return nil, err
+	}
+	if expected != 0 && expected != row.AttemptID {
+		return nil, apperrors.Conflict("验证轮次已更新，请刷新")
+	}
+	action = strings.TrimSpace(action)
+	if len([]rune(action)) > 512 {
+		return nil, apperrors.BadRequest("处置说明最多 512 字")
+	}
+	if action == "" {
+		action = "再次取证"
 	}
 	switch row.Status {
 	case model.VerifyStatusFailed, model.VerifyStatusInconclusive, model.VerifyStatusCanceled:
@@ -271,14 +307,25 @@ func (s *Service) Retry(ctx context.Context, operator *model.User, taskID uint64
 			return nil, apperrors.BadRequest("create a new verification with an explicit target")
 		}
 	}
-	ok, err := s.tasks.Retry(ctx, taskID, operator.ID, operatorName(operator), s.now())
+	agent, err := s.agents.GetByID(ctx, row.AgentID)
+	if err != nil || agent.ProjectID != row.ProjectID || agent.AgentUUID != row.ResourceID {
+		return nil, apperrors.Conflict("verification target is no longer in this project")
+	}
+	if err = validateAlertBinding(ctx, agent, row.CaseRef, row.DiagnosisTaskID, selectors); err != nil {
+		return nil, err
+	}
+	snapshot, err := json.Marshal(s.toView(row))
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "archive verification attempt failed", err)
+	}
+	ok, err := s.tasks.Retry(ctx, row, string(snapshot), action, operator.ID, operatorName(operator), s.now())
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "retry verification task failed", err)
 	}
 	if !ok {
 		return nil, apperrors.Conflict("verification task state changed, reload and retry")
 	}
-	s.recordAudit(ctx, operator, mustReload(ctx, s, taskID), model.SemanticVerificationRetry)
+	s.recordAudit(ctx, operator, row, row.AttemptID+1, model.SemanticVerificationRetry)
 	return s.Get(ctx, operator, taskID)
 }
 
@@ -512,6 +559,8 @@ func anySamples(summaries map[string]Summary) bool {
 
 func (s *Service) toView(row *model.VerificationTask) *View {
 	view := &View{
+		Action: row.Action, AttemptStartedAt: row.AttemptStartedAt,
+		CanceledByID: row.CanceledByID, CanceledByName: row.CanceledByName,
 		ID: row.ID, ProjectID: row.ProjectID, AgentID: row.AgentID,
 		ResourceID: row.ResourceID, CaseRef: row.CaseRef,
 		DiagnosisTaskID: row.DiagnosisTaskID, Status: row.Status,
@@ -521,6 +570,9 @@ func (s *Service) toView(row *model.VerificationTask) *View {
 		EvidenceID: row.EvidenceID, Message: row.Message, AttemptID: row.AttemptID,
 		OperatorID: row.OperatorID, OperatorName: row.OperatorName,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, FinishedAt: row.FinishedAt,
+	}
+	if row.BaselineJSON != "" {
+		_ = json.Unmarshal([]byte(row.BaselineJSON), &view.Baseline)
 	}
 	view.Selectors, _ = parseSelectors(row.SelectorsJSON)
 	view.Thresholds, _ = parseThresholds(row.ThresholdsJSON)
@@ -584,38 +636,37 @@ func verdictMessage(ev Evidence) string {
 		ev.Verdict, pass, fail, inconclusive, ev.EvidenceID)
 }
 
-// recordAudit 写审计（语义动作 issue #33 分类学）。
+// Attribute the mutation to the caller, including a cancellation by a
+// different responder. The committed attempt is known from the CAS. Loading
+// the task again can already see a later attempt and a different operator.
 func (s *Service) recordAudit(ctx context.Context, operator *model.User,
-	row *model.VerificationTask, semantic string,
+	row *model.VerificationTask, attempt int, semantic string,
 ) {
-	if s.audit == nil || row == nil {
+	if s.audit == nil || row == nil || operator == nil {
 		return
 	}
+	detail, _ := json.Marshal(map[string]any{
+		"human":      fmt.Sprintf("%s verification task %d", semantic, row.ID),
+		"project_id": row.ProjectID, "agent_id": row.AgentID,
+		"case_ref": row.CaseRef, "attempt_id": attempt,
+	})
 	entry := auditsvc.Entry{
-		UserID: row.OperatorID, Username: row.OperatorName,
+		UserID: operator.ID, Username: operatorName(operator),
 		Action: model.AuditActionWrite, Method: "POST",
 		Path:     fmt.Sprintf("/api/v1/verification-tasks/%d", row.ID),
 		ModuleID: "verify", ResourceType: "verification_task",
-		ResourceID: fmt.Sprintf("%d", row.ID), Status: 200,
-		ActorType: model.ActorTypeUser, ActorID: fmt.Sprintf("%d", row.OperatorID),
-		SemanticAction: semantic,
-		Detail: fmt.Sprintf(`{"human":"%s verification task %d","project_id":%d,"agent_id":%d,"case_ref":%q}`,
-			semantic, row.ID, row.ProjectID, row.AgentID, row.CaseRef),
+		ResourceID: fmt.Sprint(row.ID), Status: 200,
+		ActorType: model.ActorTypeUser, ActorID: fmt.Sprint(operator.ID),
+		SemanticAction: semantic, Detail: string(detail),
 	}
-	if operator != nil && operator.ID == 0 {
+	if sa, ok := authsvc.ServiceAccountFrom(ctx); ok && sa != nil {
+		entry.ActorType = model.ActorTypeService
+		entry.ActorID = fmt.Sprintf("svc:%d", sa.ID)
+	} else if operator.ID == 0 {
 		entry.ActorType = model.ActorTypeSystem
-		entry.ActorID = row.OperatorName
+		entry.ActorID = operatorName(operator)
 	}
 	s.audit.Record(ctx, entry)
-}
-
-// mustReload 取取消后的最新行（审计用）。
-func mustReload(ctx context.Context, s *Service, taskID uint64) *model.VerificationTask {
-	row, err := s.tasks.GetByID(ctx, taskID)
-	if err != nil {
-		return nil
-	}
-	return row
 }
 
 // operatorName 展示名优先（与 diagnosis 域同口径）。
@@ -670,4 +721,44 @@ func confValue(get func(conf.Config) int, fallback int) int {
 		return v
 	}
 	return fallback
+}
+
+// History authorizes the alert before looking up any live or prior attempts.
+func (s *Service) History(ctx context.Context, operator *model.User, alertID uint64, page, pageSize int) ([]*View, int64, error) {
+	if operator == nil {
+		return nil, 0, apperrors.Unauthorized("login required")
+	}
+	a, err := dao.NewAlertRepository().GetInstance(ctx, alertID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, 0, apperrors.NotFound("alert not found")
+	}
+	if err != nil {
+		return nil, 0, apperrors.Wrap(apperrors.CodeDBError, "load alert failed", err)
+	}
+	if _, err = s.projects.Get(ctx, operator, a.ProjectID); err != nil {
+		return nil, 0, err
+	}
+	if page <= 0 || pageSize <= 0 || pageSize > maxListLimit || page > int(^uint(0)>>1)/pageSize {
+		return nil, 0, apperrors.BadRequest("invalid history page")
+	}
+	rows, total, err := s.tasks.HistoryForAlert(ctx, a, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return nil, 0, apperrors.Wrap(apperrors.CodeDBError, "load verification history failed", err)
+	}
+	out := make([]*View, 0, len(rows))
+	for _, row := range rows {
+		v := s.toView(&row.VerificationTask)
+		if row.SnapshotJSON != "" {
+			v = &View{}
+			if err = json.Unmarshal([]byte(row.SnapshotJSON), v); err != nil {
+				return nil, 0, apperrors.Wrap(apperrors.CodeInternalError, "invalid archived attempt", err)
+			}
+		}
+		v.Archived = row.SnapshotJSON != ""
+		if v.ID != row.ID || v.AttemptID != row.SequenceID || v.ProjectID != a.ProjectID || v.AgentID != a.AgentID || v.ResourceID != a.ResourceID || v.CaseRef != fmt.Sprintf("alert:%d", a.ID) {
+			return nil, 0, apperrors.Conflict("verification history scope mismatch")
+		}
+		out = append(out, v)
+	}
+	return out, total, nil
 }

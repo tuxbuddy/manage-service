@@ -27,6 +27,7 @@ const (
 	SemanticDiagnosisApprove   = "diagnosis.approve"
 	SemanticAlertRuleCreate    = "alert.rule.create"
 	SemanticAlertRuleDelete    = "alert.rule.delete"
+	SemanticAlertDuty          = "alert.duty"
 	SemanticAlertAck           = "alert.ack"
 	SemanticAlertResolve       = "alert.resolve"
 	SemanticAgentRevokeToken   = "agent.revoke_token"
@@ -71,6 +72,7 @@ var semanticSet = map[string]bool{
 	SemanticDiagnosisApprove:    true,
 	SemanticAlertRuleCreate:     true,
 	SemanticAlertRuleDelete:     true,
+	SemanticAlertDuty:           true,
 	SemanticAlertAck:            true,
 	SemanticAlertResolve:        true,
 	SemanticAgentRevokeToken:    true,

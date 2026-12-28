@@ -62,6 +62,11 @@ type VerificationTask struct {
 	// EvidenceJSON 结构化证据：evidence_id + 前后摘要 + 逐指标 delta 判定。
 	EvidenceJSON string `gorm:"type:text" json:"-"`
 	Message      string `gorm:"size:512" json:"message"`
+	// AttemptStartedAt is nil on legacy rows. Never infer a lost retry's start.
+	AttemptStartedAt *time.Time `json:"attempt_started_at,omitempty"`
+	Action           string     `gorm:"size:512" json:"action,omitempty"`
+	CanceledByID     uint64     `gorm:"not null;default:0" json:"canceled_by_id,omitempty"`
+	CanceledByName   string     `gorm:"size:128" json:"canceled_by_name,omitempty"`
 	// AttemptID 重试代次（失败/不确定后再次触发取证递增）。
 	AttemptID    int        `gorm:"not null;default:1" json:"attempt_id"`
 	OperatorID   uint64     `gorm:"not null;default:0" json:"operator_id"`
@@ -69,6 +74,15 @@ type VerificationTask struct {
 	CreatedAt    time.Time  `gorm:"index" json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`
 	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+}
+
+// VerificationAttempt archives a completed attempt atomically with its retry.
+// The parent is the only authority for scope. A snapshot cannot be read by guessing an ID.
+type VerificationAttempt struct {
+	TaskID       uint64    `gorm:"primaryKey;autoIncrement:false"`
+	AttemptID    int       `gorm:"primaryKey;autoIncrement:false"`
+	StartedAt    time.Time `gorm:"not null"`
+	SnapshotJSON string    `gorm:"type:text;not null"`
 }
 
 func (VerificationTask) TableName() string { return "verification_tasks" }

@@ -20,11 +20,13 @@ func RegisterVerification(h *server.Hertz) {
 	g.POST("/projects/:project_id/verification-tasks", createVerificationTask)
 	g.GET("/projects/:project_id/verification-tasks", listVerificationTasks)
 	g.GET("/verification-tasks/:task_id", getVerificationTask)
+	g.GET("/alerts/:alert_id/verifications", listAlertVerifications)
 	g.POST("/verification-tasks/:task_id/cancel", cancelVerificationTask)
 	g.POST("/verification-tasks/:task_id/retry", retryVerificationTask)
 }
 
 type createVerificationReq struct {
+	Action            string                `json:"action"`
 	AgentID           uint64                `json:"agent_id"`
 	CaseRef           string                `json:"case_ref"`
 	DiagnosisTaskID   uint64                `json:"diagnosis_task_id"`
@@ -51,7 +53,7 @@ func createVerificationTask(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	view, err := S().Verify.Create(ctx, user, projectID, verifyapp.CreateInput{
-		AgentID: req.AgentID, CaseRef: req.CaseRef, DiagnosisTaskID: req.DiagnosisTaskID,
+		Action: req.Action, AgentID: req.AgentID, CaseRef: req.CaseRef, DiagnosisTaskID: req.DiagnosisTaskID,
 		BaselineWindowSec: req.BaselineWindowSec, VerifyWindowSec: req.VerifyWindowSec,
 		VerifyAfterSec: req.VerifyAfterSec,
 		Selectors:      req.Selectors, Thresholds: req.Thresholds,
@@ -112,13 +114,14 @@ func cancelVerificationTask(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	var req struct {
-		Message string `json:"message"`
+		Message   string `json:"message"`
+		AttemptID int    `json:"attempt_id"`
 	}
 	if err := bindJSON(c, &req); err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := S().Verify.Cancel(ctx, user, taskID, req.Message)
+	view, err := S().Verify.CancelAttempt(ctx, user, taskID, req.AttemptID, req.Message)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
@@ -137,10 +140,39 @@ func retryVerificationTask(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	view, err := S().Verify.Retry(ctx, user, taskID)
+	var req struct {
+		AttemptID int    `json:"attempt_id"`
+		Action    string `json:"action"`
+	}
+	if len(c.Request.Body()) != 0 {
+		if err := bindJSON(c, &req); err != nil {
+			resp.Fail(ctx, c, err)
+			return
+		}
+	}
+	view, err := S().Verify.RetryAttempt(ctx, user, taskID, req.AttemptID, req.Action)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
 	resp.Success(c, map[string]any{"task": view})
+}
+
+func listAlertVerifications(ctx context.Context, c *app.RequestContext) {
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	id, err := pathID(c, "alert_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	page, size := queryPaging(c, 20, 100)
+	views, total, err := S().Verify.History(ctx, user, id, page, size)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Page(c, views, total, page, size)
 }

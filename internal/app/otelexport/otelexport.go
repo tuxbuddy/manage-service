@@ -76,6 +76,7 @@ type job struct {
 
 // Exporter 是 OTLP 导出器：周期拉取 → 映射 → 有界队列 → HTTP 发送。
 type Exporter struct {
+	probe    *probe
 	cfg      conf.OTelExportConfig
 	endpoint string
 	client   *http.Client
@@ -96,6 +97,7 @@ type Exporter struct {
 // （配置错误宁可不导出，也不在启动路径上炸）。
 func New(cfg conf.OTelExportConfig) *Exporter {
 	if !cfg.Enabled {
+		newProbe("disabled", false, nil)
 		return nil
 	}
 	if cfg.IntervalSec <= 0 {
@@ -116,39 +118,45 @@ func New(cfg conf.OTelExportConfig) *Exporter {
 	}
 	parsed, err := url.Parse(endpoint)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		logx.Warn("otel export disabled: invalid OTEL_EXPORT_ENDPOINT",
-			"endpoint", endpoint)
+		newProbe("invalid_config", true, nil)
+		logx.Warn("otel export disabled: invalid OTEL_EXPORT_ENDPOINT")
 		return nil
 	}
 	// ClickHouse 已成为指标/插件数据与内核事件的主存储；本导出器仍以
 	// 关系库游标（metric_samples / bpf_kernel_events 的主键 id）增量拉取，
 	// 在 CH 主存储下这两张表不再有新行。与其静默导出空数据，明确禁用并告警。
 	if conf.GlobalConfig != nil && strings.TrimSpace(conf.GlobalConfig.ClickHouse.URL) != "" {
-		logx.Warn("otel export disabled: ClickHouse is the primary telemetry store; OTel export currently supports the SQLite store only")
+		newProbe("unsupported_storage", true, nil)
+		logx.Warn("otel export disabled: ClickHouse is the primary telemetry store, exporter requires relational storage")
 		return nil
 	}
 	registerMetrics()
+	q := make(chan job, cfg.QueueSize)
 	return &Exporter{
+		probe:    newProbe("starting", true, q),
 		cfg:      cfg,
 		endpoint: endpoint,
 		client:   &http.Client{Timeout: time.Duration(cfg.TimeoutSec) * time.Second},
 		metrics:  dao.NewMetricRepository(),
 		events:   dao.NewBPFTelemetryRepository(),
 		agents:   dao.NewAgentRepository(),
-		queue:    make(chan job, cfg.QueueSize),
+		queue:    q,
 	}
 }
 
 // Run 常驻导出循环（随 ctx 退出）：先初始化游标（拉取 MAX(id)，失败
 // 重试——绝不从 0 起步回填历史），再起发送协程与周期 ticker。
 func (e *Exporter) Run(ctx context.Context) {
+	defer e.probe.state("stopped")
 	for !e.initCursors(ctx) {
+		e.probe.result("cursor", job{})
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(cursorInitRetry):
 		}
 	}
+	e.probe.state("ready")
 	go e.worker(ctx)
 	ticker := time.NewTicker(time.Duration(e.cfg.IntervalSec) * time.Second)
 	defer ticker.Stop()
@@ -194,6 +202,7 @@ func (e *Exporter) exportMetrics(ctx context.Context) {
 	limit := e.cfg.BatchSize * maxBatchesPerTick
 	rows, err := e.metrics.ListAfterID(ctx, e.metricCursor, limit)
 	if err != nil {
+		e.probe.result("read", job{})
 		logx.Warn("otel export: list metrics failed", logx.ErrKey, err)
 		return
 	}
@@ -206,8 +215,9 @@ func (e *Exporter) exportMetrics(ctx context.Context) {
 	seen := map[uint64]bool{}
 	mapped := make([]mappedRow, 0, len(rows))
 	for _, row := range rows {
-		def, ok := metricDefOf(row.Metric)
+		def, ok := definitionFor(row)
 		if !ok {
+			e.probe.result("unmapped", job{})
 			otelRows.WithLabelValues(signalMetrics, "unmapped").Inc()
 			continue
 		}
@@ -228,6 +238,7 @@ func (e *Exporter) exportMetrics(ctx context.Context) {
 		}
 		body, err := buildMetricsRequest(mapped[start:end], agents)
 		if err != nil {
+			e.probe.result("encode", job{rows: end - start})
 			logx.Warn("otel export: build metrics request failed", logx.ErrKey, err)
 			continue
 		}
@@ -241,6 +252,7 @@ func (e *Exporter) exportLogs(ctx context.Context) {
 	limit := e.cfg.BatchSize * maxBatchesPerTick
 	rows, err := e.events.ListKernelEventsAfterID(ctx, e.eventCursor, limit)
 	if err != nil {
+		e.probe.result("read", job{})
 		logx.Warn("otel export: list kernel events failed", logx.ErrKey, err)
 		return
 	}
@@ -255,6 +267,7 @@ func (e *Exporter) exportLogs(ctx context.Context) {
 	for _, row := range rows {
 		// kind 与共享命名表 1:1（Evidence Contract 对齐）：未登记不导出。
 		if !kindIsRegistered(row.Kind) {
+			e.probe.result("unmapped", job{})
 			otelRows.WithLabelValues(signalLogs, "unmapped").Inc()
 			continue
 		}
@@ -275,6 +288,7 @@ func (e *Exporter) exportLogs(ctx context.Context) {
 		}
 		body, err := buildLogsRequest(mapped[start:end], agents)
 		if err != nil {
+			e.probe.result("encode", job{rows: end - start})
 			logx.Warn("otel export: build logs request failed", logx.ErrKey, err)
 			continue
 		}
@@ -292,6 +306,7 @@ func (e *Exporter) resolveAgents(ctx context.Context, ids []uint64) map[uint64]*
 	}
 	got, err := e.agents.GetByIDs(ctx, ids)
 	if err != nil {
+		e.probe.result("metadata", job{})
 		logx.Warn("otel export: resolve agents failed", logx.ErrKey, err)
 		return out
 	}
@@ -307,6 +322,7 @@ func (e *Exporter) enqueue(j job) {
 	select {
 	case e.queue <- j:
 	default:
+		e.probe.result("queue", j)
 		otelBatches.WithLabelValues(j.signal, "dropped").Inc()
 		otelRows.WithLabelValues(j.signal, "dropped").Add(float64(j.rows))
 		logx.Warn("otel export: queue full, batch dropped",
@@ -322,12 +338,13 @@ func (e *Exporter) worker(ctx context.Context) {
 			return
 		case j := <-e.queue:
 			if err := e.post(ctx, j.path, j.body); err != nil {
+				e.probe.result("post", j)
 				otelBatches.WithLabelValues(j.signal, "failed").Inc()
 				otelRows.WithLabelValues(j.signal, "failed").Add(float64(j.rows))
-				logx.Warn("otel export: post failed", "signal", j.signal,
-					logx.ErrKey, err)
+				logx.Warn("otel export: post failed", "signal", j.signal)
 				continue
 			}
+			e.probe.result("accepted", j)
 			otelBatches.WithLabelValues(j.signal, "exported").Inc()
 			otelRows.WithLabelValues(j.signal, "exported").Add(float64(j.rows))
 		}
@@ -349,9 +366,15 @@ func (e *Exporter) post(ctx context.Context, path string, body []byte) error {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, responseBodyDrain))
+	response, err := io.ReadAll(io.LimitReader(resp.Body, responseBodyDrain+1))
+	if err != nil {
+		return err
+	}
+	if len(response) > responseBodyDrain {
+		return fmt.Errorf("OTLP response exceeded %d bytes", responseBodyDrain)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("otlp %s: status %d", path, resp.StatusCode)
 	}
-	return nil
+	return checkResponse(path, response)
 }

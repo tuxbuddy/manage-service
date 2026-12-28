@@ -336,15 +336,20 @@ type NNSInstanceConfig struct {
 	Port uint64
 }
 
+// DefaultSQLMaxOpenConns 是单进程的 MySQL / PostgreSQL 上限。
+// 三副本加一个滚动替换实例最多 80 个连接，仍需按共享库实际预算调整。
+const DefaultSQLMaxOpenConns = 20
+
 type DatabaseConfig struct {
 	Driver string `yaml:"driver"`
 	Host   string `yaml:"host"`
 	Port   int    `yaml:"port"`
 	User   string `yaml:"user"`
 	// Password 敏感值只走 env/本地（yaml:"-"：远程 dataId 结构性无法覆盖）。
-	Password string `yaml:"-"`
-	DBName   string `yaml:"db_name"`
-	SSLMode  string `yaml:"ssl_mode"`
+	Password     string `yaml:"-"`
+	DBName       string `yaml:"db_name"`
+	SSLMode      string `yaml:"ssl_mode"`
+	MaxOpenConns int    `yaml:"max_open_conns"`
 }
 
 // parseNNSStaticInstances 解析静态实例兜底配置。
@@ -1317,6 +1322,23 @@ func Load() (*Config, error) {
 	default:
 		return nil, fmt.Errorf("config: unsupported DB_DRIVER %q", cfg.Database.Driver)
 	}
+	if cfg.Database.Driver != "sqlite" {
+		limit := DefaultSQLMaxOpenConns
+		if v := fc.Database.MaxOpenConns; v != nil {
+			limit = *v
+		}
+		if raw := config.Get("DB_MAX_OPEN_CONNS"); raw != "" {
+			n, err := strconv.Atoi(strings.TrimSpace(raw))
+			if err != nil {
+				return nil, fmt.Errorf("config: DB_MAX_OPEN_CONNS must be a positive integer")
+			}
+			limit = n
+		}
+		if limit <= 0 {
+			return nil, fmt.Errorf("config: DB_MAX_OPEN_CONNS (database.max_open_conns) must be positive")
+		}
+		cfg.Database.MaxOpenConns = limit
+	}
 	if cfg.Database.Driver != "sqlite" && cfg.Database.DBName == "" {
 		return nil, fmt.Errorf("config: DB_NAME 必填（非 sqlite）")
 	}
@@ -1392,13 +1414,14 @@ type fileConfig struct {
 		} `yaml:"static_instances"`
 	} `yaml:"nns"`
 	Database struct {
-		Driver   string `yaml:"driver"`
-		Host     string `yaml:"host"`
-		Port     int    `yaml:"port"`
-		User     string `yaml:"user"`
-		Password string `yaml:"password"`
-		DBName   string `yaml:"db_name"`
-		SSLMode  string `yaml:"ssl_mode"`
+		Driver       string `yaml:"driver"`
+		Host         string `yaml:"host"`
+		Port         int    `yaml:"port"`
+		User         string `yaml:"user"`
+		Password     string `yaml:"password"`
+		DBName       string `yaml:"db_name"`
+		SSLMode      string `yaml:"ssl_mode"`
+		MaxOpenConns *int   `yaml:"max_open_conns"`
 	} `yaml:"database"`
 	Redis *struct {
 		Host     string `yaml:"host"`

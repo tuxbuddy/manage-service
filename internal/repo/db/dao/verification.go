@@ -123,14 +123,14 @@ func (r *VerificationRepository) Finish(ctx context.Context, id uint64, attempt 
 }
 
 // Cancel 取消（CAS：仅 pending/running 可取消，终态幂等吸收）。
-func (r *VerificationRepository) Cancel(ctx context.Context, id uint64,
-	message string, now time.Time,
+func (r *VerificationRepository) Cancel(ctx context.Context, id uint64, attempt int, actorID uint64, actorName, message string, now time.Time,
 ) (bool, error) {
 	result := r.db.WithContext(ctx).Model(&model.VerificationTask{}).
-		Where("id = ? AND status IN ?", id,
+		Where("id = ? AND attempt_id = ? AND status IN ?", id, attempt,
 			[]string{model.VerifyStatusPending, model.VerifyStatusRunning}).
 		Updates(map[string]any{
-			"status":      model.VerifyStatusCanceled,
+			"status":         model.VerifyStatusCanceled,
+			"canceled_by_id": actorID, "canceled_by_name": actorName,
 			"message":     message,
 			"finished_at": now,
 			"updated_at":  now,
@@ -141,33 +141,59 @@ func (r *VerificationRepository) Cancel(ctx context.Context, id uint64,
 	return result.RowsAffected > 0, nil
 }
 
-// Retry 失败/不确定后再次触发取证（闭环第 3 阶段）：回到 pending、
-// 清空证据与采样痕迹、attempt_id+1。仅 failed/inconclusive/canceled 可重试。
-func (r *VerificationRepository) Retry(ctx context.Context, id uint64,
-	operatorID uint64, operatorName string, now time.Time,
+// Retry archives exactly the attempt that the caller inspected. A competing
+// worker or retry cannot advance a later generation using the same request.
+func (r *VerificationRepository) Retry(ctx context.Context, old *model.VerificationTask,
+	snapshot, action string, operatorID uint64, operatorName string, now time.Time,
 ) (bool, error) {
-	result := r.db.WithContext(ctx).Model(&model.VerificationTask{}).
-		Where("id = ? AND status IN ?", id,
-			[]string{model.VerifyStatusFailed, model.VerifyStatusInconclusive,
-				model.VerifyStatusCanceled}).
-		Updates(map[string]any{
-			"status":        model.VerifyStatusPending,
-			"evidence_id":   "",
-			"evidence_json": "",
-			"baseline_json": "",
-			"baseline_at":   nil,
-			"verify_at":     nil,
-			"message":       "",
-			"finished_at":   nil,
-			"attempt_id":    gorm.Expr("attempt_id + 1"),
-			"operator_id":   operatorID,
-			"operator_name": operatorName,
-			"updated_at":    now,
-		})
-	if result.Error != nil {
-		return false, result.Error
+	updated := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.VerificationTask{}).
+			Where("id = ? AND attempt_id = ? AND status = ?", old.ID, old.AttemptID, old.Status).
+			Where("status IN ?", []string{model.VerifyStatusFailed, model.VerifyStatusInconclusive, model.VerifyStatusCanceled}).
+			Updates(map[string]any{
+				"status": model.VerifyStatusPending, "evidence_id": "", "evidence_json": "", "baseline_json": "",
+				"baseline_at": nil, "verify_at": nil, "message": "", "finished_at": nil,
+				"attempt_id": old.AttemptID + 1, "action": action, "attempt_started_at": now, "operator_id": operatorID,
+				"operator_name": operatorName, "canceled_by_id": 0, "canceled_by_name": "", "updated_at": now,
+			})
+		if res.Error != nil || res.RowsAffected == 0 {
+			return res.Error
+		}
+		start := old.CreatedAt
+		if old.AttemptStartedAt != nil {
+			start = *old.AttemptStartedAt
+		}
+		updated = true
+		return tx.Create(&model.VerificationAttempt{TaskID: old.ID, AttemptID: old.AttemptID, StartedAt: start, SnapshotJSON: snapshot}).Error
+	})
+	return updated && err == nil, err
+}
+
+type VerificationHistoryRow struct {
+	model.VerificationTask
+	SnapshotJSON string
+	SequenceID   int
+}
+
+// HistoryForAlert pages attempts, not tasks. Joining through the parent
+// prevents an archived attempt from escaping its project and resource.
+func (r *VerificationRepository) HistoryForAlert(ctx context.Context, a *model.AlertInstance, limit, offset int) ([]VerificationHistoryRow, int64, error) {
+	scope := func() *gorm.DB {
+		return r.db.WithContext(ctx).Table("verification_tasks AS v").
+			Where("v.project_id = ? AND v.agent_id = ? AND v.resource_id = ? AND v.case_ref = ?", a.ProjectID, a.AgentID, a.ResourceID, "alert:"+strconv.FormatUint(a.ID, 10))
 	}
-	return result.RowsAffected > 0, nil
+	previous := func() *gorm.DB { return scope().Joins("JOIN verification_attempts va ON va.task_id = v.id") }
+	var total int64
+	if err := r.db.WithContext(ctx).Raw("SELECT COUNT(*) FROM (? UNION ALL ?) AS counts", scope().Select("v.id"), previous().Select("v.id")).Scan(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	current := scope().Select("v.*, '' AS snapshot_json, v.attempt_id AS sequence_id, COALESCE(v.attempt_started_at, v.created_at) AS began")
+	archive := previous().Select("v.*, va.snapshot_json AS snapshot_json, va.attempt_id AS sequence_id, va.started_at AS began")
+	var rows []VerificationHistoryRow
+	err := r.db.WithContext(ctx).Table("(? UNION ALL ?) AS attempts", current, archive).
+		Order("began DESC, id DESC, sequence_id DESC").Limit(limit).Offset(offset).Scan(&rows).Error
+	return rows, total, err
 }
 
 // ---- 统一 Task Domain 投影（issue #31 注册进跨域查询面）----
@@ -237,7 +263,7 @@ func (r *VerificationRepository) LatestForAlert(ctx context.Context, a *model.Al
 	var id uint64
 	err := r.db.WithContext(ctx).Model(&model.VerificationTask{}).Select("id").
 		Where("project_id = ? AND agent_id = ? AND resource_id = ? AND case_ref = ?", a.ProjectID, a.AgentID, a.ResourceID, "alert:"+strconv.FormatUint(a.ID, 10)).
-		Order("id DESC").Limit(1).Scan(&id).Error
+		Order("COALESCE(attempt_started_at, created_at) DESC, id DESC").Limit(1).Scan(&id).Error
 	return id, err
 }
 

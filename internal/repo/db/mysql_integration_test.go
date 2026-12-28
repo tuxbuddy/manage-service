@@ -21,7 +21,7 @@ func TestMySQLAutoMigrateIntegration(t *testing.T) {
 	}
 	port, _ := strconv.Atoi(getenv("MYSQL_TEST_PORT", "3306"))
 	cfg := &conf.DatabaseConfig{
-		Driver: "mysql", Host: host, Port: port,
+		Driver: "mysql", Host: host, Port: port, MaxOpenConns: 4,
 		User: getenv("MYSQL_TEST_USER", "root"), Password: getenv("MYSQL_TEST_PASSWORD", "manage"),
 		DBName: getenv("MYSQL_TEST_DATABASE", "manage_e2e"),
 	}
@@ -33,6 +33,19 @@ func TestMySQLAutoMigrateIntegration(t *testing.T) {
 		t.Fatalf("automigrate: %v", err)
 	}
 	gormDB := db.GetDB()
+	if !gormDB.Migrator().HasIndex(&model.MetricSample{}, "idx_metric_samples_epoch") {
+		t.Fatal("missing MySQL cross-agent epoch index")
+	}
+	if err := db.MigrateSchema(); err != nil {
+		t.Fatalf("repeat MySQL schema migration: %v", err)
+	}
+	pool, err := gormDB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pool.Stats().MaxOpenConnections; got != cfg.MaxOpenConns {
+		t.Fatalf("mysql MaxOpenConnections = %d, want %d", got, cfg.MaxOpenConns)
+	}
 	username := "mysql_it_" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	user := &model.User{Username: username, PasswordHash: "x", DisplayName: "mysql-it",
 		Status: model.UserStatusActive}

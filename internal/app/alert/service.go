@@ -25,6 +25,7 @@ import (
 
 	"gorm.io/gorm"
 
+	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	"github.com/tuxbuddy/manage-service/internal/app/bpfevent"
 	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
@@ -56,15 +57,17 @@ const (
 
 // Service 告警规则与实例的领域服务（CRUD + 评估引擎 + 人工处置）。
 type Service struct {
-	rules    *dao.AlertRepository
-	diag     *dao.DiagnosisRepository
-	agents   *dao.AgentRepository
-	projects *projectsvc.Service
-	audit    *auditsvc.Service
-	bpf      *bpfQuerier
-	metrics  *metricQuerier
-	link     DiagnosisLinker
-	notify   Notifier
+	assets     func(context.Context, *model.Agent) agentsvc.AssetContext
+	rules      *dao.AlertRepository
+	diag       *dao.DiagnosisRepository
+	agents     *dao.AgentRepository
+	pluginData *dao.PluginDataRepository
+	projects   *projectsvc.Service
+	audit      *auditsvc.Service
+	bpf        *bpfQuerier
+	metrics    *metricQuerier
+	link       DiagnosisLinker
+	notify     Notifier // optional in-process test transport, nil uses project routes
 	// now 时钟注入点（测试固定时间；缺省 UTC 真实时钟）。
 	now func() time.Time
 	// metricSustained 指标规则「持续成立」语义（#94，ALERT_METRIC_RULE_SUSTAINED，
@@ -86,21 +89,23 @@ type Service struct {
 // NewService 构造真实依赖集合（后台评估与 HTTP 面共用一个实例集合，
 // 经 app/services 装载）。
 func NewService() *Service {
-	return newService(diagnosisLink{svc: diagnosisapp.NewService(), tasks: dao.NewDiagnosisRepository()}, channelNotifier{})
+	return newService(diagnosisLink{svc: diagnosisapp.NewService(), tasks: dao.NewDiagnosisRepository()}, nil)
 }
 
 func newService(link DiagnosisLinker, notify Notifier) *Service {
 	svc := &Service{
-		rules:    dao.NewAlertRepository(),
-		diag:     dao.NewDiagnosisRepository(),
-		agents:   dao.NewAgentRepository(),
-		projects: projectsvc.NewService(),
-		audit:    auditsvc.NewService(),
-		bpf:      &bpfQuerier{svc: bpftelemetry.NewService()},
-		metrics:  &metricQuerier{svc: metricsvc.NewService()},
-		link:     link,
-		notify:   notify,
-		now:      func() time.Time { return time.Now().UTC() },
+		assets:     agentsvc.AlertAssetContext,
+		rules:      dao.NewAlertRepository(),
+		diag:       dao.NewDiagnosisRepository(),
+		agents:     dao.NewAgentRepository(),
+		pluginData: dao.NewPluginDataRepository(),
+		projects:   projectsvc.NewService(),
+		audit:      auditsvc.NewService(),
+		bpf:        &bpfQuerier{svc: bpftelemetry.NewService()},
+		metrics:    &metricQuerier{svc: metricsvc.NewService()},
+		link:       link,
+		notify:     notify,
+		now:        func() time.Time { return time.Now().UTC() },
 		// 行为开关（#94/#97/#92）：缺省关 = 与旧行为逐字节一致。env 显式
 		// 设置优先，否则取配置面（本地 YAML alert.*）。
 		metricSustained: alertSwitch("ALERT_METRIC_RULE_SUSTAINED",
@@ -440,13 +445,16 @@ func (s *Service) AckAlert(ctx context.Context, operator *model.User, alertID ui
 		return row, nil // 幂等：重复确认直接返回
 	}
 	now := s.now()
-	if err := s.rules.UpdateInstance(ctx, alertID, map[string]any{
+	ok, err := s.rules.Acknowledge(ctx, row, map[string]any{
 		"acked_by_id": operator.ID, "acked_by_name": operatorDisplayName(operator),
 		"acked_at": now, "updated_at": now,
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "ack alert failed", err)
 	}
-	s.auditAlert(ctx, operator, "ack", row, 200)
+	if ok {
+		s.auditAlert(ctx, operator, "ack", row, 200)
+	}
 	return s.GetAlert(ctx, operator, alertID)
 }
 

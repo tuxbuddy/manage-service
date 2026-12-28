@@ -448,7 +448,7 @@ func (s *Service) fire(ctx context.Context, rule *model.AlertRule, agent *model.
 	}
 	row.Summary = truncateSummary(fmt.Sprintf("%s（%s）在节点 %s 命中：观测值 %.4g，阈值 %.4g",
 		rule.Name, rule.Kind, agentHostname(agent)+targetDescription(b.label, b.targetValue), b.value, rule.Threshold))
-	if err := s.rules.CreateInstance(ctx, row); err != nil {
+	if err := s.openDuty(ctx, row, agent, nil); err != nil {
 		return nil, err
 	}
 	if rule.AutoDiagnose {
@@ -555,9 +555,18 @@ func (s *Service) setSuppressed(ctx context.Context, row *model.AlertInstance, r
 // notifyAlert Webhook 通知（可配置；失败不吞告警，错误留痕）。
 func (s *Service) notifyAlert(ctx context.Context, row *model.AlertInstance) {
 	if s.notify == nil {
+		s.planNotifications(ctx, []*model.AlertInstance{row}, nil)
 		return
 	}
-	payload, err := json.Marshal(map[string]any{
+	payload, err := alertPayload(row)
+	if err != nil {
+		return
+	}
+	s.sendCustom(ctx, row, payload)
+}
+
+func alertPayload(row *model.AlertInstance) ([]byte, error) {
+	return json.Marshal(map[string]any{
 		"alert_id": row.ID, "rule_id": row.RuleID, "rule_name": row.RuleName,
 		"project_id": row.ProjectID, "agent_id": row.AgentID,
 		"resource_id": row.ResourceID, "kind": row.Kind, "source": row.Source,
@@ -567,11 +576,11 @@ func (s *Service) notifyAlert(ctx context.Context, row *model.AlertInstance) {
 		"diagnosis_status": row.DiagnosisStatus, "evaluation_status": row.EvaluationStatus, "last_sample_unix": row.LastSampleUnix,
 		"resolution_reason": row.ResolutionReason, "closed_at": row.ClosedAt, "closed_by_name": row.ClosedByName, "closed_by_id": row.ClosedByID, "close_reason": row.CloseReason,
 		"suppressed_reason": row.SuppressedReason, "fired_at": row.FiredAt,
-		"resolved_at": row.ResolvedAt, "summary": row.Summary,
+		"resolved_at": row.ResolvedAt, "summary": row.Summary, "fingerprint": row.Fingerprint,
 	})
-	if err != nil {
-		return
-	}
+}
+
+func (s *Service) sendCustom(ctx context.Context, row *model.AlertInstance, payload []byte) {
 	// 异步模式：入队即返回（结果由 worker 写回 notified_at / notify_error）。
 	if s.notifyAsync && s.queue != nil {
 		s.enqueueNotify([]uint64{row.ID}, payload)
@@ -589,17 +598,51 @@ func (s *Service) notifyAlert(ctx context.Context, row *model.AlertInstance) {
 	})
 }
 
+// firstEvaluationDelay continues the previous leader's cadence. An overdue
+// receipt requests a single scan of the current data, never a synthetic
+// replay of healthy votes for periods when no evaluator was running.
+func (s *Service) firstEvaluationDelay(ctx context.Context, period time.Duration) (time.Duration, error) {
+	last, found, err := s.rules.FirstEvaluation(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if !found {
+		return period, nil
+	}
+	if last.IsZero() {
+		return 0, nil
+	}
+	return min(period, max(time.Duration(0), last.Add(period).Sub(s.now()))), nil
+}
+
 // RunEvaluator 周期评估循环（bootstrap 拉起，随 ctx 退出）：评估 +
 // 每小时一次的终态告警保留期清理。
 func (s *Service) RunEvaluator(ctx context.Context, logger Logger) {
-	ticker := time.NewTicker(evalInterval(s.cfg()))
-	defer ticker.Stop()
+	ctx, cancel := context.WithCancel(ctx)
+	wait := s.StartNotificationWorkers(ctx)
+	dutyDone := s.startDutyWorker(ctx, logger)
+	defer func() {
+		cancel()
+		wait()
+		<-dutyDone
+	}()
+	period := evalInterval(s.cfg())
+	first, err := s.firstEvaluationDelay(ctx, period)
+	if err != nil {
+		logger.Warn("alert evaluation resume failed, scanning now", "error", err.Error())
+	}
+	timer := time.NewTimer(first)
+	defer timer.Stop()
 	lastRetention := s.now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
+			if ctx.Err() != nil {
+				return
+			}
+			timer.Reset(period)
 			fired, err := s.evaluateOnce(ctx, logger)
 			if err != nil {
 				logger.Warn("alert evaluation round failed", "error", err.Error())

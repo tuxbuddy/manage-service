@@ -147,12 +147,49 @@
 | `ALERT_NODE_CONCURRENCY` | 1 | 单节点并发诊断上限 |
 | `ALERT_GLOBAL_CONCURRENCY` | 10 | 全局并发诊断上限 |
 | `ALERT_AUTO_RESOLVE` | false | 连续两轮新正常样本后自动恢复 |
-| `ALERT_WEBHOOK_URL` | （空） | Webhook 通知地址；空 = 仅控制台 |
+| `ALERT_WEBHOOK_URL` | （空） | 项目默认组的附加 Webhook，需要指定所属项目 |
+| `ALERT_WEBHOOK_PROJECT_ID` | （空） | 未设置、非正整数或与项目不符时不发送环境变量中的 Webhook |
+| `ALERT_CONSOLE_ORIGIN` | （空） | 控制台 HTTP(S) 源地址。未配置时通知使用相对回链 |
 | `ALERT_WEBHOOK_TIMEOUT_SEC` | 10 | 单次 Webhook 超时 |
 | `ALERT_RETENTION_DAYS` | 180 | 终态告警保留天数（0 = 不清理） |
 | `ALERT_INBOUND_TOKEN` | （空） | 外部告警入站共享令牌（issue #38）；空 = 入站端点禁用 |
 | `ALERT_INBOUND_AUTODIAG` | false | 外部告警自动诊断第二道门（与全局开关联用） |
 | `ALERT_INBOUND_PROJECT_ID` | 0 | 入站告警缺省归属项目（labels 无 project_id 时回落） |
+
+## 项目值班与升级
+
+新告警在同一个数据库事务中创建故障和首条时间线。历史告警保留原 ID，可按需建立故障。关闭事故记录、关闭告警、复测成功与指标恢复分别记录。无需启用 AI。详情以项目成员关系授权，失去权限后原链接也无法访问。
+
+升级前备份控制库和密钥，记录旧镜像摘要。将 `alert_channels` 中每个渠道与业务项目核对。只导出 ID、渠道名和启用状态。请勿导出配置列。暂停写入后先执行 `cmd/migrate`，再以 `MIGRATION_MODE=skip` 启动新版本进行结构检查。旧渠道未绑定项目时暂停通知，超管确定归属后在控制台逐一保存。选择一个告警，分别核对默认组、后备组、维护静默和其他项目收件数。回滚须恢复升级前备份及配套旧服务，单独回退镜像无法恢复原路由或消除新表。
+
+| 接口（前缀 `/api/v1`） | 用途 |
+| --- | --- |
+| `POST /alerts/:alert_id/incident` | 为升级前的历史告警建立共享故障记录。已关联时返回原记录，保留告警原编号和证据 |
+| `GET /alerts/:alert_id/investigation?window=trigger` | 触发前后或 `recent` 最近 30 分钟。每分钟峰值保留实际时间和样本数。目标不明确、未绑定、缺测或读取失败时不填零 |
+| `GET /alerts/:alert_id/verifications` | 分页查关联的全部任务与归档轮次。重试、取消携带 `attempt_id`，过期提交返回 409 |
+| `GET /projects/:project_id/incidents` | 查看故障队列、待认领或个人处理项 |
+| `GET /projects/:project_id/incidents/:incident_id` | 传 `alert_id` 选择参照告警，传 `before` 翻查时间线。候选限同项目、节点与资源，前后各十分钟 |
+| `POST /projects/:project_id/incidents/:incident_id/actions` | 传 `version` 执行认领、指派、转组、交接、记录、合并、拆分、关闭、重开。合并同时核对另一条记录版本 |
+| `GET / PUT /projects/:project_id/alert-duty` | 读取或由项目管理员更新默认组、认领时限、后备组与外部排班。旧版策略写入返回 409 |
+| `POST /projects/:project_id/alert-silences` | 项目管理员创建维护期。取消时在路径后加 `/:silence_id` 并调用 DELETE |
+| `GET /projects/:project_id/alert-deliveries` | 查看本项目记录，可按 `incident_id` 或 `alert_id` 过滤。只返回回执，不返回通知正文或地址 |
+| `GET /projects/:project_id/telemetry-status` | 读取实际存储、清理和本副本 OTel 状态 |
+
+列表中的 `preview` 包含全部成员数、仍在触发或诊断中的数量、最近收录的告警编号、级别、原目标和触发时间。原告警均已清理时为 `null`，故障记录仍可回访。未结束的故障按这一条告警查询同项目、同节点、同资源身份、触发时间前后 10 分钟内的其他未结束故障。候选跨分页和负责人筛选，每条最多显示三个不同故障，`more` 指示还有候选。点击候选按对应的原始告警重新查当前归属。请在合并前核对实际影响和因果证据。
+
+### 路由顺序
+
+仅考虑已绑定本项目且匹配环境和级别的启用渠道。Ark 按应用、主机、环境提供名称。与已配置组名精确匹配。同层出现多个有效组或缺少确定归属时回到项目默认组。人工认领保留负责人。认领超时转派一次。外部排班只同步状态和回链，关闭本地转派。普通通知受维护时段限制，状态同步仍可进行。
+
+### 投递保证
+
+待发数据和时间线在控制库留存，按事件与目标渠道去重。失败后重试前再次检查渠道与静默范围。送达对方后未写回执即退出的场景仍可能重复发送，接收端要做幂等处理。回执记录渠道响应，无法证明有人阅读。未匹配、被静默、发送失败可分别排查。
+
+普通 Webhook 的单条通知携带 `delivery_id`。开启异步聚合时，同项目、渠道、组、环境、级别、规则的多条触发可以合发。`alert_ids`、`delivery_ids` 与 `links` 一一对应。失败重试有可能重新分组，接收方宜按投递编号逐条去重。整组 `link` 打开项目告警页，单个对象的值、负责人、指纹和诊断状态请按各自链接查看。状态同步单独发送。配置 `ALERT_CONSOLE_ORIGIN` 时请填写含协议的控制台根地址，留空生成相对链接。
+
+### 断网回传
+
+Agent v0.6.0 把离线计划放入事件队列，`edge-local-plan:` 版本 1 的 `collect_metric` 和 `diag_snapshot` 在恢复时分别使用类型 1 和 3。服务端校验计划名、类型、时间和输出长度，保留原采集时间和接收时间，按项目、节点、资源及载荷去重。原文存在关系库 `edge_plan_runs`，沿用插件数据保留时长，从收到时算起。即使指标主存储是 ClickHouse，补传也在控制库清理。保护控制库和备份的读取权限。告警页只返回窗口内最近六条摘要。原始快照不加入告警通知或 AI 上下文。普通实时采样不承诺离线补齐。
 
 ## REST（控制台，JWT 鉴权）
 
