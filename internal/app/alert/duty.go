@@ -20,6 +20,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/app/otelexport"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ingestguard"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -259,6 +260,7 @@ func responsibleGroup(ark agentsvc.AssetContext, channels []*model.AlertChannel,
 }
 
 type TelemetryView struct {
+	Ingest *ingestguard.Status          `json:"ingest,omitempty"`
 	Export otelexport.OperationalStatus `json:"export"`
 	Store  metric.StoreStatus           `json:"store"`
 }
@@ -267,7 +269,11 @@ func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project ui
 	if _, err := s.dutyAccess(ctx, u, project); err != nil {
 		return nil, err
 	}
-	return &TelemetryView{Export: otelexport.Current(u.IsSuperAdmin), Store: s.metrics.svc.StoreStatus(u.IsSuperAdmin)}, nil
+	view := &TelemetryView{Export: otelexport.Current(u.IsSuperAdmin), Store: s.metrics.svc.StoreStatus(u.IsSuperAdmin)}
+	if u.IsSuperAdmin {
+		view.Ingest = ingestguard.Snapshot()
+	}
+	return view, nil
 }
 
 // Apply policy edits only to still-open work. Preserve explicit transfers,

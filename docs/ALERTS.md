@@ -173,7 +173,7 @@
 | `GET / PUT /projects/:project_id/alert-duty` | 读取或由项目管理员更新默认组、认领时限、后备组与外部排班。旧版策略写入返回 409 |
 | `POST /projects/:project_id/alert-silences` | 项目管理员创建维护期。取消时在路径后加 `/:silence_id` 并调用 DELETE |
 | `GET /projects/:project_id/alert-deliveries` | 查看本项目记录，可按 `incident_id` 或 `alert_id` 过滤。只返回回执，不返回通知正文或地址 |
-| `GET /projects/:project_id/telemetry-status` | 读取实际存储、清理和本副本 OTel 状态 |
+| `GET /projects/:project_id/telemetry-status` | 读取实际存储、清理和本副本 OTel 状态。识别到 Linux 内存限额时，超级管理员还可读取本副本的 `ingest` 预算、最近拒收时间及累计拒收批次 |
 
 列表中的 `preview` 包含全部成员数、仍在触发或诊断中的数量、最近收录的告警编号、级别、原目标和触发时间。原告警均已清理时为 `null`，故障记录仍可回访。未结束的故障按这一条告警查询同项目、同节点、同资源身份、触发时间前后 10 分钟内的其他未结束故障。候选跨分页和负责人筛选，每条最多显示三个不同故障，`more` 指示还有候选。点击候选按对应的原始告警重新查当前归属。请在合并前核对实际影响和因果证据。
 
