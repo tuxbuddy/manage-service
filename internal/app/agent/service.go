@@ -464,6 +464,8 @@ func tokenID(row *model.AgentRegisterToken) uint64 {
 func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion string,
 	blocks *HeartbeatBlocks, terminalEnabled *bool,
 ) (*View, error) {
+	// Record receipt before waiting for a database connection.
+	now := time.Now().UTC()
 	current, err := s.repo.GetForHeartbeat(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -474,28 +476,26 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 	if current.Status != model.AgentStatusAllowed {
 		return nil, apperrors.Forbidden("agent is blocked")
 	}
-	now := time.Now().UTC()
 	version := strings.TrimSpace(agentVersion)
 	var persistenceJSON, edgeJSON string
 	if blocks != nil {
 		persistenceJSON = string(blocks.PersistenceStats)
 		edgeJSON = string(blocks.Edge)
 	}
-	// 节流：同一节点在窗口内的心跳不重复写库（默认 offlineThreshold/2，
-	// 180s 阈值 → 90s）；Redis 模式共享 SETNX，单机无 Redis 时用进程内 map；
-	// Redis 异常时回落每次写库。
+	// Only a recent persisted observation can justify throttling writes.
+	// A stale database row takes precedence over any surviving cache entry.
 	persistTTL := s.offlineThreshold / 2
-	if persistTTL < 15*time.Second {
-		persistTTL = 15 * time.Second
-	}
-	if claimHeartbeatPersist(ctx, agentID, persistTTL) {
-		if err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON,
-			terminalEnabled); err != nil {
+	if now.Sub(current.LastSeenAt) >= persistTTL || !heartbeatAlreadyPersisted(ctx, agentID) {
+		if err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON, terminalEnabled); err != nil {
 			return nil, wrapDBError(err)
 		}
+		rememberHeartbeat(ctx, agentID, time.Until(now.Add(persistTTL)))
 	}
 	if version != "" {
 		current.AgentVersion = version
+	}
+	if terminalEnabled != nil {
+		current.TerminalEnabled = terminalEnabled
 	}
 	current.LastSeenAt = now
 	current.PersistenceStatsJSON = persistenceJSON

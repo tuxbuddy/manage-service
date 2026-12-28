@@ -151,32 +151,34 @@ func invalidateAgentAuthCache(ctx context.Context, agentID uint64) {
 
 const heartbeatPersistKeyPrefix = "agent:hb:persist:"
 
-// claimHeartbeatPersist 判断本次心跳是否需要持久化到 DB：
-//   - 未配置 Redis（单机本地 map）：进程内 LocalCache.SetNX 同样的窗口节流；
-//   - 配置 Redis：SETNX agent:hb:persist:<id> EX ttl 成功才写库。同一节点在
-//     ttl 窗口内的心跳只更新内存响应、不再每 30s 打一次 agents UPDATE；
-//     默认 ttl = offlineThreshold/2（180s 阈值 → 90s），最坏 last_seen 滞后
-//     约 90s，仍远小于离线阈值，在线判定语义不变（离线判定只会更保守）。
-//   - Redis 异常时返回 true 回落写库，避免状态长期陈旧。
-func claimHeartbeatPersist(ctx context.Context, agentID uint64, ttl time.Duration) bool {
-	if agentID == 0 {
-		return true
-	}
+// A throttle marker records a successful heartbeat UPDATE. Creating one
+// before the write would hide a failed transaction from every later retry.
+// Cache errors always fall back to SQL. A concurrent first heartbeat may
+// also reach SQL, where the timestamp predicate prevents an older overwrite.
+func heartbeatAlreadyPersisted(ctx context.Context, agentID uint64) bool {
 	if redis.GetClient() == nil {
-		ok, err := localHeartbeatCache.SetNX(ctx, localCacheKey(agentID), &localHeartbeatMark, ttl)
-		if err != nil {
-			return true
-		}
-		return ok
+		saved, err := localHeartbeatCache.Get(ctx, localCacheKey(agentID))
+		return err == nil && saved != nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, agentAuthCacheOpTimeout)
 	defer cancel()
-	ok, err := redis.SetNX(cctx,
-		heartbeatPersistKeyPrefix+strconv.FormatUint(agentID, 10), "1", ttl)
-	if err != nil {
-		return true
+	found, err := redis.Exists(cctx, heartbeatPersistKeyPrefix+strconv.FormatUint(agentID, 10))
+	return err == nil && found > 0
+}
+
+func rememberHeartbeat(ctx context.Context, agentID uint64, ttl time.Duration) {
+	// Count time spent queuing or committing against the original window.
+	// Never turn an expired TTL into a permanent key.
+	if ttl < time.Second || ctx.Err() != nil {
+		return
 	}
-	return ok
+	if redis.GetClient() == nil {
+		_, _ = localHeartbeatCache.SetNX(ctx, localCacheKey(agentID), &localHeartbeatMark, ttl)
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, agentAuthCacheOpTimeout)
+	defer cancel()
+	_, _ = redis.SetNX(cctx, heartbeatPersistKeyPrefix+strconv.FormatUint(agentID, 10), "1", ttl)
 }
 
 // ResetLocalCachesForTest 清空进程内缓存并恢复默认时钟（测试隔离用）。

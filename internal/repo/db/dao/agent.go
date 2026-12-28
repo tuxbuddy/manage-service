@@ -98,7 +98,10 @@ func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time
 	if terminalEnabled != nil {
 		fields["terminal_enabled"] = *terminalEnabled
 	}
-	return r.db.WithContext(ctx).Model(&model.Agent{}).Where("id = ?", id).Updates(fields).Error
+	// The observed time and all of its associated fields advance together.
+	// A delayed writer from a previous request or replica must not undo it.
+	return r.db.WithContext(ctx).Model(&model.Agent{}).
+		Where("id = ? AND last_seen_at <= ?", id, seenAt).Updates(fields).Error
 }
 
 func (r *AgentRepository) UpdateStatus(ctx context.Context, id uint64, status string) error {
