@@ -76,7 +76,7 @@ func member(name string) *server {
 				continue
 			}
 			_, e = io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			mark(s, e == nil && resp.StatusCode == http.StatusOK)
 		}
 	}()
@@ -87,11 +87,11 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/ready" {
 		for _, s := range pool {
 			if !s.healthy.Load() {
-				http.Error(w, "starting", 503)
+				http.Error(w, "starting", http.StatusServiceUnavailable)
 				return
 			}
 		}
-		w.WriteHeader(200)
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 	start := int(sequence.Add(1)-1) % len(pool)
@@ -110,7 +110,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	emit("%d\t-\tno-backend\t1", time.Now().UnixMilli())
-	http.Error(w, "no ready upstream", 503)
+	http.Error(w, "no ready upstream", http.StatusServiceUnavailable)
 }
 func main() {
 	var err error
@@ -118,7 +118,7 @@ func main() {
 	if err != nil {
 		log.Fatal("cannot create edge log")
 	}
-	defer events.Close()
+	defer func() { _ = events.Close() }()
 	for _, name := range []string{"r1", "r2", "r3"} {
 		pool = append(pool, member(name))
 	}

@@ -98,7 +98,7 @@ func observe(a *api) func() {
 			r, e := c.Get(a.base + "/health")
 			if e == nil {
 				_, err := io.Copy(io.Discard, r.Body)
-				r.Body.Close()
+				_ = r.Body.Close()
 				if err == nil {
 					status = r.StatusCode
 					member = r.Header.Get("X-C01-Replica")

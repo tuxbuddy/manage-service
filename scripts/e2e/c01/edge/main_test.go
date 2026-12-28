@@ -12,7 +12,7 @@ import (
 
 func TestRoundRobinAndNoReady(t *testing.T) {
 	events, _ = os.CreateTemp(t.TempDir(), "edge")
-	defer events.Close()
+	defer func() { _ = events.Close() }()
 	sequence.Store(0)
 	pool = nil
 	for _, name := range []string{"r1", "r2", "r3"} {

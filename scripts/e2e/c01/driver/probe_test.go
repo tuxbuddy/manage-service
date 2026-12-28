@@ -15,8 +15,12 @@ func TestMain(m *testing.M) {
 	}
 	journal = f
 	code := m.Run()
-	journal.Close()
-	os.Remove(journal.Name())
+	if err := journal.Close(); err != nil {
+		code = 1
+	}
+	if err := os.Remove(journal.Name()); err != nil {
+		code = 1
+	}
 	os.Exit(code)
 }
 func TestSideEffectsAreNotDeduplicated(t *testing.T) {
