@@ -28,7 +28,6 @@ jobs:
           cache: false
       - name: Exercise load balancer without external dependencies
         run: go test -race -count=1 ./scripts/e2e/c01/edge
-
       - uses: actions/checkout@v7
         with:
           ref: 6ad229212d2270e9b99f62558748c9a9c1132b70
@@ -37,7 +36,6 @@ jobs:
           sparse-checkout: cmd/perf1000
       - name: Compile and race-test both driver modes with the pinned simulator
         env:
-          GOPROXY: 'off'
           GOWORK: 'off'
         run: |
           for mode in yes no; do
