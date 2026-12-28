@@ -1,0 +1,219 @@
+{
+  "example": {
+    "request": "Q1",
+    "binding": {
+      "case_ref": "alert:1",
+      "diagnosis": "D",
+      "attempt": 2,
+      "snapshot": "S2",
+      "project": "P",
+      "generation": "A1"
+    },
+    "digest": "c500156daeb919eb1e6dbb941aa5e4702d6eda95df3e2baf3232d6a46ea83b4b",
+    "config": "offline-example/v1",
+    "snapshot": {
+      "attempt_ref": "attempt-2",
+      "target": "container-A",
+      "observed_window": {
+        "start": "2026-12-20T09:50:00Z",
+        "end": "2026-12-20T10:00:00Z"
+      },
+      "records": [
+        {
+          "evidence_id": "ev_001",
+          "resource_id": "container-A",
+          "source": "fixture",
+          "kind": "sched.runqlat",
+          "observed_at": "2026-12-20T09:59:59Z",
+          "value": 40,
+          "unit": "milliseconds",
+          "window": "10m",
+          "quality": "valid",
+          "labels": {
+            "statistic": "p95",
+            "samples": 120
+          }
+        },
+        {
+          "evidence_id": "ev_002",
+          "resource_id": "container-A",
+          "source": "fixture",
+          "kind": "cpu.throttling",
+          "observed_at": "2026-12-20T09:59:59Z",
+          "value": 94,
+          "unit": "count",
+          "window": "10m",
+          "quality": "valid",
+          "labels": {
+            "statistic": "delta",
+            "samples": 2
+          }
+        },
+        {
+          "evidence_id": "ev_003",
+          "resource_id": "host-A",
+          "source": "fixture",
+          "kind": "cpu.usage",
+          "observed_at": "2026-12-20T09:59:59Z",
+          "value": 38,
+          "unit": "percent",
+          "window": "10m",
+          "quality": "valid",
+          "labels": {
+            "statistic": "mean",
+            "samples": 60
+          }
+        }
+      ]
+    },
+    "session": "L1",
+    "status": "unverified",
+    "feedback": [
+      {
+        "id": "F1",
+        "advice": "V1",
+        "by": "u1",
+        "decision": "supplement",
+        "correction": "并发变更待核对",
+        "previous": null,
+        "at": "2026-12-20T10:02:00+00:00"
+      }
+    ],
+    "original": {
+      "conclusion": {
+        "phenomenon": "容器调度等待 P95 为 40 ms。",
+        "evidence_ids": [
+          "ev_001",
+          "ev_002",
+          "ev_003"
+        ],
+        "root_cause": "容器配额节流可能加剧等待。同期宿主平均使用率削弱了整机持续饱和的解释，仍需排查短时峰值。",
+        "confidence": "low",
+        "status": "unverified"
+      },
+      "claims": [
+        {
+          "hypothesis": "等待尖峰可能与容器配额有关，整机持续饱和的解释较弱。",
+          "supporting_ids": [
+            "ev_001",
+            "ev_002"
+          ],
+          "opposing_ids": [
+            "ev_003"
+          ]
+        }
+      ],
+      "missing": [
+        "同一窗口的并发和变更记录"
+      ],
+      "next_checks": [
+        "read_quota_history",
+        "read_concurrency_history"
+      ]
+    },
+    "advice": "V1",
+    "references": {
+      "ev_001": "E71",
+      "ev_002": "E75",
+      "ev_003": "E89"
+    }
+  },
+  "after_stop": {
+    "case_ref": "alert:1",
+    "diagnosis": "D",
+    "feedback": [
+      {
+        "id": "F1",
+        "advice": "V1",
+        "by": "u1",
+        "decision": "supplement",
+        "correction": "并发变更待核对",
+        "previous": null,
+        "at": "2026-12-20T10:02:00+00:00"
+      }
+    ]
+  },
+  "refused": {
+    "phenomenon": "调度等待告警",
+    "evidence_ids": [
+      "ev_001"
+    ],
+    "root_cause": "可用证据不足，无法判断。",
+    "status": "blocked",
+    "missing_stages": [
+      "root_cause"
+    ]
+  },
+  "stale": {
+    "cases": 3,
+    "blocked_citations": 15
+  },
+  "comparisons": [
+    {
+      "case_ref": "alert:1",
+      "diagnosis": "D",
+      "diagnosis_attempt": 2,
+      "task": "T",
+      "attempt": 1,
+      "action_completed_at": "2026-12-20T10:03:00+00:00",
+      "window": [
+        "2026-12-20T10:05:00+00:00",
+        "2026-12-20T10:15:00+00:00"
+      ],
+      "samples": 120,
+      "verdict": "improved",
+      "before_ms": 40,
+      "after_ms": 16,
+      "change_percent": 60.0,
+      "over_limit": true
+    },
+    {
+      "case_ref": "alert:1",
+      "diagnosis": "D",
+      "diagnosis_attempt": 2,
+      "task": "T",
+      "attempt": 2,
+      "action_completed_at": "2026-12-20T10:03:00+00:00",
+      "window": [
+        "2026-12-20T10:05:00+00:00",
+        "2026-12-20T10:15:00+00:00"
+      ],
+      "samples": 120,
+      "verdict": "not-improved",
+      "before_ms": 40,
+      "after_ms": 40,
+      "change_percent": 0.0,
+      "over_limit": true
+    },
+    {
+      "case_ref": "alert:1",
+      "diagnosis": "D",
+      "diagnosis_attempt": 2,
+      "task": "T",
+      "attempt": 3,
+      "action_completed_at": "2026-12-20T10:03:00+00:00",
+      "window": [
+        "2026-12-20T10:05:00+00:00",
+        "2026-12-20T10:15:00+00:00"
+      ],
+      "samples": 0,
+      "verdict": "inconclusive",
+      "reason": "missing observations"
+    },
+    {
+      "case_ref": "alert:1",
+      "diagnosis": "D",
+      "diagnosis_attempt": 2,
+      "task": "T",
+      "attempt": 4,
+      "action_completed_at": "2026-12-20T10:06:00+00:00",
+      "window": [
+        "2026-12-20T10:05:00+00:00",
+        "2026-12-20T10:15:00+00:00"
+      ],
+      "samples": 120,
+      "verdict": "inconclusive",
+      "reason": "action not complete before window"
+    }
+  ]
+}
