@@ -63,6 +63,11 @@ func agentTraffic(guard *ingestguard.Traffic) app.HandlerFunc {
 			if class == ingestguard.Upload {
 				resp.Fail(ctx, c, apperrors.RefusedIngest("upload capacity exhausted; batch not accepted", nil))
 			} else {
+				// Only this gate can confirm a heartbeat was refused before
+				// dispatch. An upstream 503 or a failed write is ambiguous.
+				if class == ingestguard.Heartbeat && ctx.Err() == nil {
+					c.Response.Header.Set("X-Manage-Heartbeat", "refused")
+				}
 				c.Response.Header.Set("Retry-After", "1")
 				resp.Fail(ctx, c, apperrors.New(apperrors.CodeServiceUnavailable, "agent request capacity exhausted"))
 			}
