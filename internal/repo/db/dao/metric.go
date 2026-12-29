@@ -472,7 +472,9 @@ func (r *MetricRepository) RollupPurgeBefore(ctx context.Context, stepSec int, c
 func (r *MetricRepository) LatestFromTable(ctx context.Context, agentID uint64,
 ) ([]*model.MetricSample, error) {
 	var rows []*model.MetricLatest
-	if err := r.db.WithContext(ctx).Where("agent_id = ?", agentID).
+	// An older receipt writer could leave an epoch of zero. Do not show
+	// an unverifiable value after its raw observation has already expired.
+	if err := r.db.WithContext(ctx).Where("agent_id = ? AND ts > 0", agentID).
 		Order("metric ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}

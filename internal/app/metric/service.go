@@ -159,7 +159,9 @@ func (s *Service) ingest(ctx context.Context, agentID uint64, samples []Sample, 
 			}
 		}
 		rows = append(rows, &model.MetricSample{
-			AgentID: agentID, Metric: name, Value: sample.Value, Tags: encodeTags(sample.Tags), TS: ts,
+			// The receipt transaction inserts private copies. BeforeCreate on
+			// those copies cannot fill the epoch used by the latest-value cache.
+			AgentID: agentID, Metric: name, Value: sample.Value, Tags: encodeTags(sample.Tags), TS: ts, TSUnix: ts.Unix(),
 		})
 	}
 	err = s.insertBatch(ctx, samples, rows, now, result)

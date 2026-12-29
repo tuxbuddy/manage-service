@@ -345,6 +345,7 @@ func RepairData() error {
 		// issue #69 性能回归：采样点 ts_unix（epoch 秒）存量回填，供
 		// idx_metric_epoch_cover 覆盖索引做无解析分桶（空回填门控：已就绪即跳过）。
 		{"backfillMetricTSUnix", backfillMetricTSUnix},
+		{"repairReceiptLatest", repairReceiptLatest},
 		// OIDC 身份主键从 sub 收紧为 (iss, sub)：存量 oidc_sub 补 issuer、
 		// 空串归一为 NULL，并清理旧非唯一索引下的重复绑定（幂等）。
 		{"backfillUserOIDCIssuer", backfillUserOIDCIssuer},
