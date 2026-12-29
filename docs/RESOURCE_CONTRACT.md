@@ -68,7 +68,7 @@ GET /api/v1/resources/:resource_id
      一次一个域；
    - 查询面逐步暴露 `resource_id` 过滤（bpf 查询已支持 `resource_id` 条件）；
    - ai-service 工具（`manage_get_*`）优先返回 `resource_id`，旧 `ip` 参数
-     走 quick-search 桥接（ai-service 侧已按 keyword 检索，无需改动语义）。
+     走 [quick-search 精确桥接](OPENAPI.md#诊断时按-ip-定位实例)。未找到唯一可见地址时停止，禁止使用模糊列表第一项。
 3. **淘汰 IP 主标识**：当全部下发/查询链路都接受 `resource_id` 后，
    `ip` 字段仅保留展示与过滤用途；届时统一视图的 `agent_id` 桥接可标记
    deprecated。

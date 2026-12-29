@@ -148,7 +148,19 @@ func TestDutyQueuePublishedContract(t *testing.T) {
 			get(at, key)
 		}
 	}
+	const quick = "/api/v1/instances/quick-search"
+	search := dataFor(quick, "get")
+	memberFields(search, "list", "match", "ambiguous", "exact_ip")
+	// Ordinary search keeps the original view. A unique IP lookup returns
+	// only identity fields, with no other matches on ambiguity.
+	memberFields(properties(get(search, "list", "items")), "id", "ip", "hostname", "project_id", "agent_uuid")
+	target := properties(get(search, "match"))
+	memberFields(target, "id", "project_id", "ip", "hostname")
+	if len(target) != 4 || get(search, "ambiguous")["type"] != "boolean" || get(search, "exact_ip")["type"] != "boolean" {
+		t.Fatal("unexpected exact IP contract")
+	}
 	for path, params := range map[string][]string{
+		quick:                               {"keyword", "exact_ip"},
 		project + "incidents":               {"status", "page", "page_size"},
 		project + "incidents/{incident_id}": {"alert_id", "before"},
 		project + "alert-deliveries":        {"incident_id", "alert_id", "before"},

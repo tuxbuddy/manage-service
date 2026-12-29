@@ -7082,6 +7082,31 @@
         ],
         "type": "object"
       },
+      "internal.repo.db.dao.AddressMatch": {
+        "properties": {
+          "hostname": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ip": {
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "ip",
+          "hostname"
+        ],
+        "type": "object"
+      },
       "internal.repo.db.dao.IncidentPeer": {
         "properties": {
           "alert_id": {
@@ -11075,7 +11100,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 417 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 112/210；GET query 参数 22/201；响应 data 逐字段声明 340/417。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 417 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 112/210；GET query 参数 23/201；响应 data 逐字段声明 340/417。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -11084,7 +11109,7 @@
     "x-coverage": {
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
-        22,
+        23,
         201
       ],
       "operations_total": 417,
@@ -21442,7 +21467,26 @@
     },
     "/api/v1/instances/quick-search": {
       "get": {
+        "description": "quickSearchInstances 在当前用户可见的实例中检索。\n默认使用 keyword 模糊查找，list 最多 20 条。exact_ip=true 时 keyword 必须为 IP。\n此时仅返回 exact_ip、ambiguous，地址唯一时另有 match，不返回模糊列表。",
         "operationId": "get_api_v1_instances_quick_search",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "keyword",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "exact_ip",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -21454,11 +21498,20 @@
                     },
                     "data": {
                       "properties": {
+                        "ambiguous": {
+                          "type": "boolean"
+                        },
+                        "exact_ip": {
+                          "type": "boolean"
+                        },
                         "list": {
                           "items": {
                             "$ref": "#/components/schemas/internal.app.agent.View"
                           },
                           "type": "array"
+                        },
+                        "match": {
+                          "$ref": "#/components/schemas/internal.repo.db.dao.AddressMatch"
                         }
                       },
                       "type": "object"
@@ -21493,6 +21546,7 @@
             "bearerAuth": []
           }
         ],
+        "summary": "quickSearchInstances 在当前用户可见的实例中检索",
         "tags": [
           "instance"
         ],
