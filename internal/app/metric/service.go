@@ -182,7 +182,7 @@ func (s *Service) InsertSamples(ctx context.Context, rows []*model.MetricSample)
 		if err := s.ch.Insert(ctx, rows); err != nil {
 			return apperrors.Wrap(apperrors.CodeDBError, "insert metrics failed", err)
 		}
-	} else if err := s.metrics.Insert(ctx, rows); err != nil {
+	} else if err := s.metrics.InsertWithLatest(ctx, rows); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "insert metrics failed", err)
 	}
 	s.afterInsert(ctx, rows)
@@ -190,13 +190,6 @@ func (s *Service) InsertSamples(ctx context.Context, rows []*model.MetricSample)
 }
 
 func (s *Service) afterInsert(ctx context.Context, rows []*model.MetricSample) {
-	if s.ch == nil {
-		// 轻量分层：关系库路径顺手维护每节点×指标最新值缓存（O(series) 点查
-		// 供 KPI/最新值卡），失败不阻断上报。
-		if err := s.updateLatest(ctx, rows); err != nil {
-			logx.Warn("update metric latest failed", "error", err)
-		}
-	}
 	// 上报成功后登记指标名维度（issue #68）：/metrics/names 从此只读
 	// metric_catalog，不再全表扫采样表。指标名极少新增，EnsureCatalog 先查
 	// 后插（稳态批次仅一次索引读、零写放大）；失败只告警不阻断上报——
@@ -455,41 +448,6 @@ func (s *Service) Latest(ctx context.Context, operator *model.User, agentID uint
 		return rows, nil
 	}
 	return s.metrics.Latest(ctx, agentID)
-}
-
-// updateLatest 维护每节点×指标最新值缓存（关系库路径，Ingest 顺手写）。
-func (s *Service) updateLatest(ctx context.Context, rows []*model.MetricSample) error {
-	// 按缓存表唯一键去重。同一批可能包含多个节点，迟到的样本仍保留在原始表。
-	type series struct {
-		agent uint64
-		name  string
-	}
-	seen := make(map[series]*model.MetricLatest, len(rows))
-	latest := make([]*model.MetricLatest, 0, len(rows))
-	now := time.Now().UTC()
-	for _, row := range rows {
-		key := series{row.AgentID, row.Metric}
-		if prev := seen[key]; prev != nil {
-			if row.TSUnix > prev.TS {
-				prev.Value, prev.TS = row.Value, row.TSUnix
-			}
-			continue
-		}
-		item := &model.MetricLatest{
-			AgentID: row.AgentID, Metric: row.Metric,
-			Value: row.Value, TS: row.TSUnix, UpdatedAt: now,
-		}
-		seen[key] = item
-		latest = append(latest, item)
-	}
-	// 指标和插件并发上报时，按一致顺序获取唯一索引上的行锁。
-	sort.Slice(latest, func(i, j int) bool {
-		if latest[i].AgentID != latest[j].AgentID {
-			return latest[i].AgentID < latest[j].AgentID
-		}
-		return latest[i].Metric < latest[j].Metric
-	})
-	return s.metrics.LatestUpsert(ctx, latest)
 }
 
 // projectAgentIDs 返回项目内节点 ID；agentID>0 时直接返回该节点（归属已由

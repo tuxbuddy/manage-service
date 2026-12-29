@@ -128,7 +128,13 @@ func (r *MetricRepository) InsertHostBatch(ctx context.Context, rows []*model.Me
 			for i, row := range rows[skip:] {
 				pending[i] = *row
 			}
-			return tx.CreateInBatches(&pending, telemetryBatchSize).Error
+			if err := tx.CreateInBatches(&pending, telemetryBatchSize).Error; err != nil {
+				return err
+			}
+			if g.Name() == "postgres" {
+				return cachePostgres(tx, rows[skip:])
+			}
+			return nil
 		})
 		// Even a confirmed rollback of the relational metadata says nothing
 		// about the fate of an external write. Never offer safe replay then.
@@ -142,6 +148,9 @@ func (r *MetricRepository) InsertHostBatch(ctx context.Context, rows []*model.Me
 	}
 	if err != nil {
 		return 0, err
+	}
+	if external == nil && duplicate < len(rows) && g.Name() != "postgres" {
+		r.refreshLatest(ctx, rows[duplicate:])
 	}
 	return duplicate, nil
 }
