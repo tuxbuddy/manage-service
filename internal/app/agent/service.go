@@ -181,8 +181,8 @@ type View struct {
 	//（manage-agent#42/#43，字段契约见 HeartbeatBlocks）；从未上报过则为
 	// nil（omitempty 省略）。经详情接口透传，供控制台查询丢弃/驱逐/降级与
 	// 离线窗口/补发计数。
-	PersistenceStats json.RawMessage `json:"persistence_stats,omitempty"`
-	Edge             json.RawMessage `json:"edge,omitempty"`
+	PersistenceStats json.RawMessage `json:"persistence_stats,omitempty" openapi:"array"`
+	Edge             json.RawMessage `json:"edge,omitempty" openapi:"object"`
 	CreatedAt        time.Time       `json:"created_at"`
 	UpdatedAt        time.Time       `json:"updated_at"`
 }
@@ -453,14 +453,9 @@ func tokenID(row *model.AgentRegisterToken) uint64 {
 
 // Heartbeat 刷新节点心跳，并落库本次携带的运行时观测块快照（可为 nil）与
 // 终端能力开关（terminalEnabled：nil = 本次心跳未上报，保留旧值，issue #96）。
-// 心跳是全节点最高频的请求，校验直接复用已加载的行、回包用本地补丁的
-// last_seen_at/agent_version 构造视图：3 次查询（GetByID+Touch+Get 重读）
-// 收敛为 1 次写。
-//
-// blocks 语义（manage-agent#42/#43）：每次心跳整体覆盖两个观测块列——
-// 携带即写原样 JSON，缺席（老 agent / 块未注册）写空串清空旧快照，
-// 保证「控制面看到的就是最近一次心跳上报的」。心跳 30s 一次、1000 节点
-// 量级下单行 UPDATE 代价可忽略，不做节流（简单更新优先）。
+// 每次心跳整体覆盖观测块。与已提交快照不同或明确变更终端开关时立即写库，
+// 包括旧版本不再上报某个块的情况。只有重复快照能沿用心跳写入节流窗口。
+// 复用已加载的行构造响应，避免写入后再读。
 func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion string,
 	blocks *HeartbeatBlocks, terminalEnabled *bool,
 ) (*View, error) {
@@ -485,7 +480,9 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 	// Only a recent persisted observation can justify throttling writes.
 	// A stale database row takes precedence over any surviving cache entry.
 	persistTTL := s.offlineThreshold / 2
-	if now.Sub(current.LastSeenAt) >= persistTTL || !heartbeatAlreadyPersisted(ctx, agentID) {
+	changed := current.PersistenceStatsJSON != persistenceJSON || current.EdgeStatusJSON != edgeJSON ||
+		(terminalEnabled != nil && (current.TerminalEnabled == nil || *terminalEnabled != *current.TerminalEnabled))
+	if changed || now.Sub(current.LastSeenAt) >= persistTTL || !heartbeatAlreadyPersisted(ctx, agentID) {
 		if err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON, terminalEnabled); err != nil {
 			return nil, wrapDBError(err)
 		}

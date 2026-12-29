@@ -166,7 +166,7 @@ func TestHeartbeatBlocksRoundTrip(t *testing.T) {
 		t.Fatalf("runtime-status status = %d body=%s", code, body)
 	}
 	for _, want := range []string{
-		`"last_heartbeat_at"`, `"heartbeat_age_sec"`, `"online":"online"`,
+		`"project_id":`, `"last_heartbeat_at"`, `"heartbeat_age_sec"`, `"online":"online"`,
 		`"persistence_stats"`, `"dropped_total":3`,
 		`"edge"`, `"replayed_total":42`,
 	} {

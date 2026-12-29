@@ -184,12 +184,12 @@ func (r *AgentRepository) AccessStateByID(ctx context.Context, id uint64) (*Agen
 	return &row, nil
 }
 
-// GetForHeartbeat 心跳路径读取：省略会被本次心跳覆盖的观测 JSON 列与详情描述，
-// 降低高频心跳读取的行宽（TOAST 列不再加载）。
+// GetForHeartbeat 读取已提交的观测块，与本次心跳比较后决定能否省略写入。
+// 显式对比数据库状态，避免换副本、缓存重启或事务回滚让内存快照失真。
 func (r *AgentRepository) GetForHeartbeat(ctx context.Context, id uint64) (*model.Agent, error) {
 	var agent model.Agent
 	if err := r.db.WithContext(ctx).
-		Omit("description", "persistence_stats_json", "edge_status_json").
+		Omit("description").
 		Where("id = ?", id).Take(&agent).Error; err != nil {
 		return nil, err
 	}

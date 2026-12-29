@@ -1503,8 +1503,8 @@
             "type": "integer"
           },
           "edge": {
-            "format": "byte",
-            "type": "string"
+            "additionalProperties": true,
+            "type": "object"
           },
           "heartbeat_age_sec": {
             "format": "int64",
@@ -1518,11 +1518,16 @@
             "type": "string"
           },
           "persistence_stats": {
-            "format": "byte",
-            "type": "string"
+            "items": {},
+            "type": "array"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
+          "project_id",
           "agent_id",
           "online",
           "last_heartbeat_at",
@@ -1579,8 +1584,8 @@
             "type": "integer"
           },
           "edge": {
-            "format": "byte",
-            "type": "string"
+            "additionalProperties": true,
+            "type": "object"
           },
           "hostname": {
             "type": "string"
@@ -1628,8 +1633,8 @@
             "type": "string"
           },
           "persistence_stats": {
-            "format": "byte",
-            "type": "string"
+            "items": {},
+            "type": "array"
           },
           "project_id": {
             "format": "int64",

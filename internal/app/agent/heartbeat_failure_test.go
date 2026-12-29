@@ -124,3 +124,85 @@ func TestHeartbeatStaleDatabaseOverridesMarker(t *testing.T) {
 		})
 	}
 }
+
+func TestHeartbeatChangeInsideThrottleWindow(t *testing.T) {
+	for _, backend := range []string{"local", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			if backend == "redis" {
+				startTestRedis(t, 14)
+			}
+			svc := newTestService(t, 3*time.Minute)
+			ctx := t.Context()
+			reg, err := svc.Register(ctx, sampleInput())
+			if err != nil {
+				t.Fatal(err)
+			}
+			admin := seedUser(t, "reader-"+backend, true)
+			const queued = `[{"mechanism":"host_metrics","used_entries":21,"watermark":true}]`
+			const cleared = `[{"mechanism":"host_metrics","used_entries":0,"watermark":false}]`
+			const edge = `{"offline":true}`
+			const back = `{"offline":false}`
+			beat := func(stats, mode string) time.Time {
+				t.Helper()
+				var b *HeartbeatBlocks
+				if stats != "" || mode != "" {
+					b = &HeartbeatBlocks{PersistenceStats: []byte(stats), Edge: []byte(mode)}
+				}
+				if _, e := svc.Heartbeat(ctx, reg.ID, "0.6.1", b, nil); e != nil {
+					t.Fatal(e)
+				}
+				status, e := svc.RuntimeStatusFor(ctx, admin, reg.ID)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if string(status.PersistenceStats) != stats || string(status.Edge) != mode {
+					t.Errorf("wrong snapshot after update: %s %s, want %s %s", status.PersistenceStats, status.Edge, stats, mode)
+				}
+				var actual model.Agent
+				if e := db.GetDB().First(&actual, reg.ID).Error; e != nil {
+					t.Fatal(e)
+				}
+				return actual.LastSeenAt
+			}
+			beat("", "")
+			at := beat(queued, edge)
+			if got := beat(queued, edge); !got.Equal(at) {
+				t.Error("identical heartbeat should still be throttled")
+			}
+			beat(queued, back)
+			beat(cleared, back)
+			beat(cleared, "")
+			beat("", "")
+		})
+	}
+}
+
+func TestHeartbeatChangedQueueRetryWhileMarked(t *testing.T) {
+	svc := newTestService(t, time.Minute)
+	ctx := t.Context()
+	reg, err := svc.Register(ctx, sampleInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.Heartbeat(ctx, reg.ID, "1", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	g := db.GetDB()
+	if err = g.Exec("CREATE TRIGGER fail_runtime BEFORE UPDATE OF last_seen_at ON agents BEGIN SELECT RAISE(ABORT,'unavailable'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	blocks := mustParseBlocks(t, `{"persistence_stats":[{"mechanism":"host_metrics","degraded":true}]}`)
+	if _, err = svc.Heartbeat(ctx, reg.ID, "1", blocks, nil); err == nil {
+		t.Error("state change lost on rollback")
+	}
+	if err = g.Exec("DROP TRIGGER fail_runtime").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.Heartbeat(ctx, reg.ID, "1", blocks, nil); err != nil {
+		t.Fatal(err)
+	}
+	var saved model.Agent
+	if err = g.First(&saved, reg.ID).Error; err != nil || saved.PersistenceStatsJSON != string(blocks.PersistenceStats) {
+		t.Fatal("not retried", saved.PersistenceStatsJSON, err)
+	}
+}

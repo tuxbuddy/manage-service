@@ -69,6 +69,21 @@ func TestPublishedOpenAPI(t *testing.T) {
 		t.Errorf("%d unresolved schema references to %q", count, ref)
 	}
 
+	for _, key := range []string{"internal.app.agent.RuntimeStatus", "internal.app.agent.View"} {
+		var status struct {
+			Properties map[string]struct {
+				Type  string          `json:"type"`
+				Items json.RawMessage `json:"items"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(spec.Components.Schemas[key], &status); err != nil {
+			t.Fatalf("missing %s: %v", key, err)
+		}
+		stats := status.Properties["persistence_stats"]
+		if stats.Type != "array" || len(stats.Items) == 0 || status.Properties["edge"].Type != "object" || status.Properties["project_id"].Type != "integer" {
+			t.Errorf("%s must expose the owning project and the original JSON shapes", key)
+		}
+	}
 	var envelope struct {
 		Type       string   `json:"type"`
 		Required   []string `json:"required"`

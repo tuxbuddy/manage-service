@@ -325,10 +325,8 @@ func TestHeartbeatTerminalEnabled(t *testing.T) {
 	if row := load(); row.TerminalEnabled != nil {
 		t.Fatalf("absent flag must keep NULL, got %v", *row.TerminalEnabled)
 	}
-	// 携带 true：覆盖（ResetLocalCachesForTest 清心跳持久化节流窗口，
-	// 否则窗口内的心跳不写库、标志带不到列上）。
+	// 心跳节流窗口内上报变化也要立即生效。
 	flag := true
-	ResetLocalCachesForTest()
 	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "0.4.0", nil, &flag); err != nil {
 		t.Fatalf("heartbeat flag=true: %v", err)
 	}
@@ -337,7 +335,6 @@ func TestHeartbeatTerminalEnabled(t *testing.T) {
 	}
 	// 携带 false：覆盖为 false（agent 关闭 enable_terminal）。
 	off := false
-	ResetLocalCachesForTest()
 	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "0.4.0", nil, &off); err != nil {
 		t.Fatalf("heartbeat flag=false: %v", err)
 	}

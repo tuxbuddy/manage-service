@@ -834,6 +834,18 @@ func (g *generator) structSchema(st *types.Struct) (any, bool) {
 			name = field.Name()
 		}
 		schema, typed := g.typeSchema(field.Type())
+		// RawMessage embeds JSON verbatim. Only advertise an outer shape
+		// when the handler explicitly enforces it. Keep extension keys open.
+		// Go may define json.RawMessage as an alias of jsontext.Value.
+		// Check the underlying slice, not a particular package's type name.
+		if raw, ok := field.Type().Underlying().(*types.Slice); ok && types.Identical(raw.Elem(), types.Typ[types.Byte]) {
+			switch lookupStructTag(tag, "openapi") {
+			case "array":
+				schema, typed = map[string]any{"type": "array", "items": map[string]any{}}, true
+			case "object":
+				schema, typed = map[string]any{"type": "object", "additionalProperties": true}, true
+			}
+		}
 		props[name] = schema
 		typedAny = typedAny || typed
 		// 有 json tag 且未标 omitempty → 必填。
