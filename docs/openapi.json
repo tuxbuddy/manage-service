@@ -6648,6 +6648,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "reported_quantiles": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "resource_id": {
             "type": "string"
           },

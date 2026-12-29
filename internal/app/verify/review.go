@@ -3,6 +3,7 @@ package verify
 import (
 	"strings"
 
+	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
@@ -26,6 +27,24 @@ func coversAlert(ref string, selectors []Selector, thresholds []Threshold) bool 
 		delete(remaining, t.Selector)
 	}
 	return len(remaining) == 0
+}
+
+// Recompute display metadata for both live tasks and frozen snapshots.
+// Never write it back into the evidence or change the configured verdict.
+func annotateView(v *View) {
+	v.ReviewReason = reviewReason(v)
+	v.ReportedQuantiles = nil
+	for _, sel := range v.Selectors {
+		if sel.Source != "metric" {
+			continue
+		}
+		if q := metricsvc.ReportedQuantile(sel.Name); q != "" {
+			if v.ReportedQuantiles == nil {
+				v.ReportedQuantiles = make(map[string]string)
+			}
+			v.ReportedQuantiles[sel.Key()] = q
+		}
+	}
 }
 
 // reviewReason annotates the response, never the evidence or the original

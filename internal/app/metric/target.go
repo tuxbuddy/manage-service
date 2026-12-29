@@ -10,6 +10,21 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
+// ReportedQuantile identifies the latency gauges used by the duty views.
+// Each point already summarizes a set of observations. Re-aggregating points
+// cannot recover the quantile of all requests. Do not infer a schema from
+// arbitrary user-defined metric names.
+func ReportedQuantile(name string) string {
+	switch name {
+	case "container_checkout_p95_ms":
+		return "p95"
+	case "db_write_p99_ms", "db_lock_wait_p99_ms", "db_remote_ack_p99_ms", "sched.runqlat_p99_ms":
+		return "p99"
+	default:
+		return ""
+	}
+}
+
 // DefaultLabel follows os-monitor's container metrics. The dropped-series
 // counter belongs to the host, not to an individual container.
 func DefaultLabel(name string) string {

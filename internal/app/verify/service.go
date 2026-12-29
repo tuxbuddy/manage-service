@@ -69,6 +69,8 @@ type CreateInput struct {
 
 // View 验证任务视图（解析 JSON 列）。
 type View struct {
+	// ReportedQuantiles 标出采集端已计算过分位数的指标，键为完整 Selector.Key()。
+	ReportedQuantiles map[string]string `json:"reported_quantiles,omitempty"`
 	// ReviewReason 非空时保留原始状态和证据用于审计，交班前须重新核对。
 	ReviewReason      string             `json:"review_reason,omitempty"`
 	Archived          bool               `json:"archived,omitempty"`
@@ -607,7 +609,7 @@ func (s *Service) toView(row *model.VerificationTask) *View {
 			view.Evidence = &ev
 		}
 	}
-	view.ReviewReason = reviewReason(view)
+	annotateView(view)
 	return view
 }
 
@@ -779,8 +781,8 @@ func (s *Service) History(ctx context.Context, operator *model.User, alertID uin
 			if err = json.Unmarshal([]byte(row.SnapshotJSON), v); err != nil {
 				return nil, 0, apperrors.Wrap(apperrors.CodeInternalError, "invalid archived attempt", err)
 			}
+			annotateView(v)
 		}
-		v.ReviewReason = reviewReason(v)
 		v.Archived = row.SnapshotJSON != ""
 		if v.ID != row.ID || v.AttemptID != row.SequenceID || v.ProjectID != a.ProjectID || v.AgentID != a.AgentID || v.ResourceID != a.ResourceID || v.CaseRef != fmt.Sprintf("alert:%d", a.ID) {
 			return nil, 0, apperrors.Conflict("verification history scope mismatch")
