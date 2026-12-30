@@ -40,7 +40,7 @@ func insertTelemetry[T any](ctx context.Context, conn *gorm.DB, rows []*T) error
 			}
 			pending[i] = *row
 		}
-		return telemetryTransaction(g, func(tx *gorm.DB) error {
+		return attemptWriteTransaction(g, func(tx *gorm.DB) error {
 			return tx.CreateInBatches(&pending, telemetryBatchSize).Error
 		})
 	})
@@ -66,19 +66,25 @@ func withSQLiteWriter(ctx context.Context, g *gorm.DB, write func() (bool, error
 		return err
 	}
 	defer release()
+	return retrySQLiteWrite(ctx, &telemetryWriters, write)
+}
+
+// retrySQLiteWrite only replays a known non-commit. Control-plane operations
+// pass nil so that their contention does not count as refused telemetry.
+func retrySQLiteWrite(ctx context.Context, counters *sqliteWriters, write func() (bool, error)) error {
 	// 默认 busy_timeout 为 5s。允许一次完整超时后再排队，不无期限占用连接。
 	started := time.Now()
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if attempt > 0 {
-			telemetryWriters.retry()
+		if attempt > 0 && counters != nil {
+			counters.retry()
 		}
 		safe, err := write()
 		if err == nil {
-			if attempt > 0 {
-				telemetryWriters.recovered()
+			if attempt > 0 && counters != nil {
+				counters.recovered()
 			}
 			return nil
 		}
@@ -92,7 +98,10 @@ func withSQLiteWriter(ctx context.Context, g *gorm.DB, write func() (bool, error
 			return err
 		}
 		if attempt >= 2 || time.Since(started) >= 6*time.Second {
-			return telemetryWriters.refused(err)
+			if counters != nil {
+				return counters.refused(err)
+			}
+			return err
 		}
 		timer := time.NewTimer((25 * time.Millisecond) << attempt)
 		select {
@@ -105,7 +114,7 @@ func withSQLiteWriter(ctx context.Context, g *gorm.DB, write func() (bool, error
 }
 
 // 返回值 safe 仅表示能确定本次尝试没有提交。
-func telemetryTransaction(g *gorm.DB, write func(*gorm.DB) error) (safe bool, err error) {
+func attemptWriteTransaction(g *gorm.DB, write func(*gorm.DB) error) (safe bool, err error) {
 	tx := g.Begin()
 	if tx.Error != nil {
 		return true, tx.Error

@@ -92,7 +92,7 @@ func (r *MetricRepository) InsertHostBatch(ctx context.Context, rows []*model.Me
 	write := func() (bool, error) {
 		result = HostBatchResult{}
 		sent := false
-		safe, err := telemetryTransaction(g, func(tx *gorm.DB) error {
+		safe, err := attemptWriteTransaction(g, func(tx *gorm.DB) error {
 			lookup := tx
 			if !sqlite {
 				lookup = tx.Clauses(clause.Locking{Strength: "UPDATE"})

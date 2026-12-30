@@ -39,7 +39,7 @@ func (r *MetricRepository) InsertWithLatest(ctx context.Context, rows []*model.M
 		// Drop our savepoint before returning ownership of the outer transaction.
 		return g.Exec("RELEASE SAVEPOINT tb_latest").Error
 	}
-	_, err := telemetryTransaction(g, write)
+	_, err := attemptWriteTransaction(g, write)
 	return err
 }
 

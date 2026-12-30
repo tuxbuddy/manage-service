@@ -26,7 +26,7 @@ func (r *BPFTelemetryRepository) InsertHistogram(ctx context.Context, sample mod
 	var inserted bool
 	write := func() (bool, error) {
 		inserted = false
-		return telemetryTransaction(g, func(tx *gorm.DB) error {
+		return attemptWriteTransaction(g, func(tx *gorm.DB) error {
 			repo := BPFTelemetryRepository{db: tx}
 			// Create can populate auto-increment IDs even after a later
 			// statement rolled back. Never reuse them in a retry.
