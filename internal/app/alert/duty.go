@@ -261,6 +261,7 @@ func responsibleGroup(ark agentsvc.AssetContext, channels []*model.AlertChannel,
 }
 
 type TelemetryView struct {
+	OpsPull      *ingestguard.OpsPullStatus         `json:"ops_pull,omitempty"`
 	Rollup       *metric.RollupWorkerStatus         `json:"rollup_worker,omitempty"`
 	Histograms   *bpftelemetry.HistogramWriteStatus `json:"histogram_writes,omitempty"`
 	Traffic      *ingestguard.TrafficStatus         `json:"agent_traffic,omitempty"`
@@ -283,6 +284,8 @@ func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project ui
 		view.Histograms = &histograms
 		replay := metric.HostReplaySnapshot()
 		view.HostReplay = &replay
+		pull := ingestguard.OpsPullSnapshot()
+		view.OpsPull = &pull
 		view.Ingest = ingestguard.Snapshot()
 		view.Traffic = ingestguard.CurrentTraffic().Snapshot()
 		if view.Store.Storage == "sqlite" {

@@ -582,3 +582,25 @@ func (r *AgentRepository) ObserveByIDs(ctx context.Context, projectID uint64, id
 		Order("id").Find(&rows).Error
 	return rows, err
 }
+
+// OpsPullState is a single database snapshot for one poll. An empty
+// answer is never cached, so a later poll rechecks both access and work.
+type OpsPullState struct {
+	Status         string
+	AgentInstalled bool
+	HasPending     bool
+}
+
+func (r *AgentRepository) OpsPullState(ctx context.Context, id uint64) (*OpsPullState, error) {
+	// Limit this existence check to the (agent_id, status) index. For a
+	// positive result LeaseTargets must still claim the individual rows.
+	pending := r.db.WithContext(ctx).Model(&model.OpsTaskTarget{}).
+		Select("1").Where("agent_id = ? AND status = ?", id, model.OpsTargetPending)
+	var row OpsPullState
+	if err := r.db.WithContext(ctx).Model(&model.Agent{}).
+		Select("status, agent_installed, EXISTS (?) AS has_pending", pending).
+		Where("id = ?", id).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
