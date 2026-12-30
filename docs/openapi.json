@@ -1942,6 +1942,107 @@
         ],
         "type": "object"
       },
+      "internal.app.alert.DutyEvidenceTiming": {
+        "properties": {
+          "median_seconds": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "missing": {
+            "type": "integer"
+          },
+          "p90_seconds": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "valid": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "valid",
+          "missing",
+          "median_seconds",
+          "p90_seconds"
+        ],
+        "type": "object"
+      },
+      "internal.app.alert.DutyReviewInput": {
+        "properties": {
+          "first_evidence_utc": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "occurred_at",
+          "version",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "internal.app.alert.DutyReviewReceipt": {
+        "properties": {
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "internal.app.alert.DutyShare": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "denominator": {
+            "type": "integer"
+          },
+          "fraction": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "count",
+          "denominator",
+          "fraction"
+        ],
+        "type": "object"
+      },
       "internal.app.alert.DutyView": {
         "properties": {
           "active_channels": {
@@ -1980,6 +2081,175 @@
           "active_channels",
           "default_channels",
           "escalation_channels"
+        ],
+        "type": "object"
+      },
+      "internal.app.alert.DutyWeekRow": {
+        "properties": {
+          "attempts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "first_evidence_utc": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "incident_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "observation": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "occurred_at",
+          "outcome",
+          "version"
+        ],
+        "type": "object"
+      },
+      "internal.app.alert.DutyWeekSummary": {
+        "properties": {
+          "attempts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "conclusive": {
+            "$ref": "#/components/schemas/internal.app.alert.DutyShare"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/internal.app.alert.DutyEvidenceTiming"
+          },
+          "handoffs": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "independent": {
+            "$ref": "#/components/schemas/internal.app.alert.DutyShare"
+          },
+          "observation": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "recovery": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "resolved": {
+            "type": "integer"
+          },
+          "reviewed": {
+            "type": "integer"
+          },
+          "signals": {
+            "type": "integer"
+          },
+          "without_attempt": {
+            "type": "integer"
+          },
+          "wrong_recovery": {
+            "$ref": "#/components/schemas/internal.app.alert.DutyShare"
+          }
+        },
+        "required": [
+          "signals",
+          "observation",
+          "without_attempt",
+          "evidence",
+          "recovery",
+          "resolved",
+          "reviewed",
+          "wrong_recovery",
+          "attempts",
+          "conclusive",
+          "handoffs",
+          "independent"
+        ],
+        "type": "object"
+      },
+      "internal.app.alert.DutyWeekView": {
+        "properties": {
+          "calculated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "can_review": {
+            "type": "boolean"
+          },
+          "end_exclusive": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.alert.DutyWeekRow"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "may_be_incomplete": {
+            "type": "boolean"
+          },
+          "next_before": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "retention_days": {
+            "type": "integer"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/internal.app.alert.DutyWeekSummary"
+          },
+          "week_start": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "retention_days",
+          "may_be_incomplete",
+          "project_id",
+          "week_start",
+          "end_exclusive",
+          "calculated_at",
+          "can_review",
+          "kind",
+          "summary",
+          "items",
+          "next_before"
         ],
         "type": "object"
       },
@@ -11695,7 +11965,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 419 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 112/210；GET query 参数 25/203；响应 data 逐字段声明 342/419。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 421 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 113/211；GET query 参数 26/204；响应 data 逐字段声明 344/421。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -11704,19 +11974,19 @@
     "x-coverage": {
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
-        25,
-        203
+        26,
+        204
       ],
-      "operations_total": 419,
+      "operations_total": 421,
       "request_body_typed": [
-        112,
-        210
+        113,
+        211
       ],
       "response_data_typed": [
-        342,
-        419
+        344,
+        421
       ],
-      "routes_total": 419,
+      "routes_total": 421,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -26717,6 +26987,180 @@
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.grantDiagnosisApproval",
         "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/duty-weekly": {
+      "get": {
+        "description": "getDutyWeek 汇总项目从 start 起连续七个 UTC 日的告警和交班。kind 为 signal 或 handoff，before 只影响明细，limit 默认 20、最大 100。",
+        "operationId": "get_api_v1_projects__project_id_duty_weekly",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/internal.app.alert.DutyWeekView"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "getDutyWeek 汇总项目从 start 起连续七个 UTC 日的告警和交班。kind 为 signal 或 handoff，before 只影响明细，limit 默认 20、最大 100",
+        "tags": [
+          "duty_week"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getDutyWeek",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/duty-weekly/review": {
+      "put": {
+        "description": "reviewDutyItem 由项目管理员以个人身份记录人工抽查。携带原始 occurred_at、version 和结论。告警需显式填写 first_evidence_utc，空字符串表示未确认。",
+        "operationId": "put_api_v1_projects__project_id_duty_weekly_review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.app.alert.DutyReviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/internal.app.alert.DutyReviewReceipt"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "reviewDutyItem 由项目管理员以个人身份记录人工抽查。携带原始 occurred_at、version 和结论。告警需显式填写 first_evidence_utc，空字符串表示未确认",
+        "tags": [
+          "duty_week"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.reviewDutyItem",
+        "x-risk": "admin",
         "x-source": "parity"
       }
     },
@@ -43131,6 +43575,9 @@
     {
       "description": "远程内核诊断任务（白名单模板/创建/取消/对账）",
       "name": "diagnosis"
+    },
+    {
+      "name": "duty_week"
     },
     {
       "description": "出站变更事件：订阅管理、投递记录与 SSE 流",

@@ -177,6 +177,8 @@ func schemaModels() []any {
 		&model.Incident{},
 		&model.IncidentEvent{},
 		&model.DutyPolicy{},
+		&model.DutyReview{},
+		&model.DutyRetentionMark{},
 		&model.AlertSilence{},
 		&model.AlertDelivery{},
 		&model.TerminalSession{},

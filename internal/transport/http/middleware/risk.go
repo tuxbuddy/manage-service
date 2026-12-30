@@ -46,6 +46,7 @@ var adminPathExact = []string{
 	"/api/v1/relay/acl/:id",
 	"/api/v1/projects/:project_id/relay/ingress",
 	"/api/v1/projects/:project_id/alert-duty",
+	"/api/v1/projects/:project_id/duty-weekly/review",
 	"/api/v1/projects/:project_id/alert-silences",
 	"/api/v1/projects/:project_id/alert-silences/:silence_id",
 }

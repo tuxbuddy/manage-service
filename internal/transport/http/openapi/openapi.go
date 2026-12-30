@@ -859,6 +859,13 @@ func (g *generator) structSchema(st *types.Struct) (any, bool) {
 				schema, typed = map[string]any{"type": "object", "additionalProperties": true}, true
 			}
 		}
+		// A required JSON key can have a null value when the underlying
+		// sample set is empty. Only opt in pointer fields with a concrete type.
+		if _, ptr := field.Type().(*types.Pointer); ptr && lookupStructTag(tag, "openapi") == "nullable" {
+			if scalar, ok := schema.(map[string]any); ok && scalar["type"] != nil {
+				scalar["nullable"] = true
+			}
+		}
 		props[name] = schema
 		typedAny = typedAny || typed
 		// 有 json tag 且未标 omitempty → 必填。

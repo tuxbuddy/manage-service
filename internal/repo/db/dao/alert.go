@@ -231,18 +231,6 @@ func (r *AlertRepository) InstancesAfter(ctx context.Context, state string, afte
 	return rows, err
 }
 
-// DeleteInstancesBefore 保留期清理：只清终态（resolved/closed/failed）记录，
-// 开口告警永不因保留期丢失。
-func (r *AlertRepository) DeleteInstancesBefore(ctx context.Context, cutoff time.Time,
-) (int64, error) {
-	res := r.db.WithContext(ctx).
-		Where("incident_id = 0 OR incident_id IN (SELECT id FROM incidents WHERE status = ?)", "closed").
-		Where("state IN ? AND created_at < ?",
-			[]string{model.AlertStateResolved, model.AlertStateClosed, model.AlertStateFailed}, cutoff).
-		Delete(&model.AlertInstance{})
-	return res.RowsAffected, res.Error
-}
-
 // ---- 通知渠道 ----
 
 func (r *AlertRepository) CreateChannel(ctx context.Context, row *model.AlertChannel) error {

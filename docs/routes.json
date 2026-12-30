@@ -1,17 +1,17 @@
 {
   "summary": {
-    "total": 419,
+    "total": 421,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "parity": 357
+      "parity": 359
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "manual": 357
+      "manual": 359
     },
     "by_domain": {
       "agent": 12,
@@ -33,6 +33,7 @@
       "common": 2,
       "config": 1,
       "diagnosis": 10,
+      "duty_week": 2,
       "events": 7,
       "favorite": 4,
       "health": 3,
@@ -70,11 +71,11 @@
       "node-token": 6,
       "public": 24,
       "service-account": 1,
-      "user": 361
+      "user": 363
     },
     "by_risk": {
-      "admin": 40,
-      "read": 203,
+      "admin": 41,
+      "read": 204,
       "write": 176
     }
   },
@@ -2752,6 +2753,32 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.grantDiagnosisApproval"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/duty-weekly",
+      "domain": "duty_week",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getDutyWeek"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/projects/:project_id/duty-weekly/review",
+      "domain": "duty_week",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.reviewDutyItem"
     },
     {
       "method": "GET",
