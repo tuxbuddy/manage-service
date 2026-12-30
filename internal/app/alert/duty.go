@@ -16,10 +16,13 @@ import (
 	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
+	"github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
+	"github.com/tuxbuddy/manage-service/internal/app/event"
 	"github.com/tuxbuddy/manage-service/internal/app/metric"
 	"github.com/tuxbuddy/manage-service/internal/app/otelexport"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ingestguard"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -149,13 +152,19 @@ func (s *Service) SetDuty(ctx context.Context, u *model.User, project uint64, p 
 	return &p, nil
 }
 
-func (s *Service) Mute(ctx context.Context, u *model.User, project uint64, m model.AlertSilence) (*model.AlertSilence, error) {
+// Mute requires explicit confirmation for a silence without a target. Check
+// the normalized scope, and never store a confirmation for reuse.
+func (s *Service) Mute(ctx context.Context, u *model.User, project uint64, m model.AlertSilence, confirmAll bool) (*model.AlertSilence, error) {
 	if err := s.requireRuleAdmin(ctx, u, project); err != nil {
 		return nil, err
 	}
 	m.Reason = strings.TrimSpace(m.Reason)
 	m.GroupName = strings.TrimSpace(m.GroupName)
 	m.Kind = strings.TrimSpace(m.Kind)
+	all := m.GroupName == "" && m.AgentID == 0 && m.Kind == "" && m.Severity == ""
+	if all != confirmAll {
+		return nil, apperrors.BadRequest("静默范围与确认不一致。仅在明确确认全部告警时设置 confirm_all=true")
+	}
 	now := s.now()
 	if !validName(m.Reason, 512) || m.StartsAt.IsZero() || !m.EndsAt.After(now) || !m.StartsAt.Before(m.EndsAt) ||
 		m.EndsAt.Sub(m.StartsAt) > 90*24*time.Hour || m.GroupName != "" && !validName(m.GroupName, 128) ||
@@ -259,15 +268,78 @@ func responsibleGroup(ark agentsvc.AssetContext, channels []*model.AlertChannel,
 }
 
 type TelemetryView struct {
-	Export otelexport.OperationalStatus `json:"export"`
-	Store  metric.StoreStatus           `json:"store"`
+	AuditWrites      *auditsvc.WriteStatus               `json:"audit_writes,omitempty"`
+	EventWatch       *event.WatchStatus                  `json:"event_watch,omitempty"`
+	OpsPull          *ingestguard.OpsPullStatus          `json:"ops_pull,omitempty"`
+	Rollup           *metric.RollupWorkerStatus          `json:"rollup_worker,omitempty"`
+	Histograms       *bpftelemetry.HistogramWriteStatus  `json:"histogram_writes,omitempty"`
+	Traffic          *ingestguard.TrafficStatus          `json:"agent_traffic,omitempty"`
+	HeartbeatStorage *ingestguard.HeartbeatStorageStatus `json:"heartbeat_storage,omitempty"`
+	IncompleteWrites *dao.IncompleteWriteStatus          `json:"incomplete_writes,omitempty"`
+	HostReplay       *metric.HostReplayStatus            `json:"host_replay,omitempty"`
+	SQLiteWrites     *dao.SQLiteWriteStatus              `json:"sqlite_writes,omitempty"`
+	Ingest           *ingestguard.Status                 `json:"ingest,omitempty"`
+	Export           otelexport.OperationalStatus        `json:"export"`
+	Store            metric.StoreStatus                  `json:"store"`
 }
 
 func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project uint64) (*TelemetryView, error) {
 	if _, err := s.dutyAccess(ctx, u, project); err != nil {
 		return nil, err
 	}
-	return &TelemetryView{Export: otelexport.Current(u.IsSuperAdmin), Store: s.metrics.svc.StoreStatus(u.IsSuperAdmin)}, nil
+	view := &TelemetryView{Export: otelexport.Current(u.IsSuperAdmin), Store: s.metrics.svc.StoreStatus(u.IsSuperAdmin)}
+	if u.IsSuperAdmin {
+		audit := auditsvc.WriteSnapshot()
+		view.AuditWrites = &audit
+		watch := event.WatchSnapshot()
+		view.EventWatch = &watch
+		worker := metric.RollupWorkerSnapshot()
+		view.Rollup = &worker
+		histograms := bpftelemetry.HistogramWrites()
+		view.Histograms = &histograms
+		replay := metric.HostReplaySnapshot()
+		view.HostReplay = &replay
+		pull := ingestguard.OpsPullSnapshot()
+		view.OpsPull = &pull
+		view.Ingest = ingestguard.Snapshot()
+		view.Traffic = ingestguard.CurrentTraffic().Snapshot()
+		storage := ingestguard.HeartbeatStorageSnapshot()
+		view.HeartbeatStorage = &storage
+		missed := dao.IncompleteWrites()
+		view.IncompleteWrites = &missed
+		if view.Store.Storage == "sqlite" {
+			status := dao.TelemetryWriteStatus()
+			view.SQLiteWrites = &status
+		}
+	}
+	return view, nil
+}
+
+// EventReceipts returns project-specific Webhook outcomes only. Global
+// subscriber administration and retry remain on the event administration API.
+func (s *Service) EventReceipts(ctx context.Context, u *model.User, project, before uint64, status string) (*dao.EventReceiptPage, error) {
+	if u == nil {
+		return nil, apperrors.Unauthorized("login required")
+	}
+	if !u.IsSuperAdmin {
+		return nil, apperrors.Forbidden("super admin required")
+	}
+	if project == 0 {
+		return nil, apperrors.BadRequest("project is required")
+	}
+	if _, err := s.dutyAccess(ctx, u, project); err != nil {
+		return nil, err
+	}
+	switch status {
+	case "", model.EventDeliveryPending, model.EventDeliveryDelivered, model.EventDeliveryDead:
+	default:
+		return nil, apperrors.BadRequest("invalid event delivery status")
+	}
+	rows, err := dao.NewEventRepository().ProjectReceipts(ctx, project, before, status)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "load event receipts", err)
+	}
+	return rows, nil
 }
 
 // Apply policy edits only to still-open work. Preserve explicit transfers,

@@ -858,17 +858,56 @@ func deleteInstanceIP(ctx context.Context, c *app.RequestContext) {
 	resp.Success(c, map[string]any{"ok": true})
 }
 
+// quickSearchInstances 在当前用户可见的实例中检索。
+// 默认使用 keyword 模糊查找，list 最多 20 条。exact_ip=true 时 keyword 必须为 IP。
+// 此时仅返回 exact_ip、ambiguous，地址唯一时另有 match，不返回模糊列表。
 func quickSearchInstances(ctx context.Context, c *app.RequestContext) {
 	user, ok := requireUser(ctx, c)
 	if !ok {
 		return
 	}
-	rows, err := S().Instance.QuickSearch(ctx, user, c.Query("keyword"))
-	if err != nil {
-		resp.Fail(ctx, c, err)
+	var q struct {
+		Keyword string `query:"keyword"`
+		ExactIP bool   `query:"exact_ip"`
+	}
+	if err := c.BindQuery(&q); err != nil {
+		resp.Fail(ctx, c, apperrors.BadRequest("invalid instance search"))
 		return
 	}
-	resp.Success(c, map[string]any{"list": rows})
+	if args := c.QueryArgs(); args.Has("exact_ip") {
+		values := args.PeekAll("exact_ip")
+		if len(values) != 1 || len(args.PeekAll("keyword")) != 1 || (string(values[0]) != "true" && string(values[0]) != "false") {
+			resp.Fail(ctx, c, apperrors.BadRequest("expected one keyword and one exact_ip boolean"))
+			return
+		}
+	}
+	var result struct {
+		List      *[]*agentsvc.View      `json:"list,omitempty"`
+		ExactIP   bool                   `json:"exact_ip,omitempty"`
+		Ambiguous *bool                  `json:"ambiguous,omitempty"`
+		Match     *agentsvc.AddressMatch `json:"match,omitempty"`
+	}
+	if q.ExactIP {
+		rows, err := S().Agent.MatchAddressFor(ctx, user, q.Keyword)
+		if err != nil {
+			resp.Fail(ctx, c, err)
+			return
+		}
+		ambiguous := len(rows) > 1
+		result.ExactIP = true
+		result.Ambiguous = &ambiguous
+		if len(rows) == 1 {
+			result.Match = &rows[0]
+		}
+	} else {
+		rows, err := S().Instance.QuickSearch(ctx, user, q.Keyword)
+		if err != nil {
+			resp.Fail(ctx, c, err)
+			return
+		}
+		result.List = &rows
+	}
+	resp.Success(c, result)
 }
 
 func listClusterInstanceMappings(ctx context.Context, c *app.RequestContext) {

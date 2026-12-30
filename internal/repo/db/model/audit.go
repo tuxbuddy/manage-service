@@ -30,17 +30,21 @@ const (
 //     高危动作可枚举查询；
 //   - detail：结构化 JSON，保留 human 可读字段（机器侧可解析）。
 type AuditLog struct {
-	ID           uint64 `gorm:"primaryKey" json:"id"`
-	UserID       uint64 `gorm:"not null;default:0;index" json:"user_id"`
-	Username     string `gorm:"size:64;index" json:"username"`
-	Action       string `gorm:"size:16;not null;index" json:"action"`
-	Method       string `gorm:"size:8" json:"method"`
-	Path         string `gorm:"size:512;index" json:"path"`
-	ModuleID     string `gorm:"size:64" json:"module_id"`
-	ResourceType string `gorm:"size:64" json:"resource_type"`
-	ResourceID   string `gorm:"size:64" json:"resource_id"`
-	Status       int    `json:"status"`
-	IP           string `gorm:"size:64" json:"ip"`
+	// A private per-row key for retrying ambiguous commits. Old rows and old
+	// writers leave it NULL. It is never an API field or a deduplication key
+	// for separate actions on one request.
+	WriteKey     *string `gorm:"size:32;uniqueIndex:uidx_audit_logs_write_key" json:"-"`
+	ID           uint64  `gorm:"primaryKey" json:"id"`
+	UserID       uint64  `gorm:"not null;default:0;index" json:"user_id"`
+	Username     string  `gorm:"size:64;index" json:"username"`
+	Action       string  `gorm:"size:16;not null;index" json:"action"`
+	Method       string  `gorm:"size:8" json:"method"`
+	Path         string  `gorm:"size:512;index" json:"path"`
+	ModuleID     string  `gorm:"size:64" json:"module_id"`
+	ResourceType string  `gorm:"size:64" json:"resource_type"`
+	ResourceID   string  `gorm:"size:64" json:"resource_id"`
+	Status       int     `json:"status"`
+	IP           string  `gorm:"size:64" json:"ip"`
 	// RemoteAddr 是 TCP 对端地址（host 部分，manage-service#64 期望 2）：
 	// 与 IP（经可信代理裁决后的来源）并排留档——直连场景两者相同；经可信
 	// 代理时 IP 是转发链解析值、RemoteAddr 是最后一跳代理地址，来源可回溯

@@ -2,9 +2,14 @@ package dao
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -23,13 +28,76 @@ func (r *AuditRepository) Create(ctx context.Context, log *model.AuditLog) error
 	return r.db.WithContext(ctx).Create(log).Error
 }
 
-// CreateBatch 批量插入审计行；50 行/批（19 列≈950 参数）兼容 SQLite 999
-// 参数上限，同时把数据库往返次数降到 1/50。
-func (r *AuditRepository) CreateBatch(ctx context.Context, logs []*model.AuditLog) error {
-	if len(logs) == 0 {
+// AuditBatchSize leaves room for the generated key on SQLite with 999 bind parameters.
+const AuditBatchSize = 40
+
+// InsertOnce accepts one batch of logical audit events. The request ID may be
+// shared by different events, including both the HTTP and business actions.
+// On retry the first commit wins, including its original creation time.
+func (r *AuditRepository) InsertOnce(ctx context.Context, rows []model.AuditLog) error {
+	if len(rows) == 0 {
 		return nil
 	}
-	return r.db.WithContext(ctx).CreateInBatches(logs, 50).Error
+	if len(rows) > AuditBatchSize {
+		return errors.New("audit batch too large")
+	}
+	// GORM can fill in primary keys even if a later commit or acknowledgement
+	// fails. Never reuse IDs when retrying a partially acknowledged insert.
+	fresh := make([]model.AuditLog, len(rows))
+	keys := make([]string, 0, len(rows))
+	for i, row := range rows {
+		if row.WriteKey == nil || *row.WriteKey == "" {
+			return errors.New("audit write key missing")
+		}
+		row.ID = 0
+		fresh[i] = row
+		keys = append(keys, *row.WriteKey)
+	}
+	// Error and slow-query logs can interpolate the entire batch, including
+	// private details and retry keys. Limit this change to the writer session.
+	// The writer reports a bounded failure class and counts instead.
+	session := r.db.Session(&gorm.Session{Context: ctx, Logger: logger.Discard})
+	tx := session.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "write_key"}}, DoNothing: true,
+	}).Create(&fresh)
+	if tx.Error != nil {
+		return tx.Error
+	}
+	if tx.RowsAffected == int64(len(rows)) {
+		return nil
+	}
+	// Some engines count a no-op conflict as zero. Verify all keys instead
+	// of declaring a short insert successful or counting duplicates twice.
+	var n int64
+	if err := session.Model(&model.AuditLog{}).Where("write_key IN ?", keys).Count(&n).Error; err != nil {
+		return err
+	}
+	if n != int64(len(rows)) {
+		return errors.New("audit batch not fully confirmed")
+	}
+	return nil
+}
+
+// AuditRowError distinguishes data/constraint errors from connection and
+// timeout failures. Only the former warrant isolating bad records one by one.
+func AuditRowError(err error) bool {
+	var pg interface{ SQLState() string }
+	if errors.As(err, &pg) {
+		state := pg.SQLState()
+		return strings.HasPrefix(state, "22") || strings.HasPrefix(state, "23")
+	}
+	var sqlite interface{ Code() int }
+	if errors.As(err, &sqlite) {
+		return sqlite.Code()&255 == 19
+	} // SQLITE_CONSTRAINT
+	var my *mysql.MySQLError
+	if errors.As(err, &my) {
+		switch my.Number {
+		case 1048, 1062, 1264, 1292, 1366, 1406, 1452, 1644, 3819:
+			return true
+		}
+	}
+	return false
 }
 
 type AuditFilter struct {

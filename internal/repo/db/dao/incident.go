@@ -186,20 +186,35 @@ func (r *AlertRepository) IncidentEvents(ctx context.Context, project, id, befor
 	return rows, err
 }
 
-// Candidates are limited to the same concrete node. A coincidence in time
-// without a shared resource is not sufficient evidence of a relationship.
+// Select exactly one matching alert per open incident before applying a limit.
+// A late arrival may have a higher id and an earlier firing time. The id is only
+// a tie breaker. Keep the upper bound on the inner lookup: a newer event outside
+// this window must not hide an older matching event.
+const candidateMembers = `
+ SELECT b.id AS member
+ FROM alert_instances b JOIN incidents i ON i.id=b.incident_id AND i.project_id=b.project_id
+ WHERE b.project_id=? AND b.agent_id=? AND b.resource_id=? AND b.incident_id<>?
+ AND b.fired_at BETWEEN ? AND ? AND i.status='open'
+ AND NOT EXISTS (
+   SELECT 1 FROM alert_instances newer
+   WHERE newer.incident_id=b.incident_id AND newer.project_id=b.project_id
+     AND newer.agent_id=b.agent_id AND newer.resource_id=b.resource_id
+     AND newer.fired_at<=?
+     AND (newer.fired_at>b.fired_at OR (newer.fired_at=b.fired_at AND newer.id>b.id))
+ )
+ ORDER BY b.fired_at DESC, b.id DESC LIMIT ?`
+
 func (r *AlertRepository) Candidates(ctx context.Context, ref *model.AlertInstance) ([]model.AlertInstance, error) {
-	if ref.AgentID == 0 || ref.ResourceID == "" || ref.FiredAt.IsZero() {
+	if ref.IncidentID == 0 || ref.AgentID == 0 || ref.ResourceID == "" || ref.FiredAt.IsZero() {
 		return []model.AlertInstance{}, nil
 	}
+	low, high := ref.FiredAt.Add(-candidateWindow), ref.FiredAt.Add(candidateWindow)
 	var rows []model.AlertInstance
-	q := r.db.WithContext(ctx).Omit("DetailJSON", "EvidenceJSON").
-		Where("project_id = ? AND agent_id = ? AND resource_id = ? AND id <> ?", ref.ProjectID, ref.AgentID, ref.ResourceID, ref.ID).
-		Where("fired_at BETWEEN ? AND ?", ref.FiredAt.Add(-candidateWindow), ref.FiredAt.Add(candidateWindow))
-	if ref.IncidentID != 0 {
-		q = q.Where("incident_id <> ?", ref.IncidentID)
-	}
-	err := q.Order("fired_at DESC, id DESC").Limit(30).Find(&rows).Error
+	err := r.db.WithContext(ctx).Omit("DetailJSON", "EvidenceJSON").
+		Joins("JOIN ("+candidateMembers+") matches ON matches.member=alert_instances.id",
+			ref.ProjectID, ref.AgentID, ref.ResourceID, ref.IncidentID, low, high, high, 30).
+		Where("alert_instances.project_id=?", ref.ProjectID).
+		Order("alert_instances.fired_at DESC, alert_instances.id DESC").Find(&rows).Error
 	return rows, err
 }
 

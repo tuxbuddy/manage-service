@@ -722,6 +722,8 @@ type MetricConfig struct {
 	// 原始样本只保留该窗口，更早的数据读 metric_rollups（5m/1h 汇总）。
 	// 缺省 48；0 = 禁用分层（原始样本按 retention_hours 全量保留，rollup 照常生成）。
 	RawRetentionHours int `yaml:"raw_retention_hours"`
+	// PurgeRolledUpRaw 仅控制原始行提前清理。未配置时沿用 raw_retention_hours 的分层行为。
+	PurgeRolledUpRaw *bool `yaml:"-"`
 	// RollupIntervalSec rollup worker 的巡检周期（秒）；缺省 60，最小 30。
 	RollupIntervalSec int `yaml:"rollup_interval_sec"`
 }
@@ -743,7 +745,7 @@ type BPFTelemetryConfig struct {
 	// RetentionHours 直方图/事件保留小时数；0 表示不自动清理，缺省 720（30 天）。
 	RetentionHours int `yaml:"retention_hours"`
 	// MaxItemsPerPayload 单批直方图/事件条数上限；缺省 1000（与节点侧
-	// 批量分片对齐，超出部分截断并计数）。
+	// 批量分片对齐，超限整批拒收并计数）。
 	MaxItemsPerPayload int `yaml:"max_items_per_payload"`
 	// RollupEnabled 启用存储层降采样（issue #44）；缺省开启。关闭后只写
 	// 原始层，长窗口查询无 rollup 可用（退化为原始层查询）。
@@ -1275,6 +1277,10 @@ func Load() (*Config, error) {
 	}
 	if cfg.Nacos.Group == "" {
 		cfg.Nacos.Group = cfg.NNS.Group
+	}
+
+	if v, ok := config.GetBool("METRIC_PURGE_ROLLED_UP_RAW"); ok {
+		cfg.Metric.PurgeRolledUpRaw = &v
 	}
 
 	// OnetimeTokenOnly：AGENT_ONETIME_TOKEN_ONLY 显式指定优先；其次 YAML；

@@ -3,6 +3,8 @@ package audit
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"strconv"
 	"strings"
 	"time"
@@ -123,8 +125,12 @@ func (s *Service) buildLog(ctx context.Context, entry Entry) *model.AuditLog {
 		entry.Action = model.AuditActionWrite
 	}
 	actorType := resolveActorType(entry)
+	var id [16]byte
+	rand.Read(id[:])
+	key := hex.EncodeToString(id[:])
 	return &model.AuditLog{
-		UserID: entry.UserID, Username: entry.Username, Action: entry.Action,
+		WriteKey: &key,
+		UserID:   entry.UserID, Username: entry.Username, Action: entry.Action,
 		Method: entry.Method, Path: truncate(entry.Path, 500), ModuleID: entry.ModuleID,
 		ResourceType: entry.ResourceType, ResourceID: entry.ResourceID, Status: entry.Status,
 		IP: entry.IP, RemoteAddr: truncate(entry.RemoteAddr, 64),
@@ -139,20 +145,26 @@ func (s *Service) buildLog(ctx context.Context, entry Entry) *model.AuditLog {
 }
 
 func (s *Service) Record(ctx context.Context, entry Entry) {
-	_ = s.repo.Create(ctx, s.buildLog(ctx, entry))
+	writes.record(ctx, s.repo, []model.AuditLog{*s.buildLog(ctx, entry)})
 }
 
-// RecordBatch 批量落库（中间件异步队列 worker 使用）：一次 INSERT 多行，
-// 把高并发写审计的每行一次往返降为每批一次，避免供给突发时队列丢弃。
+// RecordBatch attempts each bounded batch before returning. Retry delays never
+// block the caller and each retry uses the original timestamps and identities.
 func (s *Service) RecordBatch(ctx context.Context, entries []Entry) {
-	if len(entries) == 0 {
-		return
+	for len(entries) > 0 {
+		n := min(len(entries), dao.AuditBatchSize)
+		logs := make([]model.AuditLog, n)
+		for i, entry := range entries[:n] {
+			logs[i] = *s.buildLog(ctx, entry)
+		}
+		writes.record(ctx, s.repo, logs)
+		entries = entries[n:]
 	}
-	logs := make([]*model.AuditLog, 0, len(entries))
-	for _, entry := range entries {
-		logs = append(logs, s.buildLog(ctx, entry))
-	}
-	_ = s.repo.CreateBatch(ctx, logs)
+}
+
+// Enqueue snapshots the HTTP audit before the request context is released.
+func (s *Service) Enqueue(ctx context.Context, entry Entry) {
+	writes.enqueue(queuedAudit{repo: s.repo, row: *s.buildLog(ctx, entry)})
 }
 
 // RunRetention 每小时分批清理超过保留窗口的审计日志。审计表只增不减，

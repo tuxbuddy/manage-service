@@ -99,10 +99,51 @@ func goRoot(t *testing.T) string {
 	}
 	// 本测试位于 internal/app/repository，向上 3 级即仓库根。
 	root := filepath.Clean(filepath.Join(wd, "..", "..", ".."))
-	if !strings.HasSuffix(filepath.ToSlash(root), "manage-service") {
-		t.Fatalf("unexpected repo root: %s", root)
+	if !isServiceRoot(root) {
+		t.Fatalf("unexpected module at repo root: %s", root)
 	}
 	return root
+}
+
+// A worktree, extracted bundle or CI checkout can use an arbitrary directory
+// name. Check the module owning the source before applying the allowlist.
+func isServiceRoot(root string) bool {
+	raw, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return false
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		text, _, _ := strings.Cut(line, "//")
+		parts := strings.Fields(text)
+		if len(parts) != 0 && parts[0] == "module" {
+			return len(parts) == 2 && (parts[1] == modulePath || parts[1] == `"`+modulePath+`"`)
+		}
+	}
+	return false
+}
+
+func TestBoundaryRootFollowsModule(t *testing.T) {
+	root := t.TempDir()
+	if isServiceRoot(root) {
+		t.Fatal("missing go.mod")
+	}
+	for _, tc := range []struct {
+		content string
+		want    bool
+	}{
+		{"module " + modulePath + "\n\ngo 1.27\n", true},
+		{"// comment\n\nmodule\t\"" + modulePath + "\" // local\n", true},
+		{"module example.com/manage-service\n", false},
+		{"module " + modulePath + "-extra\n", false},
+		{"// module " + modulePath + "\n", false},
+	} {
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(tc.content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if isServiceRoot(root) != tc.want {
+			t.Fatalf("unexpected root decision for %q", tc.content)
+		}
+	}
 }
 
 // TestDomainDoesNotImportTransport 规则 1：领域不依赖传输/生成/入口层。

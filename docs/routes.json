@@ -1,17 +1,17 @@
 {
   "summary": {
-    "total": 417,
+    "total": 419,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "parity": 355
+      "parity": 357
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "manual": 355
+      "manual": 357
     },
     "by_domain": {
       "agent": 12,
@@ -36,7 +36,7 @@
       "events": 7,
       "favorite": 4,
       "health": 3,
-      "incidents": 11,
+      "incidents": 12,
       "infra": 6,
       "ingress": 11,
       "instance": 30,
@@ -59,7 +59,7 @@
       "storage_node_access": 3,
       "task_query": 3,
       "terminal": 7,
-      "verification": 6,
+      "verification": 7,
       "vuln": 7
     },
     "by_auth": {
@@ -70,11 +70,11 @@
       "node-token": 6,
       "public": 24,
       "service-account": 1,
-      "user": 359
+      "user": 361
     },
     "by_risk": {
       "admin": 40,
-      "read": 201,
+      "read": 203,
       "write": 176
     }
   },
@@ -1230,7 +1230,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.alertDutyAction.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.adoptAlertIncident"
     },
     {
       "method": "GET",
@@ -1243,7 +1243,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.alertDutyAction.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.investigateAlert"
     },
     {
       "method": "POST",
@@ -2309,7 +2309,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlertDeliveries"
     },
     {
       "method": "GET",
@@ -2322,7 +2322,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getDutyPolicy"
     },
     {
       "method": "PUT",
@@ -2335,7 +2335,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateDutyPolicy"
     },
     {
       "method": "GET",
@@ -2374,7 +2374,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createAlertSilence"
     },
     {
       "method": "DELETE",
@@ -2387,7 +2387,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.cancelAlertSilence"
     },
     {
       "method": "GET",
@@ -2755,6 +2755,19 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/projects/:project_id/event-delivery-receipts",
+      "domain": "incidents",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listEventReceipts"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/projects/:project_id/incidents",
       "domain": "incidents",
       "source": "parity",
@@ -2777,7 +2790,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getIncident"
     },
     {
       "method": "POST",
@@ -2790,7 +2803,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.applyIncidentAction"
     },
     {
       "method": "GET",
@@ -3349,7 +3362,7 @@
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectTelemetryStatus"
     },
     {
       "method": "GET",
@@ -3402,6 +3415,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createVerificationTask"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/verification-tasks/:task_id/sample-comparison",
+      "domain": "verification",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.compareVerificationSamples"
     },
     {
       "method": "GET",

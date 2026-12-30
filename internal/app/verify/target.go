@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -98,5 +99,9 @@ func (s *Service) endPending(ctx context.Context, row *model.VerificationTask, s
 		ev.Metrics[i].Reason = reason
 	}
 	bindEvidence(&ev, selectors)
-	return s.tasks.EndPending(ctx, row, ev.EvidenceID, marshalJSON(ev), reason, now)
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeInternalError, "encode pending verification evidence", err)
+	}
+	return s.tasks.EndPending(ctx, row, ev.EvidenceID, string(raw), reason, now)
 }

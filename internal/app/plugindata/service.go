@@ -147,7 +147,7 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, 
 		return 0, nil
 	}
 	if len(payload.Metrics) > maxMetricsPerPayload {
-		payload.Metrics = payload.Metrics[:maxMetricsPerPayload]
+		return 0, apperrors.PayloadTooLarge("plugin batch exceeds the metric limit")
 	}
 	now := time.Now().UTC()
 	rows := make([]*model.InstancePluginData, 0, len(payload.Metrics))
@@ -196,6 +196,14 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, 
 		}
 	}
 	if err := s.insertRows(ctx, rows); err != nil {
+		// Only the raw batch has not committed. Never request a replay
+		// after a later metric projection or typed handler fails.
+		if errors.Is(err, dao.ErrIncompleteBatchRolledBack) {
+			return 0, apperrors.RefusedIngest("incomplete plugin batch rolled back; retry later", err)
+		}
+		if errors.Is(err, dao.ErrTelemetryNotWritten) {
+			return 0, apperrors.RefusedIngest("sqlite busy: plugin batch not accepted; retry later", err)
+		}
 		return 0, apperrors.Wrap(apperrors.CodeDBError, "insert plugin data failed", err)
 	}
 	if len(samples) > 0 {

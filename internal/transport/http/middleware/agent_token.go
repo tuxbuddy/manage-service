@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -37,9 +38,40 @@ const limiterIdleTTL = 10 * time.Minute
 // 仍满则新 key 暂时被拒（安全方向，防哈希碰撞式内存打爆）。
 const limiterMaxEntries = 1 << 16
 
-// newKeyedTokenBucket 构造按 key 隔离的令牌桶管理器（rps = 1/interval，
-// burst = burst）。
-func newKeyedTokenBucket(interval time.Duration, burst int) *ratelimit.KeyedLimiter {
+// keyedTokenBucket retains a stable address. Test resets can overlap with
+// in-flight HTTP workers. Retire the old table only once every reader has
+// finished, so Close never races an Allow, even between SDK subtests.
+type keyedTokenBucket struct {
+	mu       sync.RWMutex
+	table    *ratelimit.KeyedLimiter
+	interval time.Duration
+	burst    int
+}
+
+func newKeyedTokenBucket(interval time.Duration, burst int) *keyedTokenBucket {
+	return &keyedTokenBucket{
+		table:    newLimiterTable(interval, burst),
+		interval: interval,
+		burst:    burst,
+	}
+}
+
+func (b *keyedTokenBucket) Allow(key string) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.table.Allow(key)
+}
+
+func (b *keyedTokenBucket) resetForTest() {
+	fresh := newLimiterTable(b.interval, b.burst)
+	b.mu.Lock()
+	old := b.table
+	b.table = fresh
+	b.mu.Unlock()
+	_ = old.Close(context.Background())
+}
+
+func newLimiterTable(interval time.Duration, burst int) *ratelimit.KeyedLimiter {
 	rps := 1.0 / interval.Seconds()
 	return ratelimit.NewKeyedLimiterByFunc[string](
 		func(string) ratelimit.Limiter { return ratelimit.NewTokenBucketFloat(rps, burst) },
@@ -58,8 +90,7 @@ func allowSharedRegister(clientIP string) bool {
 
 // resetSharedRegisterLimitersForTest 重置共享注册限流器（测试隔离）。
 func resetSharedRegisterLimitersForTest() {
-	_ = sharedRegisterLimiters.Close(context.Background())
-	sharedRegisterLimiters = newKeyedTokenBucket(sharedRegisterInterval, sharedRegisterBurst)
+	sharedRegisterLimiters.resetForTest()
 }
 
 // agent 接入端点（注册之外）的限流参数（issue #34，按 agent 维度）：
@@ -109,14 +140,12 @@ func allowAgentEndpoint(key string) bool {
 
 // resetAgentEndpointLimitersForTest 重置接入端点限流器（测试隔离）。
 func resetAgentEndpointLimitersForTest() {
-	_ = agentEndpointLimiters.Close(context.Background())
-	agentEndpointLimiters = newKeyedTokenBucket(agentEndpointInterval, agentEndpointBurst)
+	agentEndpointLimiters.resetForTest()
 }
 
 // resetTerminalEndpointLimitersForTest 重置终端端点限流器（测试隔离）。
 func resetTerminalEndpointLimitersForTest() {
-	_ = terminalEndpointLimiters.Close(context.Background())
-	terminalEndpointLimiters = newKeyedTokenBucket(terminalEndpointInterval, terminalEndpointBurst)
+	terminalEndpointLimiters.resetForTest()
 }
 
 // agentRateKey 返回接入端点的限流计量键：路径带 agent_id 时按 agent 维度，

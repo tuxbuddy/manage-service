@@ -22,7 +22,10 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
-const maxBatch = 5000
+// v0.5.0 和 v0.6.0 Agent 会把失败批次与新样本合并重传，最多保留
+// 10,000 条。服务端上限若更小，断网积压越过上限后就无法自行恢复。
+// HTTP 请求体和内存预算仍单独生效，关系库写入继续分小批执行。
+const maxBatch = 10_000
 
 // ===== issue #69：指标读并发闸 =====
 
@@ -109,6 +112,19 @@ type Sample struct {
 
 // Ingest 由 agent 上报；ts 缺省为服务端当前时间。
 func (s *Service) Ingest(ctx context.Context, agentID uint64, samples []Sample) error {
+	_, err := s.IngestWithResult(ctx, agentID, samples)
+	return err
+}
+
+func (s *Service) IngestWithResult(ctx context.Context, agentID uint64, samples []Sample) (IngestResult, error) {
+	var result IngestResult
+	if err := s.ingest(ctx, agentID, samples, &result); err != nil {
+		return IngestResult{}, err
+	}
+	return result, nil
+}
+
+func (s *Service) ingest(ctx context.Context, agentID uint64, samples []Sample, result *IngestResult) error {
 	state, err := metricCache.loadAgentState(ctx, s.agents, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -127,10 +143,12 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, samples []Sample) 
 	}
 	now := time.Now().UTC()
 	rows := make([]*model.MetricSample, 0, len(samples))
-	for _, sample := range samples {
+	for i, sample := range samples {
 		name := strings.TrimSpace(sample.Metric)
 		if name == "" || len(name) > 64 {
-			continue
+			// A positive receipt covers every sample, including retries. Reject
+			// mixed packets before inserting a prefix into any storage backend.
+			return apperrors.BadRequest(fmt.Sprintf("samples[%d].metric must contain 1 to 64 bytes after trimming", i))
 		}
 		ts := now
 		if sample.TS > 0 {
@@ -141,13 +159,19 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, samples []Sample) 
 			}
 		}
 		rows = append(rows, &model.MetricSample{
-			AgentID: agentID, Metric: name, Value: sample.Value, Tags: encodeTags(sample.Tags), TS: ts,
+			// The receipt transaction inserts private copies. BeforeCreate on
+			// those copies cannot fill the epoch used by the latest-value cache.
+			AgentID: agentID, Metric: name, Value: sample.Value, Tags: encodeTags(sample.Tags), TS: ts, TSUnix: ts.Unix(),
 		})
 	}
-	if len(rows) == 0 {
-		return apperrors.BadRequest("no valid samples")
+	err = s.insertBatch(ctx, samples, rows, now, result)
+	if errors.Is(err, dao.ErrIncompleteBatchRolledBack) {
+		return apperrors.RefusedIngest("incomplete metric batch rolled back; retry later", err)
 	}
-	return s.InsertSamples(ctx, rows)
+	if errors.Is(err, dao.ErrTelemetryNotWritten) {
+		return apperrors.RefusedIngest("sqlite busy: metric batch not accepted; retry later", err)
+	}
+	return err
 }
 
 // InsertSamples 按指标面**选层**写入样本：ClickHouse 启用时只写镜像面，
@@ -161,16 +185,14 @@ func (s *Service) InsertSamples(ctx context.Context, rows []*model.MetricSample)
 		if err := s.ch.Insert(ctx, rows); err != nil {
 			return apperrors.Wrap(apperrors.CodeDBError, "insert metrics failed", err)
 		}
-	} else if err := s.metrics.Insert(ctx, rows); err != nil {
+	} else if err := s.metrics.InsertWithLatest(ctx, rows); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "insert metrics failed", err)
 	}
-	if s.ch == nil {
-		// 轻量分层：关系库路径顺手维护每节点×指标最新值缓存（O(series) 点查
-		// 供 KPI/最新值卡），失败不阻断上报。
-		if err := s.updateLatest(ctx, rows); err != nil {
-			logx.Warn("update metric latest failed", "error", err)
-		}
-	}
+	s.afterInsert(ctx, rows)
+	return nil
+}
+
+func (s *Service) afterInsert(ctx context.Context, rows []*model.MetricSample) {
 	// 上报成功后登记指标名维度（issue #68）：/metrics/names 从此只读
 	// metric_catalog，不再全表扫采样表。指标名极少新增，EnsureCatalog 先查
 	// 后插（稳态批次仅一次索引读、零写放大）；失败只告警不阻断上报——
@@ -178,7 +200,6 @@ func (s *Service) InsertSamples(ctx context.Context, rows []*model.MetricSample)
 	if err := s.registerCatalog(ctx, rows); err != nil {
 		logx.Warn("ensure metric catalog failed", "error", err)
 	}
-	return nil
 }
 
 // registerCatalog 按样本行所属节点反查项目并登记指标名维度（issue #68）。
@@ -228,11 +249,12 @@ func (s *Service) authorizeQuery(ctx context.Context, operator *model.User, q Qu
 		return err
 	}
 	if q.AgentID > 0 {
-		agent, err := s.agents.GetByID(ctx, q.AgentID)
+		// 查询权限实时核对项目归属，不能复用上报侧的短期缓存。
+		projectID, err := s.agents.ProjectIDByID(ctx, q.AgentID)
 		if err != nil {
 			return apperrors.NotFound("agent not found")
 		}
-		if agent.ProjectID != q.ProjectID {
+		if projectID != q.ProjectID {
 			return apperrors.BadRequest("agent does not belong to the project")
 		}
 	}
@@ -430,41 +452,6 @@ func (s *Service) Latest(ctx context.Context, operator *model.User, agentID uint
 		return rows, nil
 	}
 	return s.metrics.Latest(ctx, agentID)
-}
-
-// updateLatest 维护每节点×指标最新值缓存（关系库路径，Ingest 顺手写）。
-func (s *Service) updateLatest(ctx context.Context, rows []*model.MetricSample) error {
-	// 按缓存表唯一键去重。同一批可能包含多个节点，迟到的样本仍保留在原始表。
-	type series struct {
-		agent uint64
-		name  string
-	}
-	seen := make(map[series]*model.MetricLatest, len(rows))
-	latest := make([]*model.MetricLatest, 0, len(rows))
-	now := time.Now().UTC()
-	for _, row := range rows {
-		key := series{row.AgentID, row.Metric}
-		if prev := seen[key]; prev != nil {
-			if row.TSUnix > prev.TS {
-				prev.Value, prev.TS = row.Value, row.TSUnix
-			}
-			continue
-		}
-		item := &model.MetricLatest{
-			AgentID: row.AgentID, Metric: row.Metric,
-			Value: row.Value, TS: row.TSUnix, UpdatedAt: now,
-		}
-		seen[key] = item
-		latest = append(latest, item)
-	}
-	// 指标和插件并发上报时，按一致顺序获取唯一索引上的行锁。
-	sort.Slice(latest, func(i, j int) bool {
-		if latest[i].AgentID != latest[j].AgentID {
-			return latest[i].AgentID < latest[j].AgentID
-		}
-		return latest[i].Metric < latest[j].Metric
-	})
-	return s.metrics.LatestUpsert(ctx, latest)
 }
 
 // projectAgentIDs 返回项目内节点 ID；agentID>0 时直接返回该节点（归属已由
@@ -665,21 +652,32 @@ type retentionPlan struct {
 	waiting         []int
 }
 
+// The optional override controls only early deletion. Reading and repairing
+// historical rollups must keep working when raw rows are retained for longer.
+func rawPurgeEnabled() bool {
+	return conf.GlobalConfig == nil || conf.GlobalConfig.Metric.PurgeRolledUpRaw == nil || *conf.GlobalConfig.Metric.PurgeRolledUpRaw
+}
+
 // A recent 5m cursor says nothing about the hourly worker. Missing or
 // unreadable progress on either layer permits only the full retention TTL.
 func (s *Service) retentionPlan(ctx context.Context, now time.Time, hours int) retentionPlan {
+	if hours <= 0 || s.ch != nil {
+		return retentionPlan{}
+	}
 	hard := now.Add(-time.Duration(hours) * time.Hour)
 	plan := retentionPlan{cutoff: hard, hard: hard, fiveMinuteStart: now.Add(-time.Duration(rollup5mRetentionHours) * time.Hour)}
 	raw := rawRetentionSeconds()
 	target := now.Add(-time.Duration(raw) * time.Second)
-	if raw <= 0 || !target.After(hard) {
+	if !rawPurgeEnabled() || raw <= 0 || !target.After(hard) {
 		return plan
 	}
 	plan.cutoff = target
 	for _, step := range rollupStepsArr {
 		state, err := s.metrics.RollupStateGet(ctx, step)
 		boundary := hard
-		if err == nil && state != nil && state.LastBucket > 0 {
+		// An unaligned cursor or a bucket that has not closed cannot prove coverage.
+		if err == nil && state != nil && state.LastBucket > 0 &&
+			state.LastBucket%int64(step) == 0 && state.LastBucket <= now.Unix()-int64(step) {
 			boundary = time.Unix(state.LastBucket, 0).UTC()
 		}
 		if boundary.Before(target) {
@@ -696,6 +694,9 @@ func (s *Service) retentionPlan(ctx context.Context, now time.Time, hours int) r
 // Do not advance either cursor or change the semantics of manual deletion.
 // A failed repair leaves raw samples available for the next attempt.
 func (s *Service) purgeScheduled(ctx context.Context, plan retentionPlan) (int64, error) {
+	if plan.cutoff.IsZero() || s.ch != nil {
+		return 0, nil
+	}
 	if !plan.cutoff.After(plan.hard) {
 		return s.PurgeBefore(ctx, plan.cutoff)
 	}
@@ -741,6 +742,7 @@ func encodeTags(tags map[string]string) string {
 		}
 		parts = append(parts, key+"="+strings.ReplaceAll(value, ",", "%2C"))
 	}
+	sort.Strings(parts)
 	return strings.Join(parts, ",")
 }
 

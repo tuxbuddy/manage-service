@@ -78,10 +78,8 @@ func allowServiceAccountIP(clientIP string) bool {
 // ResetServiceAccountLimitersForTest 清空服务账号限流器（测试隔离用：
 // 进程内限流器表跨用例残留会让同一 key/ID 的配额被上一个用例耗掉）。
 func ResetServiceAccountLimitersForTest() {
-	_ = serviceAccountLimiters.Close(context.Background())
-	serviceAccountLimiters = newKeyedTokenBucket(saKeyInterval, saKeyBurst)
-	_ = serviceAccountIPLimiters.Close(context.Background())
-	serviceAccountIPLimiters = newKeyedTokenBucket(saIPInterval, saIPBurst)
+	serviceAccountLimiters.resetForTest()
+	serviceAccountIPLimiters.resetForTest()
 }
 
 // authenticateServiceAccount 校验 X-API-Key 并装载服务账号主体。

@@ -12,6 +12,7 @@ package event
 
 import (
 	"context"
+	"fmt"
 	"math/rand"
 	"sync"
 	"time"
@@ -54,16 +55,16 @@ type Watcher struct {
 	agentSeq  map[uint64]uint64
 	// watermarks 各任务表的增量水位（time.Time 零值 = 未播种）。
 	taskWatermark time.Time
+	repair        terminalRepair
 	// emitted 任务终态去重（进程内有界集合，issue #101）：(event_id)
 	// 已发过不再发；超过 emittedMaxEntries 后按 FIFO 淘汰最旧条目。
 	// event_id 本身是内容哈希——跨重启由投递表唯一索引兜底，本集合只
-	// 服务「15 秒水位窗口内的重复扫描」这一短期去重，FIFO 淘汰不会造成
-	// 重复事件（窗口内的条目远小于上限）。
+	// 服务本副本的短期去重。超出容量时补查投递表，不重复回放历史 SSE。
 	emitted emittedSet
 }
 
 // emittedMaxEntries 去重集合上限（issue #101：此前只增不减，随进程寿命
-// 无界增长）。10000 ≫ 单轮扫描上限 500×4 表，去重语义不受影响。
+// 无界增长）。投递行仍由数据库唯一键去重。
 const emittedMaxEntries = 10000
 
 // emittedSet 有上界的去重集合：map 判重 + FIFO 顺序淘汰最旧条目。
@@ -137,8 +138,12 @@ func (w *Watcher) RunAgentWatch(ctx context.Context) {
 //
 // 间隔加抖动（issue #101）：固定间隔会让各副本/各巡检器在同一时刻一起
 // 打出四条「水位增量」查询（对齐成突发的对照组实测会把写锁排队放大），
-// ±20% 抖动把多副本的扫描在时间轴上摊开。
+// ±10% 抖动把多副本的扫描在时间轴上摊开。
 func (w *Watcher) RunTaskWatch(ctx context.Context) {
+	// Establish the boot boundary before the first jittered wait.
+	if w.taskWatermark.IsZero() {
+		w.taskWatermark = time.Now().UTC()
+	}
 	interval := w.cfg.TaskInterval
 	jitter := interval / 5
 	for {
@@ -170,6 +175,12 @@ func (w *Watcher) RunTaskWatch(ctx context.Context) {
 //   - 若 CAS 失败且持久化状态已被推进到更晚（含 ABA），采纳当前状态、不发
 //     陈旧事件，杜绝旧快照把状态"复活"。
 func (w *Watcher) RunAgentOnce(ctx context.Context) error {
+	err := w.scanPresence(ctx)
+	localWatches.finish(false, err)
+	return err
+}
+
+func (w *Watcher) scanPresence(ctx context.Context) error {
 	repo := dao.NewEventRepository()
 	// 先读状态版本，再取心跳。避免把旧心跳与另一副本刚提交的新版本拼在一起。
 	states, err := repo.ListPresenceStates(ctx)
@@ -183,14 +194,15 @@ func (w *Watcher) RunAgentOnce(ctx context.Context) error {
 	now := time.Now()
 	seen := make(map[uint64]bool, len(agents))
 
-	emit := func(a dao.AgentPresence, online bool, seq uint64) {
+	scan := &subscriptionScan{bus: w.bus}
+	transition := func(a dao.AgentPresence, online bool, seq uint64) Event {
 		eventType := TypeAgentOffline
 		state := "offline"
 		if online {
 			eventType = TypeAgentOnline
 			state = "online"
 		}
-		w.bus.Publish(Event{
+		return Event{
 			ID:        ContentEventID(eventType, "agent:"+itoa(a.ID), state, seq),
 			Type:      eventType,
 			ProjectID: a.ProjectID,
@@ -200,7 +212,7 @@ func (w *Watcher) RunAgentOnce(ctx context.Context) error {
 				"hostname":  a.Hostname,
 				"last_seen": a.LastSeenAt.UTC().Format(time.RFC3339),
 			},
-		})
+		}
 	}
 
 	for _, a := range agents {
@@ -222,21 +234,31 @@ func (w *Watcher) RunAgentOnce(ctx context.Context) error {
 			// 持久化状态已等于当前状态：若本副本此前观察到不同状态且持久化
 			// 序号已由其他副本推进，则补发同一确定性事件（供本地 SSE）。
 			if prev, has := w.agentPrev[a.ID]; has && prev != online && st.Seq > w.agentSeq[a.ID] {
-				emit(a, online, st.Seq)
+				scan.notify([]Event{transition(a, online, st.Seq)}, false)
 			}
 			w.agentPrev[a.ID] = online
 			w.agentSeq[a.ID] = st.Seq
 			continue
 		}
-		seq, curOnline, applied, err := repo.RecordPresenceTransition(
-			ctx, a, st.Online, st.Seq, online, now)
+		// Read the current scan's filters before trying to advance the durable
+		// sequence. No notifications are sent from the transaction.
+		if err := scan.load(ctx, repo); err != nil {
+			return err
+		}
+		var wake bool
+		seq, curOnline, applied, err := repo.RecordPresenceWithDelivery(
+			ctx, a, st.Online, st.Seq, online, now, func(tx *dao.EventRepository, next uint64) error {
+				var err error
+				wake, err = scan.save(ctx, tx, []Event{transition(a, online, next)})
+				return err
+			})
 		if err != nil {
 			return err
 		}
 		if applied || (curOnline == online && seq == st.Seq+1) {
 			// applied：本副本完成迁移；否则为其他副本刚完成同一次迁移
 			// （seq 恰好 +1 且目标状态一致），两副本生成同一 event_id。
-			emit(a, online, seq)
+			scan.notify([]Event{transition(a, online, seq)}, wake)
 			w.agentPrev[a.ID] = online
 			w.agentSeq[a.ID] = seq
 			continue
@@ -261,84 +283,41 @@ func (w *Watcher) RunAgentOnce(ctx context.Context) error {
 // 水位必须与写入侧同为 UTC——四张表的终态写入方（command/ops/diagnosis/
 // repository）全部 time.Now().UTC()。
 func (w *Watcher) RunTaskOnce(ctx context.Context) error {
+	seeded := !w.taskWatermark.IsZero()
+	err := w.scanTerminals(ctx)
+	if seeded {
+		localWatches.finish(true, err)
+	}
+	return err
+}
+
+func (w *Watcher) scanTerminals(ctx context.Context) error {
 	repo := dao.NewEventRepository()
 	// 首轮播种水位：不重放启动前已终态的历史任务。
 	if w.taskWatermark.IsZero() {
 		w.taskWatermark = time.Now().UTC()
 		return nil
 	}
-	since := w.taskWatermark
-	// 水位推进到本轮扫描起点（UTC）：扫描窗口内完成的行下一轮必然再次
-	// 命中，由 emitted 集合去重——比「推进到扫到的最大行时间」少两类坑：
-	// SQLite 墙钟字符串比较的跨时区错位、SELECT 与推进之间的完成竞态。
 	scanStart := time.Now().UTC()
-
-	emit := func(eventType string, key string, row dao.TerminalRow, extra map[string]any) {
-		id := ContentEventID(eventType, key, row.Status)
-		if !w.emitted.add(id) {
-			return
+	if scanStart.Before(w.taskWatermark) {
+		return fmt.Errorf("task watch clock moved backwards")
+	}
+	floor := w.repair.before(w.taskWatermark)
+	window := dao.TerminalWindow{Since: floor, Through: scanStart}
+	scan := &subscriptionScan{bus: w.bus}
+	sources := []terminalSource{
+		{repo.ListTerminalCommandActions, TypeTerminalCommand, "action", "action_id"},
+		{repo.ListTerminalOpsTasks, TypeTerminalOps, "ops", "task_id"},
+		{repo.ListTerminalDiagnosisTasks, TypeTerminalDiagnosis, "diagnosis", "task_id"},
+		{repo.ListTerminalRepositoryTasks, TypeTerminalRepository, "repository", "task_id"},
+	}
+	for _, source := range sources {
+		if err := w.drain(ctx, repo, scan, source, window); err != nil {
+			return err
 		}
-		data := map[string]any{
-			"status":     row.Status,
-			"project_id": row.ProjectID,
-		}
-		if row.AgentID != 0 {
-			data["agent_id"] = row.AgentID
-		}
-		if row.Hostname != "" {
-			data["hostname"] = row.Hostname
-		}
-		if row.Title != "" {
-			data["title"] = row.Title
-		}
-		if row.Type != "" {
-			data["task_type"] = row.Type
-		}
-		for k, v := range extra {
-			data[k] = v
-		}
-		w.bus.Publish(Event{
-			ID: id, Type: eventType, ProjectID: row.ProjectID,
-			Time: row.ChangedAt.UTC(), Data: data,
-		})
-	}
-
-	cmdRows, err := repo.ListTerminalCommandActions(ctx, since)
-	if err != nil {
-		return err
-	}
-	for _, row := range cmdRows {
-		// 同 batch 多节点各一条 action：按 action 维度成事件（key=action id），
-		// batch 维度聚合留给订阅方（事件里带 batch_id）。
-		emit(TypeTerminalCommand, "action:"+itoa(row.ID), row, map[string]any{
-			"action_id": row.ID, "batch_id": row.Ref, "attempt": row.Attempt,
-		})
-	}
-	opsRows, err := repo.ListTerminalOpsTasks(ctx, since)
-	if err != nil {
-		return err
-	}
-	for _, row := range opsRows {
-		emit(TypeTerminalOps, "ops:"+itoa(row.ID), row, map[string]any{"task_id": row.ID})
-	}
-	diagRows, err := repo.ListTerminalDiagnosisTasks(ctx, since)
-	if err != nil {
-		return err
-	}
-	for _, row := range diagRows {
-		emit(TypeTerminalDiagnosis, "diagnosis:"+itoa(row.ID), row,
-			map[string]any{"task_id": row.ID})
-	}
-	repoRows, err := repo.ListTerminalRepositoryTasks(ctx, since)
-	if err != nil {
-		return err
-	}
-	for _, row := range repoRows {
-		emit(TypeTerminalRepository, "repository:"+itoa(row.ID), row,
-			map[string]any{"task_id": row.ID})
 	}
 	w.taskWatermark = scanStart
-	return nil
+	return w.repairPage(ctx, repo, scan, sources, floor, scanStart)
 }
 
 // itoa uint64 → 十进制字符串（避免 fmt 依赖面）。

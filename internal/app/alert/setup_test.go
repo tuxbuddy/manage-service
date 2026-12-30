@@ -186,7 +186,7 @@ func insertHistogramSample(t *testing.T, ctx context.Context, agentID uint64, ki
 	row := &model.BPFHistogramSample{
 		EventID: kind + "-" + observedAt.Format("150405.000000000"),
 		AgentID: agentID, ResourceID: "uuid-alert-1",
-		Kind: kind, Unit: "usec", TotalCount: 10,
+		Kind: kind, Unit: "usec", TotalCount: 10, BucketCount: 2,
 		Quality: model.BPFQualityValid, ObservedAt: observedAt, IngestedAt: observedAt,
 	}
 	inserted, err := repo.InsertHistogramSample(ctx, row)
@@ -198,7 +198,7 @@ func insertHistogramSample(t *testing.T, ctx context.Context, agentID uint64, ki
 	}
 	buckets := []*model.BPFHistogramBucket{
 		{SampleID: row.ID, AgentID: agentID, ResourceID: "uuid-alert-1", Kind: kind,
-			LE: 1000, Count: 5, ObservedAt: observedAt, IngestedAt: observedAt},
+			LE: min(1000, leHigh/2), Count: 5, ObservedAt: observedAt, IngestedAt: observedAt},
 		{SampleID: row.ID, AgentID: agentID, ResourceID: "uuid-alert-1", Kind: kind,
 			LE: leHigh, Count: 10, ObservedAt: observedAt, IngestedAt: observedAt},
 	}

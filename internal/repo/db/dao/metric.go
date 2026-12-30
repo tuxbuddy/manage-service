@@ -31,7 +31,7 @@ func NewMetricRepository() *MetricRepository {
 }
 
 func (r *MetricRepository) Insert(ctx context.Context, samples []*model.MetricSample) error {
-	return insertTelemetry(ctx, r.db, samples)
+	return insertTelemetry(ctx, r.db, samples, metricPart, nil)
 }
 
 // Query 按项目/节点/指标/时间窗口查询原始采样点。
@@ -472,7 +472,9 @@ func (r *MetricRepository) RollupPurgeBefore(ctx context.Context, stepSec int, c
 func (r *MetricRepository) LatestFromTable(ctx context.Context, agentID uint64,
 ) ([]*model.MetricSample, error) {
 	var rows []*model.MetricLatest
-	if err := r.db.WithContext(ctx).Where("agent_id = ?", agentID).
+	// An older receipt writer could leave an epoch of zero. Do not show
+	// an unverifiable value after its raw observation has already expired.
+	if err := r.db.WithContext(ctx).Where("agent_id = ? AND ts > 0", agentID).
 		Order("metric ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}

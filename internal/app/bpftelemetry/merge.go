@@ -1,8 +1,12 @@
 package bpftelemetry
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"sort"
+
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // merge.go 直方图跨节点合并口径（issue #45 / #46）。
@@ -111,92 +115,66 @@ func mergeSampleCDFs(samples []*sampleCDF) (map[float64]uint64, []float64, error
 	return merged, union, nil
 }
 
-// rollupCDF 是一个节点在一个 kind 上的 rollup 累计分布（跨时间桶聚合后）。
-type rollupCDF struct {
-	AgentID uint64
-	Kind    string
-	les     []float64
-	counts  []uint64 // 与 les 对应：该 le 上的聚合计数
-	ended   []uint64 // 与 les 对应：在该 le 处终止的批次总量之和
-	total   uint64   // 总量行（LE = RollupTotalLE）之和
-}
-
-// newRollupCDF 由 rollup 行构造节点级累计分布。
-func newRollupCDF(agentID uint64, kind string) *rollupCDF {
-	return &rollupCDF{AgentID: agentID, Kind: kind}
-}
-
-// add 累加一行 rollup（le 升序维护）。
-func (r *rollupCDF) add(le float64, count, terminated uint64) {
-	idx := sort.SearchFloat64s(r.les, le)
-	if idx < len(r.les) && r.les[idx] == le {
-		r.counts[idx] += count
-		r.ended[idx] += terminated
-		return
+// cumulativePoints converts disjoint bin frequencies to one cumulative
+// distribution. Each observation must contribute to exactly one bin.
+func cumulativePoints(freq map[float64]uint64) []BucketPoint {
+	points := make([]BucketPoint, 0, len(freq))
+	for le, n := range freq {
+		points = append(points, BucketPoint{LE: le, Count: n})
 	}
-	r.les = append(r.les, 0)
-	r.counts = append(r.counts, 0)
-	r.ended = append(r.ended, 0)
-	copy(r.les[idx+1:], r.les[idx:])
-	copy(r.counts[idx+1:], r.counts[idx:])
-	copy(r.ended[idx+1:], r.ended[idx:])
-	r.les[idx] = le
-	r.counts[idx] = count
-	r.ended[idx] = terminated
+	sort.Slice(points, func(i, j int) bool { return points[i].LE < points[j].LE })
+	for i := 1; i < len(points); i++ {
+		points[i].Count += points[i-1].Count
+	}
+	return points
 }
 
-// mergeRollupCDFs 把各节点的 rollup 累计分布合并到共同的 le 集合上。
-//
-// 口径（节点级结转 + 终止总量修正）：
-//
-//		merged(L) = count(L) + Σ_{M < L} terminated(M)
-//
-//	  - count(L)：在 le=L 处发过桶的批次的累计计数之和；
-//	  - terminated(M)：在 le=M 处终止（最大桶为 M）的批次的总量之和——这些批次
-//	    在更大 le 上的累计计数等于其总量，必须补回来，否则合并曲线在高位缺失；
-//	  - 取逐 le 的「running max」保证合并曲线单调（累计直方图必须单调）。
-//
-// 与原始层的逐样本结转相比，rollup 层是**节点级**近似：当同一节点的不同批次
-// 存在「空洞」（跳过的槽位）时，中间 le 的取值是保守下界。空洞批次在节点侧
-// 属少见形态（slot 自身计数为 0 才会出现），且 rollup 层只服务长窗口趋势面。
-func mergeRollupCDFs(groups []*rollupCDF) (map[float64]uint64, []float64) {
-	unionSet := map[float64]bool{}
-	for _, g := range groups {
-		for _, le := range g.les {
-			unionSet[le] = true
+// mergeRollupBuckets consumes SQL totals for a single kind, ordered by agent
+// and bound. The sentinel's bucket_delta counts only the observations for
+// which the writer also stored disjoint bins. A zero default keeps old
+// writers and old rows compatible without guessing the missing frequencies.
+func mergeRollupBuckets(rows []*model.BPFHistogramRollup) ([]BucketPoint, uint64, bool, error) {
+	freq := make(map[float64]uint64)
+	var total uint64
+	var legacy bool
+	for len(rows) > 0 {
+		n := 1
+		for n < len(rows) && rows[n].AgentID == rows[0].AgentID {
+			n++
+		}
+		group := rows[:n]
+		rows = rows[n:]
+		head := group[0]
+		if head.LE != model.RollupTotalLE || len(group) < 2 || head.BucketDelta > head.Count || math.MaxUint64-total < head.Count {
+			return nil, 0, false, errRollupCoverage
+		}
+		total += head.Count
+		estimated := head.BucketDelta != head.Count
+		legacy = legacy || estimated
+		var ended, prev, covered uint64
+		for i, row := range group[1:] {
+			if row.LE <= group[i].LE || row.BucketDelta > row.Count || row.TerminatedTotal > row.Count ||
+				row.Count > head.Count-ended || row.BucketDelta > head.BucketDelta-covered {
+				return nil, 0, false, errRollupCoverage
+			}
+			covered += row.BucketDelta
+			// Older cumulative rows omit internal empty bins. Carry known
+			// terminal counts forward and never decrease the CDF. This is
+			// a lower bound at intermediate LEs and is labelled as such.
+			cumulative := max(prev, ended+row.Count)
+			ended += row.TerminatedTotal
+			add := row.BucketDelta
+			if estimated {
+				add = cumulative - prev
+			}
+			prev = cumulative
+			freq[row.LE] += add
+		}
+		if prev != head.Count || covered != head.BucketDelta {
+			return nil, 0, false, errRollupCoverage
 		}
 	}
-	union := make([]float64, 0, len(unionSet))
-	for le := range unionSet {
-		union = append(union, le)
-	}
-	sort.Float64s(union)
-	merged := make(map[float64]uint64, len(union))
-	var running uint64
-	for _, le := range union {
-		var sum uint64
-		for _, g := range groups {
-			sum += g.mergedAt(le)
-		}
-		if sum < running {
-			sum = running
-		}
-		running = sum
-		merged[le] = sum
-	}
-	return merged, union
+	return cumulativePoints(freq), total, legacy, nil
 }
 
-// mergedAt 返回该节点在 le 处的累计计数（节点级结转 + 终止总量修正）。
-func (r *rollupCDF) mergedAt(le float64) uint64 {
-	idx := sort.SearchFloat64s(r.les, le)
-	if idx >= len(r.les) {
-		idx = len(r.les) - 1
-	}
-	var sum uint64
-	for i := 0; i < idx; i++ {
-		sum += r.ended[i]
-	}
-	sum += r.counts[idx]
-	return sum
-}
+var errRollupCoverage = errors.New("直方图汇总分桶与总量不一致，请核对原始记录或缩小时间范围")

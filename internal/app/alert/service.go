@@ -310,6 +310,9 @@ func (s *Service) CreateRule(ctx context.Context, operator *model.User, projectI
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.rules.CreateRule(ctx, row); err != nil {
+		if errors.Is(err, dao.ErrSQLiteWriteNotCommitted) {
+			return nil, apperrors.AlertRuleNotWritten(err)
+		}
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create alert rule failed", err)
 	}
 	s.auditRule(ctx, operator, "create", row, 200)

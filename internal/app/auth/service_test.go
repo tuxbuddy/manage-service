@@ -42,14 +42,31 @@ func newTestAuthServiceCfg(t *testing.T, authCfg conf.AuthConfig) *Service {
 	return NewService()
 }
 
-// advanceLockoutClock 把分层节流的时钟整体前移 d（issue #71 测试用假时钟
-// 跨过 1s/2s/4s… 递增延迟闸门，不真等）；多次调用累加。
+// advanceLockoutClock 用 d=0 固定测试起点，之后只按显式增量推进。不能在
+// 闭包内再读系统时间，否则等待数据库和密码校验的时间也会消耗闸门。
 func advanceLockoutClock(svc *Service, d time.Duration) {
-	prev := svc.lockout.now
-	if prev == nil {
-		prev = time.Now
+	now := svc.lockout.clock().Add(d)
+	svc.lockout.now = func() time.Time { return now }
+}
+
+// TestLockoutClockAdvancesOnlyOnRequest 模拟慢 SQL 与调度等待。推进业务时钟
+// 后让底层时钟跳过多个闸门，测试时刻仍应保持到下一次显式推进。
+func TestLockoutClockAdvancesOnlyOnRequest(t *testing.T) {
+	tick := time.Unix(1_700_000_000, 0).UTC()
+	start := tick
+	svc := &Service{lockout: newLoginThrottle(4, time.Minute, time.Minute)}
+	svc.lockout.now = func() time.Time { return tick }
+	advanceLockoutClock(svc, 0)
+	tick = tick.Add(15 * time.Second)
+	if got := svc.lockout.clock(); !got.Equal(start) {
+		t.Fatalf("wall clock changed frozen lockout time by %v", got.Sub(start))
 	}
-	svc.lockout.now = func() time.Time { return prev().Add(d) }
+	advanceLockoutClock(svc, 2*time.Second)
+	tick = tick.Add(time.Minute)
+	advanceLockoutClock(svc, 3*time.Second)
+	if got := svc.lockout.clock().Sub(start); got != 5*time.Second {
+		t.Fatalf("explicit advance = %v, want 5s", got)
+	}
 }
 
 func assertBizCode(t *testing.T, err error, code int) {
@@ -94,6 +111,7 @@ func TestEnsureAdminAndLogin(t *testing.T) {
 
 func TestLoginFailures(t *testing.T) {
 	svc := newTestAuthService(t)
+	advanceLockoutClock(svc, 0)
 	ctx := context.Background()
 	if _, err := svc.EnsureAdmin(ctx); err != nil {
 		t.Fatalf("ensure admin: %v", err)
@@ -273,6 +291,7 @@ func TestLoginLockoutLayeredPolicy(t *testing.T) {
 		t.Fatalf("ensure admin: %v", err)
 	}
 
+	advanceLockoutClock(svc, 0)
 	// 阶段 1：第 1 次失败 → 401 中文；紧接着的尝试（正确密码也一样）被
 	// 1 秒闸门拦下 → 429 + Retry-After（判据 3 的闸门分支）。
 	_, _, err := svc.Login(ctx, "admin", "wrong")
@@ -351,6 +370,7 @@ func TestLoginLockoutLayeredPolicy(t *testing.T) {
 		_, _, err = svc2.Login(ctx, "ghost", "whatever")
 		assertBizCode(t, err, apperrors.CodeUnauthorized)
 	}
+	advanceLockoutClock(svc2, 0)
 	// 单次失败后正确密码仍可登录（清零语义回归）。
 	_, _, err = svc2.Login(ctx, "admin", "wrong")
 	assertBizCode(t, err, apperrors.CodeUnauthorized)

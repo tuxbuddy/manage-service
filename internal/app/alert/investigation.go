@@ -168,6 +168,11 @@ func describeInvestigation(a *model.AlertInstance) *Investigation {
 			v.NextStep = "核对同一设备的等待时间、繁忙度和写入变化，排查同期备份或批量任务。"
 		}
 	}
+	if a.Source == model.AlertSourceMetric {
+		if q := metricsvc.ReportedQuantile(a.Kind); q != "" {
+			v.NextStep += fmt.Sprintf("每个上报点已是分段 %[1]s。要确认整个窗口的 %[1]s，请核对同一对象的原始观测或可合并的直方图。", strings.ToUpper(q))
+		}
+	}
 	return v
 }
 

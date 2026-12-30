@@ -48,7 +48,7 @@ func (s *Service) StoreStatus(admin bool) StoreStatus {
 		v.Mode = "scheduled"
 	}
 	if raw := int(rawRetentionSeconds() / 3600); raw > 0 {
-		if v.RetentionHours > 0 {
+		if v.RetentionHours > 0 && rawPurgeEnabled() {
 			v.RawHours = min(v.RetentionHours, raw)
 			v.Mode = "rollup_guarded"
 		}

@@ -350,6 +350,19 @@ func (g *generator) responses(r routeinv.Route, body *ast.BlockStmt) map[string]
 			responses[code] = map[string]any{"description": desc, "content": map[string]any{"application/json": map[string]any{"schema": errorRef}}}
 		}
 	}
+	if r.Method == "POST" && pathTemplate(r.Path) == "/api/v1/projects/{project_id}/alert-rules" {
+		responses["503"] = map[string]any{
+			"description": "业务码 1012 表示写锁繁忙且已确认规则未创建。按 Retry-After 等待后可重新提交。其他 503 不保证未写入。",
+			"headers": map[string]any{"Retry-After": map[string]any{
+				"description": "建议等待的秒数", "schema": map[string]any{"type": "integer", "minimum": 1},
+			}},
+			"content": map[string]any{"application/json": map[string]any{"schema": errorRef}},
+		}
+		responses["500"] = map[string]any{
+			"description": "未能确认创建结果。先核对规则列表，避免重复提交。",
+			"content":     map[string]any{"application/json": map[string]any{"schema": errorRef}},
+		}
+	}
 	return responses
 }
 
@@ -834,6 +847,18 @@ func (g *generator) structSchema(st *types.Struct) (any, bool) {
 			name = field.Name()
 		}
 		schema, typed := g.typeSchema(field.Type())
+		// RawMessage embeds JSON verbatim. Only advertise an outer shape
+		// when the handler explicitly enforces it. Keep extension keys open.
+		// Go may define json.RawMessage as an alias of jsontext.Value.
+		// Check the underlying slice, not a particular package's type name.
+		if raw, ok := field.Type().Underlying().(*types.Slice); ok && types.Identical(raw.Elem(), types.Typ[types.Byte]) {
+			switch lookupStructTag(tag, "openapi") {
+			case "array":
+				schema, typed = map[string]any{"type": "array", "items": map[string]any{}}, true
+			case "object":
+				schema, typed = map[string]any{"type": "object", "additionalProperties": true}, true
+			}
+		}
 		props[name] = schema
 		typedAny = typedAny || typed
 		// 有 json tag 且未标 omitempty → 必填。

@@ -187,6 +187,33 @@ func TestBPFHistogramQueryAPI(t *testing.T) {
 		t.Fatalf("buckets = %v", row["buckets"])
 	}
 
+	// A typo must not broaden a labelled query to every sample in the
+	// project, including on a window that would otherwise select rollups.
+	for _, tc := range []struct {
+		filter string
+		status int
+		size   int
+	}{
+		{"comm=ffmpeg", 200, 1}, {"comm=missing", 200, 0}, {"comm=ffmpeg,pid=42", 200, 1},
+		{"comm=ffmpeg&label=pid=43", 200, 0}, {"comm=ffmpeg&label=pid=42", 200, 1},
+		{"comm", 400, 0}, {"=ffmpeg", 400, 0}, {"comm=ffmpeg,pid", 400, 0},
+		{"comm=ffmpeg,", 400, 0}, {"comm=ffmpeg&label=pid", 400, 0}, {"comm=", 200, 0},
+	} {
+		status, reply := bpfGet(h, token, path+"&label="+tc.filter)
+		if status != tc.status {
+			t.Errorf("label %q: got %d, want %d", tc.filter, status, tc.status)
+			continue
+		}
+		if status != 200 {
+			continue
+		}
+		data := reply["data"].(map[string]any)
+		list, _ := data["list"].([]any)
+		if len(list) != tc.size {
+			t.Errorf("label %q returned %d rows", tc.filter, len(list))
+		}
+	}
+
 	// 未认证请求 401（全局鉴权边界，与其它 REST 端点一致）。
 	code, _ = bpfGet(h, "", path)
 	if code != 401 {

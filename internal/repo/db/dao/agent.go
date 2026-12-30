@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -78,15 +79,27 @@ func (r *AgentRepository) UpdateRegistration(ctx context.Context, id uint64, fie
 	return r.db.WithContext(ctx).Model(&model.Agent{}).Where("id = ?", id).Updates(fields).Error
 }
 
+// HeartbeatWrite distinguishes a skipped statement from a changed row.
+// Stored is populated only by a database supporting UPDATE ... RETURNING.
+type HeartbeatWrite struct {
+	Applied bool
+	Stored  *model.Agent
+}
+
+// ReturnsHeartbeat reports whether the write can supply the response itself.
+func (r *AgentRepository) ReturnsHeartbeat() bool {
+	return r.db.Name() == "postgres"
+}
+
 // Touch 刷新最后心跳时间、agent 版本、终端能力开关与最近一次心跳的运行时
 // 观测块快照。persistenceJSON / edgeJSON 为原样 JSON 文本：空串即清空该块
 // （最新快照里没有它），非空即整体覆盖。terminalEnabled 三态：nil = 本次
 // 心跳未上报（旧版本 agent），保留旧值不动；非 nil = 覆盖为上报值
 // （issue #96，manage-agent#115 字段契约 terminal_enabled bool omitempty）。
-// 每次心跳一行 UPDATE，不做节流（30s 心跳、千级节点量级下单行更新代价可忽略）。
+// 仅写入仍然允许接入的节点。调用方须区分写入成功和没有匹配行。
 func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time,
 	agentVersion, persistenceJSON, edgeJSON string, terminalEnabled *bool,
-) error {
+) (HeartbeatWrite, error) {
 	fields := map[string]any{
 		"last_seen_at":           seenAt,
 		"persistence_stats_json": persistenceJSON,
@@ -98,7 +111,41 @@ func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time
 	if terminalEnabled != nil {
 		fields["terminal_enabled"] = *terminalEnabled
 	}
-	return r.db.WithContext(ctx).Model(&model.Agent{}).Where("id = ?", id).Updates(fields).Error
+	// The observed time and all of its associated fields advance together.
+	// A delayed writer from a previous request or replica must not undo it.
+	var row model.Agent
+	q := r.db.WithContext(ctx).Model(&row).
+		Where("id = ? AND status = ? AND last_seen_at <= ?", id, model.AgentStatusAllowed, seenAt)
+	if r.ReturnsHeartbeat() {
+		// Same projection as GetForHeartbeat. Read back the actual stored
+		// values (including server timestamps and BEFORE trigger changes).
+		if err := q.Statement.Parse(&row); err != nil {
+			return HeartbeatWrite{}, err
+		}
+		cols := make([]clause.Column, 0, len(q.Statement.Schema.DBNames))
+		for _, name := range q.Statement.Schema.DBNames {
+			if name != "description" {
+				cols = append(cols, clause.Column{Name: name})
+			}
+		}
+		q = q.Clauses(clause.Returning{Columns: cols})
+	}
+	res := q.Updates(fields)
+	if res.Error != nil || res.RowsAffected != 1 {
+		return HeartbeatWrite{}, res.Error
+	}
+	result := HeartbeatWrite{Applied: true}
+	if r.ReturnsHeartbeat() {
+		result.Stored = &row
+	}
+	return result, nil
+}
+
+// SameHeartbeatTick allows MySQL's zero changed-row result when the database
+// already contains the same millisecond timestamp and the caller also verifies
+// every requested value. A skipped write elsewhere is not proof of storage.
+func (r *AgentRepository) SameHeartbeatTick(stored, received time.Time) bool {
+	return r.db.Name() == "mysql" && stored.Equal(received.Truncate(time.Millisecond))
 }
 
 func (r *AgentRepository) UpdateStatus(ctx context.Context, id uint64, status string) error {
@@ -181,12 +228,12 @@ func (r *AgentRepository) AccessStateByID(ctx context.Context, id uint64) (*Agen
 	return &row, nil
 }
 
-// GetForHeartbeat 心跳路径读取：省略会被本次心跳覆盖的观测 JSON 列与详情描述，
-// 降低高频心跳读取的行宽（TOAST 列不再加载）。
+// GetForHeartbeat 读取已提交的观测块，与本次心跳比较后决定能否省略写入。
+// 显式对比数据库状态，避免换副本、缓存重启或事务回滚让内存快照失真。
 func (r *AgentRepository) GetForHeartbeat(ctx context.Context, id uint64) (*model.Agent, error) {
 	var agent model.Agent
 	if err := r.db.WithContext(ctx).
-		Omit("description", "persistence_stats_json", "edge_status_json").
+		Omit("description").
 		Where("id = ?", id).Take(&agent).Error; err != nil {
 		return nil, err
 	}
@@ -578,4 +625,26 @@ func (r *AgentRepository) ObserveByIDs(ctx context.Context, projectID uint64, id
 		Where("project_id = ? AND id IN ?", projectID, ids).
 		Order("id").Find(&rows).Error
 	return rows, err
+}
+
+// OpsPullState is a single database snapshot for one poll. An empty
+// answer is never cached, so a later poll rechecks both access and work.
+type OpsPullState struct {
+	Status         string
+	AgentInstalled bool
+	HasPending     bool
+}
+
+func (r *AgentRepository) OpsPullState(ctx context.Context, id uint64) (*OpsPullState, error) {
+	// Limit this existence check to the (agent_id, status) index. For a
+	// positive result LeaseTargets must still claim the individual rows.
+	pending := r.db.WithContext(ctx).Model(&model.OpsTaskTarget{}).
+		Select("1").Where("agent_id = ? AND status = ?", id, model.OpsTargetPending)
+	var row OpsPullState
+	if err := r.db.WithContext(ctx).Model(&model.Agent{}).
+		Select("status, agent_installed, EXISTS (?) AS has_pending", pending).
+		Where("id = ?", id).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
 }

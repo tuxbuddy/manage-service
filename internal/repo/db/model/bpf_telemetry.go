@@ -38,10 +38,8 @@ func (BPFHistogramSample) TableName() string { return "bpf_histogram_samples" }
 
 // BPFHistogramRollup 是直方图的存储层 rollup 行（issue #44）。
 //
-// 语义：rollup 存**累计值**而非增量——节点侧桶是累计直方图（count(le) = ≤ le
-// 的样本数），因此同一时间桶内跨批次按 le 直接相加，与原始层的跨节点合并
-// （merged[kind][le] += count）同构：无论走原始层还是 rollup 层，得到的分布
-// 语义完全一致，分位可直接用同一套 quantiles() 计算。
+// Count 保留旧版按 le 累加的计数。BucketDelta 存放同一批次相邻累计桶之差，
+// 再按 le 累加。不同批次即使跳过不同的中间桶，仍能还原累计分布。
 //
 // LE = RollupTotalLE（-1）的行是「总量行」：count 存该时间桶内的总样本数
 // （Σ 批次 Summaries.Count），作为分位分母。分布行不能承担分母——同一批次
@@ -62,9 +60,12 @@ type BPFHistogramRollup struct {
 	// TerminatedTotal 是「在 le 处终止」的批次的总量之和（#46）：节点侧只发
 	// 累计计数 > 0 的桶，故一个批次在更大 le 上的累计计数等于它的总量。
 	// 合并时把本列按 le 向前结转，才能还原单调的累计曲线（见 merge.go）。
-	TerminatedTotal uint64    `gorm:"not null;default:0" json:"terminated_total"`
-	ObservedAt      time.Time `gorm:"not null;index:idx_bpf_rollup_query,priority:3" json:"observed_at"`
-	IngestedAt      time.Time `gorm:"not null" json:"ingested_at"`
+	TerminatedTotal uint64 `gorm:"not null;default:0" json:"terminated_total"`
+	// On the total row this is the number of observations covered by the
+	// new per-bucket deltas. Existing rows and older writers start at zero.
+	BucketDelta uint64    `gorm:"not null;default:0" json:"bucket_delta"`
+	ObservedAt  time.Time `gorm:"not null;index:idx_bpf_rollup_query,priority:3" json:"observed_at"`
+	IngestedAt  time.Time `gorm:"not null" json:"ingested_at"`
 }
 
 func (BPFHistogramRollup) TableName() string { return "bpf_histogram_rollups" }

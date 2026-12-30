@@ -34,8 +34,10 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/pkg/csvx"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ingestguard"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/redis"
 )
 
 const (
@@ -181,8 +183,8 @@ type View struct {
 	//（manage-agent#42/#43，字段契约见 HeartbeatBlocks）；从未上报过则为
 	// nil（omitempty 省略）。经详情接口透传，供控制台查询丢弃/驱逐/降级与
 	// 离线窗口/补发计数。
-	PersistenceStats json.RawMessage `json:"persistence_stats,omitempty"`
-	Edge             json.RawMessage `json:"edge,omitempty"`
+	PersistenceStats json.RawMessage `json:"persistence_stats,omitempty" openapi:"array"`
+	Edge             json.RawMessage `json:"edge,omitempty" openapi:"object"`
 	CreatedAt        time.Time       `json:"created_at"`
 	UpdatedAt        time.Time       `json:"updated_at"`
 }
@@ -453,54 +455,124 @@ func tokenID(row *model.AgentRegisterToken) uint64 {
 
 // Heartbeat 刷新节点心跳，并落库本次携带的运行时观测块快照（可为 nil）与
 // 终端能力开关（terminalEnabled：nil = 本次心跳未上报，保留旧值，issue #96）。
-// 心跳是全节点最高频的请求，校验直接复用已加载的行、回包用本地补丁的
-// last_seen_at/agent_version 构造视图：3 次查询（GetByID+Touch+Get 重读）
-// 收敛为 1 次写。
-//
-// blocks 语义（manage-agent#42/#43）：每次心跳整体覆盖两个观测块列——
-// 携带即写原样 JSON，缺席（老 agent / 块未注册）写空串清空旧快照，
-// 保证「控制面看到的就是最近一次心跳上报的」。心跳 30s 一次、1000 节点
-// 量级下单行 UPDATE 代价可忽略，不做节流（简单更新优先）。
+// 每次心跳整体覆盖观测块。与已提交快照不同或明确变更终端开关时立即写库，
+// 包括旧版本不再上报某个块的情况。只有重复快照能沿用心跳写入节流窗口。
+// PostgreSQL 单机模式下首次必写，直接用 UPDATE RETURNING 返回已确认的数据。
 func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion string,
 	blocks *HeartbeatBlocks, terminalEnabled *bool,
-) (*View, error) {
-	current, err := s.repo.GetForHeartbeat(ctx, agentID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, apperrors.NotFound("agent not found")
-		}
-		return nil, wrapDBError(err)
-	}
-	if current.Status != model.AgentStatusAllowed {
-		return nil, apperrors.Forbidden("agent is blocked")
-	}
+) (view *View, err error) {
+	// Record receipt before waiting for a database connection.
 	now := time.Now().UTC()
+	outcome := ingestguard.HeartbeatUnconfirmed
+	defer func() {
+		var api *apperrors.AppError
+		if errors.As(err, &api) && (api.BizCode == apperrors.CodeForbidden || api.BizCode == apperrors.CodeNotFound) {
+			outcome = ingestguard.HeartbeatRejected
+		}
+		ingestguard.RecordHeartbeat(outcome)
+	}()
 	version := strings.TrimSpace(agentVersion)
 	var persistenceJSON, edgeJSON string
 	if blocks != nil {
 		persistenceJSON = string(blocks.PersistenceStats)
 		edgeJSON = string(blocks.Edge)
 	}
-	// 节流：同一节点在窗口内的心跳不重复写库（默认 offlineThreshold/2，
-	// 180s 阈值 → 90s）；Redis 模式共享 SETNX，单机无 Redis 时用进程内 map；
-	// Redis 异常时回落每次写库。
 	persistTTL := s.offlineThreshold / 2
-	if persistTTL < 15*time.Second {
-		persistTTL = 15 * time.Second
-	}
-	if claimHeartbeatPersist(ctx, agentID, persistTTL) {
-		if err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON,
-			terminalEnabled); err != nil {
-			return nil, wrapDBError(err)
+	// Without a local marker there is no valid reason to skip the write.
+	// Leave the shared Redis path lazy when snapshots have changed.
+	localReturning := s.repo.ReturnsHeartbeat() && redis.GetClient() == nil
+	marked := localReturning && heartbeatAlreadyPersisted(ctx, agentID)
+	var current *model.Agent
+	if !localReturning || marked {
+		current, err = s.heartbeatAgent(ctx, agentID)
+		if err != nil {
+			return nil, err
+		}
+		if current.LastSeenAt.After(now) {
+			outcome = ingestguard.HeartbeatSuperseded
+			return s.toView(current), nil
+		}
+		// A stale row takes precedence over any surviving throttle marker.
+		unchanged := matchingHeartbeat(current, persistenceJSON, edgeJSON, terminalEnabled)
+		if unchanged && now.Sub(current.LastSeenAt) < persistTTL && (marked || heartbeatAlreadyPersisted(ctx, agentID)) {
+			outcome = ingestguard.HeartbeatReused
+			return s.heartbeatReply(current, now, version, persistenceJSON, edgeJSON, terminalEnabled), nil
 		}
 	}
+	write, err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON, terminalEnabled)
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	if !write.Applied {
+		// Re-check membership and return only an observation already in
+		// storage. Do not create or extend the throttle marker in this case.
+		stored, err := s.heartbeatAgent(ctx, agentID)
+		if err != nil {
+			return nil, err
+		}
+		if stored.LastSeenAt.After(now) {
+			outcome = ingestguard.HeartbeatSuperseded
+			return s.toView(stored), nil
+		}
+		if s.repo.SameHeartbeatTick(stored.LastSeenAt, now) && (version == "" || stored.AgentVersion == version) &&
+			matchingHeartbeat(stored, persistenceJSON, edgeJSON, terminalEnabled) {
+			outcome = ingestguard.HeartbeatEquivalent
+			return s.toView(stored), nil
+		}
+		return nil, wrapDBError(errors.New("heartbeat update was not applied"))
+	}
+	if write.Stored != nil {
+		if write.Stored.ID != agentID {
+			return nil, wrapDBError(errors.New("invalid stored heartbeat identity"))
+		}
+		if write.Stored.Status != model.AgentStatusAllowed {
+			return nil, apperrors.Forbidden("agent is blocked")
+		}
+		outcome = ingestguard.HeartbeatWritten
+		if current == nil {
+			outcome = ingestguard.HeartbeatDirect
+		}
+		rememberHeartbeat(ctx, agentID, time.Until(now.Add(persistTTL)))
+		return s.toView(write.Stored), nil
+	}
+	if current == nil {
+		return nil, wrapDBError(errors.New("missing heartbeat response"))
+	}
+	outcome = ingestguard.HeartbeatWritten
+	rememberHeartbeat(ctx, agentID, time.Until(now.Add(persistTTL)))
+	return s.heartbeatReply(current, now, version, persistenceJSON, edgeJSON, terminalEnabled), nil
+}
+
+func matchingHeartbeat(row *model.Agent, persistenceJSON, edgeJSON string, terminalEnabled *bool) bool {
+	return row.PersistenceStatsJSON == persistenceJSON && row.EdgeStatusJSON == edgeJSON &&
+		(terminalEnabled == nil || (row.TerminalEnabled != nil && *row.TerminalEnabled == *terminalEnabled))
+}
+
+func (s *Service) heartbeatReply(current *model.Agent, now time.Time, version, persistenceJSON, edgeJSON string, terminalEnabled *bool) *View {
 	if version != "" {
 		current.AgentVersion = version
+	}
+	if terminalEnabled != nil {
+		current.TerminalEnabled = terminalEnabled
 	}
 	current.LastSeenAt = now
 	current.PersistenceStatsJSON = persistenceJSON
 	current.EdgeStatusJSON = edgeJSON
-	return s.toView(current), nil
+	return s.toView(current)
+}
+
+func (s *Service) heartbeatAgent(ctx context.Context, agentID uint64) (*model.Agent, error) {
+	current, err := s.repo.GetForHeartbeat(ctx, agentID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, apperrors.NotFound("agent not found")
+	}
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	if current.Status != model.AgentStatusAllowed {
+		return nil, apperrors.Forbidden("agent is blocked")
+	}
+	return current, nil
 }
 
 // Get 查询单个节点。

@@ -17,6 +17,9 @@ func TestMigrateSchemaCreatesRollupTable(t *testing.T) {
 	if !DB.Migrator().HasTable(&model.BPFHistogramRollup{}) {
 		t.Fatal("bpf_histogram_rollups table missing after MigrateSchema")
 	}
+	if !DB.Migrator().HasColumn(&model.BPFHistogramRollup{}, "bucket_delta") {
+		t.Fatal("bucket_delta missing after schema migration")
+	}
 	if !DB.Migrator().HasIndex(&model.BPFHistogramRollup{}, "uq_bpf_rollup") {
 		t.Fatal("uq_bpf_rollup unique index missing after MigrateSchema")
 	}

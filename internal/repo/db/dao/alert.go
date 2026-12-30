@@ -24,17 +24,37 @@ func NewAlertRepository() *AlertRepository {
 
 func (r *AlertRepository) CreateRule(ctx context.Context, rule *model.AlertRule) error {
 	store := r.db.WithContext(ctx)
-	if rule.Enabled {
-		return store.Create(rule).Error
-	}
-	// GORM substitutes default:true for a zero bool on insert. Never expose
-	// that intermediate state to the evaluation worker.
-	return store.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(rule).Error; err != nil {
+	enabled := rule.Enabled
+	insert := func(tx *gorm.DB, row *model.AlertRule) error {
+		if err := tx.Create(row).Error; err != nil || enabled {
 			return err
 		}
-		return tx.Model(rule).UpdateColumn("enabled", false).Error
+		// GORM substitutes default:true for a zero bool on insert. Never
+		// expose that intermediate state to the evaluation worker.
+		return tx.Model(row).UpdateColumn("enabled", false).Error
+	}
+	_, ownedByCaller := store.Statement.ConnPool.(gorm.TxCommitter)
+	if store.Name() != "sqlite" || ownedByCaller {
+		if enabled {
+			return store.Create(rule).Error
+		}
+		return store.Transaction(func(tx *gorm.DB) error { return insert(tx, rule) })
+	}
+
+	// An evaluation or an audit flush may own the SQLite writer. Only
+	// replay after a failed BEGIN or a confirmed rollback. Keep IDs and
+	// defaulted values private until COMMIT has been acknowledged.
+	var pending model.AlertRule
+	err := retrySQLiteWrite(ctx, nil, func() (bool, error) {
+		pending = *rule
+		return attemptWriteTransaction(store, func(tx *gorm.DB) error {
+			return insert(tx, &pending)
+		})
 	})
+	if err == nil {
+		*rule = pending
+	}
+	return err
 }
 
 func (r *AlertRepository) GetRule(ctx context.Context, id uint64) (*model.AlertRule, error) {

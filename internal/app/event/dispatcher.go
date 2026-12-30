@@ -90,7 +90,8 @@ func NewDispatcher(bus *Bus, cfg DispatcherConfig) *Dispatcher {
 		claimLease:  claimLease,
 		kick:        make(chan struct{}, 1),
 	}
-	bus.Subscribe(d.enqueue)
+	bus.direct.Add(d.enqueue)
+	bus.wake.Add(func(struct{}) { d.wake() })
 	return d
 }
 
@@ -133,10 +134,14 @@ func (d *Dispatcher) enqueue(ev Event) {
 		created = created || ok
 	}
 	if created {
-		select {
-		case d.kick <- struct{}{}:
-		default:
-		}
+		d.wake()
+	}
+}
+
+func (d *Dispatcher) wake() {
+	select {
+	case d.kick <- struct{}{}:
+	default:
 	}
 }
 
@@ -201,6 +206,18 @@ func (d *Dispatcher) deliver(ctx context.Context, repo *dao.EventRepository, row
 		// 推后一个租约，等租约到期由下一轮重试。
 		logx.Warn("event deliver: load subscription failed; retry after lease",
 			"delivery_id", row.ID, "subscription_id", row.SubscriptionID, logx.ErrKey, err)
+		return
+	}
+
+	// The filters used to create the row belong to a prior scan. Always
+	// re-check the live scope, including on manual retries, before HTTP.
+	if !MatchSubscription(sub.EventTypes, sub.ProjectID, Event{ProjectID: row.ProjectID, Type: row.EventType}) {
+		if err := repo.UpdateDelivery(ctx, row.ID, map[string]any{
+			"status": model.EventDeliveryDead, "last_error": "subscription filter changed",
+			"attempts": row.Attempts + 1, "updated_at": time.Now(),
+		}); err != nil {
+			logx.Warn("event deliver: failed to stop stale delivery", "delivery_id", row.ID, logx.ErrKey, err)
+		}
 		return
 	}
 

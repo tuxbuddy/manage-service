@@ -151,6 +151,12 @@ func (s *Service) List(ctx context.Context, operator *model.User, page, pageSize
 		return []*View{item}, 1, page, pageSize, nil
 	}
 
+	// Only a person can have project memberships. Unbound read/write
+	// credentials have no user identity to use for directory lookups.
+	if _, machine := authsvc.ServiceAccountFrom(ctx); machine && !operator.IsSuperAdmin {
+		return []*View{}, 0, page, pageSize, nil
+	}
+
 	var (
 		projects []*model.Project
 		total    int64
@@ -172,9 +178,12 @@ func (s *Service) List(ctx context.Context, operator *model.User, page, pageSize
 	if err != nil {
 		return nil, 0, page, pageSize, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
 	}
-	roles, err := s.projects.MemberRoles(ctx, operator.ID, ids)
-	if err != nil {
-		return nil, 0, page, pageSize, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+	var roles map[uint64]string
+	if !operator.IsSuperAdmin {
+		roles, err = s.projects.MemberRoles(ctx, operator.ID, ids)
+		if err != nil {
+			return nil, 0, page, pageSize, apperrors.Wrap(apperrors.CodeDBError, "database error", err)
+		}
 	}
 
 	views := make([]*View, 0, len(projects))
@@ -481,6 +490,11 @@ func (s *Service) accessRole(ctx context.Context, operator *model.User, projectI
 	}
 	if operator.IsSuperAdmin {
 		return GlobalRole, nil
+	}
+	// Service-account IDs and user IDs are independent sequences. Project
+	// credentials use the explicit operation checks above, never user roles.
+	if _, machine := authsvc.ServiceAccountFrom(ctx); machine {
+		return "", apperrors.Forbidden("no permission for project")
 	}
 	member, err := s.projects.GetMember(ctx, projectID, operator.ID)
 	if err != nil {

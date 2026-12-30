@@ -45,7 +45,8 @@ type IncidentPeer struct {
 	TargetValue string `json:"target_value,omitempty"`
 }
 
-// IncidentPreviews batches a page into at most two extra database round trips.
+// IncidentPreviews batches the heads and peers in two queries, with one bounded
+// retry for differing windows that could hide earlier matches.
 // Searching only the displayed rows would conceal peers on a different page
 // or under a different owner. Cap every anchor independently, including when
 // a single noisy node accounts for most of the alerts in the project.
@@ -80,8 +81,16 @@ func (r *AlertRepository) IncidentPreviews(ctx context.Context, project uint64, 
 		return nil, err
 	}
 
-	var queries []string
-	var args []any
+	// One rule evaluation can open a full page of cases on the same node.
+	// Fetch that resource's shared prefix once, retaining each alert's exact
+	// timestamp boundaries. Keep disjoint periods in separate bounded queries.
+	type scope struct {
+		agent    uint64
+		resource string
+		period   time.Time
+	}
+	positions := make(map[scope]int)
+	var groups []peerGroup
 	for idx := range heads {
 		h := &heads[idx]
 		h.Peers = []IncidentPeer{}
@@ -89,38 +98,97 @@ func (r *AlertRepository) IncidentPreviews(ctx context.Context, project uint64, 
 		if !open[h.IncidentID] || h.AgentID == 0 || h.ResourceID == "" || h.FiredAt.IsZero() {
 			continue
 		}
-		// Bound parameters for all data. Derived tables keep each LIMIT local
-		// on SQLite, MySQL and PostgreSQL without dialect-specific time math.
-		queries = append(queries, `SELECT ? AS anchor, candidate.member FROM (
-			SELECT MAX(b.id) AS member FROM alert_instances b
-			JOIN incidents i ON i.id=b.incident_id AND i.project_id=b.project_id
-			WHERE b.project_id=? AND b.agent_id=? AND b.resource_id=? AND b.incident_id<>?
-			AND b.fired_at BETWEEN ? AND ? AND i.status='open'
-			GROUP BY b.incident_id ORDER BY MAX(b.fired_at) DESC, MAX(b.id) DESC LIMIT ?
-		) candidate`)
-		args = append(args, strconv.FormatUint(h.IncidentID, 10), project, h.AgentID, h.ResourceID, h.IncidentID,
-			h.FiredAt.Add(-candidateWindow), h.FiredAt.Add(candidateWindow), queuePeerLimit+1)
+		key := scope{h.AgentID, h.ResourceID, h.FiredAt.UTC().Truncate(candidateWindow)}
+		pos, ok := positions[key]
+		if !ok {
+			pos = len(groups)
+			positions[key] = pos
+			groups = append(groups, peerGroup{})
+		}
+		groups[pos] = append(groups[pos], h)
 	}
-	if len(queries) == 0 {
-		return out, nil
-	}
-	var peers []IncidentPeer
-	err = db.Raw(`SELECT q.anchor, a.incident_id, a.id AS alert_id, a.rule_name, a.kind, a.target_label, a.target_value
-		FROM (`+strings.Join(queries, " UNION ALL ")+`) q JOIN alert_instances a ON a.id=q.member
-		WHERE a.project_id=? ORDER BY q.anchor, a.fired_at DESC, a.id DESC`, append(args, project)...).Scan(&peers).Error
+	retry, err := r.fillPeers(ctx, project, groups)
 	if err != nil {
 		return nil, err
 	}
-	for _, peer := range peers {
-		h := out[peer.Anchor]
-		if h == nil {
-			return nil, ErrDutyConflict
+	if len(retry) > 0 {
+		// At most one extra batch. Each of these groups now has a single
+		// anchor, so its SQL bounds are the exact requested interval.
+		if _, err = r.fillPeers(ctx, project, retry); err != nil {
+			return nil, err
 		}
-		if len(h.Peers) == queuePeerLimit {
-			h.More = true
-			continue
-		}
-		h.Peers = append(h.Peers, peer)
 	}
 	return out, nil
+}
+
+type peerGroup []*IncidentPreview
+
+type timedPeer struct {
+	IncidentPeer
+	FiredAt time.Time
+}
+
+func (r *AlertRepository) fillPeers(ctx context.Context, project uint64, groups []peerGroup) ([]peerGroup, error) {
+	if len(groups) == 0 {
+		return nil, nil
+	}
+	var queries []string
+	var args []any
+	for _, group := range groups {
+		h := group[0]
+		low, high := h.FiredAt, h.FiredAt
+		for _, a := range group[1:] {
+			if a.FiredAt.Before(low) {
+				low = a.FiredAt
+			}
+			if a.FiredAt.After(high) {
+				high = a.FiredAt
+			}
+		}
+		low = low.Add(-candidateWindow)
+		high = high.Add(candidateWindow)
+		// Four distinct other incidents prove "more". Include one extra
+		// slot for the anchor itself, which varies between siblings.
+		queries = append(queries, "SELECT ? AS anchor, candidate.member FROM ("+candidateMembers+") candidate")
+		args = append(args, strconv.FormatUint(h.IncidentID, 10), project, h.AgentID, h.ResourceID, 0, low, high, high, queuePeerLimit+2)
+	}
+	var peers []timedPeer
+	err := r.db.WithContext(ctx).Raw(`SELECT q.anchor,a.incident_id,a.id AS alert_id,a.rule_name,a.kind,a.target_label,a.target_value,a.fired_at
+    FROM (`+strings.Join(queries, " UNION ALL ")+`) q JOIN alert_instances a ON a.id=q.member
+    WHERE a.project_id=? ORDER BY q.anchor,a.fired_at DESC,a.id DESC`, append(args, project)...).Scan(&peers).Error
+	if err != nil {
+		return nil, err
+	}
+	byGroup := make(map[uint64][]timedPeer, len(groups))
+	for _, p := range peers {
+		byGroup[p.Anchor] = append(byGroup[p.Anchor], p)
+	}
+	var retry []peerGroup
+	for _, group := range groups {
+		matches := byGroup[group[0].IncidentID]
+		for _, h := range group {
+			// A row newer than this anchor's upper edge could have displaced
+			// a valid peer, even another alert of the same incident. Never trim
+			// that prefix in memory. Re-read the anchor with its own bounds.
+			if len(group) > 1 && len(matches) > 0 && matches[0].FiredAt.After(h.FiredAt.Add(candidateWindow)) {
+				retry = append(retry, peerGroup{h})
+				continue
+			}
+			for _, p := range matches {
+				if p.FiredAt.Before(h.FiredAt.Add(-candidateWindow)) {
+					break
+				}
+				if p.IncidentID == h.IncidentID {
+					continue
+				}
+				if len(h.Peers) == queuePeerLimit {
+					h.More = true
+					break
+				}
+				p.Anchor = h.IncidentID
+				h.Peers = append(h.Peers, p.IncidentPeer)
+			}
+		}
+	}
+	return retry, nil
 }

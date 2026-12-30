@@ -16,9 +16,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/oekit/logx"
-
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/pkg/coord"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 )
 
@@ -81,30 +80,83 @@ func (s *Service) rollupLayerFor(windowSec int64) (int, bool) {
 	return 300, true
 }
 
-// RunRollup rollup 后台巡检（bootstrap 拉起，随 ctx 退出）。
-func (s *Service) RunRollup(ctx context.Context, logger interface {
+type rollupLogger interface {
 	Info(msg string, keysAndValues ...interface{})
 	Warn(msg string, keysAndValues ...interface{})
-}) {
+}
+
+const rollupLeaseBeat = 10 * time.Second
+
+// RunRollup runs one range worker per lease. A simultaneous repair or
+// an older replica may still write overlapping rows, so ordered upserts
+// and monotonic cursors are also required at the storage boundary.
+func (s *Service) RunRollup(ctx context.Context, logger rollupLogger) {
 	if s.ch != nil {
+		rollupStats.setMode("clickhouse")
 		logger.Info("metric rollup worker skipped: clickhouse enabled (wide windows handled by clickhouse)")
 		return
 	}
-	ticker := time.NewTicker(rollupInterval(conf.GlobalConfig.Metric))
-	defer ticker.Stop()
+	period := rollupInterval(conf.GlobalConfig.Metric)
+	if conf.GlobalConfig.Coordination.Enabled {
+		rollupStats.setMode("lease")
+	} else {
+		rollupStats.setMode("per_replica")
+	}
+	defer rollupStats.setMode("stopped")
+	gate := coord.New("metric-rollup", coord.LeaderTTL(rollupLeaseBeat))
+	// Preserve the initial startup delay. A standby that has already
+	// waited a full interval can check immediately on takeover.
+	next := time.Now().Add(period)
+	coord.Supervise(ctx, gate, rollupLeaseBeat, func(segment context.Context) {
+		runRollupSegment(segment, &rollupStats, &next, period, func() []string {
+			return s.checkRollup(segment, logger)
+		})
+	})
+}
+
+func runRollupSegment(ctx context.Context, monitor *rollupMonitor, next *time.Time, period time.Duration, run func() []string) {
+	monitor.active(true)
+	defer monitor.active(false)
+	timer := time.NewTimer(time.Until(*next))
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			for _, step := range rollupStepsArr {
-				if err := s.rollupOnce(ctx, step); err != nil {
-					logger.Warn("metric rollup failed", "step", step, "error", err.Error())
-				}
+		case <-timer.C:
+			if ctx.Err() != nil {
+				return
 			}
-			s.rollupPurge()
+			*next = time.Now().Add(period)
+			monitor.observe(ctx, run)
+			timer.Reset(time.Until(*next))
 		}
 	}
+}
+
+func (s *Service) checkRollup(ctx context.Context, logger rollupLogger) []string {
+	var failed []string
+	for _, step := range rollupStepsArr {
+		if ctx.Err() != nil {
+			return failed
+		}
+		if err := s.rollupOnce(ctx, step); err != nil {
+			failed = append(failed, fmt.Sprintf("aggregate_%d", step))
+			logger.Warn("metric rollup failed", "step", step, "error", err.Error())
+		}
+	}
+	now := time.Now().UTC()
+	for _, step := range rollupStepsArr {
+		if ctx.Err() != nil {
+			return failed
+		}
+		cutoff := now.Add(-time.Duration(rollupWindow(step)) * time.Second)
+		if _, err := s.metrics.RollupPurgeBefore(ctx, step, cutoff); err != nil {
+			failed = append(failed, fmt.Sprintf("purge_%d", step))
+			logger.Warn("metric rollup purge failed", "step", step, "error", err.Error())
+		}
+	}
+	return failed
 }
 
 // rollupWindow is the lifetime of the output layer, not the raw sample TTL.
@@ -163,21 +215,6 @@ func (s *Service) rollupAt(ctx context.Context, step int, now int64) error {
 		return nil
 	}
 	return s.metrics.StoreRollupRange(ctx, start, end, step)
-}
-
-// rollupPurge 清理过期 rollup 行（5m 按固定 7 天；1h 跟随 METRIC_RETENTION_HOURS）。
-func (s *Service) rollupPurge() {
-	now := time.Now().UTC()
-	if _, err := s.metrics.RollupPurgeBefore(context.Background(), 300, now.Add(-time.Duration(rollup5mRetentionHours)*time.Hour)); err != nil {
-		logx.Warn("metric rollup 5m purge failed", "error", err.Error())
-	}
-	hours := 720
-	if conf.GlobalConfig != nil && conf.GlobalConfig.Metric.RetentionHours > 0 {
-		hours = conf.GlobalConfig.Metric.RetentionHours
-	}
-	if _, err := s.metrics.RollupPurgeBefore(context.Background(), 3600, now.Add(-time.Duration(hours)*time.Hour)); err != nil {
-		logx.Warn("metric rollup 1h purge failed", "error", err.Error())
-	}
 }
 
 // purgeBatchSize 原始样本清理的起始批量，随后按单批耗时在

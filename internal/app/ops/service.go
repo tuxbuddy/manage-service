@@ -20,6 +20,7 @@ import (
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/app/task"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ingestguard"
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -487,7 +488,7 @@ type AgentTask struct {
 
 // Pull 由 agent 领取待执行目标。
 func (s *Service) Pull(ctx context.Context, agentID uint64, limit int) ([]*AgentTask, error) {
-	state, err := s.agents.AccessStateByID(ctx, agentID)
+	state, err := s.agents.OpsPullState(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, apperrors.NotFound("agent not found")
@@ -501,6 +502,10 @@ func (s *Service) Pull(ctx context.Context, agentID uint64, limit int) ([]*Agent
 		limit = 5
 	}
 	s.reap(ctx)
+	if !state.HasPending {
+		ingestguard.ObserveOpsPull(false, 0)
+		return []*AgentTask{}, nil
+	}
 	now := time.Now().UTC()
 	leased, err := s.tasks.LeaseTargets(ctx, agentID, limit, now)
 	if err != nil {
@@ -539,6 +544,7 @@ func (s *Service) Pull(ctx context.Context, agentID uint64, limit int) ([]*Agent
 			AttemptID: target.AttemptID,
 		})
 	}
+	ingestguard.ObserveOpsPull(true, len(out))
 	return out, nil
 }
 

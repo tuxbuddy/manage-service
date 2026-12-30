@@ -26,12 +26,12 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/oekit/logx"
 	ekitmetrics "github.com/oekit/metrics"
 
 	bpfevent "github.com/tuxbuddy/manage-service/internal/app/bpfevent"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -41,7 +41,7 @@ const maxFutureSkew = 10 * time.Minute
 
 var (
 	// ingestItems 摄取结果计数：type（histogram/kernel_event）× result
-	// （accepted/duplicate/stale）。标签取值受控，序列有界。
+	// （accepted/duplicate/stale/rejected_invalid/rejected_oversize/write_failed）。
 	ingestItems = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "bpf_telemetry_items_total",
 		Help: "bpf-event/v1 telemetry items ingested by type and result",
@@ -102,7 +102,14 @@ func (s *Service) IngestTyped(ctx context.Context, agentID uint64, payload *plug
 	if payload.DataType == plugindata.DataTypeBPFHistogram {
 		itemType = "histogram"
 	}
-	limit := maxItemsPerPayload()
+	// The client retires the entire plugin message on a positive receipt.
+	// Acknowledging a prefix silently loses every remaining event.
+	if len(payload.Items) > maxItemsPerPayload() {
+		for range payload.Items {
+			countIngest(itemType, "rejected_oversize")
+		}
+		return 0, apperrors.PayloadTooLarge("BPF telemetry batch exceeds the configured item limit")
+	}
 	inserted := 0
 	// ClickHouse 为主存储时先把内核事件攒批（一次上报最多 1000 条），
 	// 循环结束后统一做幂等查重 + 批量写入，避免逐条 HTTP 往返。
@@ -113,10 +120,12 @@ func (s *Service) IngestTyped(ctx context.Context, agentID uint64, payload *plug
 	var pendingEvents []pendingKernelEvent
 	// 稳定资源标识（issue #6）：节点未显式携带 resource_id 的条目按 agent
 	// uuid 回填——历史证据引用不随 IP 漂移。一次解析整批复用。
-	agentResourceID := s.resolveAgentResourceID(ctx, agentID)
+	var agentResourceID string
+	resolved := false
 	for i, item := range payload.Items {
-		if i >= limit {
-			break
+		if item.ResourceID == "" && !resolved {
+			agentResourceID = s.resolveAgentResourceID(ctx, agentID)
+			resolved = true
 		}
 		if item.ResourceID == "" && agentResourceID != "" {
 			payload.Items[i].ResourceID = agentResourceID
@@ -188,9 +197,6 @@ func (s *Service) IngestTyped(ctx context.Context, agentID uint64, payload *plug
 			}
 		}
 	}
-	for i := limit; i < len(payload.Items); i++ {
-		countIngest(itemType, "dropped_over_limit")
-	}
 	return inserted, nil
 }
 
@@ -220,30 +226,28 @@ func (s *Service) insertHistogram(ctx context.Context, agentID uint64, payload *
 		Plugin: payload.Plugin, AgentVersion: payload.Version,
 		ObservedAt: observed, IngestedAt: now,
 	}
-	inserted, err := s.repo.InsertHistogramSample(ctx, row)
-	if err != nil || !inserted {
-		return false, err
-	}
-	buckets := make([]*model.BPFHistogramBucket, 0, len(item.Buckets))
+	buckets := make([]model.BPFHistogramBucket, 0, len(item.Buckets))
 	for _, bucket := range item.Buckets {
-		buckets = append(buckets, &model.BPFHistogramBucket{
-			SampleID: row.ID, AgentID: agentID, ResourceID: item.ResourceID,
+		buckets = append(buckets, model.BPFHistogramBucket{
+			AgentID: agentID, ResourceID: item.ResourceID,
 			Kind: item.Kind, LE: bucket.LE, Count: bucket.Count,
 			ObservedAt: observed, IngestedAt: now,
 		})
 	}
-	if err := s.repo.InsertHistogramBatches(ctx, buckets); err != nil {
-		return false, err
-	}
-	// 存储层 rollup（issue #44）：同批次写入 1m/5m/1h 三层，长窗口查询走
-	// rollup 层。失败只记日志——rollup 缺失只影响长窗口查询的粒度，不影响
-	// 原始层主链路（查询会回落到原始层）。
+	var rollups []*model.BPFHistogramRollup
 	if rollupEnabled() {
-		rows := buildRollupRows(agentID, item.ResourceID, item.Kind, item, observed, now)
-		if err := s.repo.InsertRollups(ctx, rows); err != nil {
-			logx.Warn("bpf histogram rollup insert failed", "error", err.Error())
-		}
+		rollups = buildRollupRows(agentID, item.ResourceID, item.Kind, item, observed, now)
 	}
+	inserted, err := s.repo.InsertHistogram(ctx, *row, buckets, rollups)
+	recordHistogramWrite(inserted, err)
+	if err != nil {
+		countIngest("histogram", "write_failed")
+		return false, apperrors.Wrap(apperrors.CodeDBError, "persist histogram failed", err)
+	}
+	if !inserted {
+		return false, nil
+	}
+	// ClickHouse is a separate, optional mirror. Only enqueue after commit.
 	s.ch.mirrorHistogram(agentID, item, observed, now)
 	return true, nil
 }
