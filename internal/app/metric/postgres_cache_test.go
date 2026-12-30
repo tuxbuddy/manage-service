@@ -134,7 +134,8 @@ func testPostgresPacket(t *testing.T, g *gorm.DB) {
 
 	// Force rotation past the prefix window. The extra relation must
 	// share a transaction ID with samples, latest cache and hot receipt.
-	for i := range 32 {
+	const rotations = 32
+	for i := range rotations {
 		relations := 3
 		if i >= dao.HostReceiptLimit-4 {
 			relations++
@@ -143,7 +144,10 @@ func testPostgresPacket(t *testing.T, g *gorm.DB) {
 	}
 	send(protected, 0, 0)
 	send(hostSnapshot(ts+202, "pg"), 0, 0)
-	want("SELECT COUNT(*) FROM metric_samples", 121+32*4)
+	const afterRotation = 121 + rotations*4
+	want("SELECT COUNT(*) FROM metric_samples", afterRotation)
+	exec("DELETE FROM changes")
+
 	// Returning to a caller-owned transaction must leave it usable, including
 	// after a failed cache statement. Only that caller decides its outcome.
 	tx := g.Begin()
@@ -154,7 +158,8 @@ func testPostgresPacket(t *testing.T, g *gorm.DB) {
 	db.DB = tx
 	repo := dao.NewMetricRepository()
 	db.DB = g
-	for _, metric := range []string{"outer", "z_bad_cache", "outer_tail"} {
+	outer := []string{"outer", "z_bad_cache", "outer_tail"}
+	for _, metric := range outer {
 		err := repo.InsertWithLatest(ctx, []*model.MetricSample{{
 			AgentID: 53, Metric: metric, TS: time.Unix(ts, 0).UTC(),
 		}})
@@ -163,15 +168,20 @@ func testPostgresPacket(t *testing.T, g *gorm.DB) {
 		}
 	}
 	var written int
-	if err := tx.Raw("SELECT COUNT(*) FROM metric_samples").Scan(&written).Error; err != nil || written != 124 {
+	if err := tx.Raw("SELECT COUNT(*) FROM metric_samples").Scan(&written).Error; err != nil || written != afterRotation+len(outer) {
 		t.Fatalf("caller raw rows %d, error %v", written, err)
 	}
 	if err := tx.Raw("SELECT COUNT(*) FROM metric_latest WHERE metric LIKE 'outer%'").Scan(&written).Error; err != nil || written != 2 {
 		t.Fatalf("caller cache rows %d, error %v", written, err)
 	}
+	if err := tx.Raw("SELECT COUNT(DISTINCT xid) FROM changes").Scan(&written).Error; err != nil || written != 1 {
+		t.Fatalf("caller transaction IDs %d, error %v", written, err)
+	}
 	if err := tx.Rollback().Error; err != nil {
 		t.Fatal(err)
 	}
-	want("SELECT COUNT(*) FROM metric_samples", 121)
+	want("SELECT COUNT(*) FROM metric_samples", afterRotation)
+	want("SELECT COUNT(*) FROM changes", 0)
+	want("SELECT COUNT(*) FROM metric_samples WHERE metric LIKE 'outer%'", 0)
 	want("SELECT COUNT(*) FROM metric_latest WHERE metric LIKE 'outer%'", 0)
 }
