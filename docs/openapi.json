@@ -2272,6 +2272,9 @@
           "export": {
             "$ref": "#/components/schemas/internal.app.otelexport.OperationalStatus"
           },
+          "heartbeat_storage": {
+            "$ref": "#/components/schemas/internal.pkg.ingestguard.HeartbeatStorageStatus"
+          },
           "histogram_writes": {
             "$ref": "#/components/schemas/internal.app.bpftelemetry.HistogramWriteStatus"
           },
@@ -7181,6 +7184,57 @@
           "open_total",
           "scan_enabled",
           "remediation_enabled"
+        ],
+        "type": "object"
+      },
+      "internal.pkg.ingestguard.HeartbeatStorageStatus": {
+        "properties": {
+          "completed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "direct_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "equivalent_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_unconfirmed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "rejected_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reused_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "superseded_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unconfirmed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "written_total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "completed_total",
+          "written_total",
+          "direct_total",
+          "reused_total",
+          "superseded_total",
+          "equivalent_total",
+          "rejected_total",
+          "unconfirmed_total"
         ],
         "type": "object"
       },

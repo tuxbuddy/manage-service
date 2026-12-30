@@ -204,7 +204,10 @@ func TestDutyQueuePublishedContract(t *testing.T) {
 	memberFields(dataFor(alert+"incident", "post"), "version", "status", "group_name", "owner_id")
 	memberFields(dataFor(alert+"investigation", "get"), "series", "comparisons", "judgment", "impact", "next_step")
 	status := dataFor(project+"telemetry-status", "get")
-	memberFields(status, "store", "export", "host_replay", "agent_traffic", "sqlite_writes", "ingest")
+	memberFields(status, "store", "export", "host_replay", "agent_traffic", "sqlite_writes", "ingest", "heartbeat_storage")
+	storage := properties(get(status, "heartbeat_storage"))
+	memberFields(storage, "completed_total", "written_total", "direct_total", "reused_total", "superseded_total",
+		"equivalent_total", "rejected_total", "unconfirmed_total", "last_unconfirmed_at")
 	traffic := properties(get(status, "agent_traffic"))
 	for _, class := range []string{"upload", "heartbeat", "task_pull"} {
 		lane := properties(get(traffic, class))
