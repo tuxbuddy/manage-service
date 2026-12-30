@@ -164,21 +164,18 @@ func (s *Service) IngestUpload(ctx context.Context, agentID uint64, raw []byte, 
 		return 0, apperrors.PayloadTooLarge("plugin batch exceeds the metric limit")
 	}
 	now := time.Now().UTC()
+	if upload != "" && s.ch != nil {
+		// ClickHouse persists created_at at millisecond precision.
+		now = now.Truncate(time.Millisecond)
+	}
 	rows := make([]*model.InstancePluginData, 0, len(payload.Metrics))
-	samples := make([]metricsvc.Sample, 0, len(payload.Metrics))
 	for _, metric := range payload.Metrics {
 		name := strings.TrimSpace(metric.Name)
 		group := strings.TrimSpace(metric.Group)
 		if name == "" {
 			continue
 		}
-		ts := metric.TS.UTC()
-		if ts.IsZero() {
-			ts = now
-		}
-		if ts.After(now.Add(maxFutureSkew)) {
-			ts = now
-		}
+		ts := pluginMetricTime(metric.TS, now)
 		tags := metric.Tags
 		if tags == nil {
 			tags = map[string]string{}
@@ -190,26 +187,8 @@ func (s *Service) IngestUpload(ctx context.Context, agentID uint64, raw []byte, 
 			NumValue: metric.Num, StrValue: metric.Str, TagsJSON: string(encodedTags),
 			TS: ts, CreatedAt: now,
 		})
-		if metric.Num != nil {
-			sampleName := name
-			if len(sampleName) > 64 {
-				sampleName = sampleName[:64]
-			}
-			sampleTags := map[string]string{}
-			for key, value := range tags {
-				sampleTags[key] = value
-			}
-			if group != "" {
-				if _, ok := sampleTags["group"]; !ok {
-					sampleTags["group"] = group
-				}
-			}
-			samples = append(samples, metricsvc.Sample{
-				Metric: sampleName, Value: *metric.Num, Tags: sampleTags, TS: ts.Unix(),
-			})
-		}
 	}
-	result, err := s.storeUpload(ctx, state.ProjectID, upload, raw, rows)
+	result, received, err := s.storeUpload(ctx, state.ProjectID, upload, raw, rows)
 	if err != nil {
 		if errors.Is(err, dao.ErrPluginUploadConflict) {
 			return 0, apperrors.Conflict("plugin upload ID does not match the original upload")
@@ -230,6 +209,10 @@ func (s *Service) IngestUpload(ctx context.Context, agentID uint64, raw []byte, 
 	if result.Duplicate && !result.Reconciled {
 		return 0, nil
 	}
+	if result.Reconciled {
+		now = received
+	}
+	samples := pluginSamples(payload.Metrics, now)
 	if len(samples) > 0 {
 		metricSvc := metricsvc.NewService()
 		for start := 0; start < len(samples); start += 5000 {
@@ -250,6 +233,45 @@ func (s *Service) IngestUpload(ctx context.Context, agentID uint64, raw []byte, 
 		return 0, nil
 	}
 	return len(rows), nil
+}
+
+func pluginMetricTime(ts, received time.Time) time.Time {
+	if ts.IsZero() || ts.After(received.Add(maxFutureSkew)) {
+		return received
+	}
+	return ts.UTC()
+}
+
+// Derive samples only after confirming raw storage. Reusing the first
+// receive time makes both the missing-time default and future-skew cutoff
+// independent of how long it took the collector to retry.
+func pluginSamples(metrics []Metric, received time.Time) []metricsvc.Sample {
+	samples := make([]metricsvc.Sample, 0, len(metrics))
+	for _, m := range metrics {
+		if m.Num == nil {
+			continue
+		}
+		name := strings.TrimSpace(m.Name)
+		if name == "" {
+			continue
+		}
+		if len(name) > 64 {
+			name = name[:64]
+		}
+		tags := make(map[string]string, len(m.Tags)+1)
+		for k, v := range m.Tags {
+			tags[k] = v
+		}
+		if group := strings.TrimSpace(m.Group); group != "" {
+			if _, ok := tags["group"]; !ok {
+				tags["group"] = group
+			}
+		}
+		samples = append(samples, metricsvc.Sample{
+			Metric: name, Value: *m.Num, Tags: tags, TS: pluginMetricTime(m.TS, received).Unix(),
+		})
+	}
+	return samples
 }
 
 func isNoValidSamples(err error) bool {

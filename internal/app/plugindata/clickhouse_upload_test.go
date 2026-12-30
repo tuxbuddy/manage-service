@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -33,7 +34,7 @@ func TestExternalPluginConfirmationRechecksOnlyThePendingReference(t *testing.T)
 			stored.Store(row.Ref)
 			// A 2xx response with an exception is not a positive confirmation.
 			fmt.Fprint(w, "DB::Exception")
-		case strings.HasPrefix(sql, "SELECT count() FROM lab.plugin_data "):
+		case strings.HasPrefix(sql, "SELECT count(), min(created_at), max(created_at) FROM lab.plugin_data "):
 			expected := fmt.Sprintf("WHERE agent_id=%d AND manage_upload_ref='%s'", agent, stored.Load())
 			if !strings.Contains(sql, expected) {
 				t.Error("unbound probe")
@@ -46,7 +47,8 @@ func TestExternalPluginConfirmationRechecksOnlyThePendingReference(t *testing.T)
 			case 3:
 				fmt.Fprintln(w, "1 trailing")
 			default:
-				fmt.Fprintln(w, "1")
+				timestamp := time.Now().UTC().Format("2006-01-02 15:04:05")
+				fmt.Fprintf(w, "1\t%s\t%s\n", timestamp, timestamp)
 			}
 		default:
 			t.Error("unexpected query")
@@ -118,7 +120,7 @@ func TestPluginUploadSchemaGuardAndUpgrade(t *testing.T) {
 		t.Fatal("reference migration")
 	}
 	c.uploadReady = true
-	if ok, err := c.confirmUpload(context.Background(), aid, "bogus", 1); ok || err == nil {
+	if when, err := c.confirmUpload(context.Background(), aid, "bogus", 1); !when.IsZero() || err == nil {
 		t.Fatal("invalid readback reference")
 	}
 }

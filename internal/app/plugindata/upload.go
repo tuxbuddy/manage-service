@@ -43,9 +43,9 @@ func UploadSnapshot() UploadStatus {
 	return snapshot
 }
 
-func (s *Service) storeUpload(ctx context.Context, project uint64, id string, raw []byte, rows []*model.InstancePluginData) (dao.PluginUploadResult, error) {
+func (s *Service) storeUpload(ctx context.Context, project uint64, id string, raw []byte, rows []*model.InstancePluginData) (dao.PluginUploadResult, time.Time, error) {
 	if len(rows) == 0 {
-		return dao.PluginUploadResult{}, nil
+		return dao.PluginUploadResult{}, time.Time{}, nil
 	}
 	if id == "" {
 		err := s.insertRows(ctx, rows)
@@ -54,18 +54,23 @@ func (s *Service) storeUpload(ctx context.Context, project uint64, id string, ra
 			uploads.counts.Unmarked++
 			uploads.Unlock()
 		}
-		return dao.PluginUploadResult{}, err
+		return dao.PluginUploadResult{}, time.Time{}, err
 	}
 	var external *dao.PluginExternal
+	var received time.Time
 	configured := conf.GlobalConfig != nil && conf.GlobalConfig.ClickHouse.URL != ""
 	if s.ch != nil && !s.ch.uploadReady || s.ch == nil && configured {
 		uploads.Lock()
 		uploads.counts.Unavailable++
 		uploads.Unlock()
-		return dao.PluginUploadResult{}, errors.New("ClickHouse plugin upload reference unavailable")
+		return dao.PluginUploadResult{}, time.Time{}, errors.New("ClickHouse plugin upload reference unavailable")
 	}
 	if s.ch != nil {
-		external = &dao.PluginExternal{Insert: s.ch.insert, Confirm: s.ch.confirmUpload}
+		external = &dao.PluginExternal{Insert: s.ch.insert, Confirm: func(ctx context.Context, agent uint64, ref string, count int) (bool, error) {
+			var err error
+			received, err = s.ch.confirmUpload(ctx, agent, ref, count)
+			return err == nil, err
+		}}
 	}
 	result, err := s.rows.InsertUpload(ctx, project, id, sha256.Sum256(raw), rows, external)
 	uploads.Lock()
@@ -89,5 +94,5 @@ func (s *Service) storeUpload(ctx context.Context, project uint64, id string, ra
 	default:
 		uploads.counts.Marked++
 	}
-	return result, err
+	return result, received, err
 }
