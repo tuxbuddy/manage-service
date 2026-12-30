@@ -6,6 +6,7 @@ import (
 
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ingestguard"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
@@ -56,8 +57,14 @@ func TestDutyAccountScopeAndHumanMembershipAreIndependent(t *testing.T) {
 		actor, _ := authsvc.ServiceAccountPrincipal(account)
 		view, err := s.TelemetryStatus(ctx, actor, p.ID)
 		noDutyError(t, err)
-		if view.AuditWrites == nil || view.Ingest == nil || view.OpsPull == nil {
+		if view.AuditWrites == nil || view.OpsPull == nil || view.EventWatch == nil ||
+			view.Rollup == nil || view.Histograms == nil || view.HostReplay == nil || view.SQLiteWrites == nil {
 			t.Fatal("missing administrator counters")
+		}
+		// Memory admission exists only when a cgroup limit was detected.
+		// SQLite has no per-lane external connection pool.
+		if (view.Ingest == nil) != (ingestguard.Snapshot() == nil) || view.Traffic != nil {
+			t.Fatal("administrator status differs from the active guards")
 		}
 		_, err = s.EventReceipts(ctx, actor, p.ID, 0, "")
 		noDutyError(t, err)
