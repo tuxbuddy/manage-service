@@ -23996,6 +23996,35 @@
               }
             },
             "description": "未认证 / 令牌无效或已吊销"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未能确认创建结果。先核对规则列表，避免重复提交。"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "业务码 1012 表示写锁繁忙且已确认规则未创建。按 Retry-After 等待后可重新提交。其他 503 不保证未写入。",
+            "headers": {
+              "Retry-After": {
+                "description": "建议等待的秒数",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
           }
         },
         "security": [

@@ -140,7 +140,7 @@ func TestAlertRuleSQLiteRollbackBoundaries(t *testing.T) {
 			initial := model.AlertRule{Name: "CPU", Enabled: tc.enabled}
 			row := initial
 			err = (&AlertRepository{db: g}).CreateRule(ctx, &row)
-			if !errors.Is(err, tc.want) || attempts != tc.attempts || row.Enabled != tc.enabled || errors.Is(err, ErrTelemetryNotWritten) {
+			if errors.Is(err, ErrSQLiteWriteNotCommitted) != (tc.name == "exhausted") || !errors.Is(err, tc.want) || attempts != tc.attempts || row.Enabled != tc.enabled || errors.Is(err, ErrTelemetryNotWritten) {
 				t.Fatalf("err=%v attempts=%d enabled=%t", err, attempts, row.Enabled)
 			}
 			if tc.want == nil {
@@ -163,7 +163,7 @@ func TestAlertRuleSQLiteUncertainCommit(t *testing.T) {
 		initial := model.AlertRule{Name: "CPU", Enabled: enabled}
 		row := initial
 		err := (&AlertRepository{db: writer}).CreateRule(t.Context(), &row)
-		if !db.IsSQLiteBusy(err) || row != initial || errors.Is(err, ErrTelemetryNotWritten) {
+		if errors.Is(err, ErrSQLiteWriteNotCommitted) || !db.IsSQLiteBusy(err) || row != initial || errors.Is(err, ErrTelemetryNotWritten) {
 			t.Fatalf("err=%v row=%+v", err, row)
 		}
 		assertRuleCount(t, g, 1, nil)

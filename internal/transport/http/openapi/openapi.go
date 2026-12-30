@@ -350,6 +350,19 @@ func (g *generator) responses(r routeinv.Route, body *ast.BlockStmt) map[string]
 			responses[code] = map[string]any{"description": desc, "content": map[string]any{"application/json": map[string]any{"schema": errorRef}}}
 		}
 	}
+	if r.Method == "POST" && pathTemplate(r.Path) == "/api/v1/projects/{project_id}/alert-rules" {
+		responses["503"] = map[string]any{
+			"description": "业务码 1012 表示写锁繁忙且已确认规则未创建。按 Retry-After 等待后可重新提交。其他 503 不保证未写入。",
+			"headers": map[string]any{"Retry-After": map[string]any{
+				"description": "建议等待的秒数", "schema": map[string]any{"type": "integer", "minimum": 1},
+			}},
+			"content": map[string]any{"application/json": map[string]any{"schema": errorRef}},
+		}
+		responses["500"] = map[string]any{
+			"description": "未能确认创建结果。先核对规则列表，避免重复提交。",
+			"content":     map[string]any{"application/json": map[string]any{"schema": errorRef}},
+		}
+	}
 	return responses
 }
 

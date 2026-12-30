@@ -30,6 +30,8 @@ const (
 	// CodePayloadTooLarge 请求体超上限（issue #102）：413 专用业务码——
 	// 客户端要能区分「体太大」（换分片上传/裁剪）与「请求格式错」（400）。
 	CodePayloadTooLarge = 1011
+	// Only a confirmed non-commit may invite another rule creation request.
+	CodeAlertRuleNotWritten = 1012
 
 	CodeTemplateNotFound    = 2001
 	CodeTemplateCloneFailed = 2002
@@ -50,6 +52,7 @@ var codeMessages = map[int]string{
 	CodeDBError:             "database error",
 	CodeMethodNotAllowed:    "method not allowed",
 	CodePayloadTooLarge:     "payload too large",
+	CodeAlertRuleNotWritten: "alert rule not created, database busy",
 	CodeTemplateNotFound:    "template not found",
 	CodeTemplateCloneFailed: "template clone failed",
 	CodeGenerateFailed:      "generate failed",
@@ -77,7 +80,7 @@ func HTTPStatusOf(code int) int {
 		return 413
 	case CodeTooManyRequests:
 		return 429
-	case CodeServiceUnavailable:
+	case CodeServiceUnavailable, CodeAlertRuleNotWritten:
 		return 503
 	default:
 		return 500
@@ -242,7 +245,7 @@ type RetryAfterer interface {
 	RetryAfter() time.Duration
 }
 
-// retryAfterError 是携带 Retry-After 的 429 错误：BizError 本体经 Unwrap 暴露，
+// retryAfterError 是携带 Retry-After 的业务错误，BizError 本体经 Unwrap 暴露，
 // mw.Fail 的 AsBizError（errors.As）沿链仍能取到，信封输出零变化。
 type retryAfterError struct {
 	biz        *ektErrors.BizError
@@ -257,6 +260,15 @@ func (e *retryAfterError) Unwrap() error { return e.biz }
 
 // RetryAfter 返回建议等待时长（已向上取整到秒的值由构造方写入）。
 func (e *retryAfterError) RetryAfter() time.Duration { return e.retryAfter }
+
+// AlertRuleNotWritten is a refusal of the complete create operation.
+// A generic 503 or database error gives no such guarantee.
+func AlertRuleNotWritten(cause error) error {
+	return &retryAfterError{
+		biz:        Wrap(CodeAlertRuleNotWritten, GetMessage(CodeAlertRuleNotWritten), cause),
+		retryAfter: time.Second,
+	}
+}
 
 // TooManyRetryAfter 创建带 Retry-After 的 429 业务错误；retryAfter 为负时归零。
 func TooManyRetryAfter(message string, retryAfter time.Duration) error {

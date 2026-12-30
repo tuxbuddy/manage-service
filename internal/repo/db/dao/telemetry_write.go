@@ -12,6 +12,11 @@ import (
 
 const telemetryBatchSize = 500
 
+// ErrSQLiteWriteNotCommitted marks an exhausted control-plane write only
+// when every attempt failed before BEGIN or was explicitly rolled back.
+// A busy COMMIT or a failed rollback must never carry this marker.
+var ErrSQLiteWriteNotCommitted = errors.New("sqlite write not committed")
+
 // SQLite WAL 仍然只有一个写者。超时后仅在尚未开始事务或已经确认回滚时
 // 重试整次上报。提交出错时结果不确定，重放可能造成重复样本。
 // 只用于 MetricSample / InstancePluginData，二者的写入钩子仅修改值字段。
@@ -101,7 +106,7 @@ func retrySQLiteWrite(ctx context.Context, counters *sqliteWriters, write func()
 			if counters != nil {
 				return counters.refused(err)
 			}
-			return err
+			return errors.Join(ErrSQLiteWriteNotCommitted, err)
 		}
 		timer := time.NewTimer((25 * time.Millisecond) << attempt)
 		select {
