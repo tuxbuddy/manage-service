@@ -280,6 +280,18 @@ func (g *generator) operation(r routeinv.Route) map[string]any {
 		}
 	}
 
+	if r.Method == "POST" && pathTemplate(r.Path) == "/api/v1/agents/{agent_id}/plugin-data" {
+		params, _ := op["parameters"].([]any)
+		op["parameters"] = append(params, map[string]any{
+			"name": "X-Manage-Plugin-Upload", "in": "header", "required": false,
+			"description": "普通插件指标（类型 0 或 1）的单次上传编号。重试保持编号与请求体不变，新上报使用新编号。每节点最近 64 个回执最多有效 600 秒，重试命中返回 rows=0。未携带编号时按原逻辑写入。类型化事件沿用各自规则。",
+			"schema":      map[string]any{"type": "string", "pattern": "^[0-9a-f]{32}$"},
+		})
+		op["requestBody"] = map[string]any{"required": true, "content": map[string]any{
+			"application/octet-stream": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}},
+		}}
+		g.reqTyped++
+	}
 	op["responses"] = g.responses(r, body)
 	return op
 }
@@ -361,6 +373,16 @@ func (g *generator) responses(r routeinv.Route, body *ast.BlockStmt) map[string]
 		responses["500"] = map[string]any{
 			"description": "未能确认创建结果。先核对规则列表，避免重复提交。",
 			"content":     map[string]any{"application/json": map[string]any{"schema": errorRef}},
+		}
+	}
+	if r.Method == "POST" && pathTemplate(r.Path) == "/api/v1/agents/{agent_id}/plugin-data" {
+		for code, description := range map[string]string{
+			"400": "上报内容或编号格式无效。",
+			"409": "有效回执中已有该编号，项目或内容不同。请核对原始请求。",
+			"503": "检查是否带有 X-Manage-Ingest: refused。没有明确拒收标记时，先核对上报记录。",
+			"500": "写入结果可能未知。ClickHouse 与控制库不能一起提交，须对照两边的记录。",
+		} {
+			responses[code] = map[string]any{"description": description, "content": map[string]any{"application/json": map[string]any{"schema": errorRef}}}
 		}
 	}
 	return responses

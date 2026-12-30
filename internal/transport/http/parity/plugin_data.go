@@ -81,7 +81,16 @@ func IngestPluginData(ctx context.Context, c *app.RequestContext) {
 		resp.BadRequest(c, "plugin payload too large")
 		return
 	}
-	count, err := S().PluginData.Ingest(ctx, agentID, body)
+	ids := c.Request.Header.PeekAll("X-Manage-Plugin-Upload")
+	if len(ids) > 1 || (len(ids) == 1 && len(ids[0]) == 0) {
+		resp.BadRequest(c, "provide a single nonempty plugin upload ID")
+		return
+	}
+	var upload string
+	if len(ids) == 1 {
+		upload = string(ids[0])
+	}
+	count, err := S().PluginData.IngestUpload(ctx, agentID, body, upload)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

@@ -192,6 +192,7 @@ func schemaModels() []any {
 		&model.ArtifactChunk{},
 		&model.MetricSample{},
 		&model.MetricUploadReceipt{},
+		&model.PluginUploadReceipt{},
 		&model.MetricUploadReplayPage{},
 		&model.MetricCatalog{},
 		&model.MetricDescription{},

@@ -240,6 +240,21 @@ func TestDutyQueuePublishedContract(t *testing.T) {
 	}
 	status := dataFor(project+"telemetry-status", "get")
 	memberFields(status, "store", "export", "host_replay", "agent_traffic", "sqlite_writes", "ingest", "heartbeat_storage", "incomplete_writes")
+	memberFields(properties(get(status, "plugin_uploads")), "stored_batches_total", "unmarked_batches_total", "replayed_batches_total", "deduplicated_rows_total", "conflicts_total", "evictions_total", "projection_failures_total", "external_unconfirmed_total", "receipt_limit", "receipt_seconds")
+	upload := get(doc, "paths", "/api/v1/agents/{agent_id}/plugin-data", "post")
+	params, _ := upload["parameters"].([]any)
+	matches := 0
+	for _, item := range params {
+		p, _ := item.(map[string]any)
+		if p["name"] == "X-Manage-Plugin-Upload" && p["in"] == "header" && p["required"] == false && get(p, "schema")["pattern"] == "^[0-9a-f]{32}$" {
+			matches++
+		}
+	}
+	if matches != 1 || get(upload, "requestBody", "content", "application/octet-stream", "schema")["format"] != "binary" {
+		t.Fatal("plugin delivery request")
+	}
+	memberFields(get(upload, "responses"), "200", "400", "409", "500", "503")
+	memberFields(dataFor("/api/v1/agents/{agent_id}/plugin-data", "post"), "ok", "rows")
 	memberFields(properties(get(status, "incomplete_writes")), "total", "metric_batches_total", "plugin_batches_total",
 		"receipts_total", "histograms_total", "kernel_events_total", "last_detected_at")
 	storage := properties(get(status, "heartbeat_storage"))

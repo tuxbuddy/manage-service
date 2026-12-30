@@ -79,8 +79,22 @@ func (s *Service) listLatestRows(ctx context.Context, agentID uint64, plugin, gr
 // 数值型指标同时写入 metric_samples，保持旧 os_monitor 图表可用；
 // 字符串型指标（BIOS、内核模块、用户、sysctl 等）只写 instance_plugin_data。
 func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, error) {
+	return s.IngestUpload(ctx, agentID, raw, "")
+}
+
+// IngestUpload recognizes an optional identity for the legacy MetricsData
+// path (data type 0/1). Typed messages keep their existing delivery contracts.
+func (s *Service) IngestUpload(ctx context.Context, agentID uint64, raw []byte, upload string) (int, error) {
+	if upload != "" && !dao.ValidPluginUploadID(upload) {
+		return 0, apperrors.BadRequest("invalid plugin upload ID")
+	}
 	state, err := s.agents.AccessStateByID(ctx, agentID)
 	if err != nil {
+		// This is the admission read. Never classify a later failure as a
+		// non-write just because an error contains a SQLite busy message.
+		if ctx.Err() == nil && s.agents.IsSQLiteReadBusy(err) {
+			return 0, apperrors.RefusedIngest("sqlite busy: agent status unavailable before ingest", err)
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return 0, apperrors.NotFound("agent not found")
 		}
@@ -195,7 +209,11 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, 
 			})
 		}
 	}
-	if err := s.insertRows(ctx, rows); err != nil {
+	duplicate, err := s.storeUpload(ctx, state.ProjectID, upload, raw, rows)
+	if err != nil {
+		if errors.Is(err, dao.ErrPluginUploadConflict) {
+			return 0, apperrors.Conflict("plugin upload ID does not match the original upload")
+		}
 		// Only the raw batch has not committed. Never request a replay
 		// after a later metric projection or typed handler fails.
 		if errors.Is(err, dao.ErrIncompleteBatchRolledBack) {
@@ -206,6 +224,9 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, 
 		}
 		return 0, apperrors.Wrap(apperrors.CodeDBError, "insert plugin data failed", err)
 	}
+	if duplicate {
+		return 0, nil
+	}
 	if len(samples) > 0 {
 		metricSvc := metricsvc.NewService()
 		for start := 0; start < len(samples); start += 5000 {
@@ -214,6 +235,9 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, 
 				end = len(samples)
 			}
 			if err := metricSvc.Ingest(ctx, agentID, samples[start:end]); err != nil && !isNoValidSamples(err) {
+				uploads.Lock()
+				uploads.counts.FailedProjections++
+				uploads.Unlock()
 				// 插件原始数据已经落库；数值指标失败不回滚，避免 agent 重试造成重复。
 				break
 			}

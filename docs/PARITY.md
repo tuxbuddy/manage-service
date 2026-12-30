@@ -123,6 +123,8 @@
 | 控制台补齐 | 指标收藏（`/favorites`）、实例多 IP 映射、Agent 踢下线、远程节点同步/发布、revision 回收、任务日志下载、校验报告链接、AI Markdown/摘要/推荐问题 |
 | 审计与命令 | `AUDIT_READ_ENABLED` 可选记录控制台 GET 读操作；内置命令补到 11 个（ethtool 丢包、auditd 文件/时间/事件查询） |
 
+普通插件指标的回执、升级顺序和跨库限制见[插件上报说明](plugin-upload.md)。
+
 验证：`TestDecodePluginDataCompressedAndStringMetrics` 与 agent 侧插件上报测试覆盖插件数据解码与 HTTP 上报；全部 service/agent 测试与前端 build 通过。
 
 ## 第八轮补齐（2026-12-06 远程节点任务队列）
