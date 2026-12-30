@@ -217,17 +217,35 @@ const (
 // ServiceAccountPrincipal 构造服务账号的合成用户主体：审计以服务身份记录
 // （username = svc:<name>），业务 handler 沿用既有 UserFrom(ctx) 口径。
 // 旧通用凭据沿用风险等级校验。独占项目凭据不具有超管身份。
+//
+// IsSuperAdmin 只认 admin scope（#177）：GET 在中间件恒判 read 风险，
+// 「scope 由中间件收敛」的旧设计对以 IsSuperAdmin 把关的管理型 GET 不成立
+// （read-scope key 曾合成出超管位，读到全站审计/任意用户资料/事件订阅）。
 func ServiceAccountPrincipal(sa *model.ServiceAccount) (*model.User, TokenMeta) {
 	user := &model.User{
 		ID:           sa.ID,
 		Username:     "svc:" + sa.Name,
 		DisplayName:  "service account " + sa.Name,
-		IsSuperAdmin: globalScopes(sa),
+		IsSuperAdmin: hasAdminScope(sa),
 		Status:       model.UserStatusActive,
 		CreatedAt:    sa.CreatedAt,
 	}
 	// 审计元信息：jti 位放密钥前缀（令牌标识），src 标明 api-key 来源。
 	return user, TokenMeta{JTI: sa.KeyPrefix, Src: TokenSourceAPIKey}
+}
+
+// hasAdminScope 报告服务账号是否持有 admin scope。机器凭据的超管身份
+// 只认 admin（admin ⊇ write ⊇ read；read/write 合成主体一律非超管）。
+func hasAdminScope(sa *model.ServiceAccount) bool {
+	if sa == nil {
+		return false
+	}
+	for _, scope := range strings.Split(sa.Scopes, ",") {
+		if strings.TrimSpace(scope) == ScopeAdmin {
+			return true
+		}
+	}
+	return false
 }
 
 // serviceAccountCtxKey 请求级服务账号上下文键。

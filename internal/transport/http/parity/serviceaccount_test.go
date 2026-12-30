@@ -215,3 +215,36 @@ func mustAdmin(t *testing.T) *model.User {
 	}
 	return admin
 }
+
+// TestEventSubscriptionsServiceAccountScopes 是 #177 的端到端回归探针：
+// read-scope 机器凭据打 GET /api/v1/event-subscriptions 必须 403——
+// 该端点以 IsSuperAdmin 把关，而 GET 在中间件恒判 read，旧合成主体
+// （globalScopes → IsSuperAdmin=true）曾让只读 key 读到事件订阅配置
+// （含 HMAC 元数据）。admin-scope key 为正控（机器超管可读）。
+func TestEventSubscriptionsServiceAccountScopes(t *testing.T) {
+	h, _ := newServiceAccountEnv(t)
+	RegisterEvents(h)
+
+	mk := func(name, scope string) string {
+		_, key, err := authsvc.Default().CreateServiceAccount(context.Background(),
+			mustAdmin(t), authsvc.CreateServiceAccountInput{Name: name, Scopes: []string{scope}})
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		return key
+	}
+	readKey := mk("read-key", "read")
+	adminKey := mk("admin-key2", "admin")
+
+	// read-scope：403（#177 修复后 IsSuperAdmin 不再合成超管位）。
+	code, data := saRequest(t, h, http.MethodGet, "/api/v1/event-subscriptions", "", readKey, "")
+	if code != 403 {
+		t.Fatalf("read-scope GET event-subscriptions: code=%d data=%v, want 403", code, data)
+	}
+
+	// admin-scope：200 正控（机器超管可读事件面）。
+	code, data = saRequest(t, h, http.MethodGet, "/api/v1/event-subscriptions", "", adminKey, "")
+	if code != 200 {
+		t.Fatalf("admin-scope GET event-subscriptions: code=%d data=%v, want 200", code, data)
+	}
+}
