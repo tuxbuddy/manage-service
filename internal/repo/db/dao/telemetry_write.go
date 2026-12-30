@@ -1,0 +1,84 @@
+package dao
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/tuxbuddy/manage-service/internal/repo/db"
+)
+
+const telemetryBatchSize = 500
+
+// SQLite WAL 仍然只有一个写者。超时后仅在尚未开始事务或已经确认回滚时
+// 重试整次上报。提交出错时结果不确定，重放可能造成重复样本。
+// 只用于 MetricSample / InstancePluginData，二者的写入钩子仅修改值字段。
+func insertTelemetry[T any](ctx context.Context, conn *gorm.DB, rows []*T) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	g := conn.WithContext(ctx)
+	if g.Dialector.Name() != "sqlite" {
+		return g.CreateInBatches(rows, telemetryBatchSize).Error
+	}
+	if _, inTx := g.Statement.ConnPool.(gorm.TxCommitter); inTx {
+		// 外层事务的提交和重试由调用方管理。
+		return g.CreateInBatches(rows, telemetryBatchSize).Error
+	}
+	// 默认 busy_timeout 为 5s。允许一次完整超时后再排队，不无期限占用连接。
+	started := time.Now()
+	pending := make([]T, len(rows))
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// GORM 会回填每一批的自增 ID 和时间戳。失败批次绝不能带入下一次尝试。
+		for i, row := range rows {
+			if row == nil {
+				return gorm.ErrInvalidData
+			}
+			pending[i] = *row
+		}
+		safe, err := writeTelemetryOnce(g, pending)
+		if err == nil {
+			for i, row := range rows {
+				*row = pending[i]
+			}
+			return nil
+		}
+		if !safe || !db.IsSQLiteBusy(err) || attempt >= 2 || time.Since(started) >= 6*time.Second {
+			return err
+		}
+		timer := time.NewTimer((25 * time.Millisecond) << attempt)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// 返回值 safe 仅表示能确定本次尝试没有提交。
+func writeTelemetryOnce[T any](g *gorm.DB, rows []T) (safe bool, err error) {
+	tx := g.Begin()
+	if tx.Error != nil {
+		return true, tx.Error
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			tx.Rollback()
+			panic(p)
+		}
+	}()
+	writer := tx.Session(&gorm.Session{SkipDefaultTransaction: true})
+	if err := writer.CreateInBatches(&rows, telemetryBatchSize).Error; err != nil {
+		if rollbackErr := tx.Rollback().Error; rollbackErr != nil {
+			return false, errors.Join(err, rollbackErr)
+		}
+		return true, err
+	}
+	return false, tx.Commit().Error
+}

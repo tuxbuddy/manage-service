@@ -1,0 +1,389 @@
+{
+  "engine": "postgres",
+  "version": "PostgreSQL 16.16 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+  "cut": {
+    "start_us": 1798459099359143,
+    "stopped_us": 1798459099523173,
+    "confirmed_us": 1798459099532592,
+    "exit_code": 137,
+    "name": "r1",
+    "holder": "r1-1-7965d7e1",
+    "token": 1
+  },
+  "kill_command_ms": 164.03,
+  "after_steady_ms": 180357.488,
+  "leases": {
+    "alert-evaluator": {
+      "owner_before": "r1-1-7965d7e1",
+      "token_before": 1,
+      "final_owner": "r3-1-7ee4a670",
+      "final_token": 2,
+      "samples": 274,
+      "next_owner": "r3-1-7ee4a670",
+      "next_token": 2,
+      "old_expiry_ms": 163111.101,
+      "takeover_bounds_ms": [
+        174406.854,
+        175724.453
+      ],
+      "first_seen_ms": 175724.453,
+      "updated_ms": 174778.397
+    },
+    "node-task-reaper": {
+      "owner_before": "r1-1-7965d7e1",
+      "token_before": 1,
+      "final_owner": "r3-1-7ee4a670",
+      "final_token": 2,
+      "samples": 274,
+      "next_owner": "r3-1-7ee4a670",
+      "next_token": 2,
+      "old_expiry_ms": 163110.707,
+      "takeover_bounds_ms": [
+        167923.295,
+        169250.091
+      ],
+      "first_seen_ms": 169250.091,
+      "updated_ms": 168315.05
+    },
+    "repo-scheduler": {
+      "owner_before": "r1-1-7965d7e1",
+      "token_before": 1,
+      "final_owner": "r2-1-db6dfef4",
+      "final_token": 2,
+      "samples": 274,
+      "next_owner": "r2-1-db6dfef4",
+      "next_token": 2,
+      "old_expiry_ms": 73112.696,
+      "takeover_bounds_ms": [
+        74225.602,
+        75534.145
+      ],
+      "first_seen_ms": 75534.145,
+      "updated_ms": 74648.713
+    }
+  },
+  "client": {
+    "probes": 24570,
+    "status": {
+      "200": 24570
+    },
+    "near": 101,
+    "near_status": {
+      "200": 101
+    },
+    "first_success_after_stop_ms": 32.209,
+    "max_success_gap_near_ms": 107.466,
+    "before": {
+      "r3": 21,
+      "r2": 16,
+      "r1": 13
+    },
+    "after": {
+      "r2": 32,
+      "r3": 18
+    }
+  },
+  "edge": {
+    "withdrawal_from_start_ms": 77.857,
+    "events": {
+      "transport:POST-other": 1
+    },
+    "volumes": {
+      "r1": {
+        "requests": 47913,
+        "failed": 1,
+        "before": 47835,
+        "after_grace": 0
+      },
+      "r2": {
+        "requests": 693775,
+        "failed": 0,
+        "before": 47839,
+        "after_grace": 645391
+      },
+      "r3": {
+        "requests": 371328,
+        "failed": 0,
+        "before": 47894,
+        "after_grace": 323121
+      }
+    }
+  },
+  "processes": {
+    "r1": {
+      "samples": 61,
+      "unavailable": 432,
+      "unexpected_missing": 0,
+      "steady_samples": 36,
+      "peak_steady_mib": 79.61,
+      "audit_peak": 0,
+      "last_depth": 0,
+      "dropped": 0,
+      "accepted_last": 3343,
+      "duplicate_last": 0,
+      "stale_last": 0
+    },
+    "r2": {
+      "samples": 493,
+      "unavailable": 0,
+      "unexpected_missing": 0,
+      "steady_samples": 360,
+      "peak_steady_mib": 82.62,
+      "audit_peak": 0,
+      "last_depth": 0,
+      "dropped": 0,
+      "accepted_last": 45979,
+      "duplicate_last": 0,
+      "stale_last": 0
+    },
+    "r3": {
+      "samples": 493,
+      "unavailable": 0,
+      "unexpected_missing": 0,
+      "steady_samples": 360,
+      "peak_steady_mib": 84.99,
+      "audit_peak": 0,
+      "last_depth": 0,
+      "dropped": 0,
+      "accepted_last": 24468,
+      "duplicate_last": 0,
+      "stale_last": 0
+    }
+  },
+  "controls": {
+    "failed": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "late": [
+      2,
+      1,
+      1,
+      2
+    ],
+    "retry": [
+      1113,
+      2,
+      1,
+      11103
+    ],
+    "unknown_observed_ms": 662013.589,
+    "refused": "HTTP 409",
+    "late_window": [
+      1798458798970876,
+      1798459099359143
+    ],
+    "retry_window": [
+      1798461259330129,
+      1798461259331557
+    ]
+  },
+  "reconciliation": {
+    "tasks": 1110,
+    "load_targets": 11100,
+    "receipts": 11100,
+    "load_audits": 1110,
+    "effects_including_controls": 11102,
+    "inflight": 151,
+    "inflight_states": {
+      "sent": 2,
+      "pending": 149
+    },
+    "held_key": [
+      148,
+      1,
+      3,
+      1458
+    ],
+    "hold_ms": 409.866,
+    "controls": {
+      "c01-failed": [
+        "200",
+        "ops.create",
+        "user"
+      ],
+      "c01-late": [
+        "200",
+        "ops.create",
+        "user"
+      ],
+      "c01-blocked": [
+        "409",
+        "ops.retry",
+        "user"
+      ],
+      "c01-post-late": [
+        "200",
+        "",
+        "user"
+      ],
+      "c01-pre-late": [
+        "200",
+        "",
+        "user"
+      ],
+      "c01-retry": [
+        "200",
+        "ops.retry",
+        "user"
+      ]
+    },
+    "discrepancies": {
+      "missing_target": 0,
+      "excess_target": 0,
+      "wrong_target_id": 0,
+      "missing_control": 0,
+      "unfinished": 0,
+      "missing_callback": 0,
+      "extra_callback": 0,
+      "rejected": 0,
+      "missing_effect": 0,
+      "extra_effect": 0,
+      "duplicate_effect": 0,
+      "repeated_request_effect": 0,
+      "failed_before_effect": 0,
+      "missing_audit": 0,
+      "extra_audit": 0,
+      "invalid_audit": 0,
+      "orphan_inflight": 0,
+      "missing_inflight_effect": 0
+    },
+    "reconciled": true
+  },
+  "phases": {
+    "warmup": {
+      "requests": 54912,
+      "errors": 0,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "dispatch/create",
+      "success_p99_ms": 11.308,
+      "without_success": [],
+      "failure_buckets": [],
+      "distinct_agents": 1000,
+      "age_max_s": 120.0,
+      "over_180s": 0
+    },
+    "steady": {
+      "requests": 825899,
+      "errors": 1,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "dispatch/create",
+      "success_p99_ms": 19.881,
+      "without_success": [],
+      "failure_buckets": [
+        {
+          "seconds": 180,
+          "errors": {
+            "ingest/metrics": 1
+          }
+        }
+      ],
+      "distinct_agents": 1000,
+      "age_max_s": 120.0,
+      "over_180s": 0
+    },
+    "terminal-off": {
+      "requests": 55061,
+      "errors": 0,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "asset/inventory",
+      "success_p99_ms": 21.042,
+      "without_success": [],
+      "failure_buckets": [],
+      "distinct_agents": 1000,
+      "age_max_s": 120.0,
+      "over_180s": 0
+    },
+    "idle-terminal": {
+      "requests": 115052,
+      "errors": 0,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "dispatch/create",
+      "success_p99_ms": 85.311,
+      "without_success": [],
+      "failure_buckets": [],
+      "distinct_agents": 1000,
+      "age_max_s": 120.0,
+      "over_180s": 0
+    },
+    "recovery": {
+      "requests": 4148,
+      "errors": 0,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "dispatch/result",
+      "success_p99_ms": 2.394,
+      "without_success": [],
+      "failure_buckets": [],
+      "distinct_agents": 1000,
+      "age_max_s": 120.0,
+      "over_180s": 0
+    },
+    "burst": {
+      "requests": 25490,
+      "errors": 635,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "ingest/telemetry",
+      "success_p99_ms": 2150.2,
+      "without_success": [],
+      "failure_buckets": [
+        {
+          "seconds": 0,
+          "errors": {
+            "dispatch/pull": 22,
+            "ingest/heartbeat": 47,
+            "ingest/metrics": 55,
+            "ingest/telemetry": 50,
+            "query/instances": 1
+          }
+        },
+        {
+          "seconds": 10,
+          "errors": {
+            "ingest/metrics": 117
+          }
+        },
+        {
+          "seconds": 30,
+          "errors": {
+            "asset/inventory": 1,
+            "ingest/metrics": 47,
+            "ingest/telemetry": 154
+          }
+        },
+        {
+          "seconds": 40,
+          "errors": {
+            "asset/packages": 1,
+            "ingest/metrics": 139,
+            "query/overview": 1
+          }
+        }
+      ],
+      "distinct_agents": 1000,
+      "age_max_s": 180.0,
+      "over_180s": 2
+    },
+    "drain": {
+      "requests": 4290,
+      "errors": 0,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "dispatch/result",
+      "success_p99_ms": 2.688,
+      "without_success": [],
+      "failure_buckets": [],
+      "distinct_agents": 1000,
+      "age_max_s": 120.0,
+      "over_180s": 0
+    }
+  },
+  "requests": 1084852
+}

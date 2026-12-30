@@ -9,7 +9,7 @@ Supervise），开关 `COORDINATION_ENABLED`（缺省 true，见 conf.Coordinati
 
 | 模式 | 含义 | 适用 |
 |---|---|---|
-| **leader** | `coord.Supervise` + `leader_leases` 租约：只有 leader 副本执行，续约失败/租约过期即让位，failover ≤ 4×周期 | 创建副作用的入口（产生告警/任务/同步） |
+| **leader** | `coord.Supervise` + `leader_leases` 租约：只有 leader 副本执行，续约失败或租约过期后让位。接管与重试间隔见下文 | 创建副作用的入口（产生告警/任务/同步） |
 | **run-everywhere** | 全副本各自执行，靠 WHERE/CAS 守卫保证幂等 | 保留期清扫、超时收割（幂等证据见下表） |
 | **connection-local** | 只作用于本进程持有的连接/租约，天然无跨副本竞争 | 连接推送、租约续约 |
 
@@ -66,9 +66,10 @@ Supervise），开关 `COORDINATION_ENABLED`（缺省 true，见 conf.Coordinati
    |                              |--Supervise 启动 run---------->|
 ```
 
-- **租约时长** = `LeaderTTL(ticker周期)` = 3×周期；续约周期 = TTL/3。
-- **failover 上界** ≈ TTL + follower 重试间隔（`Jitter(周期)`）≈ 4×周期。
-  例：告警评估 60s 周期 ⇒ 最坏 ~4 分钟内另一副本接管。
+- **租约时长**为续期间隔的三倍。租约到期后，其他副本下次轮询才会尝试接管。通常按任务周期续期。
+- **MySQL 和 PostgreSQL 的告警评估**单独按 `min(评估周期 / 5, 5s)` 续期和轮询。10 秒评估时租约为 6 秒，60 秒评估时为 15 秒。SQLite 仍按评估周期续期。此设置只影响告警评估和同进程的值班投递恢复，验证任务有独立状态和并发控制。
+- 接手副本读取启用规则中最早的上次评估时间。到期或存在未评估规则时立即扫描，否则仅等待剩余时间。忽略迟到的旧评估回执，停顿期间不补造健康票。数据库延迟、时钟偏差、进程暂停等都可能延长间隔。无法保证覆盖在两轮之间发生又消失的短暂异常。
+- 验证时核对 `alert_rules.last_evaluated_at` 的实际间隔、租约代次、触发与恢复次数、投递回执、复测证据和审计。HTTP 访问与业务变更各留一条审计，按 `request_id` 对齐。业务复测审计以 `module_id=verify` 和任务编号为准。
 - **抖动**：`coord.Jitter` 是全仓唯一抖动口径（±15%），用于 follower
   接管轮询的退避，打散多副本同拍冲击。
 - **coordination.enabled=false**（`COORDINATION_ENABLED=false`）：领导门

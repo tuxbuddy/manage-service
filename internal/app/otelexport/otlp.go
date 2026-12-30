@@ -41,7 +41,7 @@ func scaleOf(def metricDef) float64 {
 
 // buildMetricsRequest 把一批指标样本编成 ExportMetricsServiceRequest：
 // 按 (agent → 指标名) 分组，每个 agent 一个 ResourceMetrics（资源属性
-// 取自 agents 资产行），指标名与 Prometheus 导出面逐字一致（判据 2）。
+// 取自 agents 资产行），主机指标名与 Prometheus 导出面一致。
 func buildMetricsRequest(rows []mappedRow, agents map[uint64]*model.Agent) ([]byte, error) {
 	// 稳定顺序：agent 升序 → 指标名升序（同一输入两次编码字节一致）。
 	agentIDs := make([]uint64, 0, 8)
@@ -112,6 +112,9 @@ func buildMetricsRequest(rows []mappedRow, agents map[uint64]*model.Agent) ([]by
 
 // datapointAttrs 是单个指标点的属性：样本 tags + 指标定义的固定属性。
 func datapointAttrs(row *model.MetricSample, def metricDef) []*commonv1.KeyValue {
+	if _, ok := containerFace[row.Metric]; ok {
+		return containerAttrs(row)
+	}
 	attrs := parseTags(row.Tags)
 	for _, key := range sortedKeys(def.FixedAttrs) {
 		attrs = append(attrs, kv(key, def.FixedAttrs[key]))

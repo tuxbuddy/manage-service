@@ -1,17 +1,17 @@
 {
   "summary": {
-    "total": 405,
+    "total": 417,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "parity": 343
+      "parity": 355
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "manual": 343
+      "manual": 355
     },
     "by_domain": {
       "agent": 12,
@@ -36,6 +36,7 @@
       "events": 7,
       "favorite": 4,
       "health": 3,
+      "incidents": 11,
       "infra": 6,
       "ingress": 11,
       "instance": 30,
@@ -58,7 +59,7 @@
       "storage_node_access": 3,
       "task_query": 3,
       "terminal": 7,
-      "verification": 5,
+      "verification": 6,
       "vuln": 7
     },
     "by_auth": {
@@ -69,12 +70,12 @@
       "node-token": 6,
       "public": 24,
       "service-account": 1,
-      "user": 347
+      "user": 359
     },
     "by_risk": {
-      "admin": 33,
-      "read": 194,
-      "write": 178
+      "admin": 40,
+      "read": 201,
+      "write": 176
     }
   },
   "routes": [
@@ -1095,7 +1096,7 @@
       "source": "parity",
       "contract": "manual",
       "auth": "user",
-      "risk": "write",
+      "risk": "admin",
       "listeners": [
         "main"
       ],
@@ -1108,7 +1109,7 @@
       "source": "parity",
       "contract": "manual",
       "auth": "user",
-      "risk": "write",
+      "risk": "admin",
       "listeners": [
         "main"
       ],
@@ -1121,7 +1122,7 @@
       "source": "parity",
       "contract": "manual",
       "auth": "user",
-      "risk": "write",
+      "risk": "admin",
       "listeners": [
         "main"
       ],
@@ -1134,7 +1135,7 @@
       "source": "parity",
       "contract": "manual",
       "auth": "user",
-      "risk": "write",
+      "risk": "admin",
       "listeners": [
         "main"
       ],
@@ -1220,6 +1221,32 @@
     },
     {
       "method": "POST",
+      "path": "/api/v1/alerts/:alert_id/incident",
+      "domain": "incidents",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.alertDutyAction.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/alerts/:alert_id/investigation",
+      "domain": "incidents",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.alertDutyAction.func1"
+    },
+    {
+      "method": "POST",
       "path": "/api/v1/alerts/:alert_id/resolve",
       "domain": "alerts",
       "source": "parity",
@@ -1230,6 +1257,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.resolveAlert"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/alerts/:alert_id/verifications",
+      "domain": "verification",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlertVerifications"
     },
     {
       "method": "GET",
@@ -2260,6 +2300,45 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/projects/:project_id/alert-deliveries",
+      "domain": "incidents",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/alert-duty",
+      "domain": "incidents",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/projects/:project_id/alert-duty",
+      "domain": "incidents",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/projects/:project_id/alert-rules",
       "domain": "alerts",
       "source": "parity",
@@ -2283,6 +2362,32 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createAlertRule"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/alert-silences",
+      "domain": "incidents",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:project_id/alert-silences/:silence_id",
+      "domain": "incidents",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
     },
     {
       "method": "GET",
@@ -2647,6 +2752,45 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.grantDiagnosisApproval"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/incidents",
+      "domain": "incidents",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listIncidents"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/incidents/:incident_id",
+      "domain": "incidents",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/incidents/:incident_id/actions",
+      "domain": "incidents",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
     },
     {
       "method": "GET",
@@ -3193,6 +3337,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getStorageNodeOverview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/telemetry-status",
+      "domain": "incidents",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1"
     },
     {
       "method": "GET",

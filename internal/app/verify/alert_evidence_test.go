@@ -107,7 +107,53 @@ func TestAlertEvidenceReplay(t *testing.T) {
 			if err != nil || again.Status != result.Status || !reflect.DeepEqual(result.Evidence, again.Evidence) {
 				t.Fatalf("late reading rewrote verdict: %+v %v", again, err)
 			}
+			if tc.name == "transferred" {
+				if retry, err := svc.RetryAttempt(ctx, admin, id, 1, ""); err == nil || retry != nil {
+					t.Fatalf("retried after project transfer: %+v %v", retry, err)
+				}
+			}
+			if tc.name == "repeat" {
+				checkAlertRetryHistory(t, svc, admin, alert.ID, result)
+			}
 		})
+	}
+}
+
+// Advice must never take over the alert reference or the verification attempt.
+func checkAlertRetryHistory(t *testing.T, svc *Service, admin *model.User, alertID uint64, original *View) {
+	t.Helper()
+	ctx := context.Background()
+	ref := fmt.Sprintf("alert:%d", alertID)
+	retry, err := svc.RetryAttempt(ctx, admin, original.ID, 1, "再次人工核对")
+	if err != nil || retry.CaseRef != ref || retry.AttemptID != 2 || retry.Evidence != nil {
+		t.Fatalf("wrong retry: %+v %v", retry, err)
+	}
+	if dup, err := svc.RetryAttempt(ctx, admin, original.ID, 1, ""); err == nil || dup != nil {
+		t.Fatalf("accepted stale retry: %+v %v", dup, err)
+	}
+	rows, count, err := svc.History(ctx, admin, alertID, 1, 10)
+	if err != nil || count != 2 || len(rows) != 2 {
+		t.Fatalf("want exactly two attempts, got %d: %v", count, err)
+	}
+	seen := map[int]bool{}
+	for _, row := range rows {
+		if seen[row.AttemptID] || row.CaseRef != ref || row.ID != original.ID {
+			t.Fatalf("wrong alert or duplicate attempt: %+v", row)
+		}
+		seen[row.AttemptID] = true
+		switch row.AttemptID {
+		case 1:
+			if !row.Archived || row.Status != original.Status || row.EvidenceID != original.EvidenceID ||
+				!reflect.DeepEqual(row.Evidence, original.Evidence) {
+				t.Fatalf("lost original evidence: %+v", row)
+			}
+		case 2:
+			if row.Archived || row.Evidence != nil || row.EvidenceID != "" {
+				t.Fatalf("retry inherited evidence: %+v", row)
+			}
+		default:
+			t.Fatalf("unexpected attempt %d", row.AttemptID)
+		}
 	}
 }
 

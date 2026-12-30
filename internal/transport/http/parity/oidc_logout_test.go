@@ -21,19 +21,22 @@ import (
 
 func newOIDCLogoutEnv(t *testing.T) (*server.Hertz, *httptest.Server) {
 	t.Helper()
-	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/openid-configuration" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		base := "https://" + r.Host
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":                                "http://" + r.Host,
-			"authorization_endpoint":                "http://" + r.Host + "/authorize",
-			"token_endpoint":                        "http://" + r.Host + "/token",
-			"userinfo_endpoint":                     "http://" + r.Host + "/userinfo",
-			"jwks_uri":                              "http://" + r.Host + "/jwks",
-			"end_session_endpoint":                  "http://" + r.Host + "/endsession",
+			"issuer":                                base,
+			"authorization_endpoint":                base + "/authorize",
+			"token_endpoint":                        base + "/token",
+			"userinfo_endpoint":                     base + "/userinfo",
+			"jwks_uri":                              base + "/jwks",
+			"end_session_endpoint":                  base + "/endsession",
+			"revocation_endpoint":                   base + "/revoke",
+			"introspection_endpoint":                base + "/introspect",
 			"response_types_supported":              []string{"code"},
 			"id_token_signing_alg_values_supported": []string{"RS256"},
 			"code_challenge_methods_supported":      []string{"S256"},
@@ -54,7 +57,7 @@ func newOIDCLogoutEnv(t *testing.T) (*server.Hertz, *httptest.Server) {
 		Cookie: conf.AuthCookieConfig{Enabled: true, SecureMode: "auto", SameSite: "lax", CSRFEnabled: true},
 		OIDC: conf.AuthOIDCConfig{
 			Enabled: true, IssuerURL: idp.URL, ClientID: "test-client", ClientSecret: "sec",
-			RedirectURL: "http://console.example.com/api/v1/auth/oidc/callback",
+			RedirectURL: "https://console.example.com/api/v1/auth/oidc/callback",
 			EmailClaim:  "email",
 		},
 	}}
@@ -64,6 +67,7 @@ func newOIDCLogoutEnv(t *testing.T) (*server.Hertz, *httptest.Server) {
 	if _, err := authsvc.Default().EnsureAdmin(context.Background()); err != nil {
 		t.Fatalf("ensure admin: %v", err)
 	}
+	authsvc.Default().SetOIDCHTTPClientForTest(idp.Client())
 	h := server.New()
 	RegisterOIDC(h)
 	return h, idp
@@ -136,7 +140,7 @@ func TestOIDCLogoutFlow(t *testing.T) {
 	if got := hiddenInputValue(t, body, "client_id"); got != "" {
 		t.Fatalf("client_id must not be sent: %q", got)
 	}
-	if got := hiddenInputValue(t, body, "post_logout_redirect_uri"); got != "http://console.example.com/api/v1/auth/oidc/logout/callback" {
+	if got := hiddenInputValue(t, body, "post_logout_redirect_uri"); got != "https://console.example.com/api/v1/auth/oidc/logout/callback" {
 		t.Fatalf("post_logout_redirect_uri = %q", got)
 	}
 	if strings.Contains(hiddenInputValue(t, body, "post_logout_redirect_uri"), "#") {
@@ -255,6 +259,7 @@ func TestOIDCLogoutForwardedOrigin(t *testing.T) {
 	cfg.PublicOrigins = []string{"https://console.example.com", "https://ops.example.com"}
 	authsvc.ResetDefaultForTest()
 	auth := authsvc.Default()
+	auth.SetOIDCHTTPClientForTest(idp.Client())
 	sess, err := auth.CreateSession(1, authsvc.SessionMeta{
 		Source: authsvc.SessionSourceOIDC, OIDCIssuer: idp.URL, OIDCSub: "u-1", OIDCIDToken: "header.payload.sig",
 	})

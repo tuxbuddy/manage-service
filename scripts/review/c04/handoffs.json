@@ -1,0 +1,736 @@
+{
+  "b08_sha256": "0694c69a83ac4f808800117e246048a320480ad33a374c58fd6eea4db68f5646",
+  "positive": [
+    {
+      "case": "control",
+      "selector": {
+        "source": "c211e4a9-6423-479f-bfa1-70d8bdbf421d",
+        "registration": "a54lndbhcb28",
+        "anchor": "893acb1e-f630-42ab-a19e-9875acc6719a",
+        "revision": "fixture-b",
+        "namespace": "phase-b",
+        "root_uid": "40a34ba2-d33e-4d0e-9fbf-6851376836cf",
+        "replica_set_uid": "0a2025ca-f503-425e-a1c9-d912123df0fa",
+        "pod_uid": "9942b30e-aa43-475f-a36b-1c17a69c31b4",
+        "container": "app",
+        "from_ns": 1798446997596690775,
+        "at_ns": 1798446997935758568,
+        "until_ns": 1798446998123772102
+      },
+      "audit": [
+        {
+          "trace": "case-control",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-control",
+          "step": "consume",
+          "reason": "matched",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "pulse",
+      "selector": {
+        "source": "c211e4a9-6423-479f-bfa1-70d8bdbf421d",
+        "registration": "a54lnd1rqio0",
+        "anchor": "08f01de4-be63-4843-9986-8817068afb8d",
+        "revision": "fixture-a",
+        "namespace": "phase-b",
+        "root_uid": "a1c6d2ee-ed00-4d73-bfcc-d59f49592060",
+        "replica_set_uid": "18d0e156-356b-4f86-9f00-12ac12898d45",
+        "pod_uid": "de3de374-4870-4199-875d-4691a3563832",
+        "container": "app",
+        "from_ns": 1798446998123798280,
+        "at_ns": 1798447002588446342,
+        "until_ns": 1798447002775014146
+      },
+      "audit": [
+        {
+          "trace": "case-pulse",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-pulse",
+          "step": "consume",
+          "reason": "matched",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "control-after",
+      "selector": {
+        "source": "c211e4a9-6423-479f-bfa1-70d8bdbf421d",
+        "registration": "a54lndbhcb28",
+        "anchor": "893acb1e-f630-42ab-a19e-9875acc6719a",
+        "revision": "fixture-b",
+        "namespace": "phase-b",
+        "root_uid": "40a34ba2-d33e-4d0e-9fbf-6851376836cf",
+        "replica_set_uid": "0a2025ca-f503-425e-a1c9-d912123df0fa",
+        "pod_uid": "9942b30e-aa43-475f-a36b-1c17a69c31b4",
+        "container": "app",
+        "from_ns": 1798447002775037655,
+        "at_ns": 1798447003104235208,
+        "until_ns": 1798447003299650677
+      },
+      "audit": [
+        {
+          "trace": "case-control-after",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-control-after",
+          "step": "consume",
+          "reason": "matched",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "rebuilt",
+      "selector": {
+        "source": "c211e4a9-6423-479f-bfa1-70d8bdbf421d",
+        "registration": "a54lnd1rqio0",
+        "anchor": "08f01de4-be63-4843-9986-8817068afb8d",
+        "revision": "fixture-a",
+        "namespace": "phase-b",
+        "root_uid": "a1c6d2ee-ed00-4d73-bfcc-d59f49592060",
+        "replica_set_uid": "1350a314-9786-4fc8-b201-d4e7a58ce10c",
+        "pod_uid": "6c8cd149-1050-4652-acf8-4465c3454e8e",
+        "container": "app",
+        "from_ns": 1798447004600327640,
+        "at_ns": 1798447004929959318,
+        "until_ns": 1798447005109004338
+      },
+      "audit": [
+        {
+          "trace": "case-rebuilt",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-rebuilt",
+          "step": "consume",
+          "reason": "matched",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "rescheduled",
+      "selector": {
+        "source": "c211e4a9-6423-479f-bfa1-70d8bdbf421d",
+        "registration": "a54lnd1rqio0",
+        "anchor": "08f01de4-be63-4843-9986-8817068afb8d",
+        "revision": "fixture-a",
+        "namespace": "phase-b",
+        "root_uid": "a1c6d2ee-ed00-4d73-bfcc-d59f49592060",
+        "replica_set_uid": "07038b60-4fbf-4082-9d49-5f6ea34eabb1",
+        "pod_uid": "cd0e0e65-e453-4b81-a3bb-2173ca18b71b",
+        "container": "app",
+        "from_ns": 1798447007519751262,
+        "at_ns": 1798447007827681453,
+        "until_ns": 1798447008014982486
+      },
+      "audit": [
+        {
+          "trace": "case-rescheduled",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-rescheduled",
+          "step": "consume",
+          "reason": "matched",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "short",
+      "selector": {
+        "source": "c211e4a9-6423-479f-bfa1-70d8bdbf421d",
+        "registration": "a54lndbhcb28",
+        "anchor": "893acb1e-f630-42ab-a19e-9875acc6719a",
+        "revision": "fixture-b",
+        "namespace": "phase-b",
+        "root_uid": "40a34ba2-d33e-4d0e-9fbf-6851376836cf",
+        "replica_set_uid": "b3401d27-8008-421a-8852-b08e7248eace",
+        "pod_uid": "6582d4b7-ea7d-43df-a94c-49da379de8ec",
+        "container": "app",
+        "from_ns": 1798447009898672876,
+        "at_ns": 1798447010204970251,
+        "until_ns": 1798447010398867066
+      },
+      "audit": [
+        {
+          "trace": "case-short",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-short",
+          "step": "consume",
+          "reason": "matched",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "new-root",
+      "selector": {
+        "source": "c211e4a9-6423-479f-bfa1-70d8bdbf421d",
+        "registration": "a54lndbhcb28",
+        "anchor": "893acb1e-f630-42ab-a19e-9875acc6719a",
+        "revision": "fixture-b",
+        "namespace": "phase-b",
+        "root_uid": "fc0c6a7d-ee13-4764-8627-3909be0c0ce4",
+        "replica_set_uid": "2ef4a8eb-bac5-4d6e-a9af-65d62552074d",
+        "pod_uid": "5f824197-b328-4868-a57c-81dc9561a2fc",
+        "container": "app",
+        "from_ns": 1798447027255299433,
+        "at_ns": 1798447027584683180,
+        "until_ns": 1798447027774661206
+      },
+      "audit": [
+        {
+          "trace": "case-new-root",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-new-root",
+          "step": "consume",
+          "reason": "matched",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "still-authorized",
+      "selector": {
+        "source": "c211e4a9-6423-479f-bfa1-70d8bdbf421d",
+        "registration": "a54lndbhcb28",
+        "anchor": "893acb1e-f630-42ab-a19e-9875acc6719a",
+        "revision": "fixture-b",
+        "namespace": "phase-b",
+        "root_uid": "fc0c6a7d-ee13-4764-8627-3909be0c0ce4",
+        "replica_set_uid": "2ef4a8eb-bac5-4d6e-a9af-65d62552074d",
+        "pod_uid": "5f824197-b328-4868-a57c-81dc9561a2fc",
+        "container": "app",
+        "from_ns": 1798447027943466572,
+        "at_ns": 1798447028260776062,
+        "until_ns": 1798447028445957987
+      },
+      "audit": [
+        {
+          "trace": "case-still-authorized",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-still-authorized",
+          "step": "consume",
+          "reason": "matched",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "re-enabled",
+      "selector": {
+        "source": "c211e4a9-6423-479f-bfa1-70d8bdbf421d",
+        "registration": "a54lnd1rqio0",
+        "anchor": "08f01de4-be63-4843-9986-8817068afb8d",
+        "revision": "fixture-a",
+        "namespace": "phase-b",
+        "root_uid": "a1c6d2ee-ed00-4d73-bfcc-d59f49592060",
+        "replica_set_uid": "07038b60-4fbf-4082-9d49-5f6ea34eabb1",
+        "pod_uid": "cd0e0e65-e453-4b81-a3bb-2173ca18b71b",
+        "container": "app",
+        "from_ns": 1798447028446291452,
+        "at_ns": 1798447028765657054,
+        "until_ns": 1798447028952612267
+      },
+      "audit": [
+        {
+          "trace": "case-re-enabled",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-re-enabled",
+          "step": "consume",
+          "reason": "matched",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    }
+  ],
+  "denied": [
+    {
+      "case": "wrong-audience",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-wrong-audience",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-wrong-audience",
+          "step": "consume",
+          "reason": "recipient",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "wrong-reader",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-wrong-reader",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-wrong-reader",
+          "step": "consume",
+          "reason": "recipient",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "wrong-use",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-wrong-use",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-wrong-use",
+          "step": "consume",
+          "reason": "recipient",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "revoked",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-revoked",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-revoked",
+          "step": "consume",
+          "reason": "unauthorized",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "no-policy",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-no-policy",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-no-policy",
+          "step": "consume",
+          "reason": "unauthorized",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "history-revoked",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-history-revoked",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-history-revoked",
+          "step": "consume",
+          "reason": "unauthorized",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "rebound",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-rebound",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-rebound",
+          "step": "consume",
+          "reason": "unproved",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "disabled",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-disabled",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-disabled",
+          "step": "consume",
+          "reason": "disabled",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "unknown-account",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-unknown-account",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-unknown-account",
+          "step": "consume",
+          "reason": "unauthorized",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "login-changed",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-login-changed",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-login-changed",
+          "step": "consume",
+          "reason": "identity_changed",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "actor-changed",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-actor-changed",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-actor-changed",
+          "step": "consume",
+          "reason": "identity_changed",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "tenant-changed",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-tenant-changed",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-tenant-changed",
+          "step": "consume",
+          "reason": "identity_changed",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "incomplete",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-incomplete",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-incomplete",
+          "step": "consume",
+          "reason": "unproved",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "expired",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-expired",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-expired",
+          "step": "consume",
+          "reason": "expired",
+          "elapsed_ns": 60000000000
+        }
+      ]
+    },
+    {
+      "case": "reimported",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-reimported",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-reimported",
+          "step": "consume",
+          "reason": "selection_changed",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "new-source",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-new-source",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-new-source",
+          "step": "consume",
+          "reason": "selection_changed",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "other-cluster",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-other-cluster",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-other-cluster",
+          "step": "consume",
+          "reason": "selection_changed",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "new-revision",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-new-revision",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-new-revision",
+          "step": "consume",
+          "reason": "selection_changed",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "recreated",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-recreated",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-recreated",
+          "step": "consume",
+          "reason": "selection_changed",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "parent-replaced",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-parent-replaced",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-parent-replaced",
+          "step": "consume",
+          "reason": "selection_changed",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "window-moved",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-window-moved",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-window-moved",
+          "step": "consume",
+          "reason": "selection_changed",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "retry-after-loss",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-retry-after-loss",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-retry-after-loss",
+          "step": "consume",
+          "reason": "response_lost",
+          "elapsed_ns": 1
+        },
+        {
+          "trace": "case-retry-after-loss",
+          "step": "consume",
+          "reason": "consumed",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "already-consumed",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-already-consumed",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-already-consumed",
+          "step": "consume",
+          "reason": "matched",
+          "elapsed_ns": 1
+        },
+        {
+          "trace": "case-already-consumed",
+          "step": "consume",
+          "reason": "consumed",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    },
+    {
+      "case": "stopped",
+      "display": "unavailable",
+      "audit": [
+        {
+          "trace": "case-stopped",
+          "step": "select",
+          "reason": "eligible",
+          "elapsed_ns": 0
+        },
+        {
+          "trace": "case-stopped",
+          "step": "stop",
+          "reason": "disabled",
+          "elapsed_ns": 1
+        },
+        {
+          "trace": "case-stopped",
+          "step": "consume",
+          "reason": "unavailable",
+          "elapsed_ns": 1000000000
+        }
+      ]
+    }
+  ]
+}

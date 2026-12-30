@@ -59,6 +59,9 @@ func classifyOIDCExchangeError(err error) string {
 	}
 	var re *oauth2.RetrieveError
 	if errors.As(err, &re) {
+		if re.ErrorCode == "temporarily_unavailable" || (re.Response != nil && re.Response.StatusCode >= 500) {
+			return OIDCErrProviderUnavailable
+		}
 		return OIDCErrExchangeFailed
 	}
 	var ue *url.Error

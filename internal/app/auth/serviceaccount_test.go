@@ -295,11 +295,28 @@ func TestServiceAccountPrincipal(t *testing.T) {
 	if user.Username != "svc:fuxi" {
 		t.Fatalf("username = %q, want svc:fuxi", user.Username)
 	}
-	if !user.IsSuperAdmin {
-		t.Fatal("合成主体应为 super admin 视图（scope 由中间件收敛）")
+	// #177：read scope 合成主体**不再**是超管（GET 在中间件恒判 read，
+	// handler 层 IsSuperAdmin 闸门必须真实生效）。
+	if user.IsSuperAdmin {
+		t.Fatal("read-scope 合成主体不得为 super admin（#177）")
 	}
 	if meta.Src != TokenSourceAPIKey || meta.JTI != "msk_TESTPFX1" {
 		t.Fatalf("meta = %+v", meta)
+	}
+	// admin scope 的机器凭据保留超管视图（事件面注释口径：admin scope 已过
+	// 中间件 admin 风险闸——非 GET 管理路由由 RequireAuth 强制）。
+	admin := &model.ServiceAccount{ID: 43, Name: "fuxi-admin", Scopes: ScopeAdmin, KeyPrefix: "msk_TESTPFX2",
+		CreatedAt: time.Now()}
+	adminUser, _ := ServiceAccountPrincipal(admin)
+	if !adminUser.IsSuperAdmin {
+		t.Fatal("admin-scope 合成主体应为 super admin")
+	}
+	// write scope 同样不得为超管。
+	writeSA := &model.ServiceAccount{ID: 44, Name: "fuxi-write", Scopes: ScopeWrite, KeyPrefix: "msk_TESTPFX3",
+		CreatedAt: time.Now()}
+	writeUser, _ := ServiceAccountPrincipal(writeSA)
+	if writeUser.IsSuperAdmin {
+		t.Fatal("write-scope 合成主体不得为 super admin（#177）")
 	}
 	// ctx 装取。
 	ctx := WithServiceAccount(context.Background(), sa)

@@ -101,7 +101,14 @@ func setup(t *testing.T) (*Service, *fakeLinker, *fakeNotify, *model.User,
 	*model.Project, *model.Agent, *func(time.Time),
 ) {
 	t.Helper()
-	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: ":memory:"}); err != nil {
+	return setupWithDB(t, ":memory:")
+}
+
+func setupWithDB(t *testing.T, name string) (*Service, *fakeLinker, *fakeNotify, *model.User,
+	*model.Project, *model.Agent, *func(time.Time),
+) {
+	t.Helper()
+	if err := db.Init(&conf.DatabaseConfig{Driver: "sqlite", DBName: name}); err != nil {
 		t.Fatalf("db init: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })

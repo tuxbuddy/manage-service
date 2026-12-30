@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/tuxbuddy/manage-service/internal/app/bpfevent"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -132,6 +133,7 @@ type TypedPayload struct {
 	Attr       map[string]string
 	DataType   int
 	Compressed bool
+	EdgePlan   *model.EdgePlanRun
 	Items      []TypedItem
 	// 中继 OPEN 审计批次（data_type=43）。
 	RelayOpenEvents []RelayOpenEvent
@@ -158,6 +160,14 @@ func DecodeTyped(raw []byte) (*TypedPayload, error) {
 	out := &TypedPayload{
 		Plugin: shell.plugin, Version: shell.version, Attr: shell.attr,
 		DataType: shell.dataType, Compressed: compressed,
+	}
+	if strings.HasPrefix(shell.plugin, edgePlanPrefix) {
+		plan, err := decodeEdgePlan(shell)
+		if err != nil {
+			return nil, err
+		}
+		out.EdgePlan = plan
+		return out, nil
 	}
 	switch shell.dataType {
 	case DataTypeUnspecified, DataTypeTMMetrics:
@@ -470,15 +480,20 @@ func decompress(raw []byte) ([]byte, bool, error) {
 	if len(raw) == 0 {
 		return nil, false, errors.New("empty plugin payload")
 	}
+	const maxDecodedBytes = 32 << 20
+	if len(raw) > maxDecodedBytes {
+		return nil, false, errors.New("plugin payload too large")
+	}
 	if reader, err := zlib.NewReader(bytes.NewReader(raw)); err == nil {
-		data, readErr := io.ReadAll(reader)
+		data, readErr := io.ReadAll(io.LimitReader(reader, maxDecodedBytes+1))
 		_ = reader.Close()
 		if readErr != nil {
 			return nil, false, readErr
 		}
-		if len(data) > 0 {
-			return data, true, nil
+		if len(data) == 0 || len(data) > maxDecodedBytes {
+			return nil, false, errors.New("invalid decompressed plugin size")
 		}
+		return data, true, nil
 	}
 	return raw, false, nil
 }

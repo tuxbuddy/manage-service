@@ -335,3 +335,61 @@ func findRecord(t *testing.T, req *collectorlogsv1.ExportLogsServiceRequest,
 	t.Fatalf("event.name=%q 不在请求内", name)
 	return nil
 }
+
+func TestContainerWindowGaugeKeepsIdentityAndScale(t *testing.T) {
+	rows := []mappedRow{}
+	for _, id := range []string{"A", "B"} {
+		row := &model.MetricSample{AgentID: 9, Metric: "container_cpu_throttled", Value: 58, Tags: "container.id=spoof,container_id=" + id + ",pod_uid=P,other=private", TS: time.Now().UTC()}
+		def, ok := definitionFor(row)
+		if !ok {
+			t.Fatal("dropped valid identity")
+		}
+		rows = append(rows, mappedRow{row: row, def: def})
+	}
+	body, err := buildMetricsRequest(rows, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req collectormetricsv1.ExportMetricsServiceRequest
+	if err := proto.Unmarshal(body, &req); err != nil {
+		t.Fatal(err)
+	}
+	m := findMetric(t, &req, "container_cpu_throttled")
+	dps := m.GetGauge().GetDataPoints()
+	if m.GetUnit() != "%" || len(dps) != 2 {
+		t.Fatalf("gauge=%v", m)
+	}
+	for i, id := range []string{"A", "B"} {
+		a := dps[i].GetAttributes()
+		if dps[i].GetAsDouble() != 58 || len(a) != 2 || a[0].Key != "container.id" || a[0].GetValue().GetStringValue() != id || a[1].Key != "k8s.pod.uid" || a[1].GetValue().GetStringValue() != "P" {
+			t.Fatalf("wrong identity/scale: %v", dps[i])
+		}
+	}
+	for _, tags := range []string{"", "pod_uid=P", "container_id=A,container_id=B", "container.id=spoof"} {
+		if _, ok := definitionFor(&model.MetricSample{Metric: "container_cpu_throttled", Tags: tags}); ok {
+			t.Fatalf("accepted %q", tags)
+		}
+	}
+	for name, def := range containerFace {
+		if def.Name != name || def.Counter {
+			t.Fatalf("window def %v", def)
+		}
+		if _, exists := promFace[name]; exists {
+			t.Fatalf("overlap %s", name)
+		}
+		row := &model.MetricSample{Metric: name, Tags: "container_id=A"}
+		if _, ok := definitionFor(row); ok == perInterface(name) {
+			t.Fatalf("interface validation %s", name)
+		}
+		row.Tags += ",name=eth0"
+		if _, ok := definitionFor(row); !ok {
+			t.Fatalf("unregistered %s", name)
+		}
+	}
+	if _, ok := definitionFor(&model.MetricSample{Metric: "container_series_dropped"}); !ok {
+		t.Fatal("host gauge requires no id")
+	}
+	if _, ok := definitionFor(&model.MetricSample{Metric: "cpu.cgroup_throttled_ratio"}); ok {
+		t.Fatal("replay is not plugin data")
+	}
+}

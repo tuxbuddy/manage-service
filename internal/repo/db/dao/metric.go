@@ -31,10 +31,7 @@ func NewMetricRepository() *MetricRepository {
 }
 
 func (r *MetricRepository) Insert(ctx context.Context, samples []*model.MetricSample) error {
-	if len(samples) == 0 {
-		return nil
-	}
-	return r.db.WithContext(ctx).CreateInBatches(samples, 500).Error
+	return insertTelemetry(ctx, r.db, samples)
 }
 
 // Query 按项目/节点/指标/时间窗口查询原始采样点。
@@ -492,12 +489,30 @@ func (r *MetricRepository) LatestFromTable(ctx context.Context, agentID uint64,
 // （SQLite/PG 无 DELETE ... LIMIT；分批避免长事务锁表）。
 func (r *MetricRepository) DeleteSamplesBatch(ctx context.Context, cutoff time.Time, limit int,
 ) (int64, error) {
+	return r.deleteSampleBatch(ctx, cutoff, limit, nil)
+}
+
+// DeleteSamplesThrough excludes backfill received after the last rollup check.
+func (r *MetricRepository) DeleteSamplesThrough(ctx context.Context, cutoff time.Time, limit int, through uint64) (int64, error) {
+	return r.deleteSampleBatch(ctx, cutoff, limit, &through)
+}
+func (r *MetricRepository) deleteSampleBatch(ctx context.Context, cutoff time.Time, limit int, through *uint64) (int64, error) {
 	if limit <= 0 || limit > 10000 {
 		limit = 5000
 	}
 	var ids []uint64
-	if err := r.db.WithContext(ctx).Model(&model.MetricSample{}).
-		Where("ts < ?", cutoff).Limit(limit).Pluck("id", &ids).Error; err != nil {
+	q := r.db.WithContext(ctx).Model(&model.MetricSample{})
+	if r.db.Name() == "mysql" {
+		// Match the epoch range we actually rolled up. A legacy zero is not
+		// proof of expiration. Keep the boundary second until the next pass.
+		q = q.Where("ts_unix > 0 AND ts_unix < ?", cutoff.Unix())
+	} else {
+		q = q.Where("ts < ?", cutoff)
+	}
+	if through != nil {
+		q = q.Where("id <= ?", *through)
+	}
+	if err := q.Limit(limit).Pluck("id", &ids).Error; err != nil {
 		return 0, err
 	}
 	if len(ids) == 0 {

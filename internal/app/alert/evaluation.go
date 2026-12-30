@@ -9,6 +9,7 @@ import (
 
 	"gorm.io/gorm"
 
+	agentsvc "github.com/tuxbuddy/manage-service/internal/app/agent"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	taskpkg "github.com/tuxbuddy/manage-service/internal/app/task"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -93,6 +94,7 @@ func (s *Service) evaluateOnce(ctx context.Context, logger Logger) (int, error) 
 	s.evalMu.Lock()
 	defer s.evalMu.Unlock()
 	start := time.Now()
+	ctx = agentsvc.WithAlertAssetRound(ctx)
 	round := &evaluationRound{previous: s.lastVotes, next: make(map[uint64]int64)}
 	s.lastVotes = nil
 	defer func() {
@@ -223,6 +225,13 @@ func (s *Service) evaluateRule(ctx context.Context, rule *model.AlertRule, nodes
 	fired := 0
 	if firstErr == nil {
 		var notices []*model.AlertInstance
+		if len(result.breaches) > 1 {
+			hit := make([]*model.Agent, 0, len(result.breaches))
+			for _, b := range result.breaches {
+				hit = append(hit, byID[b.agentID])
+			}
+			agentsvc.PrepareAlertAssets(ctx, rule.ProjectID, hit)
+		}
 		for _, b := range result.breaches {
 			a := byID[b.agentID]
 			if a == nil || a.ProjectID != rule.ProjectID {

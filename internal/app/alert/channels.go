@@ -3,8 +3,7 @@
 //   - 渠道类型：webhook / email / dingtalk / wecom / feishu；
 //   - 配置落库 alert_channels（ConfigJSON），含密钥/密码等敏感字段；
 //     API 列表输出一律脱敏（******），更新时提交脱敏占位或空值表示保留原密钥；
-//   - 通知分发：触发/恢复时向所有启用渠道发送，另兼容已有 ALERT_WEBHOOK_URL
-//     环境变量作为额外 Webhook 通道（旧部署零迁移）；
+//   - 通知分发：按项目、责任组、环境和级别选取渠道。未绑定项目时停发业务消息。
 //   - 通道测试：超管可对已保存渠道发一条测试通知，同步返回结果。
 package alert
 
@@ -28,7 +27,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -70,6 +68,7 @@ type ChannelConfig struct {
 
 // ChannelInput 渠道创建/更新入参。
 type ChannelInput struct {
+	model.ChannelScope
 	Name    string          `json:"name"`
 	Type    string          `json:"type"`
 	Enabled *bool           `json:"enabled"`
@@ -78,6 +77,7 @@ type ChannelInput struct {
 
 // ChannelView 渠道对外视图（Config 已脱敏）。
 type ChannelView struct {
+	model.ChannelScope
 	ID            uint64         `json:"id"`
 	Name          string         `json:"name"`
 	Type          string         `json:"type"`
@@ -215,7 +215,8 @@ func maskChannelConfig(cfg ChannelConfig) map[string]any {
 func channelView(row *model.AlertChannel) *ChannelView {
 	cfg := parseChannelConfig(row)
 	return &ChannelView{
-		ID: row.ID, Name: row.Name, Type: row.Type, Enabled: row.Enabled,
+		ChannelScope: row.ChannelScope,
+		ID:           row.ID, Name: row.Name, Type: row.Type, Enabled: row.Enabled,
 		Config: maskChannelConfig(cfg), CreatedByID: row.CreatedByID,
 		CreatedByName: row.CreatedByName, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
@@ -251,6 +252,13 @@ func (s *Service) CreateChannel(ctx context.Context, operator *model.User, in Ch
 	if !channelTypeValid(typ) {
 		return nil, apperrors.BadRequest("channel type must be webhook, email, dingtalk, wecom or feishu")
 	}
+	scope, err := s.scopeChannel(ctx, operator, in.ChannelScope)
+	if err != nil {
+		return nil, err
+	}
+	if scope.StatusOnly && typ != ChannelTypeWebhook {
+		return nil, apperrors.BadRequest("外部状态同步仅支持 Webhook")
+	}
 	cfg, err := normalizeChannelConfig(typ, in.Config, nil)
 	if err != nil {
 		return nil, err
@@ -262,14 +270,14 @@ func (s *Service) CreateChannel(ctx context.Context, operator *model.User, in Ch
 	}
 	now := s.now()
 	row := &model.AlertChannel{
-		Name: name, Type: typ, Enabled: enabled, ConfigJSON: string(raw),
+		ChannelScope: scope,
+		Name:         name, Type: typ, Enabled: enabled, ConfigJSON: string(raw),
 		CreatedByID: operator.ID, CreatedByName: operatorDisplayName(operator),
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.rules.CreateChannel(ctx, row); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create alert channel failed", err)
 	}
-	invalidateChannelCache()
 	s.auditChannel(ctx, operator, "create", row, 200)
 	return channelView(row), nil
 }
@@ -293,6 +301,16 @@ func (s *Service) UpdateChannel(ctx context.Context, operator *model.User, chann
 	if !channelTypeValid(typ) {
 		return nil, apperrors.BadRequest("channel type must be webhook, email, dingtalk, wecom or feishu")
 	}
+	scope, err := s.scopeChannel(ctx, operator, in.ChannelScope)
+	if err != nil {
+		return nil, err
+	}
+	if scope.StatusOnly && typ != ChannelTypeWebhook {
+		return nil, apperrors.BadRequest("外部状态同步仅支持 Webhook")
+	}
+	if row.ProjectID != 0 && scope.ProjectID != row.ProjectID {
+		return nil, apperrors.BadRequest("已绑定的渠道不能移交到其他项目，请新建渠道")
+	}
 	oldCfg := parseChannelConfig(row)
 	cfg, err := normalizeChannelConfig(typ, in.Config, &oldCfg)
 	if err != nil {
@@ -301,18 +319,21 @@ func (s *Service) UpdateChannel(ctx context.Context, operator *model.User, chann
 	raw, _ := json.Marshal(cfg)
 	fields := map[string]any{
 		"name": name, "type": typ, "config_json": string(raw), "updated_at": s.now(),
+		"project_id": scope.ProjectID, "group_name": scope.GroupName, "environment": scope.Environment, "min_severity": scope.MinSeverity, "status_only": scope.StatusOnly,
 	}
 	if in.Enabled != nil {
 		fields["enabled"] = *in.Enabled
 	}
-	if err := s.rules.UpdateChannel(ctx, channelID, fields); err != nil {
+	if err := s.rules.UpdateChannel(ctx, channelID, row.ProjectID, fields); err != nil {
+		if errors.Is(err, dao.ErrDutyConflict) {
+			return nil, dutyError(err)
+		}
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "update alert channel failed", err)
 	}
 	fresh, err := s.loadChannel(ctx, channelID)
 	if err != nil {
 		return nil, err
 	}
-	invalidateChannelCache()
 	s.auditChannel(ctx, operator, "update", fresh, 200)
 	return channelView(fresh), nil
 }
@@ -329,7 +350,6 @@ func (s *Service) DeleteChannel(ctx context.Context, operator *model.User, chann
 	if err := s.rules.DeleteChannel(ctx, channelID); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "delete alert channel failed", err)
 	}
-	invalidateChannelCache()
 	s.auditChannel(ctx, operator, "delete", row, 200)
 	return nil
 }
@@ -422,6 +442,16 @@ func noticeFromPayload(payload []byte) alertNotice {
 	if strings.TrimSpace(ruleName) == "" {
 		title = "[TuxBuddy告警] " + stateLabel(state)
 	}
+	switch str("event") {
+	case "escalate":
+		title = "[TuxBuddy告警] 超时转派 · " + str("group_name") + " · " + ruleName
+	case "transfer":
+		title = "[TuxBuddy告警] 转至 " + str("group_name") + " · " + ruleName
+	case "assign":
+		title = "[TuxBuddy告警] 已指派 · " + str("group_name") + " · " + ruleName
+	case "reopen":
+		title = "[TuxBuddy告警] 故障重开 · " + ruleName
+	}
 	var b strings.Builder
 	b.WriteString(title)
 	b.WriteString("\n")
@@ -429,7 +459,21 @@ func noticeFromPayload(payload []byte) alertNotice {
 		b.WriteString("摘要: " + summary + "\n")
 	}
 	fmt.Fprintf(&b, "规则: %s | 类型: %s | 级别: %s\n", ruleName, kind, severity)
-	fmt.Fprintf(&b, "观测值: %s | 阈值: %s\n", str("value"), str("threshold"))
+	if ids, ok := fields["alert_ids"].([]any); ok && len(ids) > 1 {
+		// Chat and mail deliver text, so their recipients need an explicit
+		// way to find the affected targets too. Keep long batches bounded.
+		shown := make([]string, 0, min(len(ids), 8))
+		for _, id := range ids[:min(len(ids), 8)] {
+			shown = append(shown, fmt.Sprintf("#%v", id))
+		}
+		suffix := ""
+		if len(ids) > len(shown) {
+			suffix = fmt.Sprintf(" 等 %d 条", len(ids))
+		}
+		fmt.Fprintf(&b, "告警编号 %s%s\n", strings.Join(shown, "、"), suffix)
+	} else {
+		fmt.Fprintf(&b, "观测值: %s | 阈值: %s\n", str("value"), str("threshold"))
+	}
 	if s := str("fired_at"); s != "" {
 		b.WriteString("触发时间: " + s + "\n")
 	}
@@ -471,42 +515,9 @@ func (n alertNotice) markdown() string {
 	return "### " + n.Title + "\n\n" + strings.ReplaceAll(n.Text, n.Title+"\n", "")
 }
 
-// channelNotifier 多渠道通知器：发送所有启用的 DB 渠道 + 兼容旧环境变量
-// ALERT_WEBHOOK_URL（作为额外 Webhook 渠道）。渠道列表走进程内缓存
-// （30s TTL + CRUD 失效，#92）；每渠道按分钟限速
-// （ALERT_NOTIFY_RATE_PER_MIN，0 = 不限），群机器人平台配额内不再被打爆。
-type channelNotifier struct{}
-
-// channelCacheState 渠道列表缓存（CRUD 经 invalidateChannelCache 失效）。
-var channelCacheState = struct {
-	mu      sync.Mutex
-	rows    []*model.AlertChannel
-	expires time.Time
-	gen     uint64
-}{}
-var channelCacheGen atomic.Uint64
-
-const channelCacheTTL = 30 * time.Second
-
-func invalidateChannelCache() { channelCacheGen.Add(1) }
-
-func listEnabledChannelsCached(ctx context.Context, r *dao.AlertRepository) ([]*model.AlertChannel, error) {
-	gen := channelCacheGen.Load()
-	channelCacheState.mu.Lock()
-	defer channelCacheState.mu.Unlock()
-	if channelCacheState.rows != nil && channelCacheState.gen == gen &&
-		time.Now().Before(channelCacheState.expires) {
-		return channelCacheState.rows, nil
-	}
-	rows, err := r.ListEnabledChannels(ctx)
-	if err != nil {
-		return nil, err
-	}
-	channelCacheState.rows = rows
-	channelCacheState.gen = gen
-	channelCacheState.expires = time.Now().Add(channelCacheTTL)
-	return rows, nil
-}
+// A worker receives one project-scoped destination. A queued message never
+// reuses an old process-wide list of enabled channels.
+type channelNotifier struct{ channel *model.AlertChannel }
 
 // channelRateWindow 每渠道固定窗口分钟计数（key → 窗口起点 + 已发条数）。
 var channelRateState = struct {
@@ -540,44 +551,35 @@ func allowChannelSend(key string) bool {
 	return true
 }
 
-func (channelNotifier) Notify(ctx context.Context, payload []byte) error {
+// Only a selected destination may be called. Never broadcast a payload with
+// missing project information, even when no policy has been configured.
+func (dest channelNotifier) Notify(ctx context.Context, payload []byte) error {
+	ch := dest.channel
+	var scope struct {
+		ProjectID uint64 `json:"project_id"`
+	}
+	if ch == nil || !ch.Enabled || ch.ProjectID == 0 || json.Unmarshal(payload, &scope) != nil || scope.ProjectID != ch.ProjectID {
+		return errors.New("channel project mismatch")
+	}
+	key := fmt.Sprintf("%d:%d", ch.ProjectID, ch.ID)
+	if !allowChannelSend(key) {
+		return errors.New("rate limited")
+	}
+	if ch.StatusOnly {
+		if ch.Type != ChannelTypeWebhook {
+			return errors.New("invalid sync channel")
+		}
+		var status map[string]any
+		if err := json.Unmarshal(payload, &status); err != nil {
+			return err
+		}
+		return sendChannel(ctx, ch.Type, parseChannelConfig(ch), alertNotice{}, status)
+	}
 	n := noticeFromPayload(payload)
-	type target struct {
-		name string
-		typ  string
-		cfg  ChannelConfig
+	if href, ok := n.fields["link"].(string); ok && href != "" {
+		n.Text += "\n故障记录 " + href
 	}
-	var targets []target
-	if conf.GlobalConfig != nil && strings.TrimSpace(conf.GlobalConfig.Alert.WebhookURL) != "" {
-		targets = append(targets, target{name: "env-webhook", typ: ChannelTypeWebhook,
-			cfg: ChannelConfig{URL: strings.TrimSpace(conf.GlobalConfig.Alert.WebhookURL)}})
-	}
-	rows, err := listEnabledChannelsCached(ctx, dao.NewAlertRepository())
-	if err != nil {
-		// 渠道读取失败不阻断告警本身：返回错误交由 notify_error 留痕。
-		return fmt.Errorf("load alert channels: %w", err)
-	}
-	for _, row := range rows {
-		targets = append(targets, target{name: row.Name, typ: row.Type, cfg: parseChannelConfig(row)})
-	}
-	if len(targets) == 0 {
-		return nil
-	}
-	var errs []string
-	for i, t := range targets {
-		rateKey := strconv.Itoa(i) + ":" + t.name
-		if !allowChannelSend(rateKey) {
-			errs = append(errs, fmt.Sprintf("%s: rate limited (ALERT_NOTIFY_RATE_PER_MIN)", t.name))
-			continue
-		}
-		if err := sendChannel(ctx, t.typ, t.cfg, n, n.payloadMap()); err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", t.name, err))
-		}
-	}
-	if len(errs) > 0 {
-		return fmt.Errorf("alert notify failed: %s", strings.Join(errs, "; "))
-	}
-	return nil
+	return sendChannel(ctx, ch.Type, parseChannelConfig(ch), n, n.payloadMap())
 }
 
 func sendChannel(ctx context.Context, typ string, cfg ChannelConfig, n alertNotice, payload map[string]any) error {

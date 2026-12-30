@@ -1,0 +1,399 @@
+{
+  "engine": "mysql",
+  "version": "8.0.46",
+  "cut": {
+    "start_us": 1798459114982912,
+    "stopped_us": 1798459115147098,
+    "confirmed_us": 1798459115157313,
+    "exit_code": 137,
+    "name": "r1",
+    "holder": "r1-1-bce0cede",
+    "token": 1
+  },
+  "kill_command_ms": 164.186,
+  "after_steady_ms": 180354.414,
+  "leases": {
+    "alert-evaluator": {
+      "owner_before": "r1-1-bce0cede",
+      "token_before": 1,
+      "final_owner": "r2-1-46ced975",
+      "final_token": 2,
+      "samples": 273,
+      "next_owner": "r2-1-46ced975",
+      "next_token": 2,
+      "old_expiry_ms": 162752.088,
+      "takeover_bounds_ms": [
+        203946.421,
+        205259.295
+      ],
+      "first_seen_ms": 205259.295,
+      "updated_ms": 204513.088
+    },
+    "node-task-reaper": {
+      "owner_before": "r1-1-bce0cede",
+      "token_before": 1,
+      "final_owner": "r3-1-51496f2b",
+      "final_token": 2,
+      "samples": 273,
+      "next_owner": "r3-1-51496f2b",
+      "next_token": 2,
+      "old_expiry_ms": 162753.088,
+      "takeover_bounds_ms": [
+        164033.096,
+        165353.761
+      ],
+      "first_seen_ms": 165353.761,
+      "updated_ms": 164281.088
+    },
+    "repo-scheduler": {
+      "owner_before": "r1-1-bce0cede",
+      "token_before": 1,
+      "final_owner": "r2-1-46ced975",
+      "final_token": 2,
+      "samples": 273,
+      "next_owner": "r2-1-46ced975",
+      "next_token": 2,
+      "old_expiry_ms": 72753.088,
+      "takeover_bounds_ms": [
+        77659.405,
+        78985.372
+      ],
+      "first_seen_ms": 78985.372,
+      "updated_ms": 78062.088
+    }
+  },
+  "client": {
+    "probes": 24594,
+    "status": {
+      "200": 24593,
+      "503": 1
+    },
+    "near": 101,
+    "near_status": {
+      "200": 101
+    },
+    "first_success_after_stop_ms": 20.563,
+    "max_success_gap_near_ms": 101.077,
+    "before": {
+      "r1": 18,
+      "r3": 15,
+      "r2": 17
+    },
+    "after": {
+      "r2": 39,
+      "r3": 11
+    }
+  },
+  "edge": {
+    "withdrawal_from_start_ms": 74.088,
+    "events": {
+      "transport:POST-other": 1
+    },
+    "volumes": {
+      "r1": {
+        "requests": 47913,
+        "failed": 1,
+        "before": 47747,
+        "after_grace": 0
+      },
+      "r2": {
+        "requests": 694418,
+        "failed": 0,
+        "before": 47745,
+        "after_grace": 645899
+      },
+      "r3": {
+        "requests": 371440,
+        "failed": 0,
+        "before": 47812,
+        "after_grace": 323159
+      }
+    }
+  },
+  "processes": {
+    "r1": {
+      "samples": 61,
+      "unavailable": 432,
+      "unexpected_missing": 0,
+      "steady_samples": 36,
+      "peak_steady_mib": 75.52,
+      "audit_peak": 0,
+      "last_depth": 0,
+      "dropped": 0,
+      "accepted_last": 3307,
+      "duplicate_last": 0,
+      "stale_last": 0
+    },
+    "r2": {
+      "samples": 493,
+      "unavailable": 0,
+      "unexpected_missing": 0,
+      "steady_samples": 360,
+      "peak_steady_mib": 79.71,
+      "audit_peak": 0,
+      "last_depth": 0,
+      "dropped": 0,
+      "accepted_last": 45839,
+      "duplicate_last": 0,
+      "stale_last": 0
+    },
+    "r3": {
+      "samples": 493,
+      "unavailable": 0,
+      "unexpected_missing": 0,
+      "steady_samples": 360,
+      "peak_steady_mib": 79.37,
+      "audit_peak": 0,
+      "last_depth": 0,
+      "dropped": 0,
+      "accepted_last": 24452,
+      "duplicate_last": 0,
+      "stale_last": 0
+    }
+  },
+  "controls": {
+    "failed": [
+      1,
+      1,
+      5,
+      1
+    ],
+    "late": [
+      2,
+      1,
+      5,
+      2
+    ],
+    "retry": [
+      1113,
+      2,
+      5,
+      11103
+    ],
+    "unknown_observed_ms": 690047.542,
+    "refused": "HTTP 409",
+    "late_window": [
+      1798458814593205,
+      1798459114982912
+    ],
+    "retry_window": [
+      1798461274985511,
+      1798461274988304
+    ]
+  },
+  "reconciliation": {
+    "tasks": 1110,
+    "load_targets": 11100,
+    "receipts": 11100,
+    "load_audits": 1110,
+    "effects_including_controls": 11102,
+    "inflight": 151,
+    "inflight_states": {
+      "sent": 2,
+      "pending": 149
+    },
+    "held_key": [
+      148,
+      1,
+      9,
+      1458
+    ],
+    "hold_ms": 413.641,
+    "controls": {
+      "c01-failed": [
+        "200",
+        "ops.create",
+        "user"
+      ],
+      "c01-late": [
+        "200",
+        "ops.create",
+        "user"
+      ],
+      "c01-blocked": [
+        "409",
+        "ops.retry",
+        "user"
+      ],
+      "c01-post-late": [
+        "200",
+        "",
+        "user"
+      ],
+      "c01-pre-late": [
+        "200",
+        "",
+        "user"
+      ],
+      "c01-retry": [
+        "200",
+        "ops.retry",
+        "user"
+      ]
+    },
+    "discrepancies": {
+      "missing_target": 0,
+      "excess_target": 0,
+      "wrong_target_id": 0,
+      "missing_control": 0,
+      "unfinished": 0,
+      "missing_callback": 0,
+      "extra_callback": 0,
+      "rejected": 0,
+      "missing_effect": 0,
+      "extra_effect": 0,
+      "duplicate_effect": 0,
+      "repeated_request_effect": 0,
+      "failed_before_effect": 0,
+      "missing_audit": 0,
+      "extra_audit": 0,
+      "invalid_audit": 0,
+      "orphan_inflight": 0,
+      "missing_inflight_effect": 0
+    },
+    "reconciled": true
+  },
+  "phases": {
+    "warmup": {
+      "requests": 54912,
+      "errors": 0,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "ingest/telemetry",
+      "success_p99_ms": 16.647,
+      "without_success": [],
+      "failure_buckets": [],
+      "distinct_agents": 1000,
+      "age_max_s": 120.0,
+      "over_180s": 0
+    },
+    "steady": {
+      "requests": 825899,
+      "errors": 1,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "dispatch/create",
+      "success_p99_ms": 15.476,
+      "without_success": [],
+      "failure_buckets": [
+        {
+          "seconds": 180,
+          "errors": {
+            "ingest/metrics": 1
+          }
+        }
+      ],
+      "distinct_agents": 1000,
+      "age_max_s": 120.0,
+      "over_180s": 0
+    },
+    "terminal-off": {
+      "requests": 55061,
+      "errors": 0,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "ingest/telemetry",
+      "success_p99_ms": 14.009,
+      "without_success": [],
+      "failure_buckets": [],
+      "distinct_agents": 1000,
+      "age_max_s": 120.0,
+      "over_180s": 0
+    },
+    "idle-terminal": {
+      "requests": 115060,
+      "errors": 0,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "ingest/telemetry",
+      "success_p99_ms": 21.028,
+      "without_success": [],
+      "failure_buckets": [],
+      "distinct_agents": 1000,
+      "age_max_s": 120.0,
+      "over_180s": 0
+    },
+    "recovery": {
+      "requests": 4148,
+      "errors": 0,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "dispatch/result",
+      "success_p99_ms": 5.003,
+      "without_success": [],
+      "failure_buckets": [],
+      "distinct_agents": 1000,
+      "age_max_s": 120.0,
+      "over_180s": 0
+    },
+    "burst": {
+      "requests": 26198,
+      "errors": 1218,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "ingest/telemetry",
+      "success_p99_ms": 1874.983,
+      "without_success": [],
+      "failure_buckets": [
+        {
+          "seconds": 0,
+          "errors": {
+            "asset/inventory": 1,
+            "dispatch/pull": 59,
+            "ingest/heartbeat": 69,
+            "ingest/metrics": 57,
+            "ingest/telemetry": 108,
+            "query/instances": 1,
+            "query/overview": 1
+          }
+        },
+        {
+          "seconds": 10,
+          "errors": {
+            "asset/inventory": 2,
+            "ingest/metrics": 182,
+            "query/instances": 2,
+            "query/overview": 2
+          }
+        },
+        {
+          "seconds": 30,
+          "errors": {
+            "asset/inventory": 3,
+            "asset/packages": 1,
+            "ingest/metrics": 170,
+            "ingest/telemetry": 288,
+            "query/instances": 1,
+            "query/overview": 2
+          }
+        },
+        {
+          "seconds": 40,
+          "errors": {
+            "asset/inventory": 3,
+            "ingest/metrics": 264,
+            "query/instances": 1,
+            "query/overview": 1
+          }
+        }
+      ],
+      "distinct_agents": 1000,
+      "age_max_s": 177.0,
+      "over_180s": 0
+    },
+    "drain": {
+      "requests": 4291,
+      "errors": 0,
+      "timeouts": 0,
+      "limited": 0,
+      "highest_p99": "dispatch/result",
+      "success_p99_ms": 3.855,
+      "without_success": [],
+      "failure_buckets": [],
+      "distinct_agents": 1000,
+      "age_max_s": 117.0,
+      "over_180s": 0
+    }
+  },
+  "requests": 1085569
+}
