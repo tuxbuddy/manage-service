@@ -110,12 +110,22 @@ func attachDutyReviews(tx *gorm.DB, project uint64, kind string, items []DutyWee
 		ids[i] = it.ID
 		slots[it.ID] = i
 	}
-	latest := tx.Model(&model.DutyReview{}).Select("item_id, MAX(version) AS newest").
-		Where("project_id = ? AND kind = ? AND item_id IN ?", project, kind, ids).Group("item_id")
+	base := tx.Model(&model.DutyReview{}).
+		Where("project_id = ? AND kind = ? AND item_id IN ?", project, kind, ids)
+	var query *gorm.DB
+	if tx.Name() == "postgres" {
+		// Before ANALYZE, PostgreSQL can re-run the grouped join once per
+		// revision in the project. Read each requested group once instead.
+		// The composite primary key makes the newest version unique.
+		query = base.Select("DISTINCT ON (item_id) duty_reviews.*").Order("item_id, version DESC")
+	} else {
+		latest := base.Select("item_id, MAX(version) AS newest").Group("item_id")
+		query = tx.Model(&model.DutyReview{}).Select("duty_reviews.*").
+			Joins("JOIN (?) AS recent ON recent.item_id = duty_reviews.item_id AND recent.newest = duty_reviews.version", latest).
+			Where("duty_reviews.project_id = ? AND duty_reviews.kind = ?", project, kind)
+	}
 	var reviews []model.DutyReview
-	if err := tx.Model(&model.DutyReview{}).Select("duty_reviews.*").
-		Joins("JOIN (?) AS recent ON recent.item_id = duty_reviews.item_id AND recent.newest = duty_reviews.version", latest).
-		Where("duty_reviews.project_id = ? AND duty_reviews.kind = ?", project, kind).Find(&reviews).Error; err != nil {
+	if err := query.Find(&reviews).Error; err != nil {
 		return err
 	}
 	for _, v := range reviews {
