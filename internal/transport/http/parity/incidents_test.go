@@ -12,6 +12,85 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
+func TestEventReceiptScopeAndCursor(t *testing.T) {
+	h, token, _ := newDiagnosisAPIEnv(t)
+	RegisterAlerts(h)
+	dbx := db.GetDB()
+	const path = "/api/v1/projects/1/event-delivery-receipts"
+	for i := range 15 {
+		item := model.EventDelivery{SubscriptionID: 42, ProjectID: 1, EventID: fmt.Sprintf("private-event-%d", i),
+			EventType: "agent.offline", Status: model.EventDeliveryPending, Attempts: 2, LastStatus: 503,
+			LastError: "receiver-private", Payload: "private-payload", NextAttemptAt: time.Now().UTC()}
+		if i == 14 {
+			item.ProjectID = 2
+		}
+		if i == 13 {
+			item.Status = model.EventDeliveryDead
+		}
+		if err := dbx.Create(&item).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	type receipt struct {
+		ID      uint64 `json:"id"`
+		Project uint64 `json:"project_id"`
+		Status  string `json:"status"`
+		HTTP    int    `json:"last_status"`
+	}
+	request := func(query, auth string, want int) ([]receipt, uint64) {
+		t.Helper()
+		code, body := diagPerform(h, "GET", path+query, "", ut.Header{Key: "Authorization", Value: "Bearer " + auth})
+		if code != want {
+			t.Fatalf("query %s status=%d", query, code)
+		}
+		for _, hidden := range []string{"private", "last_error", "payload", "event_id", "secret", "url"} {
+			if strings.Contains(string(body), hidden) {
+				t.Fatalf("raw field returned %s", hidden)
+			}
+		}
+		if code != 200 {
+			return nil, 0
+		}
+		var out struct {
+			Data struct {
+				Items []receipt `json:"items"`
+				Next  uint64    `json:"next_before"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil || out.Data.Items == nil {
+			t.Fatalf("page response %s", body)
+		}
+		return out.Data.Items, out.Data.Next
+	}
+	request("", "", 401)
+	request("?status=bogus", token, 400)
+	request("?before=0", token, 400)
+	request("?before=-1", token, 400)
+	a, cursor := request("", token, 200)
+	if len(a) != 10 || cursor != a[9].ID || cursor == 0 {
+		t.Fatalf("wrong first page %v %d", a, cursor)
+	}
+	b, end := request(fmt.Sprintf("?before=%d", cursor), token, 200)
+	if len(b) != 4 || end != 0 {
+		t.Fatal("wrong second page")
+	}
+	var prev uint64
+	for _, x := range append(a, b...) {
+		if x.Project != 1 || x.HTTP != 503 || prev != 0 && x.ID >= prev {
+			t.Fatal("mixed projects, cursor overlap or missing status")
+		}
+		prev = x.ID
+	}
+	dead, _ := request("?status=dead", token, 200)
+	if len(dead) != 1 || dead[0].Status != "dead" {
+		t.Fatal("dead filter")
+	}
+	delivered, _ := request("?status=delivered", token, 200)
+	if len(delivered) != 0 {
+		t.Fatal("empty filter")
+	}
+}
+
 func TestIncidentHTTPAuthorizationAndCAS(t *testing.T) {
 	h, token, node := newDiagnosisAPIEnv(t)
 	RegisterAlerts(h)

@@ -10,7 +10,7 @@
 //	task.terminal.diagnosis               内核诊断任务终态
 //	task.terminal.repository              仓库任务终态
 //
-// 幂等：事件带 event_id（任务类为内容哈希、在线迁移类为随机 id），投递
+// 幂等：事件带 event_id（任务按对象与终态、节点按迁移序号生成），投递
 // 表按 (event_id, subscription_id) 唯一——事件重放不会产生重复投递行。
 package event
 
@@ -38,7 +38,7 @@ const (
 
 // Event 一条出站事件（Webhook 请求体与 SSE data 行同构）。
 type Event struct {
-	// ID 幂等键：任务类为内容哈希（重放同值），在线迁移类为随机 id。
+	// ID 是幂等键。任务按内容生成，节点上下线按状态和持久化序号生成。
 	ID string `json:"event_id"`
 	// Type 事件类型（见包注释清单）。
 	Type string `json:"type"`
@@ -50,8 +50,7 @@ type Event struct {
 	Data map[string]any `json:"data,omitempty"`
 }
 
-// NewEventID 生成随机事件 id（在线迁移这类可反复发生的事件用，
-// 保证每次迁移都是新事件）。
+// NewEventID 为需要独立编号的直接发布生成随机事件 ID。
 func NewEventID() string {
 	id, err := uidgen.RandomHexE(16)
 	if err != nil {
@@ -112,6 +111,10 @@ type Handler func(Event)
 // 幂等插入）。快照式订阅表与 panic 隔离委托 oekit/pkg/subhub.Registry。
 type Bus struct {
 	reg subhub.Registry[Event]
+	// Direct publications must create their own deliveries. Watchers already
+	// wrote them at commit, so they only wake the dispatcher and notify SSE.
+	direct subhub.Registry[Event]
+	wake   subhub.Registry[struct{}]
 }
 
 // NewBus 构造总线。
@@ -131,5 +134,6 @@ func (b *Bus) Subscribe(h Handler) (uint64, func()) {
 
 // Publish 同步扇出事件（调用方负责时序；handler 内不得做慢 IO）。
 func (b *Bus) Publish(ev Event) {
+	b.direct.Notify(ev)
 	b.reg.Notify(ev)
 }

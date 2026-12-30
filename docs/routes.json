@@ -1,17 +1,17 @@
 {
   "summary": {
-    "total": 418,
+    "total": 419,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "parity": 356
+      "parity": 357
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "manual": 356
+      "manual": 357
     },
     "by_domain": {
       "agent": 12,
@@ -36,7 +36,7 @@
       "events": 7,
       "favorite": 4,
       "health": 3,
-      "incidents": 11,
+      "incidents": 12,
       "infra": 6,
       "ingress": 11,
       "instance": 30,
@@ -70,11 +70,11 @@
       "node-token": 6,
       "public": 24,
       "service-account": 1,
-      "user": 360
+      "user": 361
     },
     "by_risk": {
       "admin": 40,
-      "read": 202,
+      "read": 203,
       "write": 176
     }
   },
@@ -2752,6 +2752,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.grantDiagnosisApproval"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/event-delivery-receipts",
+      "domain": "incidents",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listEventReceipts"
     },
     {
       "method": "GET",

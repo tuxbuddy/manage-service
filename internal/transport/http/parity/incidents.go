@@ -22,6 +22,7 @@ func registerIncidents(h *server.Hertz) {
 	g.POST("/alert-silences", createAlertSilence)
 	g.DELETE("/alert-silences/:silence_id", cancelAlertSilence)
 	g.GET("/alert-deliveries", listAlertDeliveries)
+	g.GET("/event-delivery-receipts", listEventReceipts)
 	g.GET("/incidents", listIncidents)
 	g.GET("/incidents/:incident_id", getIncident)
 	g.POST("/incidents/:incident_id/actions", applyIncidentAction)
@@ -152,6 +153,33 @@ func cancelAlertSilence(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Success(c, struct{}{})
+}
+
+// listEventReceipts 超级管理员查看指定项目的事件投递回执。可按 status 过滤，以 before 向前翻页。每页最多十条，不返回正文、错误详情或接收方地址。
+func listEventReceipts(ctx context.Context, c *app.RequestContext) {
+	u, p, ok := dutyScope(ctx, c, "project_id")
+	if !ok {
+		return
+	}
+	var q struct {
+		Before string `query:"before"`
+		Status string `query:"status"`
+	}
+	if err := c.BindQuery(&q); err != nil {
+		resp.Fail(ctx, c, apperrors.BadRequest("invalid receipt filter"))
+		return
+	}
+	before, err := dutyQueryID(q.Before)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	page, err := S().Alert.EventReceipts(ctx, u, p, before, q.Status)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, page)
 }
 
 // listAlertDeliveries 按故障或告警回查通知投递记录。before 为更早记录的 ID 游标。

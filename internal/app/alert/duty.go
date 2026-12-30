@@ -17,6 +17,7 @@ import (
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
 	"github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
+	"github.com/tuxbuddy/manage-service/internal/app/event"
 	"github.com/tuxbuddy/manage-service/internal/app/metric"
 	"github.com/tuxbuddy/manage-service/internal/app/otelexport"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
@@ -261,6 +262,7 @@ func responsibleGroup(ark agentsvc.AssetContext, channels []*model.AlertChannel,
 }
 
 type TelemetryView struct {
+	EventWatch   *event.WatchStatus                 `json:"event_watch,omitempty"`
 	OpsPull      *ingestguard.OpsPullStatus         `json:"ops_pull,omitempty"`
 	Rollup       *metric.RollupWorkerStatus         `json:"rollup_worker,omitempty"`
 	Histograms   *bpftelemetry.HistogramWriteStatus `json:"histogram_writes,omitempty"`
@@ -278,6 +280,8 @@ func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project ui
 	}
 	view := &TelemetryView{Export: otelexport.Current(u.IsSuperAdmin), Store: s.metrics.svc.StoreStatus(u.IsSuperAdmin)}
 	if u.IsSuperAdmin {
+		watch := event.WatchSnapshot()
+		view.EventWatch = &watch
 		worker := metric.RollupWorkerSnapshot()
 		view.Rollup = &worker
 		histograms := bpftelemetry.HistogramWrites()
@@ -294,6 +298,33 @@ func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project ui
 		}
 	}
 	return view, nil
+}
+
+// EventReceipts returns project-specific Webhook outcomes only. Global
+// subscriber administration and retry remain on the event administration API.
+func (s *Service) EventReceipts(ctx context.Context, u *model.User, project, before uint64, status string) (*dao.EventReceiptPage, error) {
+	if u == nil {
+		return nil, apperrors.Unauthorized("login required")
+	}
+	if !u.IsSuperAdmin {
+		return nil, apperrors.Forbidden("super admin required")
+	}
+	if project == 0 {
+		return nil, apperrors.BadRequest("project is required")
+	}
+	if _, err := s.dutyAccess(ctx, u, project); err != nil {
+		return nil, err
+	}
+	switch status {
+	case "", model.EventDeliveryPending, model.EventDeliveryDelivered, model.EventDeliveryDead:
+	default:
+		return nil, apperrors.BadRequest("invalid event delivery status")
+	}
+	rows, err := dao.NewEventRepository().ProjectReceipts(ctx, project, before, status)
+	if err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeDBError, "load event receipts", err)
+	}
+	return rows, nil
 }
 
 // Apply policy edits only to still-open work. Preserve explicit transfers,
