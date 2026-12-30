@@ -1,0 +1,239 @@
+{
+  "db": "postgres",
+  "checks": {
+    "fixed_build": true,
+    "full_scale": true,
+    "sequence": true,
+    "ledger": true,
+    "redis": true,
+    "steady": true
+  },
+  "phases": {
+    "warmup": {
+      "checks": {
+        "coverage": true,
+        "success_latency": true,
+        "http": true,
+        "heartbeat": true,
+        "curve": true,
+        "sampled": true,
+        "audit": true,
+        "ingest": true
+      },
+      "requests": 54907,
+      "success_qps": 457.557,
+      "worst": "asset/inventory",
+      "p99_ms": 31.495,
+      "rss_mib": 81.11,
+      "audit_peak": 0,
+      "audit_drops": 0,
+      "samples": 25,
+      "delta": {
+        "bpf_accepted": 4000,
+        "bpf_duplicate": 0,
+        "bpf_stale": 0,
+        "bpf_telemetry_items_total": 4000
+      },
+      "age_p99_s": 119.0,
+      "age_max_s": 120.0
+    },
+    "steady": {
+      "checks": {
+        "coverage": true,
+        "offered_load": true,
+        "success_latency": true,
+        "http": true,
+        "heartbeat": true,
+        "curve": true,
+        "sampled": true,
+        "audit": true,
+        "ingest": true
+      },
+      "requests": 825875,
+      "success_qps": 458.819,
+      "worst": "dispatch/create",
+      "p99_ms": 32.571,
+      "rss_mib": 84.84,
+      "audit_peak": 0,
+      "audit_drops": 0,
+      "samples": 361,
+      "delta": {
+        "bpf_accepted": 60000,
+        "bpf_duplicate": 0,
+        "bpf_stale": 0,
+        "bpf_telemetry_items_total": 60000
+      },
+      "age_p99_s": 119.0,
+      "age_max_s": 120.0
+    },
+    "terminal-off": {
+      "checks": {
+        "coverage": true,
+        "success_latency": true,
+        "http": true,
+        "heartbeat": true,
+        "curve": true,
+        "sampled": true,
+        "audit": true,
+        "ingest": true
+      },
+      "requests": 55061,
+      "success_qps": 458.84,
+      "worst": "asset/inventory",
+      "p99_ms": 31.302,
+      "rss_mib": 82.92,
+      "audit_peak": 0,
+      "audit_drops": 0,
+      "samples": 25,
+      "delta": {
+        "bpf_accepted": 4000,
+        "bpf_duplicate": 0,
+        "bpf_stale": 0,
+        "bpf_telemetry_items_total": 4000
+      },
+      "age_p99_s": 120.0,
+      "age_max_s": 120.0
+    },
+    "idle-terminal": {
+      "checks": {
+        "coverage": true,
+        "success_latency": true,
+        "http": true,
+        "heartbeat": true,
+        "curve": true,
+        "sampled": true,
+        "audit": true,
+        "ingest": true
+      },
+      "requests": 113664,
+      "success_qps": 947.193,
+      "worst": "dispatch/create",
+      "p99_ms": 259.531,
+      "rss_mib": 88.09,
+      "audit_peak": 0,
+      "audit_drops": 0,
+      "samples": 25,
+      "delta": {
+        "bpf_accepted": 4000,
+        "bpf_duplicate": 0,
+        "bpf_stale": 0,
+        "bpf_telemetry_items_total": 4000
+      },
+      "age_p99_s": 120.0,
+      "age_max_s": 120.0
+    },
+    "recovery": {
+      "checks": {
+        "coverage": true,
+        "success_latency": true,
+        "http": true,
+        "heartbeat": true,
+        "curve": true,
+        "sampled": true,
+        "audit": true,
+        "ingest": true
+      },
+      "requests": 4148,
+      "success_qps": 34.566,
+      "worst": "dispatch/result",
+      "p99_ms": 2.114,
+      "rss_mib": 87.53,
+      "audit_peak": 0,
+      "audit_drops": 0,
+      "samples": 25,
+      "delta": {
+        "bpf_accepted": 0,
+        "bpf_duplicate": 0,
+        "bpf_stale": 0,
+        "bpf_telemetry_items_total": 0
+      },
+      "age_p99_s": 120.0,
+      "age_max_s": 120.0
+    },
+    "burst": {
+      "checks": {
+        "coverage": false,
+        "success_latency": false,
+        "http": true,
+        "heartbeat": true,
+        "curve": true,
+        "sampled": true,
+        "audit": true,
+        "ingest": true
+      },
+      "requests": 25913,
+      "success_qps": 431.877,
+      "worst": "dispatch/create",
+      "p99_ms": 1771.828,
+      "rss_mib": 190.8,
+      "audit_peak": 0,
+      "audit_drops": 0,
+      "samples": 13,
+      "delta": {
+        "bpf_accepted": 2000,
+        "bpf_duplicate": 0,
+        "bpf_stale": 0,
+        "bpf_telemetry_items_total": 2000
+      },
+      "age_p99_s": 126.0,
+      "age_max_s": 129.0
+    },
+    "drain": {
+      "checks": {
+        "coverage": true,
+        "success_latency": true,
+        "http": true,
+        "heartbeat": true,
+        "curve": true,
+        "sampled": true,
+        "audit": true,
+        "ingest": true
+      },
+      "requests": 4300,
+      "success_qps": 35.833,
+      "worst": "dispatch/result",
+      "p99_ms": 1.712,
+      "rss_mib": 172.68,
+      "audit_peak": 0,
+      "audit_drops": 0,
+      "samples": 25,
+      "delta": {
+        "bpf_accepted": 0,
+        "bpf_duplicate": 0,
+        "bpf_stale": 0,
+        "bpf_telemetry_items_total": 0
+      },
+      "age_p99_s": 119.0,
+      "age_max_s": 120.0
+    }
+  },
+  "ledger": {
+    "tasks": 1110,
+    "expected": 11100,
+    "targets": 11100,
+    "receipts": 11100,
+    "audits": 1110,
+    "errors": {
+      "empty": 0,
+      "bad_task": 0,
+      "invalid_request": 0,
+      "bad_fanout": 0,
+      "invalid_agent": 0,
+      "bad_target_id": 0,
+      "unfinished": 0,
+      "missing_target": 0,
+      "extra_target": 0,
+      "missing_receipt": 0,
+      "extra_receipt": 0,
+      "duplicate_receipt": 0,
+      "rejected": 0,
+      "invalid_audit": 0,
+      "bad_audit_id": 0,
+      "missing_audit": 0,
+      "extra_audit": 0
+    },
+    "ok": true
+  },
+  "total_requests": 1083868,
+  "measured_steady_ok": true
+}
