@@ -105,6 +105,13 @@ func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time
 	return res.RowsAffected == 1 && res.Error == nil, res.Error
 }
 
+// SameHeartbeatTick allows MySQL's zero changed-row result when the database
+// already contains the same millisecond timestamp and the caller also verifies
+// every requested value. A skipped write elsewhere is not proof of storage.
+func (r *AgentRepository) SameHeartbeatTick(stored, received time.Time) bool {
+	return r.db.Name() == "mysql" && stored.Equal(received.Truncate(time.Millisecond))
+}
+
 func (r *AgentRepository) UpdateStatus(ctx context.Context, id uint64, status string) error {
 	return r.db.WithContext(ctx).Model(&model.Agent{}).Where("id = ?", id).Update("status", status).Error
 }

@@ -465,6 +465,11 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 	if err != nil {
 		return nil, err
 	}
+	// Another replica may already have committed a later receipt, even on
+	// the identical-snapshot path where there is no conditional UPDATE.
+	if current.LastSeenAt.After(now) {
+		return s.toView(current), nil
+	}
 	version := strings.TrimSpace(agentVersion)
 	var persistenceJSON, edgeJSON string
 	if blocks != nil {
@@ -491,7 +496,7 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 			if stored.LastSeenAt.After(now) {
 				return s.toView(stored), nil
 			}
-			if !stored.LastSeenAt.Before(now.Truncate(time.Millisecond)) &&
+			if s.repo.SameHeartbeatTick(stored.LastSeenAt, now) &&
 				stored.PersistenceStatsJSON == persistenceJSON && stored.EdgeStatusJSON == edgeJSON &&
 				(version == "" || stored.AgentVersion == version) &&
 				(terminalEnabled == nil || (stored.TerminalEnabled != nil && *stored.TerminalEnabled == *terminalEnabled)) {
