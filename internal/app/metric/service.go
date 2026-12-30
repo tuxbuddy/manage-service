@@ -652,21 +652,32 @@ type retentionPlan struct {
 	waiting         []int
 }
 
+// The optional override controls only early deletion. Reading and repairing
+// historical rollups must keep working when raw rows are retained for longer.
+func rawPurgeEnabled() bool {
+	return conf.GlobalConfig == nil || conf.GlobalConfig.Metric.PurgeRolledUpRaw == nil || *conf.GlobalConfig.Metric.PurgeRolledUpRaw
+}
+
 // A recent 5m cursor says nothing about the hourly worker. Missing or
 // unreadable progress on either layer permits only the full retention TTL.
 func (s *Service) retentionPlan(ctx context.Context, now time.Time, hours int) retentionPlan {
+	if hours <= 0 || s.ch != nil {
+		return retentionPlan{}
+	}
 	hard := now.Add(-time.Duration(hours) * time.Hour)
 	plan := retentionPlan{cutoff: hard, hard: hard, fiveMinuteStart: now.Add(-time.Duration(rollup5mRetentionHours) * time.Hour)}
 	raw := rawRetentionSeconds()
 	target := now.Add(-time.Duration(raw) * time.Second)
-	if raw <= 0 || !target.After(hard) {
+	if !rawPurgeEnabled() || raw <= 0 || !target.After(hard) {
 		return plan
 	}
 	plan.cutoff = target
 	for _, step := range rollupStepsArr {
 		state, err := s.metrics.RollupStateGet(ctx, step)
 		boundary := hard
-		if err == nil && state != nil && state.LastBucket > 0 {
+		// An unaligned cursor or a bucket that has not closed cannot prove coverage.
+		if err == nil && state != nil && state.LastBucket > 0 &&
+			state.LastBucket%int64(step) == 0 && state.LastBucket <= now.Unix()-int64(step) {
 			boundary = time.Unix(state.LastBucket, 0).UTC()
 		}
 		if boundary.Before(target) {
@@ -683,6 +694,9 @@ func (s *Service) retentionPlan(ctx context.Context, now time.Time, hours int) r
 // Do not advance either cursor or change the semantics of manual deletion.
 // A failed repair leaves raw samples available for the next attempt.
 func (s *Service) purgeScheduled(ctx context.Context, plan retentionPlan) (int64, error) {
+	if plan.cutoff.IsZero() || s.ch != nil {
+		return 0, nil
+	}
 	if !plan.cutoff.After(plan.hard) {
 		return s.PurgeBefore(ctx, plan.cutoff)
 	}

@@ -688,7 +688,7 @@ func TestLoadVulnRemediationEnabledWiring(t *testing.T) {
 func loadYAMLOnly(t *testing.T, yaml string) *Config {
 	t.Helper()
 	for _, k := range []string{
-		"METRIC_RETENTION_HOURS", "METRIC_RAW_RETENTION_HOURS",
+		"METRIC_RETENTION_HOURS", "METRIC_RAW_RETENTION_HOURS", "METRIC_PURGE_ROLLED_UP_RAW",
 		"AUDIT_RETENTION_DAYS", "PLUGIN_DATA_RETENTION_HOURS",
 		"REPOSITORY_REVISION_KEEP",
 		"AUTH_LOGIN_LOCKOUT_THRESHOLD", "AUTH_LOGIN_LOCKOUT_WINDOW_MIN",
@@ -1274,5 +1274,22 @@ func TestParityEnvKeysStillReadFromEnv(t *testing.T) {
 	if len(missing) > 0 {
 		t.Fatalf("这些 env 键在 config.go 里已不被任何 env 访问器读取（env 覆盖失效）：\n  %s",
 			strings.Join(missing, "\n  "))
+	}
+}
+
+func TestMetricRawPurgeOverride(t *testing.T) {
+	cfg := loadYAMLOnly(t, yamlOnlyBase)
+	if cfg.Metric.PurgeRolledUpRaw != nil {
+		t.Fatal("unset override should preserve the configured raw window")
+	}
+	for _, value := range []string{"false", "true"} {
+		t.Setenv("METRIC_PURGE_ROLLED_UP_RAW", value)
+		if err := Init(); err != nil {
+			t.Fatal(err)
+		}
+		got := GlobalConfig.Metric.PurgeRolledUpRaw
+		if got == nil || *got != (value == "true") {
+			t.Fatalf("raw purge override did not load %q", value)
+		}
 	}
 }
