@@ -10,7 +10,7 @@ import "time"
 //   - 未过期且持有者不同 → 非 leader，本轮 ticker 跳过；
 //   - 持有者崩溃 → 过期后由其他副本接管（failover）。
 //
-// 仅「创建副作用」的 ticker（告警评估 / 定时同步 / 节点任务 requeue）
+// 创建副作用或会并发重算同一批数据的 ticker（如告警评估、指标汇总）
 // 走领导门；幂等清扫类 ticker 显式声明 run-everywhere（见 docs/MULTI_REPLICA.md）。
 type LeaderLease struct {
 	ID uint64 `gorm:"primaryKey" json:"id"`

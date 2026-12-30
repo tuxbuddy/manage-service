@@ -52,19 +52,8 @@ func (r *MetricRepository) RepairRollupHour(ctx context.Context, start int64, st
 	if err != nil {
 		return err
 	}
-	for _, row := range rows {
-		row.StepSec = step
-	}
-	// A competing replica may already have repaired and partly pruned this
-	// hour. Never shrink an existing complete bucket to the remaining rows.
-	for len(rows) > 0 {
-		n := min(len(rows), 90)
-		if err := r.UpsertRollups(ctx, rows[:n]); err != nil {
-			return err
-		}
-		rows = rows[n:]
-	}
-	return nil
+	// Never let a partially pruned hour shrink a completed snapshot.
+	return r.storeCompleteBuckets(ctx, rows, step, 90)
 }
 
 // A delayed worker must not move the PostgreSQL/SQLite cursor backwards.

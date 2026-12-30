@@ -261,6 +261,7 @@ func responsibleGroup(ark agentsvc.AssetContext, channels []*model.AlertChannel,
 }
 
 type TelemetryView struct {
+	Rollup       *metric.RollupWorkerStatus         `json:"rollup_worker,omitempty"`
 	Histograms   *bpftelemetry.HistogramWriteStatus `json:"histogram_writes,omitempty"`
 	Traffic      *ingestguard.TrafficStatus         `json:"agent_traffic,omitempty"`
 	HostReplay   *metric.HostReplayStatus           `json:"host_replay,omitempty"`
@@ -276,6 +277,8 @@ func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project ui
 	}
 	view := &TelemetryView{Export: otelexport.Current(u.IsSuperAdmin), Store: s.metrics.svc.StoreStatus(u.IsSuperAdmin)}
 	if u.IsSuperAdmin {
+		worker := metric.RollupWorkerSnapshot()
+		view.Rollup = &worker
 		histograms := bpftelemetry.HistogramWrites()
 		view.Histograms = &histograms
 		replay := metric.HostReplaySnapshot()

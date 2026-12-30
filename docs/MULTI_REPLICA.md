@@ -9,7 +9,7 @@ Supervise），开关 `COORDINATION_ENABLED`（缺省 true，见 conf.Coordinati
 
 | 模式 | 含义 | 适用 |
 |---|---|---|
-| **leader** | `coord.Supervise` + `leader_leases` 租约：只有 leader 副本执行，续约失败或租约过期后让位。接管与重试间隔见下文 | 创建副作用的入口（产生告警/任务/同步） |
+| **leader** | `coord.Supervise` + `leader_leases` 租约：只有 leader 副本执行，续约失败或租约过期后让位。接管与重试间隔见下文 | 产生告警、任务、同步或并发重算相同汇总桶的入口 |
 | **run-everywhere** | 全副本各自执行，靠 WHERE/CAS 守卫保证幂等 | 保留期清扫、超时收割（幂等证据见下表） |
 | **connection-local** | 只作用于本进程持有的连接/租约，天然无跨副本竞争 | 连接推送、租约续约 |
 
@@ -33,7 +33,7 @@ Supervise），开关 `COORDINATION_ENABLED`（缺省 true，见 conf.Coordinati
 | 14 | 幂等键记录 TTL 清理 | `cmd/server/bootstrap/bootstrap.go` runIdempotencyRetention | 1h | run-everywhere | `DELETE … expires_at < now`，幂等（issue #29） |
 | 15 | 仓库控制面租约清理 | `internal/app/repository/locks.go` RunLeaseReaper | 60s | run-everywhere | `DeleteExpired` 删过期行，幂等 |
 | 16 | 旧 TCP 网关连接推送 | `internal/transport/tcp/gateway.go` → bridge.runPusher | 5s | connection-local | 同 #4（同一 bridge，agent 连接是进程本地的） |
-| 17 | 指标 rollup 汇总 | `internal/app/metric/rollup.go` RunRollup | 30–600s（缺省 60s） | run-everywhere | 桶聚合结果确定性 upsert（`UpsertRollups`）与游标 set；并发重复只重算同一桶/推进同一游标 |
+| 17 | 指标 rollup 汇总 | `internal/app/metric/rollup.go` RunRollup | 30–600s（缺省 60s） | **leader** | 关系库使用 `metric-rollup` 租约。整批按同一键序写入，较小的样本数不能替换完整桶，游标只向前推进。ClickHouse 跳过此入口 |
 | 18 | 远程终端空闲关闭 + 保留期清理 | `internal/app/terminal/service.go` RunRetention | 30s 空闲巡检 / 1h 保留期 | run-everywhere | 空闲关闭按活跃状态与轮询时间条件更新；输入/输出/会话按时间删除，重复执行同结果 |
 | 19 | 制品保留期清理 | `internal/app/artifact/service.go` RunRetention | 1h + 启动一次 | run-everywhere | 过期行按 `expires_at` 删除、CAS 文件按引用计数仅在最后引用时删除；停滞上传（含崩溃在 `completing` 的合并中会话）与临时文件按时间清理，删除幂等 |
 | 20 | 漏洞定时扫描调度 | `internal/app/vuln/service.go` RunScheduler | `vuln.scan_interval_hours`（缺省关） | **leader** | 扫描会外呼 OSV 并写 findings/对账，领导门保证单副本触发 |
@@ -46,10 +46,13 @@ Supervise），开关 `COORDINATION_ENABLED`（缺省 true，见 conf.Coordinati
 | 27 | 中继入口节点管理（非 ticker，常驻后台入口） | `internal/app/relay/ingress.go` RunIngressManager | 随进程生命周期 | connection-local | 只管理本进程持有的入口监听与连接；配置热更新经该进程生效 |
 | 28 | OTel 语义导出（可选） | `internal/app/otelexport/otelexport.go` Run | `OTEL_EXPORT_INTERVAL_SEC`（缺省关闭） | run-everywhere（需单副本启用） | 进程内游标增量导出；多副本同时开启会重复导出新行，生产多副本请只在一个副本开启 |
 
-> issue #22 原表中的「指标汇总 `metric/service.go:242`」实测为
-> `RunRetention` 的 ticker（保留期清理，非聚合）；本仓没有独立的周期性
-> 指标聚合入口（`Aggregate` 是查询 API）。`plugindata/service.go:182` 等
-> 行号为 issue 快照，当前行号见上表。
+### 如何核对指标汇总
+
+关系库的 `RunRollup` 每 10 秒续租，租约有效期为 30 秒。待命副本每隔约 10 秒（±15%）重试。首次启动先等一个巡检周期，已等满的待命副本接手后可立即巡检。时钟偏差、数据库停顿和进程调度会影响接管时间。巡检结束后才开始下一轮，同一执行段内不会重入。
+
+原始样本保留期清理 `RunRetention` 仍由各副本执行。清理前的整小时修复、滚动升级中的旧副本都可能与当前巡检重叠。新代码在分页写入前按节点、指标、步长、桶起点排序，减少相反锁序产生的死锁。混合版本期间旧副本不会遵守新租约和顺序，应继续查看数据库死锁计数和后续的桶覆盖情况。协调关闭时，每个副本各自执行。
+
+超管在值班策略的遥测状态页可查看 `rollup_worker`。这是响应请求的进程自启动以来的计数和最近一次结果。切到其他副本或重启，读数会变化。未执行可能是正常待命，巡检完成也可能没有需要写入的新桶。核实接管时，对照 `leader_leases` 中的 `metric-rollup` 持有者、代次及有效期，再检查游标、样本数和历史查询的覆盖情况。普通项目成员不会收到此字段。
 
 **不在本台账范围**：`cmd/repository-node`（节点侧独立二进制，单节点进程
 自身的 heartbeat/poll ticker，不参与控制面多副本）；`cmd/perf1000`、
@@ -97,4 +100,4 @@ Supervise），开关 `COORDINATION_ENABLED`（缺省 true，见 conf.Coordinati
 1. 创建副作用（产生任务/告警/记录）→ `coord.Supervise` + 领导门，本表加一行；
 2. 幂等清扫（WHERE 守卫删行/状态收敛）→ run-everywhere，本表加一行并写明幂等证据；
 3. 只作用于本进程状态（连接/持有租约）→ connection-local，本表加一行；
-4. 周期改动同步更新 `LeaderTTL` 推导（租约 = 3×周期）。
+4. 续租间隔改动同步更新 `LeaderTTL` 推导（租约 = 3×续租间隔）。
