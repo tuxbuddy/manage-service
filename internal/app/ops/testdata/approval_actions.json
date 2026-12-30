@@ -1,0 +1,222 @@
+[
+  {
+    "key": "command.run",
+    "ops": "",
+    "target": "项目内节点与 command ID",
+    "parameters": "模板版本、渲染参数、命令摘要、超时",
+    "policy": "execute_commands 与 command、命令行和超时策略",
+    "audit": "command.run",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "terminal.open",
+    "ops": "",
+    "target": "项目内节点与本地操作者",
+    "parameters": "会话、范围、过期、交互记录策略",
+    "policy": "execute_commands 与 enable_terminal",
+    "audit": "terminal 会话独立审计",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "diagnosis.net_path",
+    "ops": "",
+    "target": "项目、节点、模板、资源 UUID",
+    "parameters": "时长和规范化参数摘要",
+    "policy": "enable_ops、diagnosis.probe、能力和超时",
+    "audit": "diagnosis.approve / diagnosis.create",
+    "required": true,
+    "credential": true,
+    "independent": false
+  },
+  {
+    "key": "upgrade",
+    "ops": "upgrade",
+    "target": "节点与 Agent 实例",
+    "parameters": "版本、制品来源、摘要、回切点",
+    "policy": "allow_upgrade 与策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "config_push",
+    "ops": "config_push",
+    "target": "节点与配置文件清单",
+    "parameters": "原内容版本、更新摘要、执行后钩子",
+    "policy": "写路径及命令行策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "config_fetch",
+    "ops": "config_fetch",
+    "target": "节点与配置路径",
+    "parameters": "读取范围、内容脱敏和有效期",
+    "policy": "读路径策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "restart",
+    "ops": "restart",
+    "target": "Agent 进程与节点",
+    "parameters": "进程版本、窗口、恢复条件",
+    "policy": "allow_restart 与策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "run_artifact",
+    "ops": "run_artifact",
+    "target": "节点与制品 ID",
+    "parameters": "版本、摘要、参数、解释器和超时",
+    "policy": "命令与超时策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "package_install.install",
+    "ops": "package_install",
+    "target": "节点、发行版和包集合",
+    "parameters": "源、架构、版本与依赖变更",
+    "policy": "allow_package_install 与命令策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "package_install.remove",
+    "ops": "package_install",
+    "target": "节点、发行版和包集合",
+    "parameters": "版本及依赖删除预览",
+    "policy": "allow_package_install 与命令策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "file_pull",
+    "ops": "file_pull",
+    "target": "节点、路径与回传范围",
+    "parameters": "文件快照、大小、脱敏和保留期",
+    "policy": "读路径策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "plugin_action.install",
+    "ops": "plugin_action",
+    "target": "节点、插件和实例版本",
+    "parameters": "来源与制品摘要",
+    "policy": "allow_plugin_management 与 plugin_action 策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "plugin_action.uninstall",
+    "ops": "plugin_action",
+    "target": "节点、插件和实例版本",
+    "parameters": "版本与回滚点",
+    "policy": "allow_plugin_management 与 plugin_action 策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "plugin_action.configure",
+    "ops": "plugin_action",
+    "target": "节点、插件和实例版本",
+    "parameters": "配置摘要与双开关",
+    "policy": "allow_plugin_management 与 plugin_action 策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "plugin_action.run",
+    "ops": "plugin_action",
+    "target": "节点、插件和实例版本",
+    "parameters": "参数、引擎、超时",
+    "policy": "allow_plugin_management 与 plugin_action 策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "plugin_action.stop",
+    "ops": "plugin_action",
+    "target": "节点、插件和实例版本",
+    "parameters": "实例与停止原因",
+    "policy": "allow_plugin_management 与 plugin_action 策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "plugin_action.enable",
+    "ops": "plugin_action",
+    "target": "节点、插件和实例版本",
+    "parameters": "清单、内层开关与生效期",
+    "policy": "allow_plugin_management 与 plugin_action 策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "plugin_action.disable",
+    "ops": "plugin_action",
+    "target": "节点、插件和实例版本",
+    "parameters": "实例与停用范围",
+    "policy": "allow_plugin_management 与 plugin_action 策略",
+    "audit": "ops.create",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "vulnerability.remediate",
+    "ops": "package_install",
+    "target": "单节点与未解决发现",
+    "parameters": "发现清单、当前及目标包版本、源与预览",
+    "policy": "修复总开关、allow_package_install 与命令策略",
+    "audit": "通用 HTTP，待补修复专属语义",
+    "required": true,
+    "credential": false,
+    "independent": false
+  },
+  {
+    "key": "baseline.scan",
+    "ops": "plugin_action",
+    "target": "项目节点清单与扫描插件",
+    "parameters": "运行号、规则集、版本与时限",
+    "policy": "扫描总开关与插件策略",
+    "audit": "baseline.scan_trigger",
+    "required": true,
+    "credential": false,
+    "independent": false
+  }
+]
