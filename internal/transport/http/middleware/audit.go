@@ -299,6 +299,7 @@ var semanticActionRoutes = map[string]auditSemanticRoute{
 		model.SemanticAlertRuleDelete, "alert_rule", "rule_id"},
 	"POST /api/v1/alerts/:alert_id/incident":                           {model.SemanticAlertDuty, "alert_instance", "alert_id"},
 	"POST /api/v1/projects/:project_id/incidents/:incident_id/actions": {model.SemanticAlertDuty, "incident", "incident_id"},
+	"PUT /api/v1/projects/:project_id/duty-weekly/review":              {model.SemanticAlertDuty, "duty_review", "project_id"},
 	"PUT /api/v1/projects/:project_id/alert-duty":                      {model.SemanticAlertDuty, "alert_duty", "project_id"},
 	"POST /api/v1/projects/:project_id/alert-silences":                 {model.SemanticAlertDuty, "alert_silence", ""},
 	"DELETE /api/v1/projects/:project_id/alert-silences/:silence_id":   {model.SemanticAlertDuty, "alert_silence", "silence_id"},
