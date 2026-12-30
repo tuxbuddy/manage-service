@@ -209,10 +209,13 @@ func (s *Service) IngestUpload(ctx context.Context, agentID uint64, raw []byte, 
 			})
 		}
 	}
-	duplicate, err := s.storeUpload(ctx, state.ProjectID, upload, raw, rows)
+	result, err := s.storeUpload(ctx, state.ProjectID, upload, raw, rows)
 	if err != nil {
 		if errors.Is(err, dao.ErrPluginUploadConflict) {
 			return 0, apperrors.Conflict("plugin upload ID does not match the original upload")
+		}
+		if errors.Is(err, dao.ErrPluginWindowFull) {
+			return 0, apperrors.RefusedIngest("plugin receipt window awaiting confirmation", err)
 		}
 		// Only the raw batch has not committed. Never request a replay
 		// after a later metric projection or typed handler fails.
@@ -224,7 +227,7 @@ func (s *Service) IngestUpload(ctx context.Context, agentID uint64, raw []byte, 
 		}
 		return 0, apperrors.Wrap(apperrors.CodeDBError, "insert plugin data failed", err)
 	}
-	if duplicate {
+	if result.Duplicate && !result.Reconciled {
 		return 0, nil
 	}
 	if len(samples) > 0 {
@@ -242,6 +245,9 @@ func (s *Service) IngestUpload(ctx context.Context, agentID uint64, raw []byte, 
 				break
 			}
 		}
+	}
+	if result.Duplicate {
+		return 0, nil
 	}
 	return len(rows), nil
 }

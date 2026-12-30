@@ -4838,6 +4838,14 @@
             "format": "int64",
             "type": "integer"
           },
+          "external_reconciled_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "external_unavailable_total": {
+            "format": "int64",
+            "type": "integer"
+          },
           "external_unconfirmed_total": {
             "format": "int64",
             "type": "integer"
@@ -4874,6 +4882,8 @@
           "evictions_total",
           "projection_failures_total",
           "external_unconfirmed_total",
+          "external_reconciled_total",
+          "external_unavailable_total",
           "receipt_limit",
           "receipt_seconds"
         ],
@@ -15063,7 +15073,7 @@
             }
           },
           {
-            "description": "普通插件指标（类型 0 或 1）的单次上传编号。重试保持编号与请求体不变，新上报使用新编号。每节点最近 64 个回执最多有效 600 秒，重试命中返回 rows=0。未携带编号时按原逻辑写入。类型化事件沿用各自规则。",
+            "description": "普通插件指标（类型 0 或 1）的单次上传编号。重试保持编号与请求体不变，新上报使用新编号。每节点最近 64 个回执最多有效 600 秒，重试命中返回 rows=0。ClickHouse 结果待核对时，仅按服务生成的引用检查原始行数，无法完整确认则返回错误。未携带编号时按原逻辑写入。类型化事件沿用各自规则。",
             "in": "header",
             "name": "X-Manage-Plugin-Upload",
             "required": false,
@@ -15156,7 +15166,7 @@
                 }
               }
             },
-            "description": "写入结果可能未知。ClickHouse 与控制库不能一起提交，须对照两边的记录。"
+            "description": "写入结果可能未知。请保留原编号，在有效期内重试核对。使用 ClickHouse 时检查引用列和原始行，避免主动更换编号。"
           },
           "503": {
             "content": {

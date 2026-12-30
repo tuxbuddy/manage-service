@@ -205,30 +205,140 @@ func TestPluginUploadAndReceiptRollbackTogether(t *testing.T) {
 
 func TestPluginExternalAmbiguityNeverAcknowledged(t *testing.T) {
 	repos := pluginDB(t)
-	calls := 0
-	send := func() (PluginUploadResult, error) {
-		return repos[2].InsertUpload(t.Context(), 4, pluginID(2), sha256.Sum256([]byte("packet")), pluginRows(7, 1),
-			func(context.Context, []*model.InstancePluginData) error {
-				calls++
-				if calls == 1 {
-					return errors.New("external acknowledgement lost: database is locked")
-				}
-				return nil
-			})
+	calls, reads := 0, 0
+	var ref string
+	ext := &PluginExternal{
+		Insert: func(ctx context.Context, group []*model.InstancePluginData, id string) error {
+			if !ValidPluginUploadID(id) || len(group) != 1 {
+				t.Fatal("external reference or rows")
+			}
+			ref = id
+			calls++
+			// Reservation must be visible to another connection before sending.
+			assertPluginDBCount(t, repos[0].db, 0, 1)
+			return errors.New("external acknowledgement lost: database is locked")
+		},
+		Confirm: func(ctx context.Context, agent uint64, id string, n int) (bool, error) {
+			if agent != 7 || id != ref || n != 1 {
+				t.Fatal("incorrect identity")
+			}
+			reads++
+			if reads == 1 {
+				return true, errors.New("uncertain read")
+			}
+			return reads == 3, nil
+		},
 	}
-	if _, err := send(); err == nil || errors.Is(err, ErrTelemetryNotWritten) || errors.Is(err, ErrIncompleteBatchRolledBack) || calls != 1 {
-		t.Fatalf("unsafe external retry %d %v", calls, err)
+	send := func(storage *PluginExternal) (PluginUploadResult, error) {
+		return repos[2].InsertUpload(t.Context(), 4, pluginID(2), sha256.Sum256([]byte("packet")), pluginRows(7, 1), storage)
 	}
-	assertPluginDBCount(t, repos[0].db, 0, 0)
-	for _, dup := range []bool{false, true} {
-		if o, err := send(); err != nil || o.Duplicate != dup {
+	for _, storage := range []*PluginExternal{ext, nil, ext, ext} {
+		o, err := send(storage)
+		if !errors.Is(err, ErrPluginExternalUnknown) || errors.Is(err, ErrTelemetryNotWritten) || errors.Is(err, ErrIncompleteBatchRolledBack) ||
+			o.Duplicate || calls != 1 {
+			t.Fatalf("unsafe external retry %d %+v %v", calls, o, err)
+		}
+	}
+	for _, reconcile := range []bool{true, false} {
+		if o, err := send(ext); err != nil || !o.Duplicate || o.Reconciled != reconcile {
 			t.Fatal(o, err)
 		}
 	}
-	if calls != 2 {
-		t.Error("an acknowledged write was sent again")
+	if calls != 1 || reads != 3 {
+		t.Fatal("repeated insertion or confirmation", calls, reads)
 	}
 	assertPluginDBCount(t, repos[0].db, 0, 1)
+}
+
+func TestPluginExternalCommitFailureAndConcurrentReadback(t *testing.T) {
+	repos := pluginDB(t)
+	var sends, recovered atomic.Int32
+	barrier := make(chan struct{})
+	ext := &PluginExternal{
+		Insert: func(context.Context, []*model.InstancePluginData, string) error {
+			sends.Add(1)
+			return repos[1].db.Exec("CREATE TRIGGER skip_finalize BEFORE UPDATE ON plugin_upload_receipts BEGIN SELECT RAISE(IGNORE); END").Error
+		},
+		Confirm: func(context.Context, uint64, string, int) (bool, error) { return true, nil },
+	}
+	send := func(i int) (PluginUploadResult, error) {
+		return repos[i%len(repos)].InsertUpload(t.Context(), 4, pluginID(7), sha256.Sum256(nil), pluginRows(2, 3), ext)
+	}
+	if result, err := send(0); !errors.Is(err, ErrPluginExternalUnknown) || errors.Is(err, ErrIncompleteBatchRolledBack) || result.Duplicate {
+		t.Fatalf("finalization must not advertise non-delivery: %+v %v", result, err)
+	}
+	if err := repos[1].db.Exec("DROP TRIGGER skip_finalize").Error; err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Go(func() {
+			<-barrier
+			got, err := send(i)
+			if err != nil || !got.Duplicate {
+				t.Errorf("readback %v %+v", err, got)
+			}
+			if got.Reconciled {
+				recovered.Add(1)
+			}
+		})
+	}
+	close(barrier)
+	wg.Wait()
+	if recovered.Load() != 1 || sends.Load() != 1 {
+		t.Fatal("readback winner and writes", recovered.Load(), sends.Load())
+	}
+	assertPluginDBCount(t, repos[0].db, 0, 1)
+}
+
+func TestPluginExternalPendingProtectedUntilExpiry(t *testing.T) {
+	var first pluginReceipt
+	raw := "[]"
+	makeEntry := func(n int) pluginReceipt {
+		return pluginReceipt{ID: pluginID(n), SHA: strings.Repeat("a", 64), Project: ^uint64(0), At: 1700000000, Pending: pluginID(n + 11)}
+	}
+	for i := range PluginReceiptLimit {
+		r := makeEntry(i)
+		if i == 0 {
+			first = r
+		}
+		text, _, err := nextPluginReceipt(raw, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = text
+	}
+	newDelivery := makeEntry(128)
+	if _, _, err := nextPluginReceipt(raw, newDelivery); !errors.Is(err, ErrPluginWindowFull) {
+		t.Fatal("pending overflow", err)
+	}
+	stale := first
+	stale.Pending = pluginID(999)
+	if _, _, err := settlePluginReceipt(raw, stale); !errors.Is(err, ErrPluginExternalUnknown) {
+		t.Fatal("stale writer", err)
+	}
+	stale.SHA = strings.Repeat("b", 64)
+	if _, _, err := settlePluginReceipt(raw, stale); !errors.Is(err, ErrPluginExternalUnknown) {
+		t.Fatal("conflict", err)
+	}
+	changed, _, err := settlePluginReceipt(raw, makeEntry(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, result, err := nextPluginReceipt(changed, newDelivery)
+	if err != nil || !result.Evicted {
+		t.Fatal("confirmed eviction", err)
+	}
+	if _, got, err := nextPluginReceipt(next, first); err != nil || !got.Duplicate || got.pending != first.Pending {
+		t.Fatal("pending victim", err)
+	}
+	newDelivery.At += int64(PluginReceiptLifetime / time.Second)
+	if _, got, err := nextPluginReceipt(raw, newDelivery); err != nil || got.Evicted {
+		t.Fatal("expiry", err)
+	}
+	if _, err := decodeReceipts(strings.Replace(raw, first.Pending, "x"+first.Pending, 1)); err == nil {
+		t.Fatal("invalid reference")
+	}
 }
 
 func TestPluginUploadRejectsInvalidRowsAndOuterTransaction(t *testing.T) {

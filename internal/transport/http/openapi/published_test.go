@@ -240,7 +240,7 @@ func TestDutyQueuePublishedContract(t *testing.T) {
 	}
 	status := dataFor(project+"telemetry-status", "get")
 	memberFields(status, "store", "export", "host_replay", "agent_traffic", "sqlite_writes", "ingest", "heartbeat_storage", "incomplete_writes")
-	memberFields(properties(get(status, "plugin_uploads")), "stored_batches_total", "unmarked_batches_total", "replayed_batches_total", "deduplicated_rows_total", "conflicts_total", "evictions_total", "projection_failures_total", "external_unconfirmed_total", "receipt_limit", "receipt_seconds")
+	memberFields(properties(get(status, "plugin_uploads")), "stored_batches_total", "unmarked_batches_total", "replayed_batches_total", "deduplicated_rows_total", "conflicts_total", "evictions_total", "projection_failures_total", "external_unconfirmed_total", "external_reconciled_total", "external_unavailable_total", "receipt_limit", "receipt_seconds")
 	upload := get(doc, "paths", "/api/v1/agents/{agent_id}/plugin-data", "post")
 	params, _ := upload["parameters"].([]any)
 	matches := 0

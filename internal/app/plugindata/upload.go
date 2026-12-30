@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -22,6 +23,8 @@ type UploadStatus struct {
 	Evictions         uint64 `json:"evictions_total"`
 	FailedProjections uint64 `json:"projection_failures_total"`
 	ExternalUnknown   uint64 `json:"external_unconfirmed_total"`
+	Reconciled        uint64 `json:"external_reconciled_total"`
+	Unavailable       uint64 `json:"external_unavailable_total"`
 	ReceiptLimit      int    `json:"receipt_limit"`
 	ReceiptSeconds    int    `json:"receipt_seconds"`
 }
@@ -40,9 +43,9 @@ func UploadSnapshot() UploadStatus {
 	return snapshot
 }
 
-func (s *Service) storeUpload(ctx context.Context, project uint64, id string, raw []byte, rows []*model.InstancePluginData) (bool, error) {
+func (s *Service) storeUpload(ctx context.Context, project uint64, id string, raw []byte, rows []*model.InstancePluginData) (dao.PluginUploadResult, error) {
 	if len(rows) == 0 {
-		return false, nil
+		return dao.PluginUploadResult{}, nil
 	}
 	if id == "" {
 		err := s.insertRows(ctx, rows)
@@ -51,34 +54,40 @@ func (s *Service) storeUpload(ctx context.Context, project uint64, id string, ra
 			uploads.counts.Unmarked++
 			uploads.Unlock()
 		}
-		return false, err
+		return dao.PluginUploadResult{}, err
 	}
-	sent := false
-	var send func(context.Context, []*model.InstancePluginData) error
+	var external *dao.PluginExternal
+	configured := conf.GlobalConfig != nil && conf.GlobalConfig.ClickHouse.URL != ""
+	if s.ch != nil && !s.ch.uploadReady || s.ch == nil && configured {
+		uploads.Lock()
+		uploads.counts.Unavailable++
+		uploads.Unlock()
+		return dao.PluginUploadResult{}, errors.New("ClickHouse plugin upload reference unavailable")
+	}
 	if s.ch != nil {
-		send = func(ctx context.Context, group []*model.InstancePluginData) error {
-			sent = true
-			return s.ch.Insert(ctx, group)
-		}
+		external = &dao.PluginExternal{Insert: s.ch.insert, Confirm: s.ch.confirmUpload}
 	}
-	result, err := s.rows.InsertUpload(ctx, project, id, sha256.Sum256(raw), rows, send)
+	result, err := s.rows.InsertUpload(ctx, project, id, sha256.Sum256(raw), rows, external)
 	uploads.Lock()
 	defer uploads.Unlock()
+	if result.Evicted {
+		uploads.counts.Evictions++
+	}
 	switch {
 	case errors.Is(err, dao.ErrPluginUploadConflict):
 		uploads.counts.Conflicts++
+	case errors.Is(err, dao.ErrPluginExternalUnknown):
+		uploads.counts.ExternalUnknown++
 	case err != nil:
-		if sent {
-			uploads.counts.ExternalUnknown++
-		}
+		// No confirmation, including an unavailable control database.
 	case result.Duplicate:
 		uploads.counts.Duplicates++
 		uploads.counts.Suppressed += uint64(len(rows))
+		if result.Reconciled {
+			uploads.counts.Reconciled++
+		}
 	default:
 		uploads.counts.Marked++
-		if result.Evicted {
-			uploads.counts.Evictions++
-		}
 	}
-	return result.Duplicate, err
+	return result, err
 }
