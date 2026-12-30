@@ -19,12 +19,14 @@ func (r *AlertRepository) DeleteInstancesBefore(ctx context.Context, cutoff time
 	for {
 		var rows []model.AlertInstance
 		err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			expired := func() *gorm.DB {
-				return tx.Model(&model.AlertInstance{}).
+			// Apply the same eligibility checks to the locked batch and the
+			// delete. Keep the write directly on this transaction.
+			expired := func(db *gorm.DB) *gorm.DB {
+				return db.Model(&model.AlertInstance{}).
 					Where("incident_id = 0 OR incident_id IN (SELECT id FROM incidents WHERE status = ?)", "closed").
 					Where("state IN ? AND created_at < ?", []string{model.AlertStateResolved, model.AlertStateClosed, model.AlertStateFailed}, cutoff)
 			}
-			q := expired().Select("id", "project_id", "fired_at").Where("id > ?", cursor).Order("id").Limit(dutyBatch)
+			q := tx.Scopes(expired).Select("id", "project_id", "fired_at").Where("id > ?", cursor).Order("id").Limit(dutyBatch)
 			if tx.Name() != "sqlite" {
 				q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 			}
@@ -49,7 +51,7 @@ func (r *AlertRepository) DeleteInstancesBefore(ctx context.Context, cutoff time
 				b.items = append(b.items, a.ID)
 				b.lastDay = max(b.lastDay, a.FiredAt.UTC().Format(time.DateOnly))
 			}
-			res := expired().Where("id IN ?", ids).Delete(&model.AlertInstance{})
+			res := tx.Scopes(expired).Where("id IN ?", ids).Delete(&model.AlertInstance{})
 			if res.Error != nil {
 				return res.Error
 			}
