@@ -196,6 +196,11 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, 
 		}
 	}
 	if err := s.insertRows(ctx, rows); err != nil {
+		// Only the raw batch has not committed. Never request a replay
+		// after a later metric projection or typed handler fails.
+		if errors.Is(err, dao.ErrTelemetryNotWritten) {
+			return 0, apperrors.RefusedIngest("sqlite busy: plugin batch not accepted; retry later", err)
+		}
 		return 0, apperrors.Wrap(apperrors.CodeDBError, "insert plugin data failed", err)
 	}
 	if len(samples) > 0 {

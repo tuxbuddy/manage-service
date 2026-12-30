@@ -133,17 +133,36 @@ func TestAuthCacheGenerationCrossReplica(t *testing.T) {
 	}
 }
 
+// checkedThrottleStore 仍使用真实的数据库和超时预算。单独报告存储失败，
+// 以免把未提交的更新误诊为已提交事务之间丢失计数。
+type checkedThrottleStore struct {
+	throttleStore
+	t *testing.T
+}
+
+func (s checkedThrottleStore) Update(ctx context.Context, key string, fn func(*authThrottleState) error) error {
+	err := s.throttleStore.Update(ctx, key, fn)
+	if err != nil {
+		s.t.Errorf("concurrent throttle update did not commit: %v", err)
+	}
+	return err
+}
+
 // TestLockoutConcurrentFailuresAtomicAcrossReplicas 回归：多副本并发记失败
 // 不能丢失计数（旧实现事务外 Get + Save，并发读改写会互相覆盖，导致
 // 阈值内就放行或同一回合重复触发）。24 次并发失败最终应完整落账、且
 // 只触发一次新锁定回合并进入锁定。
 func TestLockoutConcurrentFailuresAtomicAcrossReplicas(t *testing.T) {
 	a, _, _, _, _ := replicaFileTestEnv(t)
-	store := throttleDB{repo: dao.NewAuthThrottleRepository()}
+	store := checkedThrottleStore{throttleStore: a.store, t: t}
+	now := a.clock()
+	a.now = func() time.Time { return now }
+	a.store = store
 	replicas := []*loginThrottle{a}
 	for i := 0; i < 3; i++ {
 		th := newLoginThrottle(3, time.Minute, time.Minute)
 		th.store = store
+		th.now = a.now
 		replicas = append(replicas, th)
 	}
 	const total = 24

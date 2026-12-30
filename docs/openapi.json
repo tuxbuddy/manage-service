@@ -1503,8 +1503,8 @@
             "type": "integer"
           },
           "edge": {
-            "format": "byte",
-            "type": "string"
+            "additionalProperties": true,
+            "type": "object"
           },
           "heartbeat_age_sec": {
             "format": "int64",
@@ -1518,11 +1518,16 @@
             "type": "string"
           },
           "persistence_stats": {
-            "format": "byte",
-            "type": "string"
+            "items": {},
+            "type": "array"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
+          "project_id",
           "agent_id",
           "online",
           "last_heartbeat_at",
@@ -1579,8 +1584,8 @@
             "type": "integer"
           },
           "edge": {
-            "format": "byte",
-            "type": "string"
+            "additionalProperties": true,
+            "type": "object"
           },
           "hostname": {
             "type": "string"
@@ -1628,8 +1633,8 @@
             "type": "string"
           },
           "persistence_stats": {
-            "format": "byte",
-            "type": "string"
+            "items": {},
+            "type": "array"
           },
           "project_id": {
             "format": "int64",
@@ -1885,6 +1890,99 @@
         ],
         "type": "object"
       },
+      "internal.app.alert.DutyAction": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "alert_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "impact": {
+            "type": "string"
+          },
+          "next_step": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "owner_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "related_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "related_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "version",
+          "note",
+          "owner_id",
+          "group_name",
+          "alert_id",
+          "related_id",
+          "related_version",
+          "impact",
+          "next_step"
+        ],
+        "type": "object"
+      },
+      "internal.app.alert.DutyView": {
+        "properties": {
+          "active_channels": {
+            "type": "integer"
+          },
+          "admin": {
+            "type": "boolean"
+          },
+          "default_channels": {
+            "type": "integer"
+          },
+          "escalation_channels": {
+            "type": "integer"
+          },
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/internal.repo.db.model.DutyPolicy"
+          },
+          "silences": {
+            "items": {
+              "$ref": "#/components/schemas/internal.repo.db.model.AlertSilence"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "policy",
+          "silences",
+          "admin",
+          "groups",
+          "active_channels",
+          "default_channels",
+          "escalation_channels"
+        ],
+        "type": "object"
+      },
       "internal.app.alert.IncidentListItem": {
         "properties": {
           "assignment_source": {
@@ -1970,6 +2068,165 @@
         ],
         "type": "object"
       },
+      "internal.app.alert.IncidentView": {
+        "properties": {
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/internal.repo.db.model.AlertInstance"
+            },
+            "type": "array"
+          },
+          "can_manage": {
+            "type": "boolean"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/internal.repo.db.model.AlertInstance"
+            },
+            "type": "array"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/internal.repo.db.model.IncidentEvent"
+            },
+            "type": "array"
+          },
+          "incident": {
+            "$ref": "#/components/schemas/internal.repo.db.model.Incident"
+          },
+          "more": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "incident",
+          "alerts",
+          "candidates",
+          "events",
+          "more",
+          "can_manage"
+        ],
+        "type": "object"
+      },
+      "internal.app.alert.Investigation": {
+        "properties": {
+          "comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.alert.Plot"
+            },
+            "type": "array"
+          },
+          "edge_plans": {
+            "items": {
+              "$ref": "#/components/schemas/internal.repo.db.model.EdgePlanRun"
+            },
+            "type": "array"
+          },
+          "edge_unavailable": {
+            "type": "boolean"
+          },
+          "fired": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "from": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "impact": {
+            "type": "string"
+          },
+          "judgment": {
+            "type": "string"
+          },
+          "next_step": {
+            "type": "string"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.alert.Plot"
+            },
+            "type": "array"
+          },
+          "to": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "window": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "judgment",
+          "impact",
+          "next_step",
+          "from",
+          "to",
+          "fired",
+          "window",
+          "series"
+        ],
+        "type": "object"
+      },
+      "internal.app.alert.Plot": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.alert.PlotPoint"
+            },
+            "type": "array"
+          },
+          "status": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric",
+          "name",
+          "unit",
+          "label",
+          "target",
+          "status",
+          "points"
+        ],
+        "type": "object"
+      },
+      "internal.app.alert.PlotPoint": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "unix": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "value": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "unix",
+          "value",
+          "count"
+        ],
+        "type": "object"
+      },
       "internal.app.alert.RulePage": {
         "properties": {
           "coverage": {
@@ -2001,6 +2258,48 @@
         ],
         "type": "object"
       },
+      "internal.app.alert.TelemetryView": {
+        "properties": {
+          "agent_traffic": {
+            "$ref": "#/components/schemas/internal.pkg.ingestguard.TrafficStatus"
+          },
+          "audit_writes": {
+            "$ref": "#/components/schemas/internal.app.audit.WriteStatus"
+          },
+          "event_watch": {
+            "$ref": "#/components/schemas/internal.app.event.WatchStatus"
+          },
+          "export": {
+            "$ref": "#/components/schemas/internal.app.otelexport.OperationalStatus"
+          },
+          "histogram_writes": {
+            "$ref": "#/components/schemas/internal.app.bpftelemetry.HistogramWriteStatus"
+          },
+          "host_replay": {
+            "$ref": "#/components/schemas/internal.app.metric.HostReplayStatus"
+          },
+          "ingest": {
+            "$ref": "#/components/schemas/internal.pkg.ingestguard.Status"
+          },
+          "ops_pull": {
+            "$ref": "#/components/schemas/internal.pkg.ingestguard.OpsPullStatus"
+          },
+          "rollup_worker": {
+            "$ref": "#/components/schemas/internal.app.metric.RollupWorkerStatus"
+          },
+          "sqlite_writes": {
+            "$ref": "#/components/schemas/internal.repo.db.dao.SQLiteWriteStatus"
+          },
+          "store": {
+            "$ref": "#/components/schemas/internal.app.metric.StoreStatus"
+          }
+        },
+        "required": [
+          "export",
+          "store"
+        ],
+        "type": "object"
+      },
       "internal.app.audit.Menu": {
         "properties": {
           "children": {
@@ -2022,6 +2321,86 @@
         "required": [
           "name",
           "path"
+        ],
+        "type": "object"
+      },
+      "internal.app.audit.WriteStatus": {
+        "properties": {
+          "confirmed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "deferred_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "http_dropped_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_drop_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_error_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_error_kind": {
+            "type": "string"
+          },
+          "last_unconfirmed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "pending": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "queue_capacity": {
+            "type": "integer"
+          },
+          "queue_depth": {
+            "type": "integer"
+          },
+          "recovered_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "retry_overflow_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "retry_pending": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "submitted_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unconfirmed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "write_errors_total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "submitted_total",
+          "confirmed_total",
+          "pending",
+          "queue_depth",
+          "queue_capacity",
+          "http_dropped_total",
+          "write_errors_total",
+          "deferred_total",
+          "retry_pending",
+          "recovered_total",
+          "unconfirmed_total",
+          "retry_overflow_total"
         ],
         "type": "object"
       },
@@ -2254,8 +2633,14 @@
           "granularity": {
             "type": "string"
           },
+          "incomplete_samples": {
+            "type": "integer"
+          },
           "kind": {
             "type": "string"
+          },
+          "legacy_rollup": {
+            "type": "boolean"
           },
           "max": {
             "format": "double",
@@ -2313,6 +2698,36 @@
           "p95",
           "p99",
           "buckets"
+        ],
+        "type": "object"
+      },
+      "internal.app.bpftelemetry.HistogramWriteStatus": {
+        "properties": {
+          "accepted_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "duplicate_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_failure": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "rollups_enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "rollups_enabled",
+          "accepted_total",
+          "duplicate_total",
+          "failed_total"
         ],
         "type": "object"
       },
@@ -2646,6 +3061,93 @@
           "actual_runtime_ms",
           "unload_confirmed",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "internal.app.event.ScanStatus": {
+        "properties": {
+          "completed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "consecutive_failures": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_completed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_failure_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_failure_stage": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "completed_total",
+          "failed_total",
+          "consecutive_failures"
+        ],
+        "type": "object"
+      },
+      "internal.app.event.TerminalRecovery": {
+        "properties": {
+          "last_missing_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_sweep_through": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "missing_matches_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "older_matches_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "older_pages_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "overlap_seconds": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "overlap_seconds",
+          "missing_matches_total",
+          "older_matches_total",
+          "older_pages_total"
+        ],
+        "type": "object"
+      },
+      "internal.app.event.WatchStatus": {
+        "properties": {
+          "presence": {
+            "$ref": "#/components/schemas/internal.app.event.ScanStatus"
+          },
+          "task_recovery": {
+            "$ref": "#/components/schemas/internal.app.event.TerminalRecovery"
+          },
+          "tasks": {
+            "$ref": "#/components/schemas/internal.app.event.ScanStatus"
+          }
+        },
+        "required": [
+          "task_recovery",
+          "presence",
+          "tasks"
         ],
         "type": "object"
       },
@@ -3488,6 +3990,186 @@
         ],
         "type": "object"
       },
+      "internal.app.metric.HostReplayStatus": {
+        "properties": {
+          "archive_buckets": {
+            "type": "integer"
+          },
+          "archive_evictions_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "archive_hits_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "archive_per_bucket": {
+            "type": "integer"
+          },
+          "checked_batches_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "deduplicated_samples_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_replay": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "receipt_hours": {
+            "type": "integer"
+          },
+          "receipt_limit": {
+            "type": "integer"
+          },
+          "replayed_batches_total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "checked_batches_total",
+          "replayed_batches_total",
+          "deduplicated_samples_total",
+          "receipt_limit",
+          "receipt_hours",
+          "archive_buckets",
+          "archive_per_bucket",
+          "archive_hits_total",
+          "archive_evictions_total"
+        ],
+        "type": "object"
+      },
+      "internal.app.metric.IngestResult": {
+        "properties": {
+          "accepted": {
+            "type": "integer"
+          },
+          "deduplicated": {
+            "type": "integer"
+          },
+          "inserted": {
+            "type": "integer"
+          },
+          "replay_protected": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "accepted",
+          "inserted",
+          "deduplicated",
+          "replay_protected"
+        ],
+        "type": "object"
+      },
+      "internal.app.metric.RetentionRun": {
+        "properties": {
+          "cutoff": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "failed": {
+            "type": "boolean"
+          },
+          "held_back": {
+            "type": "boolean"
+          },
+          "purged": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "waiting_for_steps": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ended_at",
+          "cutoff",
+          "duration_ms",
+          "purged",
+          "held_back",
+          "failed"
+        ],
+        "type": "object"
+      },
+      "internal.app.metric.RollupAttempt": {
+        "properties": {
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "failed_stages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ended_at",
+          "duration_ms",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "internal.app.metric.RollupWorkerStatus": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "completed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "interrupted_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last": {
+            "$ref": "#/components/schemas/internal.app.metric.RollupAttempt"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode",
+          "active",
+          "running",
+          "completed_total",
+          "failed_total",
+          "interrupted_total"
+        ],
+        "type": "object"
+      },
       "internal.app.metric.Sample": {
         "properties": {
           "metric": {
@@ -3575,6 +4257,40 @@
           "max",
           "sum",
           "count"
+        ],
+        "type": "object"
+      },
+      "internal.app.metric.StoreStatus": {
+        "properties": {
+          "last": {
+            "$ref": "#/components/schemas/internal.app.metric.RetentionRun"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "raw_hours": {
+            "type": "integer"
+          },
+          "retention_hours": {
+            "type": "integer"
+          },
+          "rollup_1h_hours": {
+            "type": "integer"
+          },
+          "rollup_5m_hours": {
+            "type": "integer"
+          },
+          "storage": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "storage",
+          "retention_hours",
+          "raw_hours",
+          "mode",
+          "rollup_5m_hours",
+          "rollup_1h_hours"
         ],
         "type": "object"
       },
@@ -3757,6 +4473,75 @@
           "name",
           "responser",
           "cluster_id"
+        ],
+        "type": "object"
+      },
+      "internal.app.otelexport.Counters": {
+        "properties": {
+          "capacity": {
+            "type": "integer"
+          },
+          "dropped": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "logs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "metrics": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "queued": {
+            "type": "integer"
+          },
+          "unmapped": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "metrics",
+          "logs",
+          "failed",
+          "dropped",
+          "unmapped",
+          "queued",
+          "capacity"
+        ],
+        "type": "object"
+      },
+      "internal.app.otelexport.OperationalStatus": {
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "failure_stage": {
+            "type": "string"
+          },
+          "last_accepted": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_failure": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/internal.app.otelexport.Counters"
+          }
+        },
+        "required": [
+          "state",
+          "configured"
         ],
         "type": "object"
       },
@@ -5900,6 +6685,25 @@
         ],
         "type": "object"
       },
+      "internal.app.verify.MetricComparison": {
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/internal.app.verify.SampleDifference"
+          },
+          "before": {
+            "$ref": "#/components/schemas/internal.app.verify.SampleDifference"
+          },
+          "selector": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "selector",
+          "before",
+          "after"
+        ],
+        "type": "object"
+      },
       "internal.app.verify.MetricEvidence": {
         "properties": {
           "after": {
@@ -5907,6 +6711,9 @@
           },
           "before": {
             "$ref": "#/components/schemas/internal.app.verify.Summary"
+          },
+          "delta_basis": {
+            "type": "string"
           },
           "delta_pct": {
             "format": "double",
@@ -5943,6 +6750,85 @@
           "threshold",
           "direction",
           "verdict"
+        ],
+        "type": "object"
+      },
+      "internal.app.verify.SampleComparison": {
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "attempt_id": {
+            "type": "integer"
+          },
+          "baseline_window": {
+            "$ref": "#/components/schemas/internal.app.verify.Window"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "evidence_id": {
+            "type": "string"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.verify.MetricComparison"
+            },
+            "type": "array"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "task_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "verify_window": {
+            "$ref": "#/components/schemas/internal.app.verify.Window"
+          }
+        },
+        "required": [
+          "project_id",
+          "task_id",
+          "attempt_id",
+          "evidence_id",
+          "archived",
+          "checked_at",
+          "baseline_window",
+          "verify_window",
+          "metrics",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "internal.app.verify.SampleDifference": {
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          },
+          "current": {
+            "$ref": "#/components/schemas/internal.app.verify.Summary"
+          },
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "saved": {
+            "$ref": "#/components/schemas/internal.app.verify.Summary"
+          }
+        },
+        "required": [
+          "saved",
+          "current",
+          "changed",
+          "fields"
         ],
         "type": "object"
       },
@@ -6121,7 +7007,16 @@
             "format": "int64",
             "type": "integer"
           },
+          "reported_quantiles": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "resource_id": {
+            "type": "string"
+          },
+          "review_reason": {
             "type": "string"
           },
           "selectors": {
@@ -6289,6 +7184,215 @@
         ],
         "type": "object"
       },
+      "internal.pkg.ingestguard.OpsPullStatus": {
+        "properties": {
+          "no_pending_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pending_empty_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "targets_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "with_tasks_total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "no_pending_total",
+          "pending_empty_total",
+          "with_tasks_total",
+          "targets_total"
+        ],
+        "type": "object"
+      },
+      "internal.pkg.ingestguard.Status": {
+        "properties": {
+          "active_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "busy": {
+            "type": "boolean"
+          },
+          "go_limit_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_refused": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "limit_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "refused": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reserved_bytes": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "limit_bytes",
+          "reserved_bytes",
+          "refused",
+          "busy"
+        ],
+        "type": "object"
+      },
+      "internal.pkg.ingestguard.TrafficLane": {
+        "properties": {
+          "active": {
+            "type": "integer"
+          },
+          "canceled_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "full_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_refusal": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "queue_limit": {
+            "type": "integer"
+          },
+          "queued_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "resumed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "timeouts_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/internal.pkg.ingestguard.TrafficTiming"
+          },
+          "waiting": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "timing",
+          "limit",
+          "queue_limit",
+          "active",
+          "waiting",
+          "queued_total",
+          "resumed_total",
+          "timeouts_total",
+          "full_total",
+          "canceled_total"
+        ],
+        "type": "object"
+      },
+      "internal.pkg.ingestguard.TrafficStatus": {
+        "properties": {
+          "heartbeat": {
+            "$ref": "#/components/schemas/internal.pkg.ingestguard.TrafficLane"
+          },
+          "in_use": {
+            "type": "integer"
+          },
+          "open": {
+            "type": "integer"
+          },
+          "open_limit": {
+            "type": "integer"
+          },
+          "pool_wait_ms_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pool_waits_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "queue_timeout_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "task_pull": {
+            "$ref": "#/components/schemas/internal.pkg.ingestguard.TrafficLane"
+          },
+          "upload": {
+            "$ref": "#/components/schemas/internal.pkg.ingestguard.TrafficLane"
+          }
+        },
+        "required": [
+          "open_limit",
+          "in_use",
+          "open",
+          "pool_waits_total",
+          "pool_wait_ms_total",
+          "queue_timeout_ms",
+          "upload",
+          "heartbeat",
+          "task_pull"
+        ],
+        "type": "object"
+      },
+      "internal.pkg.ingestguard.TrafficTiming": {
+        "properties": {
+          "deadline_after_acquire_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "handler_finished_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "handler_ge_500ms_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "handler_max_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wait_finished_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wait_ge_500ms_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wait_max_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "wait_finished_total",
+          "wait_ge_500ms_total",
+          "wait_max_ms",
+          "handler_finished_total",
+          "handler_ge_500ms_total",
+          "handler_max_ms",
+          "deadline_after_acquire_total"
+        ],
+        "type": "object"
+      },
       "internal.pkg.resp.PageData": {
         "properties": {
           "list": {
@@ -6407,6 +7511,96 @@
           "kind",
           "state",
           "raw_status"
+        ],
+        "type": "object"
+      },
+      "internal.repo.db.dao.AddressMatch": {
+        "properties": {
+          "hostname": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ip": {
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "ip",
+          "hostname"
+        ],
+        "type": "object"
+      },
+      "internal.repo.db.dao.EventReceipt": {
+        "properties": {
+          "attempts": {
+            "type": "integer"
+          },
+          "delivered_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_status": {
+            "type": "integer"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "subscription_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "subscription_id",
+          "event_type",
+          "status",
+          "attempts",
+          "last_status",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "internal.repo.db.dao.EventReceiptPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/internal.repo.db.dao.EventReceipt"
+            },
+            "type": "array"
+          },
+          "next_before": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -6567,6 +7761,46 @@
           "pending",
           "overdue",
           "interval_sec"
+        ],
+        "type": "object"
+      },
+      "internal.repo.db.dao.SQLiteWriteStatus": {
+        "properties": {
+          "last_refusal": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "queue_timeouts_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "queued_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "recovered_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "refused_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "retries_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "waiting": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "waiting",
+          "queued_total",
+          "retries_total",
+          "recovered_total",
+          "queue_timeouts_total",
+          "refused_total"
         ],
         "type": "object"
       },
@@ -6782,6 +8016,88 @@
           "detail",
           "event_ts",
           "received_at"
+        ],
+        "type": "object"
+      },
+      "internal.repo.db.model.AlertDelivery": {
+        "properties": {
+          "alert_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "channel_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "channel_name": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "incident_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "next_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "silence_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "status_only": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "incident_id",
+          "alert_id",
+          "event",
+          "channel_id",
+          "channel_name",
+          "group_name",
+          "environment",
+          "status_only",
+          "status",
+          "reason",
+          "attempts",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -7044,6 +8360,76 @@
           "created_by_name",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "internal.repo.db.model.AlertSilence": {
+        "properties": {
+          "agent_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "canceled_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "canceled_by_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_by_name": {
+            "type": "string"
+          },
+          "ends_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "group_name",
+          "kind",
+          "agent_id",
+          "severity",
+          "reason",
+          "starts_at",
+          "ends_at",
+          "created_by_id",
+          "created_by_name",
+          "created_at"
         ],
         "type": "object"
       },
@@ -7572,6 +8958,82 @@
         ],
         "type": "object"
       },
+      "internal.repo.db.model.DutyPolicy": {
+        "properties": {
+          "claim_timeout_sec": {
+            "type": "integer"
+          },
+          "default_group": {
+            "type": "string"
+          },
+          "escalation_group": {
+            "type": "string"
+          },
+          "external_only": {
+            "type": "boolean"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project_id",
+          "default_group",
+          "escalation_group",
+          "claim_timeout_sec",
+          "external_only",
+          "version",
+          "updated_by_id",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "internal.repo.db.model.EdgePlanRun": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "plan": {
+            "type": "string"
+          },
+          "received_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "plan",
+          "kind",
+          "ok",
+          "truncated",
+          "observed_at",
+          "received_at"
+        ],
+        "type": "object"
+      },
       "internal.repo.db.model.EventDelivery": {
         "properties": {
           "attempts": {
@@ -7638,6 +9100,150 @@
           "last_status",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "internal.repo.db.model.Incident": {
+        "properties": {
+          "assignment_source": {
+            "type": "string"
+          },
+          "claim_by": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "closed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "escalated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "impact": {
+            "type": "string"
+          },
+          "merged_into": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "next_step": {
+            "type": "string"
+          },
+          "owner_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "owner_name": {
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "status",
+          "version",
+          "title",
+          "impact",
+          "next_step",
+          "group_name",
+          "owner_id",
+          "owner_name",
+          "assignment_source",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "internal.repo.db.model.IncidentEvent": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "actor_name": {
+            "type": "string"
+          },
+          "alert_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "incident_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "note": {
+            "type": "string"
+          },
+          "owner_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "owner_name": {
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "related_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "incident_id",
+          "actor_id",
+          "actor_name",
+          "action",
+          "note",
+          "group_name",
+          "created_at"
         ],
         "type": "object"
       },
@@ -9991,7 +11597,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 417 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 109/210；GET query 参数 15/201；响应 data 逐字段声明 331/417。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 419 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 112/210；GET query 参数 25/203；响应 data 逐字段声明 342/419。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -10000,19 +11606,19 @@
     "x-coverage": {
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
-        15,
-        201
+        25,
+        203
       ],
-      "operations_total": 417,
+      "operations_total": 419,
       "request_body_typed": [
-        109,
+        112,
         210
       ],
       "response_data_typed": [
-        331,
-        417
+        342,
+        419
       ],
-      "routes_total": 417,
+      "routes_total": 419,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -12586,12 +14192,7 @@
                       "type": "integer"
                     },
                     "data": {
-                      "properties": {
-                        "accepted": {
-                          "type": "integer"
-                        }
-                      },
-                      "type": "object"
+                      "$ref": "#/components/schemas/internal.app.metric.IngestResult"
                     },
                     "message": {
                       "type": "string"
@@ -16266,6 +17867,7 @@
     },
     "/api/v1/alerts/{alert_id}/incident": {
       "post": {
+        "description": "adoptAlertIncident 从原告警进入共享故障记录。",
         "operationId": "post_api_v1_alerts__alert_id_incident",
         "parameters": [
           {
@@ -16287,9 +17889,7 @@
                       "type": "integer"
                     },
                     "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
+                      "$ref": "#/components/schemas/internal.repo.db.model.Incident"
                     },
                     "message": {
                       "type": "string"
@@ -16321,23 +17921,33 @@
             "bearerAuth": []
           }
         ],
+        "summary": "adoptAlertIncident 从原告警进入共享故障记录",
         "tags": [
           "incidents"
         ],
         "x-contract": "manual",
-        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.alertDutyAction.func1",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.adoptAlertIncident",
         "x-risk": "write",
         "x-source": "parity"
       }
     },
     "/api/v1/alerts/{alert_id}/investigation": {
       "get": {
+        "description": "investigateAlert 查询告警判断与同步曲线。window 可选 recent 或 trigger。",
         "operationId": "get_api_v1_alerts__alert_id_investigation",
         "parameters": [
           {
             "in": "path",
             "name": "alert_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "window",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -16353,9 +17963,7 @@
                       "type": "integer"
                     },
                     "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
+                      "$ref": "#/components/schemas/internal.app.alert.Investigation"
                     },
                     "message": {
                       "type": "string"
@@ -16387,11 +17995,12 @@
             "bearerAuth": []
           }
         ],
+        "summary": "investigateAlert 查询告警判断与同步曲线。window 可选 recent 或 trigger",
         "tags": [
           "incidents"
         ],
         "x-contract": "manual",
-        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.alertDutyAction.func1",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.investigateAlert",
         "x-risk": "read",
         "x-source": "parity"
       }
@@ -16482,12 +18091,29 @@
     },
     "/api/v1/alerts/{alert_id}/verifications": {
       "get": {
+        "description": "listAlertVerifications 查询原告警下所有可见验证尝试，按最近一次优先分页。",
         "operationId": "get_api_v1_alerts__alert_id_verifications",
         "parameters": [
           {
             "in": "path",
             "name": "alert_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -16559,6 +18185,7 @@
             "bearerAuth": []
           }
         ],
+        "summary": "listAlertVerifications 查询原告警下所有可见验证尝试，按最近一次优先分页",
         "tags": [
           "verification"
         ],
@@ -20337,7 +21964,26 @@
     },
     "/api/v1/instances/quick-search": {
       "get": {
+        "description": "quickSearchInstances 在当前用户可见的实例中检索。\n默认使用 keyword 模糊查找，list 最多 20 条。exact_ip=true 时 keyword 必须为 IP。\n此时仅返回 exact_ip、ambiguous，地址唯一时另有 match，不返回模糊列表。",
         "operationId": "get_api_v1_instances_quick_search",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "keyword",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "exact_ip",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -20349,11 +21995,20 @@
                     },
                     "data": {
                       "properties": {
+                        "ambiguous": {
+                          "type": "boolean"
+                        },
+                        "exact_ip": {
+                          "type": "boolean"
+                        },
                         "list": {
                           "items": {
                             "$ref": "#/components/schemas/internal.app.agent.View"
                           },
                           "type": "array"
+                        },
+                        "match": {
+                          "$ref": "#/components/schemas/internal.repo.db.dao.AddressMatch"
                         }
                       },
                       "type": "object"
@@ -20388,6 +22043,7 @@
             "bearerAuth": []
           }
         ],
+        "summary": "quickSearchInstances 在当前用户可见的实例中检索",
         "tags": [
           "instance"
         ],
@@ -22000,12 +23656,37 @@
     },
     "/api/v1/projects/{project_id}/alert-deliveries": {
       "get": {
+        "description": "listAlertDeliveries 按故障或告警回查通知投递记录。before 为更早记录的 ID 游标。",
         "operationId": "get_api_v1_projects__project_id_alert_deliveries",
         "parameters": [
           {
             "in": "path",
             "name": "project_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "incident_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "alert_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -22021,8 +23702,14 @@
                       "type": "integer"
                     },
                     "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "properties": {
+                        "items": {
+                          "items": {
+                            "$ref": "#/components/schemas/internal.repo.db.model.AlertDelivery"
+                          },
+                          "type": "array"
+                        }
+                      },
                       "type": "object"
                     },
                     "message": {
@@ -22055,17 +23742,19 @@
             "bearerAuth": []
           }
         ],
+        "summary": "listAlertDeliveries 按故障或告警回查通知投递记录。before 为更早记录的 ID 游标",
         "tags": [
           "incidents"
         ],
         "x-contract": "manual",
-        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlertDeliveries",
         "x-risk": "read",
         "x-source": "parity"
       }
     },
     "/api/v1/projects/{project_id}/alert-duty": {
       "get": {
+        "description": "getDutyPolicy 读取项目值班策略、责任组和维护静默。",
         "operationId": "get_api_v1_projects__project_id_alert_duty",
         "parameters": [
           {
@@ -22087,9 +23776,7 @@
                       "type": "integer"
                     },
                     "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
+                      "$ref": "#/components/schemas/internal.app.alert.DutyView"
                     },
                     "message": {
                       "type": "string"
@@ -22121,15 +23808,17 @@
             "bearerAuth": []
           }
         ],
+        "summary": "getDutyPolicy 读取项目值班策略、责任组和维护静默",
         "tags": [
           "incidents"
         ],
         "x-contract": "manual",
-        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getDutyPolicy",
         "x-risk": "read",
         "x-source": "parity"
       },
       "put": {
+        "description": "updateDutyPolicy 设置项目值班策略。编辑时提交当前 version，版本冲突返回 409。",
         "operationId": "put_api_v1_projects__project_id_alert_duty",
         "parameters": [
           {
@@ -22141,6 +23830,41 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "claim_timeout_sec": {
+                    "type": "integer"
+                  },
+                  "default_group": {
+                    "type": "string"
+                  },
+                  "escalation_group": {
+                    "type": "string"
+                  },
+                  "external_only": {
+                    "type": "boolean"
+                  },
+                  "version": {
+                    "format": "int64",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "default_group",
+                  "escalation_group",
+                  "claim_timeout_sec",
+                  "external_only",
+                  "version"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -22151,9 +23875,7 @@
                       "type": "integer"
                     },
                     "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
+                      "$ref": "#/components/schemas/internal.repo.db.model.DutyPolicy"
                     },
                     "message": {
                       "type": "string"
@@ -22185,11 +23907,12 @@
             "bearerAuth": []
           }
         ],
+        "summary": "updateDutyPolicy 设置项目值班策略。编辑时提交当前 version，版本冲突返回 409",
         "tags": [
           "incidents"
         ],
         "x-contract": "manual",
-        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateDutyPolicy",
         "x-risk": "admin",
         "x-source": "parity"
       }
@@ -22319,6 +24042,35 @@
               }
             },
             "description": "未认证 / 令牌无效或已吊销"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未能确认创建结果。先核对规则列表，避免重复提交。"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "业务码 1012 表示写锁繁忙且已确认规则未创建。按 Retry-After 等待后可重新提交。其他 503 不保证未写入。",
+            "headers": {
+              "Retry-After": {
+                "description": "建议等待的秒数",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -22337,6 +24089,7 @@
     },
     "/api/v1/projects/{project_id}/alert-silences": {
       "post": {
+        "description": "createAlertSilence 为项目创建维护静默。时间使用 RFC3339。无范围时必须显式传 confirm_all=true，指定范围时只能省略或传 false。",
         "operationId": "post_api_v1_projects__project_id_alert_silences",
         "parameters": [
           {
@@ -22348,6 +24101,50 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "agent_id": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "confirm_all": {
+                    "type": "boolean"
+                  },
+                  "ends_at": {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "group_name": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "type": "string"
+                  },
+                  "starts_at": {
+                    "format": "date-time",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reason",
+                  "starts_at",
+                  "ends_at"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -22358,9 +24155,7 @@
                       "type": "integer"
                     },
                     "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
+                      "$ref": "#/components/schemas/internal.repo.db.model.AlertSilence"
                     },
                     "message": {
                       "type": "string"
@@ -22392,17 +24187,19 @@
             "bearerAuth": []
           }
         ],
+        "summary": "createAlertSilence 为项目创建维护静默。时间使用 RFC3339。无范围时必须显式传 confirm_all=true，指定范围时只能省略或传 false",
         "tags": [
           "incidents"
         ],
         "x-contract": "manual",
-        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createAlertSilence",
         "x-risk": "admin",
         "x-source": "parity"
       }
     },
     "/api/v1/projects/{project_id}/alert-silences/{silence_id}": {
       "delete": {
+        "description": "cancelAlertSilence 取消本项目的维护静默。",
         "operationId": "delete_api_v1_projects__project_id_alert_silences__silence_id",
         "parameters": [
           {
@@ -22466,11 +24263,12 @@
             "bearerAuth": []
           }
         ],
+        "summary": "cancelAlertSilence 取消本项目的维护静默",
         "tags": [
           "incidents"
         ],
         "x-contract": "manual",
-        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.cancelAlertSilence",
         "x-risk": "admin",
         "x-source": "parity"
       }
@@ -22922,12 +24720,72 @@
     },
     "/api/v1/projects/{project_id}/bpf/histograms": {
       "get": {
+        "description": "queryBPFHistograms 查询直方图。from 和 to 接受 Unix 秒或 RFC3339。label 支持以逗号分隔的键值对，只匹配留存原始批次。",
         "operationId": "get_api_v1_projects__project_id_bpf_histograms",
         "parameters": [
           {
             "in": "path",
             "name": "project_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "resource_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "label",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -22983,6 +24841,7 @@
             "bearerAuth": []
           }
         ],
+        "summary": "queryBPFHistograms 查询直方图。from 和 to 接受 Unix 秒或 RFC3339。label 支持以逗号分隔的键值对，只匹配留存原始批次",
         "tags": [
           "bpf_telemetry"
         ],
@@ -24763,14 +26622,121 @@
         "x-source": "parity"
       }
     },
+    "/api/v1/projects/{project_id}/event-delivery-receipts": {
+      "get": {
+        "description": "listEventReceipts 超级管理员查看指定项目的事件投递回执。可按 status 过滤，以 before 向前翻页。每页最多十条，不返回正文、错误详情或接收方地址。",
+        "operationId": "get_api_v1_projects__project_id_event_delivery_receipts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/internal.repo.db.dao.EventReceiptPage"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "listEventReceipts 超级管理员查看指定项目的事件投递回执。可按 status 过滤，以 before 向前翻页。每页最多十条，不返回正文、错误详情或接收方地址",
+        "tags": [
+          "incidents"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listEventReceipts",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
     "/api/v1/projects/{project_id}/incidents": {
       "get": {
+        "description": "listIncidents 分页查看故障及最近交接，默认每页 20 条，最多 100 条。",
         "operationId": "get_api_v1_projects__project_id_incidents",
         "parameters": [
           {
             "in": "path",
             "name": "project_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -24842,6 +26808,7 @@
             "bearerAuth": []
           }
         ],
+        "summary": "listIncidents 分页查看故障及最近交接，默认每页 20 条，最多 100 条",
         "tags": [
           "incidents"
         ],
@@ -24853,6 +26820,7 @@
     },
     "/api/v1/projects/{project_id}/incidents/{incident_id}": {
       "get": {
+        "description": "getIncident 按故障 ID 查询交接记录、关联候选和历史事件。before 为事件 ID 游标。",
         "operationId": "get_api_v1_projects__project_id_incidents__incident_id",
         "parameters": [
           {
@@ -24870,6 +26838,22 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "alert_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -24882,9 +26866,7 @@
                       "type": "integer"
                     },
                     "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
+                      "$ref": "#/components/schemas/internal.app.alert.IncidentView"
                     },
                     "message": {
                       "type": "string"
@@ -24916,17 +26898,19 @@
             "bearerAuth": []
           }
         ],
+        "summary": "getIncident 按故障 ID 查询交接记录、关联候选和历史事件。before 为事件 ID 游标",
         "tags": [
           "incidents"
         ],
         "x-contract": "manual",
-        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getIncident",
         "x-risk": "read",
         "x-source": "parity"
       }
     },
     "/api/v1/projects/{project_id}/incidents/{incident_id}/actions": {
       "post": {
+        "description": "applyIncidentAction 更新故障。请求需包含当前 version，关联已有故障还需 related_version。",
         "operationId": "post_api_v1_projects__project_id_incidents__incident_id_actions",
         "parameters": [
           {
@@ -24946,6 +26930,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.app.alert.DutyAction"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -24956,9 +26950,7 @@
                       "type": "integer"
                     },
                     "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
+                      "$ref": "#/components/schemas/internal.repo.db.model.Incident"
                     },
                     "message": {
                       "type": "string"
@@ -24990,11 +26982,12 @@
             "bearerAuth": []
           }
         ],
+        "summary": "applyIncidentAction 更新故障。请求需包含当前 version，关联已有故障还需 related_version",
         "tags": [
           "incidents"
         ],
         "x-contract": "manual",
-        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.applyIncidentAction",
         "x-risk": "write",
         "x-source": "parity"
       }
@@ -28290,6 +30283,7 @@
     },
     "/api/v1/projects/{project_id}/telemetry-status": {
       "get": {
+        "description": "projectTelemetryStatus 查看存储和导出状态。仅超级管理员可查看本副本的写入、补传与流量计数。",
         "operationId": "get_api_v1_projects__project_id_telemetry_status",
         "parameters": [
           {
@@ -28311,9 +30305,7 @@
                       "type": "integer"
                     },
                     "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
+                      "$ref": "#/components/schemas/internal.app.alert.TelemetryView"
                     },
                     "message": {
                       "type": "string"
@@ -28345,11 +30337,12 @@
             "bearerAuth": []
           }
         ],
+        "summary": "projectTelemetryStatus 查看存储和导出状态。仅超级管理员可查看本副本的写入、补传与流量计数",
         "tags": [
           "incidents"
         ],
         "x-contract": "manual",
-        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectTelemetryStatus",
         "x-risk": "read",
         "x-source": "parity"
       }
@@ -28505,12 +30498,37 @@
     },
     "/api/v1/projects/{project_id}/verification-tasks": {
       "get": {
+        "description": "listVerificationTasks 按项目和状态分页查询验证任务。默认每页 20 条，最多 100 条。",
         "operationId": "get_api_v1_projects__project_id_verification_tasks",
         "parameters": [
           {
             "in": "path",
             "name": "project_id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -28582,6 +30600,7 @@
             "bearerAuth": []
           }
         ],
+        "summary": "listVerificationTasks 按项目和状态分页查询验证任务。默认每页 20 条，最多 100 条",
         "tags": [
           "verification"
         ],
@@ -28665,6 +30684,99 @@
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createVerificationTask",
         "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/verification-tasks/{task_id}/sample-comparison": {
+      "get": {
+        "operationId": "get_api_v1_projects__project_id_verification_tasks__task_id_sample_comparison",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "attempt_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "evidence_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "comparison": {
+                          "$ref": "#/components/schemas/internal.app.verify.SampleComparison"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "verification"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.compareVerificationSamples",
+        "x-risk": "read",
         "x-source": "parity"
       }
     },

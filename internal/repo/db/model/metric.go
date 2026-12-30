@@ -6,6 +6,25 @@ import (
 	"gorm.io/gorm"
 )
 
+// MetricUploadReceipt 保存同一节点最近的主机上报摘要。前缀核对每节点占一行，
+// 不复制标签、指标内容和凭据。历史样本仍由各自的保留策略清理。
+type MetricUploadReceipt struct {
+	AgentID uint64 `gorm:"primaryKey;autoIncrement:false"`
+	Recent  string `gorm:"type:text;not null"`
+}
+
+func (MetricUploadReceipt) TableName() string { return "metric_upload_receipts" }
+
+// MetricUploadReplayPage stores bounded pages of older whole-batch
+// receipts. The per-agent MetricUploadReceipt row serializes all writers.
+type MetricUploadReplayPage struct {
+	AgentID uint64 `gorm:"primaryKey;autoIncrement:false"`
+	Bucket  uint16 `gorm:"primaryKey;autoIncrement:false"`
+	Recent  string `gorm:"type:text;not null"`
+}
+
+func (MetricUploadReplayPage) TableName() string { return "metric_upload_replay_pages" }
+
 // MetricSample 是节点指标采样点。
 // 当前用数据库承载，便于单机/小规模部署；大规模场景可平滑替换为 ClickHouse。
 //

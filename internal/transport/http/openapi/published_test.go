@@ -69,6 +69,21 @@ func TestPublishedOpenAPI(t *testing.T) {
 		t.Errorf("%d unresolved schema references to %q", count, ref)
 	}
 
+	for _, key := range []string{"internal.app.agent.RuntimeStatus", "internal.app.agent.View"} {
+		var status struct {
+			Properties map[string]struct {
+				Type  string          `json:"type"`
+				Items json.RawMessage `json:"items"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(spec.Components.Schemas[key], &status); err != nil {
+			t.Fatalf("missing %s: %v", key, err)
+		}
+		stats := status.Properties["persistence_stats"]
+		if stats.Type != "array" || len(stats.Items) == 0 || status.Properties["edge"].Type != "object" || status.Properties["project_id"].Type != "integer" {
+			t.Errorf("%s must expose the owning project and the original JSON shapes", key)
+		}
+	}
 	var envelope struct {
 		Type       string   `json:"type"`
 		Required   []string `json:"required"`
@@ -116,6 +131,97 @@ func TestDutyQueuePublishedContract(t *testing.T) {
 			obj = get(doc, "components", "schemas", strings.TrimPrefix(ref, "#/components/schemas/"))
 		}
 		return get(obj, "properties")
+	}
+	const project = "/api/v1/projects/{project_id}/"
+	const alert = "/api/v1/alerts/{alert_id}/"
+	dataFor := func(path, method string) map[string]any {
+		t.Helper()
+		return properties(get(doc, "paths", path, method, "responses", "200", "content", "application/json", "schema", "properties", "data"))
+	}
+	bodyFor := func(path, method string) map[string]any {
+		t.Helper()
+		return properties(get(doc, "paths", path, method, "requestBody", "content", "application/json", "schema"))
+	}
+	memberFields := func(at map[string]any, keys ...string) {
+		t.Helper()
+		for _, key := range keys {
+			get(at, key)
+		}
+	}
+	const quick = "/api/v1/instances/quick-search"
+	search := dataFor(quick, "get")
+	memberFields(search, "list", "match", "ambiguous", "exact_ip")
+	// Ordinary search keeps the original view. A unique IP lookup returns
+	// only identity fields, with no other matches on ambiguity.
+	memberFields(properties(get(search, "list", "items")), "id", "ip", "hostname", "project_id", "agent_uuid")
+	target := properties(get(search, "match"))
+	memberFields(target, "id", "project_id", "ip", "hostname")
+	if len(target) != 4 || get(search, "ambiguous")["type"] != "boolean" || get(search, "exact_ip")["type"] != "boolean" {
+		t.Fatal("unexpected exact IP contract")
+	}
+	for path, params := range map[string][]string{
+		quick:                               {"keyword", "exact_ip"},
+		project + "incidents":               {"status", "page", "page_size"},
+		project + "incidents/{incident_id}": {"alert_id", "before"},
+		project + "alert-deliveries":        {"incident_id", "alert_id", "before"},
+		alert + "investigation":             {"window"},
+		alert + "verifications":             {"page", "page_size"},
+		project + "verification-tasks/{task_id}/sample-comparison": {"attempt_id", "evidence_id"},
+		project + "verification-tasks":                             {"status", "page", "page_size"},
+		project + "bpf/histograms":                                 {"agent_id", "kind", "resource_id", "from", "to", "label", "limit"},
+	} {
+		op := get(doc, "paths", path, "get")
+		keys := map[string]bool{}
+		for _, raw := range op["parameters"].([]any) {
+			p := raw.(map[string]any)
+			if p["in"] == "query" {
+				if strings.HasSuffix(path, "/sample-comparison") && p["required"] != true {
+					t.Fatalf("sample comparison requires %v", p["name"])
+				}
+				keys[p["name"].(string)] = true
+			}
+		}
+		for _, key := range params {
+			if !keys[key] {
+				t.Errorf("%s is missing query parameter %s", path, key)
+			}
+		}
+	}
+	policy := bodyFor(project+"alert-duty", "put")
+	memberFields(policy, "version", "default_group", "escalation_group", "claim_timeout_sec", "external_only")
+	silence := bodyFor(project+"alert-silences", "post")
+	memberFields(silence, "starts_at", "ends_at", "reason", "group_name", "agent_id")
+	for _, body := range []map[string]any{policy, silence} {
+		for _, key := range []string{"id", "project_id", "created_by_id", "updated_by_id", "canceled_at", "canceled_by_id"} {
+			if _, exists := body[key]; exists {
+				t.Errorf("server-assigned field %s in request", key)
+			}
+		}
+	}
+	memberFields(bodyFor(project+"incidents/{incident_id}/actions", "post"), "version", "action", "related_version", "next_step")
+	memberFields(dataFor(project+"alert-duty", "get"), "groups", "active_channels", "policy", "silences")
+	memberFields(dataFor(project+"incidents/{incident_id}", "get"), "can_manage", "alerts", "events", "incident", "candidates")
+	memberFields(dataFor(alert+"incident", "post"), "version", "status", "group_name", "owner_id")
+	memberFields(dataFor(alert+"investigation", "get"), "series", "comparisons", "judgment", "impact", "next_step")
+	status := dataFor(project+"telemetry-status", "get")
+	memberFields(status, "store", "export", "host_replay", "agent_traffic", "sqlite_writes", "ingest")
+	traffic := properties(get(status, "agent_traffic"))
+	for _, class := range []string{"upload", "heartbeat", "task_pull"} {
+		lane := properties(get(traffic, class))
+		memberFields(lane, "queued_total", "resumed_total", "canceled_total", "full_total", "timeouts_total")
+		memberFields(properties(get(lane, "timing")), "wait_finished_total", "wait_ge_500ms_total", "wait_max_ms",
+			"handler_finished_total", "handler_ge_500ms_total", "handler_max_ms", "deadline_after_acquire_total")
+	}
+	memberFields(properties(get(status, "host_replay")), "receipt_limit", "receipt_hours", "archive_buckets", "archive_per_bucket", "archive_hits_total", "archive_evictions_total")
+	memberFields(properties(get(status, "histogram_writes")), "accepted_total", "failed_total", "duplicate_total", "last_failure", "rollups_enabled")
+	distribution := properties(get(dataFor(project+"bpf/histograms", "get"), "list", "items"))
+	memberFields(distribution, "buckets", "granularity", "sample_count", "total_count", "truncated", "incomplete_samples", "legacy_rollup")
+	delivery := properties(get(dataFor(project+"alert-deliveries", "get"), "items", "items"))
+	memberFields(delivery, "status", "reason", "alert_id", "incident_id", "attempts")
+	for _, field := range []string{"url", "config", "payload", "response", "token", "secret"} {
+		if _, present := delivery[field]; present {
+			t.Errorf("delivery contract exposes %s", field)
+		}
 	}
 	entry := properties(get(doc, "paths", "/api/v1/projects/{project_id}/incidents",
 		"get", "responses", "200", "content", "application/json", "schema",

@@ -114,6 +114,9 @@ func MigrateSchema() error {
 	if err := autoMigrateTables(); err != nil {
 		return err
 	}
+	if err := verifyAuditWriteKey(); err != nil {
+		return err
+	}
 	// MySQL 的 DATETIME 不保留写入时的时区。还原或更换本地时区后，
 	// 汇总与过期都按 epoch 秒检索，原覆盖索引前两列是节点和指标，
 	// 无法支持跨全部节点的时间范围查询。其他数据库复用原 ts 索引。
@@ -186,6 +189,8 @@ func schemaModels() []any {
 		&model.ArtifactUpload{},
 		&model.ArtifactChunk{},
 		&model.MetricSample{},
+		&model.MetricUploadReceipt{},
+		&model.MetricUploadReplayPage{},
 		&model.MetricCatalog{},
 		&model.MetricDescription{},
 		&model.MetricTagInfo{},
@@ -292,6 +297,10 @@ func VerifySchema() error {
 			problems = append(problems,
 				fmt.Sprintf("%s(missing columns: %s)", stmt.Schema.Table,
 					strings.Join(missing, ",")))
+		} else if _, ok := m.(*model.AuditLog); ok {
+			if err := verifyAuditWriteKey(); err != nil {
+				problems = append(problems, err.Error())
+			}
 		}
 	}
 	if len(problems) == 0 {
@@ -344,6 +353,7 @@ func RepairData() error {
 		// issue #69 性能回归：采样点 ts_unix（epoch 秒）存量回填，供
 		// idx_metric_epoch_cover 覆盖索引做无解析分桶（空回填门控：已就绪即跳过）。
 		{"backfillMetricTSUnix", backfillMetricTSUnix},
+		{"repairReceiptLatest", repairReceiptLatest},
 		// OIDC 身份主键从 sub 收紧为 (iss, sub)：存量 oidc_sub 补 issuer、
 		// 空串归一为 NULL，并清理旧非唯一索引下的重复绑定（幂等）。
 		{"backfillUserOIDCIssuer", backfillUserOIDCIssuer},

@@ -1,9 +1,11 @@
 package dao
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -65,15 +67,8 @@ func (r *MetricRepository) StoreRollupRange(ctx context.Context, start, end int6
 		if err != nil {
 			return err
 		}
-		for _, row := range rows {
-			row.StepSec = step
-		}
-		for len(rows) > 0 {
-			n := min(len(rows), 900)
-			if err := r.UpsertRollups(ctx, rows[:n]); err != nil {
-				return err
-			}
-			rows = rows[n:]
+		if err := r.storeCompleteBuckets(ctx, rows, step, 900); err != nil {
+			return err
 		}
 		if err := r.advanceRollup(ctx, step, next-width); err != nil {
 			return err
@@ -92,6 +87,7 @@ func (r *MetricRepository) storeMySQLRollups(ctx context.Context, start, end int
 			(agent_id, metric, step_sec, bucket, avg, min, max, sum, cnt, updated_at)
 			SELECT b.agent_id, b.metric, ?, b.bucket, b.avg, b.min, b.max, b.sum, b.cnt, ?
 			FROM (?) AS b
+            ORDER BY b.agent_id, b.metric, b.bucket
 			ON DUPLICATE KEY UPDATE
                 avg=IF(b.cnt>=metric_rollups.cnt,b.avg,metric_rollups.avg),
                 min=IF(b.cnt>=metric_rollups.cnt,b.min,metric_rollups.min),
@@ -110,17 +106,69 @@ func (r *MetricRepository) storeMySQLRollups(ctx context.Context, start, end int
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 }
 
+// All replicas must visit the unique index in the same order. GROUP BY
+// does not guarantee an order and GORM may keep earlier 90-row batches
+// locked until the last statement commits.
+func compareRollup(a, b *model.MetricRollup) int {
+	if n := cmp.Compare(a.AgentID, b.AgentID); n != 0 {
+		return n
+	}
+	if n := cmp.Compare(a.Metric, b.Metric); n != 0 {
+		return n
+	}
+	if n := cmp.Compare(a.StepSec, b.StepSec); n != 0 {
+		return n
+	}
+	return cmp.Compare(a.Bucket, b.Bucket)
+}
+
+// Both the cursor worker and retention repair own their query results.
+// Keep the ordering across transaction boundaries as well as within them.
+func (r *MetricRepository) storeCompleteBuckets(ctx context.Context, rows []*model.MetricRollup, step, window int) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		row.StepSec = step
+	}
+	slices.SortFunc(rows, compareRollup)
+	for len(rows) > 0 {
+		n := min(len(rows), window)
+		if err := r.UpsertRollups(ctx, rows[:n]); err != nil {
+			return err
+		}
+		rows = rows[n:]
+	}
+	return nil
+}
+
 // UpsertRollups 批量保存完整桶的统计快照。重复提交同一桶不改变样本数量。
 func (r *MetricRepository) UpsertRollups(ctx context.Context, rows []*model.MetricRollup) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	now := time.Now().UTC()
-	batch := make([]model.MetricRollup, len(rows))
-	for i, row := range rows {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row == nil {
+			return fmt.Errorf("upsert rollups: nil row")
+		}
 		if row.StepSec != rows[0].StepSec {
 			return fmt.Errorf("upsert rollups: mixed step_sec in one batch")
 		}
+	}
+	// This entry point does not own the caller's slice.
+	if !slices.IsSortedFunc(rows, compareRollup) {
+		rows = slices.Clone(rows)
+		slices.SortStableFunc(rows, compareRollup)
+	}
+	now := time.Now().UTC()
+	batch := make([]model.MetricRollup, len(rows))
+	for i, row := range rows {
 		batch[i] = *row
 		batch[i].ID = 0
 		batch[i].UpdatedAt = now

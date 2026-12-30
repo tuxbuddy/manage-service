@@ -12,8 +12,7 @@ import (
 //
 // 目的：原始直方图行按 le 维度全量留存会随时间线性膨胀（1000 节点规模下
 // 每天上亿行）。rollup 层把多个批次的直方图按时间桶合并成更粗的行，
-// 长窗口查询走 rollup 层、近期查询走原始层，两层口径一致（同 le 累计值
-// 相加，见 model.BPFHistogramRollup 注释）。
+// 长窗口查询走 rollup 层，按每批次的桶频次合并。近期查询走原始层。
 
 // 分层：
 //   - 1m：1 分钟桶，承载中短期窗口；
@@ -115,7 +114,11 @@ func buildRollupRows(agentID uint64, resourceID, kind string, item plugindata.Ty
 	}
 	for _, granularity := range rollupGranularities {
 		bucketStart := rollupBucketStart(observed, granularity)
+		var previous uint64
 		for _, bucket := range item.Buckets {
+			// HistogramBucketsOf guarantees ordered, non-decreasing cumulative counts.
+			delta := bucket.Count - previous
+			previous = bucket.Count
 			var terminated uint64
 			if bucket.LE == maxLE {
 				terminated = item.Summaries.Count
@@ -123,14 +126,14 @@ func buildRollupRows(agentID uint64, resourceID, kind string, item plugindata.Ty
 			rows = append(rows, &model.BPFHistogramRollup{
 				Granularity: granularity, BucketStart: bucketStart,
 				AgentID: agentID, ResourceID: resourceID, Kind: kind,
-				LE: bucket.LE, Count: bucket.Count, TerminatedTotal: terminated,
+				LE: bucket.LE, Count: bucket.Count, TerminatedTotal: terminated, BucketDelta: delta,
 				ObservedAt: bucketStart, IngestedAt: now,
 			})
 		}
 		rows = append(rows, &model.BPFHistogramRollup{
 			Granularity: granularity, BucketStart: bucketStart,
 			AgentID: agentID, ResourceID: resourceID, Kind: kind,
-			LE: model.RollupTotalLE, Count: item.Summaries.Count,
+			LE: model.RollupTotalLE, Count: item.Summaries.Count, BucketDelta: item.Summaries.Count,
 			ObservedAt: bucketStart, IngestedAt: now,
 		})
 	}

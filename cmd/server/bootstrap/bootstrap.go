@@ -54,6 +54,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/nacosconf"
 	"github.com/tuxbuddy/manage-service/internal/pkg/coord"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ingestguard"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/redis"
@@ -74,6 +75,9 @@ func Run() error {
 
 	logger := logx.NewSlogLogger(cfg.App.Name)
 	logx.SetDefault(logger)
+	if limit := ingestguard.Install(); limit != nil {
+		logger.Info("ingest memory protection active", "cgroup_limit", limit.Limit, "go_limit", limit.GoLimit)
+	}
 	// hlog 桥接：Hertz 内建日志汇入 logx
 	hlog.SetSilentMode(true)
 	hlog.SetLogger(oekithz.NewLogger(logger))
@@ -308,6 +312,8 @@ func Run() error {
 		}
 		h.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken, cfg.Agent.OnetimeTokenOnly))
 		auditSvc = auditsvc.NewService()
+		h.Use(authmw.IngestGuard())
+		h.Use(authmw.AgentTraffic())
 		h.Use(authmw.Audit(auditSvc))
 
 		// 业务写接口幂等键（issue #29）：命令下发 / 运维任务创建重试 /
@@ -479,6 +485,7 @@ func initDataLayer(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
 		logger.Error("get sql.DB failed", logx.ErrKey, err)
 		return nil, svcDeps{}, err
 	}
+	ingestguard.ConfigureTraffic(sqlDB, db.GetDB().Dialector.Name())
 	// 固定逻辑标签，避免向 /metrics 输出数据库名、SQLite 路径或连接串。
 	registry := ekitmetrics.Registry
 	poolStats := collectors.NewDBStatsCollector(sqlDB, "manage")
@@ -490,6 +497,9 @@ func initDataLayer(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
 		registry.Unregister(poolStats)
 		return sqlDB.Close()
 	})
+	// Resources close in reverse registration order. Allow retries to finish
+	// while the connection pool is still available.
+	app.AddResourceTimeout("audit-drain", 25*time.Second, auditsvc.Drain)
 	return sqlDB, svcDeps{auth: authSvc, agent: agentSvc, command: commandSvc}, nil
 }
 
@@ -817,6 +827,8 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 	ah.Use(authmw.BodySizeGuard(earlyBodyLimit(cfg), bigBodyExempt))
 	ah.Use(authmw.RequireAgentCertMatch(cfg.Agent.RequireClientCert))
 	ah.Use(authmw.RequireAgentAuth(agentSvc, cfg.Agent.RegisterToken, cfg.Agent.OnetimeTokenOnly))
+	ah.Use(authmw.IngestGuard())
+	ah.Use(authmw.AgentTraffic())
 
 	// agent 接入端点路由：与路由清单采集共用 RegisterAgentRoutes（issue #13）。
 	RegisterAgentRoutes(ah, sqlDB)

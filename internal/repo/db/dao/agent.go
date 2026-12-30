@@ -98,7 +98,10 @@ func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time
 	if terminalEnabled != nil {
 		fields["terminal_enabled"] = *terminalEnabled
 	}
-	return r.db.WithContext(ctx).Model(&model.Agent{}).Where("id = ?", id).Updates(fields).Error
+	// The observed time and all of its associated fields advance together.
+	// A delayed writer from a previous request or replica must not undo it.
+	return r.db.WithContext(ctx).Model(&model.Agent{}).
+		Where("id = ? AND last_seen_at <= ?", id, seenAt).Updates(fields).Error
 }
 
 func (r *AgentRepository) UpdateStatus(ctx context.Context, id uint64, status string) error {
@@ -181,12 +184,12 @@ func (r *AgentRepository) AccessStateByID(ctx context.Context, id uint64) (*Agen
 	return &row, nil
 }
 
-// GetForHeartbeat 心跳路径读取：省略会被本次心跳覆盖的观测 JSON 列与详情描述，
-// 降低高频心跳读取的行宽（TOAST 列不再加载）。
+// GetForHeartbeat 读取已提交的观测块，与本次心跳比较后决定能否省略写入。
+// 显式对比数据库状态，避免换副本、缓存重启或事务回滚让内存快照失真。
 func (r *AgentRepository) GetForHeartbeat(ctx context.Context, id uint64) (*model.Agent, error) {
 	var agent model.Agent
 	if err := r.db.WithContext(ctx).
-		Omit("description", "persistence_stats_json", "edge_status_json").
+		Omit("description").
 		Where("id = ?", id).Take(&agent).Error; err != nil {
 		return nil, err
 	}
@@ -578,4 +581,26 @@ func (r *AgentRepository) ObserveByIDs(ctx context.Context, projectID uint64, id
 		Where("project_id = ? AND id IN ?", projectID, ids).
 		Order("id").Find(&rows).Error
 	return rows, err
+}
+
+// OpsPullState is a single database snapshot for one poll. An empty
+// answer is never cached, so a later poll rechecks both access and work.
+type OpsPullState struct {
+	Status         string
+	AgentInstalled bool
+	HasPending     bool
+}
+
+func (r *AgentRepository) OpsPullState(ctx context.Context, id uint64) (*OpsPullState, error) {
+	// Limit this existence check to the (agent_id, status) index. For a
+	// positive result LeaseTargets must still claim the individual rows.
+	pending := r.db.WithContext(ctx).Model(&model.OpsTaskTarget{}).
+		Select("1").Where("agent_id = ? AND status = ?", id, model.OpsTargetPending)
+	var row OpsPullState
+	if err := r.db.WithContext(ctx).Model(&model.Agent{}).
+		Select("status, agent_installed, EXISTS (?) AS has_pending", pending).
+		Where("id = ?", id).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
 }

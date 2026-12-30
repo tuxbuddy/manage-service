@@ -222,11 +222,12 @@ func ingestMetrics(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	if err := S().Metric.Ingest(ctx, agentID, req.Samples); err != nil {
+	result, err := S().Metric.IngestWithResult(ctx, agentID, req.Samples)
+	if err != nil {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	resp.Success(c, map[string]any{"accepted": len(req.Samples)})
+	resp.Success(c, result)
 }
 
 func queryMetrics(ctx context.Context, c *app.RequestContext) {

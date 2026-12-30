@@ -106,7 +106,7 @@ func (t Threshold) Validate() error {
 	default:
 		return fmt.Errorf("threshold direction must be decrease or increase, got %q", t.Direction)
 	}
-	if t.MinPct <= 0 || t.MinPct > 100 {
+	if math.IsNaN(t.MinPct) || t.MinPct <= 0 || t.MinPct > 100 {
 		return fmt.Errorf("threshold min_pct must be in (0, 100], got %v", t.MinPct)
 	}
 	return nil
@@ -157,9 +157,19 @@ func summarize(values []float64) Summary {
 	for _, v := range sorted {
 		sum += v
 	}
+	mean := sum / float64(len(sorted))
+	// 只有有限样本累加溢出时才缩放。普通窗口保持以往的计算精度。
+	if math.IsInf(sum, 0) {
+		scale := math.Max(math.Abs(sorted[0]), math.Abs(sorted[len(sorted)-1]))
+		sum = 0
+		for _, v := range sorted {
+			sum += v / scale
+		}
+		mean = sum / float64(len(sorted)) * scale
+	}
 	return Summary{
 		Count: len(sorted),
-		Avg:   sum / float64(len(sorted)),
+		Avg:   mean,
 		Min:   sorted[0],
 		Max:   sorted[len(sorted)-1],
 		P50:   percentile(sorted, 0.50),
@@ -197,8 +207,10 @@ type MetricEvidence struct {
 	Selector    string  `json:"selector"`
 	Before      Summary `json:"before"`
 	After       Summary `json:"after"`
-	// DeltaPct 相对改善百分比：decrease = (before-after)/before*100；
-	// increase = (after-before)/before*100。数据缺失时为 0。
+	// DeltaBasis 标记按绝对值归一化的负基线。旧证据缺少此标记，不能静默重判。
+	DeltaBasis string `json:"delta_basis,omitempty"`
+	// DeltaPct 按期望方向计算改善幅度，分母为 |before|。正数表示向目标靠近。
+	// 证据不足时为 0，调用方须先检查 verdict。
 	DeltaPct  float64 `json:"delta_pct"`
 	Threshold float64 `json:"threshold"`
 	Direction string  `json:"direction"`
@@ -235,6 +247,31 @@ const (
 	VerdictInconclusive2 = "inconclusive" //nolint:revive // 与 VerdictInconclusive 区分：总判定 vs 单指标
 )
 
+const absoluteBaseline = "absolute_baseline"
+
+func improvement(before, after float64, direction string) (float64, bool) {
+	// 负基线不能直接作分母，否则恶化会变成正改善。极端异号值可能
+	// 在相减时上溢，即使归一化后的改善幅度仍完全可表示。
+	scale := math.Abs(before)
+	change := after - before
+	if math.IsInf(change, 0) {
+		change = after/scale - before/scale
+	} else {
+		change /= scale
+	}
+	pct := change * 100
+	if direction == "decrease" {
+		pct = -pct
+	}
+	if math.IsNaN(pct) || math.IsInf(pct, 0) {
+		return 0, false
+	}
+	if pct == 0 {
+		return 0, true
+	}
+	return pct, true
+}
+
 // Evaluate 逐阈值判定并汇总总判定。
 //
 // 汇总规则（判定优先级）：
@@ -242,8 +279,7 @@ const (
 //  2. 否则任一指标 inconclusive ⇒ inconclusive（数据缺失无法下结论）；
 //  3. 否则全部 pass ⇒ succeeded。
 //
-// 单指标 inconclusive 条件：任一侧窗口无数据（Count=0），或 before=0
-// 无法计算改善百分比（除零）。
+// 空判据、无效判据、任一窗口覆盖不足、基线为零或幅度超出数值范围时不能判定达标。
 func Evaluate(evidenceID string, generatedAt time.Time,
 	thresholds []Threshold, before, after map[string]Summary,
 ) Evidence {
@@ -252,7 +288,7 @@ func Evaluate(evidenceID string, generatedAt time.Time,
 		GeneratedAt: generatedAt,
 		Metrics:     make([]MetricEvidence, 0, len(thresholds)),
 	}
-	anyFail, anyInconclusive := false, false
+	anyFail, anyInconclusive := false, len(thresholds) == 0
 	for _, t := range thresholds {
 		me := MetricEvidence{
 			Selector: t.Selector, Threshold: t.MinPct, Direction: t.Direction,
@@ -261,12 +297,19 @@ func Evaluate(evidenceID string, generatedAt time.Time,
 		a, okA := after[t.Selector]
 		me.Before, me.After = b, a
 		switch {
-		case !okB || b.Count == 0:
+		case t.Validate() != nil:
+			me.Verdict = VerdictInconclusive
+			me.Reason = "invalid threshold"
+			if math.IsNaN(me.Threshold) || math.IsInf(me.Threshold, 0) {
+				me.Threshold = 0
+			}
+			anyInconclusive = true
+		case !okB || b.Count <= 0:
 			me.Verdict = VerdictInconclusive
 			// 分侧原因（issue #117：到期缺数据要能区分缺在哪一侧）。
 			me.Reason = "no samples in baseline window"
 			anyInconclusive = true
-		case !okA || a.Count == 0:
+		case !okA || a.Count <= 0:
 			me.Verdict = VerdictInconclusive
 			me.Reason = "no samples in verify window"
 			anyInconclusive = true
@@ -286,11 +329,17 @@ func Evaluate(evidenceID string, generatedAt time.Time,
 				anyInconclusive = true
 				break
 			}
-			if t.Direction == "decrease" {
-				me.DeltaPct = (bv - av) / bv * 100
-			} else {
-				me.DeltaPct = (av - bv) / bv * 100
+			if bv < 0 {
+				me.DeltaBasis = absoluteBaseline
 			}
+			delta, valid := improvement(bv, av, t.Direction)
+			if !valid {
+				me.Verdict = VerdictInconclusive
+				me.Reason = "relative improvement out of range"
+				anyInconclusive = true
+				break
+			}
+			me.DeltaPct = delta
 			if me.DeltaPct >= t.MinPct {
 				me.Verdict = VerdictPass
 			} else {

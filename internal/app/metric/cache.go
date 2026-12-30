@@ -14,8 +14,8 @@ import (
 
 // 指标上报面进程内缓存：
 //   - agentStateTTL：节点状态/归属项目缓存 5s。Ingest 原本每请求一次 agents
-//     点查（校验 status/installed 并取 projectID），10 万节点 × 15s 上报 ≈
-//     6667 QPS → 单是这一步就 6667 次/秒 PG 读；缓存后每节点每 5s 最多一次。
+//     点查。正常上报间隔会长于缓存寿命，未命中时仅查询这三个字段，
+//     避免读取两列运行时 JSON 及令牌等无关字段。
 //     状态变更（blocked/迁移项目）最迟 5s 生效，属于可接受的短窗口。
 //   - catalogCacheTTL：metric_catalog (project_id, metric) 已登记集合缓存 10min。
 //     EnsureCatalog 原本每请求一次 SELECT metric_catalog + 偶尔 INSERT；指标名
@@ -81,7 +81,7 @@ func (c *metricCaches) loadAgentState(ctx context.Context, repo *dao.AgentReposi
 	if ok && now.Before(state.expiresAt) {
 		return state, nil
 	}
-	agent, err := repo.GetByID(ctx, agentID)
+	agent, err := repo.AccessStateByID(ctx, agentID)
 	if err != nil {
 		return metricAgentState{}, err
 	}

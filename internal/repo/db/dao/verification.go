@@ -35,6 +35,17 @@ func (r *VerificationRepository) GetByID(ctx context.Context, id uint64) (*model
 	return &row, err
 }
 
+// Attempt reads an exact immutable snapshot after the caller authorizes
+// the parent task. The primary key includes both task and attempt.
+func (r *VerificationRepository) Attempt(ctx context.Context, taskID uint64, attempt int) (*model.VerificationAttempt, error) {
+	var row model.VerificationAttempt
+	err := r.db.WithContext(ctx).Where("task_id = ? AND attempt_id = ?", taskID, attempt).First(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
 // List 按项目集合/状态列出验证任务（created_at DESC, id DESC 稳定全序）。
 func (r *VerificationRepository) List(ctx context.Context, projectIDs []uint64,
 	status string, page, pageSize int,

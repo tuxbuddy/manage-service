@@ -16,8 +16,8 @@ import (
 // persistence.go 的 MechanismStats，edge 见其 internal/edge/edge.go 的 Status；
 // agent 后续新增字段控制面不裁剪、不丢（向前兼容）。
 type HeartbeatBlocks struct {
-	PersistenceStats json.RawMessage `json:"persistence_stats,omitempty"`
-	Edge             json.RawMessage `json:"edge,omitempty"`
+	PersistenceStats json.RawMessage `json:"persistence_stats,omitempty" openapi:"array"`
+	Edge             json.RawMessage `json:"edge,omitempty" openapi:"object"`
 }
 
 // ParseHeartbeatBlocks 从心跳原始 JSON 体中解析两个观测块。
@@ -91,14 +91,15 @@ func rawJSON(text string) json.RawMessage {
 // 心跳新鲜度（last_heartbeat_at / heartbeat_age_sec / online）+ 最近一次心跳
 // 上报的两个观测块（原样 JSON，字段契约见 HeartbeatBlocks）。
 type RuntimeStatus struct {
+	ProjectID       uint64 `json:"project_id"`
 	AgentID         uint64 `json:"agent_id"`
 	Online          string `json:"online"`
 	LastHeartbeatAt int64  `json:"last_heartbeat_at"`
 	// HeartbeatAgeSec 是请求时点距上次心跳的秒数（now - last_seen_at，
 	// 时钟回拨时钳到 0）——比单看时间戳更直接的新鲜度口径。
 	HeartbeatAgeSec  int64           `json:"heartbeat_age_sec"`
-	PersistenceStats json.RawMessage `json:"persistence_stats,omitempty"`
-	Edge             json.RawMessage `json:"edge,omitempty"`
+	PersistenceStats json.RawMessage `json:"persistence_stats,omitempty" openapi:"array"`
+	Edge             json.RawMessage `json:"edge,omitempty" openapi:"object"`
 }
 
 // RuntimeStatusFor 按操作者数据范围查询节点运行时状态。
@@ -113,6 +114,7 @@ func (s *Service) RuntimeStatusFor(ctx context.Context, operator *model.User, ag
 		age = 0
 	}
 	return &RuntimeStatus{
+		ProjectID:        agent.ProjectID,
 		AgentID:          agent.ID,
 		Online:           s.onlineOf(agent),
 		LastHeartbeatAt:  agent.LastSeenAt.Unix(),

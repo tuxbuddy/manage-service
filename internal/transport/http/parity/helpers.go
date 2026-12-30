@@ -78,7 +78,11 @@ func queryProjectID(c *app.RequestContext) (uint64, error) {
 // 此前各 handler 用 strconv 忽略错误 / int 转 uint64，非法值会静默退化成
 // 0（全节点）或溢出成巨大 id，查询语义与请求参数不一致。
 func queryAgentID(c *app.RequestContext) (uint64, error) {
-	raw := strings.TrimSpace(c.Query("agent_id"))
+	return parseAgentIDQuery(c.Query("agent_id"))
+}
+
+func parseAgentIDQuery(raw string) (uint64, error) {
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return 0, nil
 	}
@@ -104,7 +108,11 @@ func queryTimeRange(c *app.RequestContext) (time.Time, time.Time, error) {
 }
 
 func queryInt(c *app.RequestContext, name string, fallback int) int {
-	raw := strings.TrimSpace(c.Query(name))
+	return queryIntOr(c.Query(name), fallback)
+}
+
+func queryIntOr(raw string, fallback int) int {
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return fallback
 	}
