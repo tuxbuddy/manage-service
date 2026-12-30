@@ -17,9 +17,43 @@ type ScanStatus struct {
 	Stage         string     `json:"last_failure_stage,omitempty"`
 }
 
+// TerminalRecovery reports observations on this process. A missing match
+// can be observed by more than one live replica. It is not a delivery ack.
+type TerminalRecovery struct {
+	OverlapSeconds uint64     `json:"overlap_seconds"`
+	Missing        uint64     `json:"missing_matches_total"`
+	Historical     uint64     `json:"older_matches_total"`
+	Pages          uint64     `json:"older_pages_total"`
+	LastFound      *time.Time `json:"last_missing_at,omitempty"`
+	LastThrough    *time.Time `json:"last_sweep_through,omitempty"`
+}
+
+func (m *watchCounts) recordLate(n int, older bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	r := &m.status.Recovery
+	r.Missing += uint64(n)
+	if older {
+		r.Historical += uint64(n)
+	}
+	r.LastFound = &now
+}
+
+func (m *watchCounts) recordPage(through time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := &m.status.Recovery
+	r.Pages++
+	if !through.IsZero() {
+		r.LastThrough = &through
+	}
+}
+
 type WatchStatus struct {
-	Presence ScanStatus `json:"presence"`
-	Tasks    ScanStatus `json:"tasks"`
+	Recovery TerminalRecovery `json:"task_recovery"`
+	Presence ScanStatus       `json:"presence"`
+	Tasks    ScanStatus       `json:"tasks"`
 }
 
 var (
@@ -64,6 +98,15 @@ func (m *watchCounts) snapshot() WatchStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	result := m.status
+	result.Recovery.OverlapSeconds = uint64(recentWindow / time.Second)
+	if stamp := result.Recovery.LastFound; stamp != nil {
+		v := *stamp
+		result.Recovery.LastFound = &v
+	}
+	if stamp := result.Recovery.LastThrough; stamp != nil {
+		v := *stamp
+		result.Recovery.LastThrough = &v
+	}
 	// A view is independent of the next scan and cannot mutate its timestamps.
 	for _, status := range []*ScanStatus{&result.Presence, &result.Tasks} {
 		if status.LastCompleted != nil {

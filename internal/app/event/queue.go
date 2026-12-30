@@ -37,6 +37,12 @@ func (s *subscriptionScan) load(ctx context.Context, repo *dao.EventRepository) 
 // save writes one atomic batch. On replay, the unique key leaves delivered or
 // leased rows untouched. Do not call handlers while a DB transaction is open.
 func (s *subscriptionScan) save(ctx context.Context, repo *dao.EventRepository, events []Event) (bool, error) {
+	return s.saveFiltered(ctx, repo, events, nil)
+}
+
+type deliveryFilter func(Event, uint64, time.Time, time.Time) bool
+
+func (s *subscriptionScan) saveFiltered(ctx context.Context, repo *dao.EventRepository, events []Event, filter deliveryFilter) (bool, error) {
 	if len(events) == 0 || len(s.filters) == 0 {
 		return false, nil
 	}
@@ -46,6 +52,9 @@ func (s *subscriptionScan) save(ctx context.Context, repo *dao.EventRepository, 
 		var payload string
 		for _, sub := range s.filters {
 			if !MatchSubscription(sub.EventTypes, sub.ProjectID, ev) {
+				continue
+			}
+			if filter != nil && !filter(ev, sub.ID, sub.CreatedAt, sub.UpdatedAt) {
 				continue
 			}
 			if payload == "" {
@@ -130,10 +139,16 @@ func (w *Watcher) drain(ctx context.Context, repo *dao.EventRepository, scan *su
 			return err
 		}
 		events := make([]Event, 0, len(rows))
+		var late []Event
 		for _, row := range rows {
 			ev := source.event(row)
-			if !w.emitted.contains(ev.ID) {
+			if w.emitted.contains(ev.ID) {
+				continue
+			}
+			if ev.Time.After(w.taskWatermark) {
 				events = append(events, ev)
+			} else {
+				late = append(late, ev)
 			}
 		}
 		if len(events) > 0 {
@@ -148,6 +163,9 @@ func (w *Watcher) drain(ctx context.Context, repo *dao.EventRepository, scan *su
 				w.emitted.add(ev.ID)
 			}
 			scan.notify(events, wake)
+		}
+		if err := w.recoverEvents(ctx, repo, scan, late, true); err != nil {
+			return err
 		}
 		if len(rows) < dao.TerminalPageSize {
 			return nil

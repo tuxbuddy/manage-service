@@ -74,8 +74,31 @@ func (r *EventRepository) ListEnabledSubscriptions(ctx context.Context) ([]*mode
 // ListSubscriptionFilters 仅取匹配所需字段。整轮巡检复用本轮快照，不缓存密钥和地址。
 func (r *EventRepository) ListSubscriptionFilters(ctx context.Context) ([]*model.EventSubscription, error) {
 	var rows []*model.EventSubscription
-	err := r.db.WithContext(ctx).Select("id, project_id, event_types").Where("enabled = ?", true).Order("id ASC").Find(&rows).Error
+	err := r.db.WithContext(ctx).Select("id, project_id, event_types, created_at, updated_at").Where("enabled = ?", true).Order("id ASC").Find(&rows).Error
 	return rows, err
+}
+
+// DeliveryKey 只用于补查已入队的终态，不读取消息体或订阅地址。
+type DeliveryKey struct {
+	EventID        string
+	SubscriptionID uint64
+}
+
+// DeliveryKeys 在同一页内一次核对所有订阅，任意状态的回执都排除。
+// 与并发巡检器竞争的最后一道检查仍是投递表唯一键。
+func (r *EventRepository) DeliveryKeys(ctx context.Context, ids []string) (map[DeliveryKey]struct{}, error) {
+	var stored []DeliveryKey
+	if len(ids) > 0 {
+		if err := r.db.WithContext(ctx).Model(&model.EventDelivery{}).Select("event_id, subscription_id").
+			Where("event_id IN ?", ids).Find(&stored).Error; err != nil {
+			return nil, err
+		}
+	}
+	seen := make(map[DeliveryKey]struct{}, len(stored))
+	for _, key := range stored {
+		seen[key] = struct{}{}
+	}
+	return seen, nil
 }
 
 // InsertDeliveryBatch 原子保存一批投递记录。已有唯一键不改变历史状态。

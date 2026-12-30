@@ -12,6 +12,7 @@ package event
 
 import (
 	"context"
+	"fmt"
 	"math/rand"
 	"sync"
 	"time"
@@ -54,11 +55,11 @@ type Watcher struct {
 	agentSeq  map[uint64]uint64
 	// watermarks 各任务表的增量水位（time.Time 零值 = 未播种）。
 	taskWatermark time.Time
+	repair        terminalRepair
 	// emitted 任务终态去重（进程内有界集合，issue #101）：(event_id)
 	// 已发过不再发；超过 emittedMaxEntries 后按 FIFO 淘汰最旧条目。
 	// event_id 本身是内容哈希——跨重启由投递表唯一索引兜底，本集合只
-	// 服务「15 秒水位窗口内的重复扫描」这一短期去重，FIFO 淘汰不会造成
-	// 重复事件（窗口内的条目远小于上限）。
+	// 服务本副本的短期去重。超出容量时补查投递表，不重复回放历史 SSE。
 	emitted emittedSet
 }
 
@@ -137,8 +138,12 @@ func (w *Watcher) RunAgentWatch(ctx context.Context) {
 //
 // 间隔加抖动（issue #101）：固定间隔会让各副本/各巡检器在同一时刻一起
 // 打出四条「水位增量」查询（对齐成突发的对照组实测会把写锁排队放大），
-// ±20% 抖动把多副本的扫描在时间轴上摊开。
+// ±10% 抖动把多副本的扫描在时间轴上摊开。
 func (w *Watcher) RunTaskWatch(ctx context.Context) {
+	// Establish the boot boundary before the first jittered wait.
+	if w.taskWatermark.IsZero() {
+		w.taskWatermark = time.Now().UTC()
+	}
 	interval := w.cfg.TaskInterval
 	jitter := interval / 5
 	for {
@@ -294,20 +299,25 @@ func (w *Watcher) scanTerminals(ctx context.Context) error {
 		return nil
 	}
 	scanStart := time.Now().UTC()
-	window := dao.TerminalWindow{Since: w.taskWatermark, Through: scanStart}
+	if scanStart.Before(w.taskWatermark) {
+		return fmt.Errorf("task watch clock moved backwards")
+	}
+	floor := w.repair.before(w.taskWatermark)
+	window := dao.TerminalWindow{Since: floor, Through: scanStart}
 	scan := &subscriptionScan{bus: w.bus}
-	for _, source := range []terminalSource{
+	sources := []terminalSource{
 		{repo.ListTerminalCommandActions, TypeTerminalCommand, "action", "action_id"},
 		{repo.ListTerminalOpsTasks, TypeTerminalOps, "ops", "task_id"},
 		{repo.ListTerminalDiagnosisTasks, TypeTerminalDiagnosis, "diagnosis", "task_id"},
 		{repo.ListTerminalRepositoryTasks, TypeTerminalRepository, "repository", "task_id"},
-	} {
+	}
+	for _, source := range sources {
 		if err := w.drain(ctx, repo, scan, source, window); err != nil {
 			return err
 		}
 	}
 	w.taskWatermark = scanStart
-	return nil
+	return w.repairPage(ctx, repo, scan, sources, floor, scanStart)
 }
 
 // itoa uint64 → 十进制字符串（避免 fmt 依赖面）。

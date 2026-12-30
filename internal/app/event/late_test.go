@@ -4,8 +4,23 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
+
+// Use distinct clock values even on hosts where consecutive reads are equal.
+func terminalFixtureClock(t *testing.T, g *gorm.DB, w *Watcher) time.Time {
+	t.Helper()
+	at := time.Now().UTC().Add(-10 * time.Second)
+	w.taskWatermark = at.Add(-time.Second)
+	before := at.Add(-2 * time.Second)
+	if err := g.Model(&model.EventSubscription{}).Where("id > ?", 0).
+		UpdateColumns(map[string]any{"created_at": before, "updated_at": before}).Error; err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
 
 // The finish time is assigned before COMMIT. A later task can be visible
 // while an earlier transaction is still in flight.
@@ -23,9 +38,8 @@ func TestLateTerminalVisibleAfterNextSuccessfulPoll(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	poll()
-	late := time.Now().UTC()
-	newer := time.Now().UTC()
+	late := terminalFixtureClock(t, g, w)
+	newer := late.Add(time.Second)
 	if err := g.Create(&model.OpsTask{ID: 1002, ProjectID: 4, Status: model.OpsTaskFailed, FinishedAt: &newer}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +77,7 @@ func TestLateTerminalSourcesAndScope(t *testing.T) {
 		}
 	}
 	previous := time.Now().UTC().Add(-time.Hour)
-	poll()
-	late := time.Now().UTC()
+	late := terminalFixtureClock(t, g, w)
 	poll()
 	addHook(t, g, "http://127.0.0.3", "task.terminal.*", 4)
 	for _, row := range []any{
