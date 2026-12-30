@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/common/ut"
+	"github.com/tuxbuddy/manage-service/internal/app/services"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -52,7 +53,7 @@ func TestDutyWeekHTTP(t *testing.T) {
 		request(token, "GET", bad, "", 400)
 	}
 	first := request(token, "GET", q, "", 200)
-	if first["can_review"] != true || first["kind"] != "signal" || first["summary"].(map[string]any)["signals"] != float64(1) {
+	if first["retention_days"] != float64(0) || first["may_be_incomplete"] != false || first["can_review"] != true || first["kind"] != "signal" || first["summary"].(map[string]any)["signals"] != float64(1) {
 		t.Fatal("missing scope")
 	}
 	stats := first["summary"].(map[string]any)
@@ -88,5 +89,39 @@ func TestDutyWeekHTTP(t *testing.T) {
 	var persisted model.AlertInstance
 	if err := db.GetDB().First(&persisted, a.ID).Error; err != nil || persisted.State != "resolved" || persisted.EvidenceJSON != a.EvidenceJSON {
 		t.Fatal("changed alert")
+	}
+}
+
+// Even an admin key must never count as a person's review. Exercise the
+// production middleware, including the user-shaped service identity.
+func TestDutyWeekMachineReadOnly(t *testing.T) {
+	h, token := newServiceAccountEnv(t)
+	services.Init()
+	RegisterAlerts(h)
+	p := model.Project{Name: "week-scope", OwnerID: 1}
+	if err := db.GetDB().Create(&p).Error; err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+	event := model.IncidentEvent{ProjectID: p.ID, IncidentID: 1, Action: "handoff", CreatedAt: at}
+	if err := db.GetDB().Create(&event).Error; err != nil {
+		t.Fatal(err)
+	}
+	status, created := saRequest(t, h, "POST", "/api/v1/service-accounts", token, "", `{"name":"report","scopes":["admin"]}`)
+	key, _ := created["key"].(string)
+	if status != 200 || key == "" {
+		t.Fatal("create reporting account", status)
+	}
+	path := fmt.Sprintf("/api/v1/projects/%d/duty-weekly", p.ID)
+	status, view := saRequest(t, h, "GET", path+"?start="+at.Format(time.DateOnly), "", key, "")
+	if status != 200 || view["can_review"] != false {
+		t.Fatal("expected read-only view", status)
+	}
+	body := fmt.Sprintf(`{"kind":"handoff","id":%d,"occurred_at":%q,"version":0,"outcome":"independent"}`, event.ID, at.Format(time.RFC3339Nano))
+	if status, _ := saRequest(t, h, "PUT", path+"/review", "", key, body); status != 403 {
+		t.Fatal("accepted machine vote", status)
+	}
+	if status, _ := saRequest(t, h, "PUT", path+"/review", token, "", body); status != 200 {
+		t.Fatal("person could not write first vote", status)
 	}
 }

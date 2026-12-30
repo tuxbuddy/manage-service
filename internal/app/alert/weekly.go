@@ -58,15 +58,17 @@ type DutyWeekRow struct {
 }
 
 type DutyWeekView struct {
-	ProjectID    uint64          `json:"project_id"`
-	WeekStart    string          `json:"week_start"`
-	EndExclusive string          `json:"end_exclusive"`
-	CalculatedAt time.Time       `json:"calculated_at"`
-	CanReview    bool            `json:"can_review"`
-	Kind         string          `json:"kind"`
-	Summary      DutyWeekSummary `json:"summary"`
-	Items        []DutyWeekRow   `json:"items"`
-	NextBefore   uint64          `json:"next_before"`
+	RetentionDays   int             `json:"retention_days"`
+	MayBeIncomplete bool            `json:"may_be_incomplete"`
+	ProjectID       uint64          `json:"project_id"`
+	WeekStart       string          `json:"week_start"`
+	EndExclusive    string          `json:"end_exclusive"`
+	CalculatedAt    time.Time       `json:"calculated_at"`
+	CanReview       bool            `json:"can_review"`
+	Kind            string          `json:"kind"`
+	Summary         DutyWeekSummary `json:"summary"`
+	Items           []DutyWeekRow   `json:"items"`
+	NextBefore      uint64          `json:"next_before"`
 }
 
 // The caller must specify both an expected version and a deliberate evidence
@@ -252,7 +254,7 @@ func (s *Service) DutyWeek(ctx context.Context, u *model.User, project uint64, s
 		CanReview: admin && !machine && u != nil && u.ID != 0, CalculatedAt: now,
 		Summary: newDutyWeekSummary(), Items: make([]DutyWeekRow, 0, limit)}
 	var times []float64
-	err = s.rules.WalkDutyWeek(ctx, project, begin, until, func(it dao.DutyWeekItem) error {
+	pruned, err := s.rules.WalkDutyWeek(ctx, project, begin, until, func(it dao.DutyWeekItem) error {
 		if it.OccurredAt.After(now) {
 			return nil
 		}
@@ -272,6 +274,11 @@ func (s *Service) DutyWeek(ctx context.Context, u *model.User, project uint64, s
 	if err != nil {
 		return nil, dutyError(err)
 	}
+	// The cleanup policy uses creation time, whereas cohort membership
+	// uses trigger time. A warning is conservative, not a count of lost data.
+	days := max(0, s.cfg().RetentionDays)
+	result.RetentionDays = days
+	result.MayBeIncomplete = pruned || days > 0 && begin.Before(now.AddDate(0, 0, -days))
 	result.Summary.finish(times)
 	return result, nil
 }

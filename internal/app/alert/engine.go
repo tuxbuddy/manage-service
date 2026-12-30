@@ -670,7 +670,9 @@ func (s *Service) RunEvaluator(ctx context.Context, logger Logger) {
 				continue
 			}
 			cutoff := s.now().AddDate(0, 0, -days)
-			if removed, err := s.rules.DeleteInstancesBefore(ctx, cutoff); err == nil && removed > 0 {
+			if removed, err := s.rules.DeleteInstancesBefore(ctx, cutoff); err != nil {
+				logger.Warn("alert retention cleanup interrupted", "committed_instances", removed, "error", err.Error())
+			} else if removed > 0 {
 				logger.Info("alert retention cleaned", "instances", removed)
 			}
 		}

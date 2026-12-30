@@ -38,12 +38,16 @@ func weeklyTransfer(e model.IncidentEvent) DutyWeekItem {
 // WalkDutyWeek uses one snapshot for the counters, archives and the visible
 // page. A retry archives a previous attempt and advances its parent atomically.
 // Reading the two in different snapshots can double count or drop an attempt.
-func (r *AlertRepository) WalkDutyWeek(ctx context.Context, project uint64, from, until time.Time, visit func(DutyWeekItem) error) error {
+func (r *AlertRepository) WalkDutyWeek(ctx context.Context, project uint64, from, until time.Time, visit func(DutyWeekItem) error) (bool, error) {
 	opts := &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
 	if r.db.Name() == "sqlite" {
 		opts = &sql.TxOptions{}
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var mark model.DutyRetentionMark
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("project_id = ?", project).Limit(1).Find(&mark).Error; err != nil {
+			return err
+		}
 		for _, kind := range []string{"signal", "handoff"} {
 			var cursor uint64
 			for {
@@ -96,6 +100,7 @@ func (r *AlertRepository) WalkDutyWeek(ctx context.Context, project uint64, from
 		}
 		return nil
 	}, opts)
+	return mark.LastFiredDay >= from.UTC().Format(time.DateOnly), err
 }
 
 func attachDutyReviews(tx *gorm.DB, project uint64, kind string, items []DutyWeekItem) error {

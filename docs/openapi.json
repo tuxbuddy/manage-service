@@ -2217,12 +2217,18 @@
           "kind": {
             "type": "string"
           },
+          "may_be_incomplete": {
+            "type": "boolean"
+          },
           "next_before": {
             "format": "int64",
             "type": "integer"
           },
           "project_id": {
             "format": "int64",
+            "type": "integer"
+          },
+          "retention_days": {
             "type": "integer"
           },
           "summary": {
@@ -2233,6 +2239,8 @@
           }
         },
         "required": [
+          "retention_days",
+          "may_be_incomplete",
           "project_id",
           "week_start",
           "end_exclusive",

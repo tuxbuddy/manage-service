@@ -204,7 +204,7 @@ func TestDutyQueuePublishedContract(t *testing.T) {
 	memberFields(dataFor(alert+"incident", "post"), "version", "status", "group_name", "owner_id")
 	memberFields(dataFor(alert+"investigation", "get"), "series", "comparisons", "judgment", "impact", "next_step")
 	week := dataFor(project+"duty-weekly", "get")
-	memberFields(week, "project_id", "week_start", "end_exclusive", "calculated_at", "can_review", "kind", "summary", "items", "next_before")
+	memberFields(week, "project_id", "week_start", "end_exclusive", "calculated_at", "can_review", "kind", "summary", "items", "next_before", "retention_days", "may_be_incomplete")
 	memberFields(properties(get(week, "items", "items")), "kind", "id", "version", "outcome", "occurred_at", "observation", "attempts", "first_evidence_utc")
 	summary := properties(get(week, "summary"))
 	memberFields(summary, "signals", "observation", "recovery", "attempts", "without_attempt", "handoffs", "resolved", "reviewed")
