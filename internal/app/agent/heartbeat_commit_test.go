@@ -72,3 +72,49 @@ func TestHeartbeatNeedsCommittedObservation(t *testing.T) {
 		})
 	}
 }
+
+func TestHeartbeatCachedReplyDoesNotRegress(t *testing.T) {
+	svc := newTestService(t, 3*time.Minute)
+	ctx := t.Context()
+	reg, err := svc.Register(ctx, sampleInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.Heartbeat(ctx, reg.ID, "prime", nil, nil); err != nil || !heartbeatAlreadyPersisted(ctx, reg.ID) {
+		t.Fatal("no throttle marker", err)
+	}
+	later := time.Now().UTC().Add(time.Minute)
+	g := db.GetDB()
+	if err = g.Model(&model.Agent{}).Where("id = ?", reg.ID).
+		Updates(map[string]any{"last_seen_at": later, "agent_version": "newer"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, blocks := range []*HeartbeatBlocks{nil, mustParseBlocks(t, `{"edge":{"delayed":true}}`)} {
+		reply, err := svc.Heartbeat(ctx, reg.ID, "older", blocks, nil)
+		if err != nil || !reply.LastSeenAt.Equal(later) || reply.AgentVersion != "newer" || reply.Edge != nil {
+			t.Errorf("older reply after newer observation, changed=%t: %v", blocks != nil, err)
+		}
+	}
+}
+
+func TestHeartbeatConditionalWriteRejectsBlocked(t *testing.T) {
+	svc := newTestService(t, time.Minute)
+	ctx := t.Context()
+	reg, err := svc.Register(ctx, sampleInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.repo.UpdateStatus(ctx, reg.ID, model.AgentStatusBlocked); err != nil {
+		t.Fatal(err)
+	}
+	b := true
+	applied, err := svc.repo.Touch(ctx, reg.ID, time.Now().UTC(), "wrong", "[]", "{}", &b)
+	if err != nil || applied {
+		t.Errorf("write to blocked agent was accepted=%t err=%v", applied, err)
+	}
+	row, err := svc.repo.GetByID(ctx, reg.ID)
+	if err != nil || row.Status != model.AgentStatusBlocked || row.AgentVersion == "wrong" ||
+		row.PersistenceStatsJSON != "" || row.EdgeStatusJSON != "" || row.TerminalEnabled != nil {
+		t.Error("blocked asset was changed", err)
+	}
+}
