@@ -83,10 +83,10 @@ func (r *AgentRepository) UpdateRegistration(ctx context.Context, id uint64, fie
 // （最新快照里没有它），非空即整体覆盖。terminalEnabled 三态：nil = 本次
 // 心跳未上报（旧版本 agent），保留旧值不动；非 nil = 覆盖为上报值
 // （issue #96，manage-agent#115 字段契约 terminal_enabled bool omitempty）。
-// 每次心跳一行 UPDATE，不做节流（30s 心跳、千级节点量级下单行更新代价可忽略）。
+// 仅写入仍然允许接入的节点。调用方须区分写入成功和没有匹配行。
 func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time,
 	agentVersion, persistenceJSON, edgeJSON string, terminalEnabled *bool,
-) error {
+) (bool, error) {
 	fields := map[string]any{
 		"last_seen_at":           seenAt,
 		"persistence_stats_json": persistenceJSON,
@@ -100,8 +100,9 @@ func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time
 	}
 	// The observed time and all of its associated fields advance together.
 	// A delayed writer from a previous request or replica must not undo it.
-	return r.db.WithContext(ctx).Model(&model.Agent{}).
-		Where("id = ? AND last_seen_at <= ?", id, seenAt).Updates(fields).Error
+	res := r.db.WithContext(ctx).Model(&model.Agent{}).
+		Where("id = ? AND status = ? AND last_seen_at <= ?", id, model.AgentStatusAllowed, seenAt).Updates(fields)
+	return res.RowsAffected == 1 && res.Error == nil, res.Error
 }
 
 func (r *AgentRepository) UpdateStatus(ctx context.Context, id uint64, status string) error {

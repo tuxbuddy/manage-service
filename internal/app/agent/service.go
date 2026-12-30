@@ -461,15 +461,9 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 ) (*View, error) {
 	// Record receipt before waiting for a database connection.
 	now := time.Now().UTC()
-	current, err := s.repo.GetForHeartbeat(ctx, agentID)
+	current, err := s.heartbeatAgent(ctx, agentID)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, apperrors.NotFound("agent not found")
-		}
-		return nil, wrapDBError(err)
-	}
-	if current.Status != model.AgentStatusAllowed {
-		return nil, apperrors.Forbidden("agent is blocked")
+		return nil, err
 	}
 	version := strings.TrimSpace(agentVersion)
 	var persistenceJSON, edgeJSON string
@@ -483,8 +477,29 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 	changed := current.PersistenceStatsJSON != persistenceJSON || current.EdgeStatusJSON != edgeJSON ||
 		(terminalEnabled != nil && (current.TerminalEnabled == nil || *terminalEnabled != *current.TerminalEnabled))
 	if changed || now.Sub(current.LastSeenAt) >= persistTTL || !heartbeatAlreadyPersisted(ctx, agentID) {
-		if err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON, terminalEnabled); err != nil {
+		applied, err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON, terminalEnabled)
+		if err != nil {
 			return nil, wrapDBError(err)
+		}
+		if !applied {
+			// An update that matched no rows did not persist this request.
+			// Re-check membership and report only a stored observation.
+			stored, err := s.heartbeatAgent(ctx, agentID)
+			if err != nil {
+				return nil, err
+			}
+			if stored.LastSeenAt.After(now) {
+				return s.toView(stored), nil
+			}
+			if !stored.LastSeenAt.Before(now.Truncate(time.Millisecond)) &&
+				stored.PersistenceStatsJSON == persistenceJSON && stored.EdgeStatusJSON == edgeJSON &&
+				(version == "" || stored.AgentVersion == version) &&
+				(terminalEnabled == nil || (stored.TerminalEnabled != nil && *stored.TerminalEnabled == *terminalEnabled)) {
+				// MySQL may report zero affected rows for identical millisecond values.
+				// Do not create or extend the marker for this request.
+				return s.toView(stored), nil
+			}
+			return nil, wrapDBError(errors.New("heartbeat update was not applied"))
 		}
 		rememberHeartbeat(ctx, agentID, time.Until(now.Add(persistTTL)))
 	}
@@ -498,6 +513,20 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 	current.PersistenceStatsJSON = persistenceJSON
 	current.EdgeStatusJSON = edgeJSON
 	return s.toView(current), nil
+}
+
+func (s *Service) heartbeatAgent(ctx context.Context, agentID uint64) (*model.Agent, error) {
+	current, err := s.repo.GetForHeartbeat(ctx, agentID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, apperrors.NotFound("agent not found")
+	}
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	if current.Status != model.AgentStatusAllowed {
+		return nil, apperrors.Forbidden("agent is blocked")
+	}
+	return current, nil
 }
 
 // Get 查询单个节点。
