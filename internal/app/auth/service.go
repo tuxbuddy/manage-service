@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -15,11 +16,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	zeus "code.murphyyi.com/base-services/zeus/sdk"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/oekit/logx"
 	"github.com/oekit/pkg/cache"
 	"golang.org/x/crypto/bcrypt"
-	"golang.org/x/oauth2"
 	"gorm.io/gorm"
 
 	auditsvc "github.com/tuxbuddy/manage-service/internal/app/audit"
@@ -83,14 +84,16 @@ type Service struct {
 	// serviceAccounts 服务账号（API Key）仓储（issue #17）：签发/吊销/
 	// 轮换与请求鉴权共用同一句柄（见 serviceaccount.go）。
 	serviceAccounts *dao.ServiceAccountRepository
-	// oidc OIDC RP 登录配置与 discovery 缓存（issue #23，见 oidc.go）。
-	oidc              conf.AuthOIDCConfig
-	oidcMu            sync.Mutex
-	oidcProvider      *oidcRPProvider // 惰性 discovery 缓存（见 oidcStack）
-	oidcOAuth         *oauth2.Config  // provider.Endpoint 推导的交换配置
-	oidcFetching      chan struct{}   // 首次 discovery 进行中的合并通道
-	oidcStateCipher   cipher.AEAD     // state Cookie AES-256-GCM（NewService 派生一次）
-	oidcSessionCipher cipher.AEAD     // 会话 id_token AES-256-GCM（NewService 派生一次）
+	// oidc OIDC RP 登录配置与 SDK 客户端缓存（issue #23，见 oidc.go）。
+	oidc conf.AuthOIDCConfig
+	// oidcMu 保护 oidcClients：按 redirect_uri 缓存 zeus SDK Client（多 origin
+	// 部署时每个回调地址对应一个 Client；discovery 结果已缓存在 Client 内）。
+	oidcMu      sync.Mutex
+	oidcClients map[string]*zeus.Client
+	// oidcHTTP 透传给 zeus SDK 的 HTTP 客户端（测试可注入 mock IdP 的 TLS 证书）。
+	oidcHTTP          *http.Client
+	oidcStateCipher   cipher.AEAD // state Cookie AES-256-GCM（NewService 派生一次）
+	oidcSessionCipher cipher.AEAD // 会话 id_token AES-256-GCM（NewService 派生一次）
 	// oidcCleanupAt 上次清理过期 logout_token jti 的 unix 秒（节流，避免每通知一次全表 DELETE）。
 	oidcCleanupAt atomic.Int64
 }
@@ -155,6 +158,7 @@ func NewService() *Service {
 	// OIDC 加密上下文在构造期派生一次（state Cookie / 会话 id_token 热路径不再每次 SHA-256+AES 初始化）。
 	svc.oidcStateCipher, _ = deriveDomainAEAD(svc.secret, oidcStateAAD)
 	svc.oidcSessionCipher, _ = deriveDomainAEAD(svc.secret, oidcSessionTokenAAD)
+	svc.oidcHTTP = oidcHTTPClient
 	svc.userCache = cache.NewSingleFlightCache(cache.NewLocalCache(cache.LocalConfig[authUserEntry]{
 		TTL:     authCacheTTL,
 		MaxSize: 4096,
@@ -186,6 +190,11 @@ func Default() *Service {
 func ResetDefaultForTest() {
 	defaultOnce = sync.Once{}
 	defaultService = nil
+}
+
+// SetOIDCHTTPClientForTest 仅供跨包集成测试注入信任 mock IdP 证书的 HTTP 客户端。
+func (s *Service) SetOIDCHTTPClientForTest(client *http.Client) {
+	s.oidcHTTP = client
 }
 
 var (
