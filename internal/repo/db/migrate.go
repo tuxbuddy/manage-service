@@ -114,6 +114,9 @@ func MigrateSchema() error {
 	if err := autoMigrateTables(); err != nil {
 		return err
 	}
+	if err := verifyAuditWriteKey(); err != nil {
+		return err
+	}
 	// MySQL 的 DATETIME 不保留写入时的时区。还原或更换本地时区后，
 	// 汇总与过期都按 epoch 秒检索，原覆盖索引前两列是节点和指标，
 	// 无法支持跨全部节点的时间范围查询。其他数据库复用原 ts 索引。
@@ -294,6 +297,10 @@ func VerifySchema() error {
 			problems = append(problems,
 				fmt.Sprintf("%s(missing columns: %s)", stmt.Schema.Table,
 					strings.Join(missing, ",")))
+		} else if _, ok := m.(*model.AuditLog); ok {
+			if err := verifyAuditWriteKey(); err != nil {
+				problems = append(problems, err.Error())
+			}
 		}
 	}
 	if len(problems) == 0 {

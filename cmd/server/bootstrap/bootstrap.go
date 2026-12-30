@@ -497,6 +497,9 @@ func initDataLayer(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
 		registry.Unregister(poolStats)
 		return sqlDB.Close()
 	})
+	// Resources close in reverse registration order. Allow retries to finish
+	// while the connection pool is still available.
+	app.AddResourceTimeout("audit-drain", 25*time.Second, auditsvc.Drain)
 	return sqlDB, svcDeps{auth: authSvc, agent: agentSvc, command: commandSvc}, nil
 }
 

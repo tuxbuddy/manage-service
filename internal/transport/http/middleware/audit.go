@@ -7,13 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
-	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
-	"github.com/oekit/concurrency/async"
-	"github.com/oekit/logx"
 	ekitmetrics "github.com/oekit/metrics"
 	"github.com/oekit/middleware/hmw"
 	"github.com/oekit/tracing/traceid"
@@ -25,93 +21,50 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
-// 审计写入队列：固定 worker 消费有界 channel。此前 go svc.Record(...) 每请求
-// 一个 goroutine 且无超时——DB 变慢（如 SQLite 写锁）时 goroutine 与挂起插入
-// 会无界堆积。队列满时丢弃并计数（审计尽力而为，不反压业务请求）。
-const (
-	// auditQueueDepth 放大到 8192：1000 节点快速供给（<3s 内 ~3000 条审计）
-	// 不再丢弃；队列满仍按原语义丢弃并计数，不反压业务请求。
-	auditQueueDepth  = 8192
-	auditWorkers     = 2
-	auditBatchSize   = 64
-	auditBatchFlush  = 100 * time.Millisecond
-	auditWriteBudget = 5 * time.Second
-)
+var auditQueueMetricsOnce sync.Once
 
-var (
-	auditQueue     chan auditsvc.Entry
-	auditQueueOnce sync.Once
-	auditDropped   atomic.Int64
-	// auditQueueMetricsOnce 保证 Prometheus 水位指标每进程只注册一次。
-	auditQueueMetricsOnce sync.Once
-	// auditService 是 worker 落库用的服务句柄。Audit 可能被多次调用
-	// （测试多开 Hertz 实例；生产只调一次），worker 从这里取当前实例，
-	// 而不是闭包里绑死第一次的 svc。
-	auditService atomic.Pointer[auditsvc.Service]
-)
-
-func startAuditWorkers(svc *auditsvc.Service) {
-	auditService.Store(svc)
-	auditQueueOnce.Do(func() {
-		auditQueue = make(chan auditsvc.Entry, auditQueueDepth)
-		registerAuditQueueMetrics()
-		for i := 0; i < auditWorkers; i++ {
-			async.GoSafeLabeled("audit-writer", func() {
-				for entry := range auditQueue {
-					batch := drainAuditBatch(entry)
-					ctx, cancel := context.WithTimeout(context.Background(), auditWriteBudget)
-					if current := auditService.Load(); current != nil {
-						current.RecordBatch(ctx, batch)
-					}
-					cancel()
-				}
-			})
-		}
-	})
+type auditMetric struct {
+	desc  *prometheus.Desc
+	kind  prometheus.ValueType
+	value func(auditsvc.WriteStatus) uint64
 }
 
-// drainAuditBatch 从队列取出首批后继续攒批：达到 auditBatchSize 或等待
-// auditBatchFlush 后返回，用一次批量 INSERT 落库。
-func drainAuditBatch(first auditsvc.Entry) []auditsvc.Entry {
-	batch := make([]auditsvc.Entry, 0, auditBatchSize)
-	batch = append(batch, first)
-	if len(batch) >= auditBatchSize {
-		return batch
-	}
-	timer := time.NewTimer(auditBatchFlush)
-	defer timer.Stop()
-	for len(batch) < auditBatchSize {
-		select {
-		case next := <-auditQueue:
-			batch = append(batch, next)
-		case <-timer.C:
-			return batch
-		}
-	}
-	return batch
+func auditCounter(name, help string, read func(auditsvc.WriteStatus) uint64) auditMetric {
+	return auditMetric{prometheus.NewDesc("app_audit_"+name, help, nil, nil), prometheus.CounterValue, read}
+}
+func auditGauge(name, help string, read func(auditsvc.WriteStatus) uint64) auditMetric {
+	return auditMetric{prometheus.NewDesc("app_audit_"+name, help, nil, nil), prometheus.GaugeValue, read}
 }
 
-// registerAuditQueueMetrics 暴露审计异步队列水位（manage-service#15：
-// 积压可观测）。scrape 时实时读 channel 深度与累计丢弃数，平时零开销；
-// 深度持续顶到 1024 即写入侧积压、dropped 增长即已开始丢审计。
-func registerAuditQueueMetrics() {
-	auditQueueMetricsOnce.Do(func() {
-		ekitmetrics.Registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-			Name: "app_audit_queue_depth",
-			Help: "Current depth of the bounded async audit write queue.",
-		}, func() float64 {
-			if auditQueue == nil {
-				return 0
-			}
-			return float64(len(auditQueue))
-		}))
-		ekitmetrics.Registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-			Name: "app_audit_queue_dropped_total",
-			Help: "Audit entries dropped since process start because the queue was full.",
-		}, func() float64 {
-			return float64(auditDropped.Load())
-		}))
-	})
+type auditCollector []auditMetric
+
+func (c auditCollector) Describe(ch chan<- *prometheus.Desc) {
+	for _, m := range c {
+		ch <- m.desc
+	}
+}
+func (c auditCollector) Collect(ch chan<- prometheus.Metric) {
+	// One consistent snapshot per scrape, including HTTP and service actions.
+	view := auditsvc.WriteSnapshot()
+	for _, m := range c {
+		ch <- prometheus.MustNewConstMetric(m.desc, m.kind, float64(m.value(view)))
+	}
+}
+
+func auditMetrics() auditCollector {
+	return auditCollector{
+		auditGauge("queue_depth", "Current depth of the bounded async audit write queue.", func(s auditsvc.WriteStatus) uint64 { return uint64(s.QueueDepth) }),
+		auditCounter("queue_dropped_total", "HTTP audit entries dropped on a full queue.", func(s auditsvc.WriteStatus) uint64 { return s.HTTPDroppedTotal }),
+		auditCounter("write_submitted_total", "Audit entries submitted for local persistence.", func(s auditsvc.WriteStatus) uint64 { return s.SubmittedTotal }),
+		auditCounter("write_confirmed_total", "Audit entries confirmed, including recoveries.", func(s auditsvc.WriteStatus) uint64 { return s.ConfirmedTotal }),
+		auditGauge("write_pending", "Audit entries queued or in flight, including retries.", func(s auditsvc.WriteStatus) uint64 { return s.Pending }),
+		auditCounter("write_errors_total", "Failed audit write attempts, counted per call.", func(s auditsvc.WriteStatus) uint64 { return s.WriteErrorsTotal }),
+		auditCounter("write_deferred_total", "Audit entries whose initial write failed.", func(s auditsvc.WriteStatus) uint64 { return s.DeferredTotal }),
+		auditGauge("write_retry_pending", "Audit entries waiting for or making a retry.", func(s auditsvc.WriteStatus) uint64 { return s.RetryPending }),
+		auditCounter("write_recovered_total", "Audit entries confirmed after an initial failure.", func(s auditsvc.WriteStatus) uint64 { return s.RecoveredTotal }),
+		auditCounter("write_unconfirmed_total", "Audit entries without confirmation after retries or overflow.", func(s auditsvc.WriteStatus) uint64 { return s.UnconfirmedTotal }),
+		auditCounter("write_retry_overflow_total", "Unconfirmed audit entries refused a retry slot.", func(s auditsvc.WriteStatus) uint64 { return s.RetryOverflowTotal }),
+	}
 }
 
 // Audit 记录控制台写操作；AUDIT_READ_ENABLED=true 时也记录 GET 读操作。
@@ -121,7 +74,7 @@ func registerAuditQueueMetrics() {
 // 注入 ctx——下游服务层审计（诊断/告警/自助升级）沿同一 ctx 取值，保证
 // 一次业务操作的审计行与平台侧 trace 用同一 request_id 关联。
 func Audit(svc *auditsvc.Service) app.HandlerFunc {
-	startAuditWorkers(svc)
+	auditQueueMetricsOnce.Do(func() { ekitmetrics.Registry.MustRegister(auditMetrics()) })
 	return func(ctx context.Context, c *app.RequestContext) {
 		path := string(c.Path())
 		method := string(c.Method())
@@ -184,15 +137,7 @@ func Audit(svc *auditsvc.Service) app.HandlerFunc {
 			ResourceType:   resourceType,
 			ResourceID:     resourceID,
 		}
-		// 异步落库（固定 worker + 有界队列），避免审计写放大拖慢主请求；
-		// 失败不影响业务。每 1024 条丢弃打一次告警。
-		select {
-		case auditQueue <- entry:
-		default:
-			if d := auditDropped.Add(1); d%1024 == 1 {
-				logx.Warn("audit queue overflow; entries dropped", "dropped_total", d)
-			}
-		}
+		svc.Enqueue(ctx, entry)
 	}
 }
 

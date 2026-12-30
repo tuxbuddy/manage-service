@@ -341,12 +341,13 @@ func (r *recorder) rows(wall time.Duration) []classRow {
 
 // queueSample 一次 /metrics 抓取的水位快照。
 type queueSample struct {
-	At                time.Time `json:"at"`
-	AuditDepth        float64   `json:"audit_queue_depth"`
-	AuditDropped      float64   `json:"audit_dropped_total"`
-	Goroutines        float64   `json:"go_goroutines"`
-	ResidentBytes     float64   `json:"process_resident_memory_bytes"`
-	BPFTelemetryItems float64   `json:"bpf_telemetry_items_total"`
+	AuditWrites       *auditWriteSample `json:"audit_writes,omitempty"`
+	At                time.Time         `json:"at"`
+	AuditDepth        float64           `json:"audit_queue_depth"`
+	AuditDropped      float64           `json:"audit_dropped_total"`
+	Goroutines        float64           `json:"go_goroutines"`
+	ResidentBytes     float64           `json:"process_resident_memory_bytes"`
+	BPFTelemetryItems float64           `json:"bpf_telemetry_items_total"`
 }
 
 // scrapeMetrics 抓 /metrics 文本并抽取关注指标（缺省 0）。
@@ -373,6 +374,7 @@ func (a *api) scrapeMetrics() (queueSample, error) {
 	if err != nil {
 		return sample, err
 	}
+	auditValues := make(map[string]float64)
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -387,6 +389,9 @@ func (a *api) scrapeMetrics() (queueSample, error) {
 			continue
 		}
 		name := fields[0]
+		if strings.HasPrefix(name, "app_audit_") {
+			auditValues[name] = value
+		}
 		switch {
 		case name == "app_audit_queue_depth":
 			sample.AuditDepth = value
@@ -400,6 +405,7 @@ func (a *api) scrapeMetrics() (queueSample, error) {
 			sample.BPFTelemetryItems += value
 		}
 	}
+	sample.AuditWrites = auditSnapshot(auditValues)
 	return sample, nil
 }
 
@@ -1022,14 +1028,16 @@ func freshness(a *api) freshnessReport {
 
 // queueSummary 水位汇总（稳态窗口内的峰值与增量）。
 type queueSummary struct {
-	Samples                  int     `json:"samples"`
-	AuditDepthMax            float64 `json:"audit_queue_depth_max"`
-	AuditDroppedDelta        float64 `json:"audit_dropped_delta"`
-	AuditDroppedBeforeWindow float64 `json:"audit_dropped_before_window"`
-	GoroutinesMax            float64 `json:"go_goroutines_max"`
-	ResidentBytesMax         float64 `json:"process_resident_memory_bytes_max"`
-	BPFTelemetryDelta        float64 `json:"bpf_telemetry_items_delta"`
-	AuditDroppedTotal        float64 `json:"audit_dropped_total_final"`
+	AuditWriteSamples        int               `json:"audit_write_samples"`
+	AuditWrites              *auditWriteSample `json:"audit_writes_last_sample,omitempty"`
+	Samples                  int               `json:"samples"`
+	AuditDepthMax            float64           `json:"audit_queue_depth_max"`
+	AuditDroppedDelta        float64           `json:"audit_dropped_delta"`
+	AuditDroppedBeforeWindow float64           `json:"audit_dropped_before_window"`
+	GoroutinesMax            float64           `json:"go_goroutines_max"`
+	ResidentBytesMax         float64           `json:"process_resident_memory_bytes_max"`
+	BPFTelemetryDelta        float64           `json:"bpf_telemetry_items_delta"`
+	AuditDroppedTotal        float64           `json:"audit_dropped_total_final"`
 }
 
 func summarizeSamples(samples []queueSample, baseline queueSample) queueSummary {
@@ -1038,10 +1046,14 @@ func summarizeSamples(samples []queueSample, baseline queueSample) queueSummary 
 		return summary
 	}
 	last := samples[len(samples)-1]
+	summary.AuditWrites = last.AuditWrites
 	summary.AuditDroppedDelta = last.AuditDropped - baseline.AuditDropped
 	summary.AuditDroppedTotal = last.AuditDropped
 	summary.BPFTelemetryDelta = last.BPFTelemetryItems - baseline.BPFTelemetryItems
 	for _, s := range samples {
+		if s.AuditWrites != nil {
+			summary.AuditWriteSamples++
+		}
 		if s.AuditDepth > summary.AuditDepthMax {
 			summary.AuditDepthMax = s.AuditDepth
 		}
@@ -1115,6 +1127,7 @@ func printReport(setup setupResult, wall time.Duration, rows []classRow,
 		queue.AuditDepthMax, queue.AuditDroppedDelta, queue.AuditDroppedBeforeWindow,
 		queue.AuditDroppedTotal, queue.GoroutinesMax,
 		float64(queue.ResidentBytesMax)/(1<<20), queue.BPFTelemetryDelta, queue.Samples)
+	printAuditWrites(queue)
 	if metricsErrors > 0 {
 		fmt.Printf("WARN: /metrics scrape failed %d time(s); queue/resource metrics may be zero (set METRICS_TOKEN)\n", metricsErrors)
 	}
