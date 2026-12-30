@@ -165,6 +165,9 @@ func (s *Service) ingest(ctx context.Context, agentID uint64, samples []Sample, 
 		})
 	}
 	err = s.insertBatch(ctx, samples, rows, now, result)
+	if errors.Is(err, dao.ErrIncompleteBatchRolledBack) {
+		return apperrors.RefusedIngest("incomplete metric batch rolled back; retry later", err)
+	}
 	if errors.Is(err, dao.ErrTelemetryNotWritten) {
 		return apperrors.RefusedIngest("sqlite busy: metric batch not accepted; retry later", err)
 	}

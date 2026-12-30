@@ -2,6 +2,7 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"gorm.io/gorm"
@@ -36,7 +37,11 @@ func (r *BPFTelemetryRepository) InsertHistogram(ctx context.Context, sample mod
 				return err
 			}
 			if !ok {
-				return confirmHistogram(tx, sample, buckets)
+				err := confirmHistogram(tx, sample, buckets)
+				if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, gorm.ErrInvalidData) {
+					return errors.Join(err, incomplete(histogramPart))
+				}
+				return err
 			}
 			if row.ID == 0 {
 				return gorm.ErrInvalidData
@@ -47,7 +52,7 @@ func (r *BPFTelemetryRepository) InsertHistogram(ctx context.Context, sample mod
 				rows[i].ID = 0
 				rows[i].SampleID = row.ID
 			}
-			if err := tx.CreateInBatches(&rows, telemetryBatchSize).Error; err != nil {
+			if err := exactInsert(tx, histogramPart, &rows, len(rows)); err != nil {
 				return err
 			}
 			if len(rollups) > 0 {

@@ -25,22 +25,17 @@ func (r *MetricRepository) InsertWithLatest(ctx context.Context, rows []*model.M
 		r.refreshLatest(ctx, rows)
 		return nil
 	}
-	g := r.db.WithContext(ctx)
-	write := func(tx *gorm.DB) error {
-		if err := tx.CreateInBatches(rows, telemetryBatchSize).Error; err != nil {
+	_, nested := r.db.Statement.ConnPool.(gorm.TxCommitter)
+	return insertTelemetry(ctx, r.db, rows, metricPart, func(tx *gorm.DB) error {
+		if err := cachePostgres(tx, rows); err != nil {
 			return err
 		}
-		return cachePostgres(tx, rows)
-	}
-	if _, nested := g.Statement.ConnPool.(gorm.TxCommitter); nested {
-		if err := write(g.Session(&gorm.Session{SkipDefaultTransaction: true})); err != nil {
-			return err
+		if nested {
+			// Drop our savepoint before returning ownership of the outer transaction.
+			return tx.Exec("RELEASE SAVEPOINT tb_latest").Error
 		}
-		// Drop our savepoint before returning ownership of the outer transaction.
-		return g.Exec("RELEASE SAVEPOINT tb_latest").Error
-	}
-	_, err := attemptWriteTransaction(g, write)
-	return err
+		return nil
+	})
 }
 
 func (r *MetricRepository) refreshLatest(ctx context.Context, rows []*model.MetricSample) {

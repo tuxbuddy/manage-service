@@ -135,7 +135,7 @@ func (r *MetricRepository) InsertHostBatch(ctx context.Context, rows []*model.Me
 				return changed.Error
 			}
 			if changed.RowsAffected != 1 {
-				return gorm.ErrRecordNotFound
+				return errors.Join(gorm.ErrRecordNotFound, incomplete(receiptPart))
 			}
 			if external != nil {
 				sent = true
@@ -145,7 +145,7 @@ func (r *MetricRepository) InsertHostBatch(ctx context.Context, rows []*model.Me
 			for i, row := range rows[skip:] {
 				pending[i] = *row
 			}
-			if err := tx.CreateInBatches(&pending, telemetryBatchSize).Error; err != nil {
+			if err := exactInsert(tx, metricPart, &pending, len(pending)); err != nil {
 				return err
 			}
 			if g.Name() == "postgres" {
@@ -155,7 +155,7 @@ func (r *MetricRepository) InsertHostBatch(ctx context.Context, rows []*model.Me
 		})
 		// Even a confirmed rollback of the relational metadata says nothing
 		// about the fate of an external write. Never offer safe replay then.
-		return safe && !sent, err
+		return rawBatchOutcome(safe && !sent, err)
 	}
 	var err error
 	if sqlite {

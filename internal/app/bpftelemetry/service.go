@@ -120,8 +120,13 @@ func (s *Service) IngestTyped(ctx context.Context, agentID uint64, payload *plug
 	var pendingEvents []pendingKernelEvent
 	// 稳定资源标识（issue #6）：节点未显式携带 resource_id 的条目按 agent
 	// uuid 回填——历史证据引用不随 IP 漂移。一次解析整批复用。
-	agentResourceID := s.resolveAgentResourceID(ctx, agentID)
+	var agentResourceID string
+	resolved := false
 	for i, item := range payload.Items {
+		if item.ResourceID == "" && !resolved {
+			agentResourceID = s.resolveAgentResourceID(ctx, agentID)
+			resolved = true
+		}
 		if item.ResourceID == "" && agentResourceID != "" {
 			payload.Items[i].ResourceID = agentResourceID
 			item.ResourceID = agentResourceID

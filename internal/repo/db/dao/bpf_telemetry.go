@@ -2,6 +2,7 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"gorm.io/gorm"
@@ -44,7 +45,9 @@ func (r *BPFTelemetryRepository) InsertHistogramBatches(ctx context.Context,
 	if len(rows) == 0 {
 		return nil
 	}
-	return r.db.WithContext(ctx).CreateInBatches(rows, 500).Error
+	return checkedHistogramWrite(r.db.WithContext(ctx), func(tx *gorm.DB) error {
+		return exactInsert(tx, histogramPart, rows, len(rows))
+	})
 }
 
 // InsertKernelEvent 幂等写入内核事件；返回是否新插入（false=重复事件）。
@@ -60,7 +63,27 @@ func (r *BPFTelemetryRepository) InsertKernelEvent(ctx context.Context,
 	if res.Error != nil {
 		return false, res.Error
 	}
-	return res.RowsAffected > 0, nil
+	if res.RowsAffected == 1 {
+		return true, nil
+	}
+	if res.RowsAffected != 0 {
+		return false, incomplete(kernelPart)
+	}
+	// ON CONFLICT DO NOTHING and an ignored INSERT both return zero.
+	// Only a stored event with the same identity makes a replay successful.
+	var found model.BPFKernelEvent
+	err := r.db.WithContext(ctx).Select("event_id", "agent_id", "kind", "resource_id", "unit").
+		Where("event_id = ? AND agent_id = ?", row.EventID, row.AgentID).Take(&found).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, incomplete(kernelPart)
+	}
+	if err != nil {
+		return false, err
+	}
+	if found.EventID != row.EventID || found.Kind != row.Kind || found.ResourceID != row.ResourceID || found.Unit != row.Unit {
+		return false, incomplete(kernelPart)
+	}
+	return false, nil
 }
 
 // RollupFilter rollup 层查询条件（时间范围 + 维度）。
@@ -96,7 +119,30 @@ func (r *BPFTelemetryRepository) InsertRollups(ctx context.Context,
 			"bucket_delta":     gorm.Expr(rollupDeltaAddExpr(r.db.Name())),
 		}),
 	}
-	return r.db.WithContext(ctx).Clauses(conflict).CreateInBatches(rows, 200).Error
+	return checkedHistogramWrite(r.db.WithContext(ctx), func(tx *gorm.DB) error {
+		result := tx.Clauses(conflict).CreateInBatches(rows, 200)
+		if result.Error != nil {
+			return result.Error
+		}
+		n := int64(len(rows))
+		if tx.Name() == "mysql" {
+			// ON DUPLICATE KEY UPDATE counts an insert as one, an addition
+			// as two, and an unchanged all-zero contribution as zero. The
+			// aggregate is a bound, not a per-key confirmation on MySQL.
+			minimum := n
+			for _, item := range rows {
+				if item.Count == 0 && item.TerminatedTotal == 0 && item.BucketDelta == 0 {
+					minimum--
+				}
+			}
+			if result.RowsAffected < minimum || result.RowsAffected > 2*n {
+				return incomplete(histogramPart)
+			}
+		} else if result.RowsAffected != n {
+			return incomplete(histogramPart)
+		}
+		return nil
+	})
 }
 
 func rollupDeltaAddExpr(dialect string) string {

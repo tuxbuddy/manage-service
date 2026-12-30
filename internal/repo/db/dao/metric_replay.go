@@ -101,9 +101,16 @@ func checkReplayPages(tx *gorm.DB, agent uint64, current hostReceipt, displaced 
 		return false, false, err
 	}
 	row := model.MetricUploadReplayPage{AgentID: agent, Bucket: dest, Recent: string(raw)}
-	err = tx.Clauses(clause.OnConflict{
+	changed := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "agent_id"}, {Name: "bucket"}},
 		DoUpdates: clause.AssignmentColumns([]string{"recent"}),
-	}).Create(&row).Error
-	return false, evicted, err
+	}).Create(&row)
+	if changed.Error != nil {
+		return false, false, changed.Error
+	}
+	// An update appends a different receipt. MySQL counts a changed upsert as two.
+	if changed.RowsAffected != 1 && !(tx.Name() == "mysql" && changed.RowsAffected == 2) {
+		return false, false, incomplete(receiptPart)
+	}
+	return false, evicted, nil
 }

@@ -17,38 +17,48 @@ const telemetryBatchSize = 500
 // A busy COMMIT or a failed rollback must never carry this marker.
 var ErrSQLiteWriteNotCommitted = errors.New("sqlite write not committed")
 
-// SQLite WAL 仍然只有一个写者。超时后仅在尚未开始事务或已经确认回滚时
-// 重试整次上报。提交出错时结果不确定，重放可能造成重复样本。
-// 只用于 MetricSample / InstancePluginData，二者的写入钩子仅修改值字段。
-func insertTelemetry[T any](ctx context.Context, conn *gorm.DB, rows []*T) error {
+// Raw tables are append-only. Check cardinality inside the same transaction,
+// even for a single chunk and even when the default GORM transaction is off.
+// Only publish generated IDs after a confirmed commit. An outer transaction
+// owns its rollback and must not receive a request-level retry marker.
+func insertTelemetry[T any](ctx context.Context, conn *gorm.DB, rows []*T, part writePart, after func(*gorm.DB) error) error {
 	if len(rows) == 0 {
 		return nil
 	}
 	g := conn.WithContext(ctx)
-	if g.Dialector.Name() != "sqlite" {
-		return g.CreateInBatches(rows, telemetryBatchSize).Error
+	insert := func(tx *gorm.DB, batch any) error {
+		if err := exactInsert(tx, part, batch, len(rows)); err != nil {
+			return err
+		}
+		if after != nil {
+			return after(tx)
+		}
+		return nil
 	}
-	if _, inTx := g.Statement.ConnPool.(gorm.TxCommitter); inTx {
-		// 外层事务的提交和重试由调用方管理。
-		return g.CreateInBatches(rows, telemetryBatchSize).Error
+	if _, nested := g.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return insert(g.Session(&gorm.Session{SkipDefaultTransaction: true}), rows)
 	}
 	var pending []T
-	err := withSQLiteWriter(ctx, g, func() (bool, error) {
+	write := func() (bool, error) {
 		if pending == nil {
 			pending = make([]T, len(rows))
 		}
-		// Rebuild the batch for every attempt. GORM populates IDs even if a
-		// later chunk fails and this transaction subsequently rolls back.
 		for i, row := range rows {
 			if row == nil {
 				return false, gorm.ErrInvalidData
 			}
 			pending[i] = *row
 		}
-		return attemptWriteTransaction(g, func(tx *gorm.DB) error {
-			return tx.CreateInBatches(&pending, telemetryBatchSize).Error
-		})
-	})
+		return rawBatchOutcome(attemptWriteTransaction(g, func(tx *gorm.DB) error {
+			return insert(tx, &pending)
+		}))
+	}
+	var err error
+	if g.Dialector.Name() == "sqlite" {
+		err = withSQLiteWriter(ctx, g, write)
+	} else {
+		_, err = write()
+	}
 	if err == nil {
 		for i, row := range rows {
 			*row = pending[i]
