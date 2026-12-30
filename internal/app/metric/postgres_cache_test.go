@@ -52,6 +52,7 @@ func testPostgresPacket(t *testing.T, g *gorm.DB) {
 		"CREATE TEMP TABLE agents(id bigint primary key,project_id bigint not null,status text,agent_installed boolean,deleted_at timestamptz)",
 		"INSERT INTO agents (id,project_id,status,agent_installed) VALUES (53,37,'allowed',TRUE)",
 		"CREATE TEMP TABLE metric_catalog(id bigserial primary key,project_id bigint,metric text,unique(project_id,metric))",
+		"CREATE TEMP TABLE metric_upload_replay_pages(agent_id bigint,bucket int,recent text not null,primary key(agent_id,bucket))",
 		"CREATE TEMP TABLE metric_upload_receipts(agent_id bigint primary key,recent text not null)",
 		"CREATE TEMP TABLE metric_samples(id bigserial primary key,agent_id bigint,metric text CHECK (metric <> 'bad_raw'),value double precision,tags text,ts timestamptz,ts_unix bigint)",
 		"CREATE TEMP TABLE metric_latest(id bigserial primary key,agent_id bigint,metric text CHECK (metric <> 'z_bad_cache'),value double precision,ts bigint,updated_at timestamptz,unique(agent_id,metric))",
@@ -64,7 +65,7 @@ func testPostgresPacket(t *testing.T, g *gorm.DB) {
 	} {
 		exec(sql)
 	}
-	for _, table := range []string{"metric_samples", "metric_latest", "metric_upload_receipts"} {
+	for _, table := range []string{"metric_samples", "metric_latest", "metric_upload_receipts", "metric_upload_replay_pages"} {
 		exec("CREATE TRIGGER qa_change AFTER INSERT OR UPDATE ON " + table + " FOR EACH ROW EXECUTE FUNCTION pg_temp.trace_metric()")
 	}
 	ResetMetricCachesForTest()
@@ -131,6 +132,18 @@ func testPostgresPacket(t *testing.T, g *gorm.DB) {
 	want("SELECT COUNT(*) FROM metric_latest WHERE metric='cpu_usage' AND value=0", 1)
 	want("SELECT COUNT(*) FROM metric_samples", 121)
 
+	// Force rotation past the prefix window. The extra relation must
+	// share a transaction ID with samples, latest cache and hot receipt.
+	for i := range 32 {
+		relations := 3
+		if i >= dao.HostReceiptLimit-4 {
+			relations++
+		}
+		send(hostSnapshot(ts+200+int64(i), "pg"), 4, relations)
+	}
+	send(protected, 0, 0)
+	send(hostSnapshot(ts+202, "pg"), 0, 0)
+	want("SELECT COUNT(*) FROM metric_samples", 121+32*4)
 	// Returning to a caller-owned transaction must leave it usable, including
 	// after a failed cache statement. Only that caller decides its outcome.
 	tx := g.Begin()

@@ -105,6 +105,51 @@ func TestHostReceiptsAfterLostReplies(t *testing.T) {
 	}
 }
 
+// Replaying a backlog in original order must not push the still-recognizable
+// tail out of the window. Preserve real corrections and the old prefix path.
+func TestHostReceiptsReimportBacklog(t *testing.T) {
+	svc, _, _, agent := setup(t)
+	ctx := t.Context()
+	ts := time.Now().Unix() - 7200
+	const batches = 160
+	start := HostReplaySnapshot()
+	send := func(input []Sample, insert int) {
+		t.Helper()
+		got, err := svc.IngestWithResult(ctx, agent.ID, input)
+		want := IngestResult{Accepted: len(input), Protected: true, Inserted: insert, Deduplicated: len(input) - insert}
+		if err != nil || got != want {
+			t.Fatalf("batch %d got %+v, want %+v, err=%v", input[0].TS-ts, got, want, err)
+		}
+	}
+	for i := range batches {
+		send(hostSnapshot(ts+int64(i), "recover"), 4)
+	}
+	for i := range batches {
+		send(hostSnapshot(ts+int64(i), "recover"), 0)
+	}
+	for i := range batches {
+		send(hostSnapshot(ts+int64(batches-1-i), "recover"), 0)
+	}
+	after := HostReplaySnapshot()
+	if after.ArchiveBuckets != 256 || after.ArchivePerBucket != 384 || after.ArchiveHits-start.ArchiveHits != 2*(batches-16) || after.ArchiveEvictions != start.ArchiveEvictions || after.Replays-start.Replays != 2*batches {
+		t.Fatalf("archive counters %+v -> %+v", start, after)
+	}
+	last := hostSnapshot(ts+batches-1, "recover")
+	send(append(last, hostSnapshot(ts+batches, "recover")...), 4)
+	correction := hostSnapshot(ts, "recover")
+	correction[0].Value = 99
+	send(correction, 4)
+	send(correction, 0)
+	send(hostSnapshot(ts, "alternate"), 4)
+	reordered := hostSnapshot(ts, "recover")
+	reordered[0], reordered[1] = reordered[1], reordered[0]
+	send(reordered, 4)
+	var n int64
+	if err := db.GetDB().Model(&model.MetricSample{}).Where("agent_id = ?", agent.ID).Count(&n).Error; err != nil || n != (batches+4)*4 {
+		t.Fatalf("rows=%d err=%v", n, err)
+	}
+}
+
 func TestHostBatchIdentity(t *testing.T) {
 	when := time.Now().UTC()
 	a := hostSnapshot(when.Unix()-60, "node-a")

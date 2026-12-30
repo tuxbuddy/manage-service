@@ -34,7 +34,7 @@ func TestHostReceiptBoundaries(t *testing.T) {
 	_, marks := receiptRows(1, HostReceiptLimit+2)
 	raw := "[]"
 	for i := 1; i <= HostReceiptLimit+1; i++ {
-		skipped, next, err := matchHostReceipt(raw, marks[:i], when)
+		skipped, next, _, err := matchHostReceipt(raw, marks[:i], when)
 		if err != nil || skipped != i-1 {
 			t.Fatalf("prefix %d skip=%d err=%v", i, skipped, err)
 		}
@@ -44,17 +44,17 @@ func TestHostReceiptBoundaries(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &history); err != nil || len(history) != HostReceiptLimit {
 		t.Fatalf("bounded receipt length=%d err=%v", len(history), err)
 	}
-	if skip, _, _ := matchHostReceipt(raw, marks[:1], when); skip != 0 {
+	if skip, _, _, _ := matchHostReceipt(raw, marks[:1], when); skip != 0 {
 		t.Fatal("oldest receipt was not evicted")
 	}
-	if skip, same, err := matchHostReceipt(raw, marks[:2], when.Add(23*time.Hour)); skip != 2 || raw != same || err != nil {
+	if skip, same, _, err := matchHostReceipt(raw, marks[:2], when.Add(23*time.Hour)); skip != 2 || raw != same || err != nil {
 		t.Fatal("duplicate changed receipt lifetime")
 	}
-	if skip, _, err := matchHostReceipt(raw, marks, when.Add(HostReceiptLifetime)); skip != 0 || err != nil {
+	if skip, _, _, err := matchHostReceipt(raw, marks, when.Add(HostReceiptLifetime)); skip != 0 || err != nil {
 		t.Fatal("expired receipts reused")
 	}
 	for _, bad := range []string{`{}`, `[{"count":-1}]`, `[{"count":0}]`, `xxx`} {
-		if _, _, err := matchHostReceipt(bad, marks, when); err == nil {
+		if _, _, _, err := matchHostReceipt(bad, marks, when); err == nil {
 			t.Fatal("read corrupt state", bad)
 		}
 	}
@@ -68,7 +68,7 @@ func TestHostReceiptConcurrentReplicas(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = g.AutoMigrate(&model.MetricUploadReceipt{}, &model.MetricSample{}); err != nil {
+		if err = g.AutoMigrate(&model.MetricUploadReplayPage{}, &model.MetricUploadReceipt{}, &model.MetricSample{}); err != nil {
 			t.Fatal(err)
 		}
 		repos = append(repos, &MetricRepository{db: g})
@@ -89,7 +89,7 @@ func TestHostReceiptConcurrentReplicas(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			results <- skip
+			results <- skip.Duplicates
 		}()
 	}
 	close(begin)
@@ -107,8 +107,8 @@ func TestHostReceiptConcurrentReplicas(t *testing.T) {
 		t.Fatalf("skip=%d rows=%d err=%v", total, count, err)
 	}
 	other, otherMarks := receiptRows(10, n)
-	if skip, err := repos[1].InsertHostBatch(t.Context(), other, otherMarks, nil); skip != 0 || err != nil {
-		t.Fatalf("agent crossed %d err=%v", skip, err)
+	if skip, err := repos[1].InsertHostBatch(t.Context(), other, otherMarks, nil); skip.Duplicates != 0 || err != nil {
+		t.Fatalf("agent crossed %+v err=%v", skip, err)
 	}
 	other[0].AgentID = 9
 	if _, err := repos[1].InsertHostBatch(t.Context(), other, otherMarks, nil); !errors.Is(err, gorm.ErrInvalidData) {
@@ -118,17 +118,17 @@ func TestHostReceiptConcurrentReplicas(t *testing.T) {
 
 func TestHostReceiptAndAllMetricChunksRollbackTogether(t *testing.T) {
 	g, repo := newMetricTestDB(t)
-	if err := g.AutoMigrate(&model.MetricUploadReceipt{}); err != nil {
+	if err := g.AutoMigrate(&model.MetricUploadReplayPage{}, &model.MetricUploadReceipt{}); err != nil {
 		t.Fatal(err)
 	}
 	rows, marks := receiptRows(1, 501)
 	if err := g.Exec("CREATE TRIGGER stop_tail BEFORE INSERT ON metric_samples WHEN NEW.value=500 BEGIN SELECT RAISE(ABORT,'tail'); END").Error; err != nil {
 		t.Fatal(err)
 	}
-	if skip, err := repo.InsertHostBatch(t.Context(), rows, marks, nil); err == nil || skip != 0 || errors.Is(err, ErrTelemetryNotWritten) {
-		t.Fatalf("tail error skip=%d err=%v", skip, err)
+	if skip, err := repo.InsertHostBatch(t.Context(), rows, marks, nil); err == nil || skip != (HostBatchResult{}) || errors.Is(err, ErrTelemetryNotWritten) {
+		t.Fatalf("tail error skip=%+v err=%v", skip, err)
 	}
-	for _, table := range []any{&model.MetricUploadReceipt{}, &model.MetricSample{}} {
+	for _, table := range []any{&model.MetricUploadReplayPage{}, &model.MetricUploadReceipt{}, &model.MetricSample{}} {
 		var n int64
 		if err := g.Model(table).Count(&n).Error; err != nil || n != 0 {
 			t.Fatalf("leaked %T=%d %v", table, n, err)
@@ -137,8 +137,8 @@ func TestHostReceiptAndAllMetricChunksRollbackTogether(t *testing.T) {
 	if err := g.Exec("DROP TRIGGER stop_tail").Error; err != nil {
 		t.Fatal(err)
 	}
-	if skip, err := repo.InsertHostBatch(t.Context(), rows, marks, nil); err != nil || skip != 0 {
-		t.Fatalf("saved rolled back batch %d err=%v", skip, err)
+	if skip, err := repo.InsertHostBatch(t.Context(), rows, marks, nil); err != nil || skip.Duplicates != 0 {
+		t.Fatalf("saved rolled back batch %+v err=%v", skip, err)
 	}
 	if rows[0].ID != 0 {
 		t.Fatal("input modified")
@@ -147,7 +147,7 @@ func TestHostReceiptAndAllMetricChunksRollbackTogether(t *testing.T) {
 
 func TestHostReceiptSurvivesUnknownCommitResult(t *testing.T) {
 	g, repo := newMetricTestDB(t)
-	if err := g.AutoMigrate(&model.MetricUploadReceipt{}); err != nil {
+	if err := g.AutoMigrate(&model.MetricUploadReplayPage{}, &model.MetricUploadReceipt{}); err != nil {
 		t.Fatal(err)
 	}
 	pool, err := g.DB()
@@ -163,8 +163,8 @@ func TestHostReceiptSurvivesUnknownCommitResult(t *testing.T) {
 		t.Fatalf("lost reply marked safe: %v", err)
 	}
 	skip, err := repo.InsertHostBatch(t.Context(), rows, marks, nil)
-	if err != nil || skip != 501 {
-		t.Fatalf("skip=%d err=%v", skip, err)
+	if err != nil || skip.Duplicates != 501 {
+		t.Fatalf("skip=%+v err=%v", skip, err)
 	}
 	var n int64
 	if err = g.Model(&model.MetricSample{}).Count(&n).Error; err != nil || n != 502 {
@@ -174,7 +174,7 @@ func TestHostReceiptSurvivesUnknownCommitResult(t *testing.T) {
 
 func TestHostReceiptExternalStoreIsNeverRetriedOnAmbiguity(t *testing.T) {
 	g, repo := newMetricTestDB(t)
-	if err := g.AutoMigrate(&model.MetricUploadReceipt{}); err != nil {
+	if err := g.AutoMigrate(&model.MetricUploadReplayPage{}, &model.MetricUploadReceipt{}); err != nil {
 		t.Fatal(err)
 	}
 	rows, marks := receiptRows(1, 3)

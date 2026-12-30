@@ -29,21 +29,22 @@ type hostReceipt struct {
 
 // Match only a complete previous batch, including timestamps, labels, values
 // and order. An unrelated sample at the same timestamp must remain visible.
-func matchHostReceipt(raw string, prefixes [][sha256.Size]byte, now time.Time) (int, string, error) {
+func matchHostReceipt(raw string, prefixes [][sha256.Size]byte, now time.Time) (int, string, *hostReceipt, error) {
 	var history []hostReceipt
 	if err := json.Unmarshal([]byte(raw), &history); err != nil {
-		return 0, "", err
+		return 0, "", nil, err
 	}
-	if len(history) > HostReceiptLimit || len(prefixes) == 0 {
-		return 0, "", gorm.ErrInvalidData
+	if history == nil || len(history) > HostReceiptLimit || len(prefixes) == 0 {
+		return 0, "", nil, gorm.ErrInvalidData
 	}
 	oldest := now.Add(-HostReceiptLifetime).Unix()
 	keep := make([]hostReceipt, 1, HostReceiptLimit)
 	keep[0] = hostReceipt{Count: len(prefixes), SHA: hex.EncodeToString(prefixes[len(prefixes)-1][:]), At: now.Unix()}
 	matched := 0
+	var displaced *hostReceipt
 	for _, item := range history {
-		if item.Count <= 0 || len(item.SHA) != sha256.Size*2 || item.At <= 0 {
-			return 0, "", gorm.ErrInvalidData
+		if _, err := receiptBucket(item); err != nil {
+			return 0, "", nil, gorm.ErrInvalidData
 		}
 		if item.At <= oldest {
 			continue
@@ -53,40 +54,43 @@ func matchHostReceipt(raw string, prefixes [][sha256.Size]byte, now time.Time) (
 		}
 		if len(keep) < HostReceiptLimit {
 			keep = append(keep, item)
+		} else {
+			displaced = &item
 		}
 	}
 	if matched == len(prefixes) {
 		// An identical repeat must not renew its own expiration or evict
 		// genuine new batches belonging to other sources on the same ID.
-		return matched, raw, nil
+		return matched, raw, nil, nil
 	}
 	encoded, err := json.Marshal(keep)
-	return matched, string(encoded), err
+	return matched, string(encoded), displaced, err
 }
 
-// InsertHostBatch returns the number of already committed leading samples.
+// InsertHostBatch matches recently committed prefixes and older exact batches.
 // Serializing on a per-agent row also protects concurrent requests landing
 // on different service replicas. SQL samples and their receipt commit together.
 // With ClickHouse, the control DB can only record a confirmed external write;
 // the two databases do not share a transaction.
 func (r *MetricRepository) InsertHostBatch(ctx context.Context, rows []*model.MetricSample, prefixes [][sha256.Size]byte,
-	external func(context.Context, []*model.MetricSample) error) (int, error) {
+	external func(context.Context, []*model.MetricSample) error) (HostBatchResult, error) {
 	if len(rows) == 0 || len(prefixes) != len(rows) || rows[0] == nil || rows[0].AgentID == 0 {
-		return 0, gorm.ErrInvalidData
+		return HostBatchResult{}, gorm.ErrInvalidData
 	}
 	id := rows[0].AgentID
 	for _, row := range rows {
 		if row == nil || row.AgentID != id || row.ID != 0 {
-			return 0, gorm.ErrInvalidData
+			return HostBatchResult{}, gorm.ErrInvalidData
 		}
 	}
 	g := r.db.WithContext(ctx)
 	if _, nested := g.Statement.ConnPool.(gorm.TxCommitter); nested {
-		return 0, errors.New("host receipts require ownership of the write transaction")
+		return HostBatchResult{}, errors.New("host receipts require ownership of the write transaction")
 	}
 	sqlite := g.Dialector.Name() == "sqlite"
-	var duplicate int
+	var result HostBatchResult
 	write := func() (bool, error) {
+		result = HostBatchResult{}
 		sent := false
 		safe, err := telemetryTransaction(g, func(tx *gorm.DB) error {
 			lookup := tx
@@ -103,14 +107,27 @@ func (r *MetricRepository) InsertHostBatch(ctx context.Context, rows []*model.Me
 			if err := lookup.Where("agent_id = ?", id).Take(&previous).Error; err != nil {
 				return err
 			}
-			skip, next, err := matchHostReceipt(previous.Recent, prefixes, time.Now().UTC())
+			now := time.Now().UTC()
+			skip, next, displaced, err := matchHostReceipt(previous.Recent, prefixes, now)
 			if err != nil {
 				return err
 			}
-			duplicate = skip
+			result.Duplicates = skip
 			if skip == len(rows) {
 				return nil
 			}
+			// Check the full batch before displacing any recent receipt. An old
+			// exact hit must also win over a shorter, more recent prefix.
+			current := hostReceipt{Count: len(rows), SHA: hex.EncodeToString(prefixes[len(rows)-1][:]), At: now.Unix()}
+			hit, evicted, err := checkReplayPages(tx, id, current, displaced, now)
+			if err != nil {
+				return err
+			}
+			if hit {
+				result = HostBatchResult{Duplicates: len(rows), ArchiveHit: true}
+				return nil
+			}
+			result.ArchiveEvicted = evicted
 			// Stage the receipt before writing. The transaction is rolled
 			// back even if only the last chunk fails.
 			changed := tx.Model(&model.MetricUploadReceipt{}).Where("agent_id = ?", id).Update("recent", next)
@@ -147,10 +164,10 @@ func (r *MetricRepository) InsertHostBatch(ctx context.Context, rows []*model.Me
 		_, err = write()
 	}
 	if err != nil {
-		return 0, err
+		return HostBatchResult{}, err
 	}
-	if external == nil && duplicate < len(rows) && g.Name() != "postgres" {
-		r.refreshLatest(ctx, rows[duplicate:])
+	if external == nil && result.Duplicates < len(rows) && g.Name() != "postgres" {
+		r.refreshLatest(ctx, rows[result.Duplicates:])
 	}
-	return duplicate, nil
+	return result, nil
 }

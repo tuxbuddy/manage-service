@@ -3813,6 +3813,20 @@
       },
       "internal.app.metric.HostReplayStatus": {
         "properties": {
+          "archive_buckets": {
+            "type": "integer"
+          },
+          "archive_evictions_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "archive_hits_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "archive_per_bucket": {
+            "type": "integer"
+          },
           "checked_batches_total": {
             "format": "int64",
             "type": "integer"
@@ -3841,7 +3855,11 @@
           "replayed_batches_total",
           "deduplicated_samples_total",
           "receipt_limit",
-          "receipt_hours"
+          "receipt_hours",
+          "archive_buckets",
+          "archive_per_bucket",
+          "archive_hits_total",
+          "archive_evictions_total"
         ],
         "type": "object"
       },
@@ -6424,6 +6442,25 @@
         ],
         "type": "object"
       },
+      "internal.app.verify.MetricComparison": {
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/internal.app.verify.SampleDifference"
+          },
+          "before": {
+            "$ref": "#/components/schemas/internal.app.verify.SampleDifference"
+          },
+          "selector": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "selector",
+          "before",
+          "after"
+        ],
+        "type": "object"
+      },
       "internal.app.verify.MetricEvidence": {
         "properties": {
           "after": {
@@ -6470,6 +6507,85 @@
           "threshold",
           "direction",
           "verdict"
+        ],
+        "type": "object"
+      },
+      "internal.app.verify.SampleComparison": {
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "attempt_id": {
+            "type": "integer"
+          },
+          "baseline_window": {
+            "$ref": "#/components/schemas/internal.app.verify.Window"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "evidence_id": {
+            "type": "string"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.verify.MetricComparison"
+            },
+            "type": "array"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "task_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "verify_window": {
+            "$ref": "#/components/schemas/internal.app.verify.Window"
+          }
+        },
+        "required": [
+          "project_id",
+          "task_id",
+          "attempt_id",
+          "evidence_id",
+          "archived",
+          "checked_at",
+          "baseline_window",
+          "verify_window",
+          "metrics",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "internal.app.verify.SampleDifference": {
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          },
+          "current": {
+            "$ref": "#/components/schemas/internal.app.verify.Summary"
+          },
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "saved": {
+            "$ref": "#/components/schemas/internal.app.verify.Summary"
+          }
+        },
+        "required": [
+          "saved",
+          "current",
+          "changed",
+          "fields"
         ],
         "type": "object"
       },
@@ -11100,7 +11216,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 417 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 112/210；GET query 参数 23/201；响应 data 逐字段声明 340/417。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 418 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 112/210；GET query 参数 24/202；响应 data 逐字段声明 341/418。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -11109,19 +11225,19 @@
     "x-coverage": {
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
-        23,
-        201
+        24,
+        202
       ],
-      "operations_total": 417,
+      "operations_total": 418,
       "request_body_typed": [
         112,
         210
       ],
       "response_data_typed": [
-        340,
-        417
+        341,
+        418
       ],
-      "routes_total": 417,
+      "routes_total": 418,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -30077,6 +30193,99 @@
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createVerificationTask",
         "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/verification-tasks/{task_id}/sample-comparison": {
+      "get": {
+        "operationId": "get_api_v1_projects__project_id_verification_tasks__task_id_sample_comparison",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "attempt_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "evidence_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "comparison": {
+                          "$ref": "#/components/schemas/internal.app.verify.SampleComparison"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "verification"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.compareVerificationSamples",
+        "x-risk": "read",
         "x-source": "parity"
       }
     },

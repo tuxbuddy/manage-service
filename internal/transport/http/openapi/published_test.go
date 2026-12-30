@@ -166,14 +166,18 @@ func TestDutyQueuePublishedContract(t *testing.T) {
 		project + "alert-deliveries":        {"incident_id", "alert_id", "before"},
 		alert + "investigation":             {"window"},
 		alert + "verifications":             {"page", "page_size"},
-		project + "verification-tasks":      {"status", "page", "page_size"},
-		project + "bpf/histograms":          {"agent_id", "kind", "resource_id", "from", "to", "label", "limit"},
+		project + "verification-tasks/{task_id}/sample-comparison": {"attempt_id", "evidence_id"},
+		project + "verification-tasks":                             {"status", "page", "page_size"},
+		project + "bpf/histograms":                                 {"agent_id", "kind", "resource_id", "from", "to", "label", "limit"},
 	} {
 		op := get(doc, "paths", path, "get")
 		keys := map[string]bool{}
 		for _, raw := range op["parameters"].([]any) {
 			p := raw.(map[string]any)
 			if p["in"] == "query" {
+				if strings.HasSuffix(path, "/sample-comparison") && p["required"] != true {
+					t.Fatalf("sample comparison requires %v", p["name"])
+				}
 				keys[p["name"].(string)] = true
 			}
 		}
@@ -201,6 +205,7 @@ func TestDutyQueuePublishedContract(t *testing.T) {
 	memberFields(dataFor(alert+"investigation", "get"), "series", "comparisons", "judgment", "impact", "next_step")
 	status := dataFor(project+"telemetry-status", "get")
 	memberFields(status, "store", "export", "host_replay", "agent_traffic", "sqlite_writes", "ingest")
+	memberFields(properties(get(status, "host_replay")), "receipt_limit", "receipt_hours", "archive_buckets", "archive_per_bucket", "archive_hits_total", "archive_evictions_total")
 	memberFields(properties(get(status, "histogram_writes")), "accepted_total", "failed_total", "duplicate_total", "last_failure", "rollups_enabled")
 	distribution := properties(get(dataFor(project+"bpf/histograms", "get"), "list", "items"))
 	memberFields(distribution, "buckets", "granularity", "sample_count", "total_count", "truncated", "incomplete_samples", "legacy_rollup")

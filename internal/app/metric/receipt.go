@@ -25,12 +25,16 @@ type IngestResult struct {
 }
 
 type HostReplayStatus struct {
-	Batches      uint64     `json:"checked_batches_total"`
-	Replays      uint64     `json:"replayed_batches_total"`
-	Samples      uint64     `json:"deduplicated_samples_total"`
-	Last         *time.Time `json:"last_replay,omitempty"`
-	ReceiptLimit int        `json:"receipt_limit"`
-	ReceiptHours int        `json:"receipt_hours"`
+	Batches          uint64     `json:"checked_batches_total"`
+	Replays          uint64     `json:"replayed_batches_total"`
+	Samples          uint64     `json:"deduplicated_samples_total"`
+	Last             *time.Time `json:"last_replay,omitempty"`
+	ReceiptLimit     int        `json:"receipt_limit"`
+	ReceiptHours     int        `json:"receipt_hours"`
+	ArchiveBuckets   int        `json:"archive_buckets"`
+	ArchivePerBucket int        `json:"archive_per_bucket"`
+	ArchiveHits      uint64     `json:"archive_hits_total"`
+	ArchiveEvictions uint64     `json:"archive_evictions_total"`
 }
 
 var hostReplay struct {
@@ -44,13 +48,22 @@ func HostReplaySnapshot() HostReplayStatus {
 	snapshot := hostReplay.totals
 	snapshot.ReceiptHours = int(dao.HostReceiptLifetime / time.Hour)
 	snapshot.ReceiptLimit = dao.HostReceiptLimit
+	snapshot.ArchiveBuckets = dao.HostReplayBuckets
+	snapshot.ArchivePerBucket = dao.HostReplayPerBucket
 	return snapshot
 }
 
-func recordHostBatch(skip int) {
+func recordHostBatch(out dao.HostBatchResult) {
 	hostReplay.Lock()
 	defer hostReplay.Unlock()
 	hostReplay.totals.Batches++
+	if out.ArchiveHit {
+		hostReplay.totals.ArchiveHits++
+	}
+	if out.ArchiveEvicted {
+		hostReplay.totals.ArchiveEvictions++
+	}
+	skip := out.Duplicates
 	if skip > 0 {
 		t := time.Now().UTC()
 		hostReplay.totals.Last = &t
@@ -120,14 +133,15 @@ func (s *Service) insertBatch(ctx context.Context, samples []Sample, rows []*mod
 	if prefixes == nil {
 		return s.InsertSamples(ctx, rows)
 	}
-	skip, err := s.metrics.InsertHostBatch(ctx, rows, prefixes, external)
+	out, err := s.metrics.InsertHostBatch(ctx, rows, prefixes, external)
 	if err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "insert metrics and receipt failed", err)
 	}
+	skip := out.Duplicates
 	result.Protected = true
 	result.Deduplicated = skip
 	result.Inserted -= skip
-	recordHostBatch(skip)
+	recordHostBatch(out)
 	if skip < len(rows) {
 		s.afterInsert(ctx, rows[skip:])
 	}

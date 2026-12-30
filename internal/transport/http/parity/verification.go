@@ -21,6 +21,7 @@ func RegisterVerification(h *server.Hertz) {
 	g := h.Group("/api/v1")
 	g.POST("/projects/:project_id/verification-tasks", createVerificationTask)
 	g.GET("/projects/:project_id/verification-tasks", listVerificationTasks)
+	g.GET("/projects/:project_id/verification-tasks/:task_id/sample-comparison", compareVerificationSamples)
 	g.GET("/verification-tasks/:task_id", getVerificationTask)
 	g.GET("/alerts/:alert_id/verifications", listAlertVerifications)
 	g.POST("/verification-tasks/:task_id/cancel", cancelVerificationTask)
@@ -95,6 +96,39 @@ func listVerificationTasks(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp.Page(c, views, total, page, pageSize)
+}
+
+func compareVerificationSamples(ctx context.Context, c *app.RequestContext) {
+	c.Header("Cache-Control", "private, no-store")
+	user, ok := requireUser(ctx, c)
+	if !ok {
+		return
+	}
+	projectID, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	taskID, err := pathID(c, "task_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	var q struct {
+		AttemptID  int    `query:"attempt_id,required"`
+		EvidenceID string `query:"evidence_id,required"`
+	}
+	args := c.QueryArgs()
+	if len(args.PeekAll("attempt_id")) != 1 || len(args.PeekAll("evidence_id")) != 1 || c.BindQuery(&q) != nil || q.AttemptID <= 0 || q.EvidenceID == "" {
+		resp.Fail(ctx, c, apperrors.BadRequest("attempt_id and evidence_id required"))
+		return
+	}
+	comparison, err := S().Verify.CompareSamples(ctx, user, projectID, taskID, q.AttemptID, q.EvidenceID)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, map[string]any{"comparison": comparison})
 }
 
 func getVerificationTask(ctx context.Context, c *app.RequestContext) {
