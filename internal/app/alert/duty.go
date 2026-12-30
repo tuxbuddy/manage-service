@@ -268,17 +268,18 @@ func responsibleGroup(ark agentsvc.AssetContext, channels []*model.AlertChannel,
 }
 
 type TelemetryView struct {
-	AuditWrites  *auditsvc.WriteStatus              `json:"audit_writes,omitempty"`
-	EventWatch   *event.WatchStatus                 `json:"event_watch,omitempty"`
-	OpsPull      *ingestguard.OpsPullStatus         `json:"ops_pull,omitempty"`
-	Rollup       *metric.RollupWorkerStatus         `json:"rollup_worker,omitempty"`
-	Histograms   *bpftelemetry.HistogramWriteStatus `json:"histogram_writes,omitempty"`
-	Traffic      *ingestguard.TrafficStatus         `json:"agent_traffic,omitempty"`
-	HostReplay   *metric.HostReplayStatus           `json:"host_replay,omitempty"`
-	SQLiteWrites *dao.SQLiteWriteStatus             `json:"sqlite_writes,omitempty"`
-	Ingest       *ingestguard.Status                `json:"ingest,omitempty"`
-	Export       otelexport.OperationalStatus       `json:"export"`
-	Store        metric.StoreStatus                 `json:"store"`
+	AuditWrites      *auditsvc.WriteStatus               `json:"audit_writes,omitempty"`
+	EventWatch       *event.WatchStatus                  `json:"event_watch,omitempty"`
+	OpsPull          *ingestguard.OpsPullStatus          `json:"ops_pull,omitempty"`
+	Rollup           *metric.RollupWorkerStatus          `json:"rollup_worker,omitempty"`
+	Histograms       *bpftelemetry.HistogramWriteStatus  `json:"histogram_writes,omitempty"`
+	Traffic          *ingestguard.TrafficStatus          `json:"agent_traffic,omitempty"`
+	HeartbeatStorage *ingestguard.HeartbeatStorageStatus `json:"heartbeat_storage,omitempty"`
+	HostReplay       *metric.HostReplayStatus            `json:"host_replay,omitempty"`
+	SQLiteWrites     *dao.SQLiteWriteStatus              `json:"sqlite_writes,omitempty"`
+	Ingest           *ingestguard.Status                 `json:"ingest,omitempty"`
+	Export           otelexport.OperationalStatus        `json:"export"`
+	Store            metric.StoreStatus                  `json:"store"`
 }
 
 func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project uint64) (*TelemetryView, error) {
@@ -301,6 +302,8 @@ func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project ui
 		view.OpsPull = &pull
 		view.Ingest = ingestguard.Snapshot()
 		view.Traffic = ingestguard.CurrentTraffic().Snapshot()
+		storage := ingestguard.HeartbeatStorageSnapshot()
+		view.HeartbeatStorage = &storage
 		if view.Store.Storage == "sqlite" {
 			status := dao.TelemetryWriteStatus()
 			view.SQLiteWrites = &status

@@ -34,6 +34,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/pkg/csvx"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ingestguard"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 	"github.com/tuxbuddy/manage-service/internal/repo/redis"
@@ -459,9 +460,17 @@ func tokenID(row *model.AgentRegisterToken) uint64 {
 // PostgreSQL 单机模式下首次必写，直接用 UPDATE RETURNING 返回已确认的数据。
 func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion string,
 	blocks *HeartbeatBlocks, terminalEnabled *bool,
-) (*View, error) {
+) (view *View, err error) {
 	// Record receipt before waiting for a database connection.
 	now := time.Now().UTC()
+	outcome := ingestguard.HeartbeatUnconfirmed
+	defer func() {
+		var api *apperrors.AppError
+		if errors.As(err, &api) && (api.BizCode == apperrors.CodeForbidden || api.BizCode == apperrors.CodeNotFound) {
+			outcome = ingestguard.HeartbeatRejected
+		}
+		ingestguard.RecordHeartbeat(outcome)
+	}()
 	version := strings.TrimSpace(agentVersion)
 	var persistenceJSON, edgeJSON string
 	if blocks != nil {
@@ -475,17 +484,18 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 	marked := localReturning && heartbeatAlreadyPersisted(ctx, agentID)
 	var current *model.Agent
 	if !localReturning || marked {
-		var err error
 		current, err = s.heartbeatAgent(ctx, agentID)
 		if err != nil {
 			return nil, err
 		}
 		if current.LastSeenAt.After(now) {
+			outcome = ingestguard.HeartbeatSuperseded
 			return s.toView(current), nil
 		}
 		// A stale row takes precedence over any surviving throttle marker.
 		unchanged := matchingHeartbeat(current, persistenceJSON, edgeJSON, terminalEnabled)
 		if unchanged && now.Sub(current.LastSeenAt) < persistTTL && (marked || heartbeatAlreadyPersisted(ctx, agentID)) {
+			outcome = ingestguard.HeartbeatReused
 			return s.heartbeatReply(current, now, version, persistenceJSON, edgeJSON, terminalEnabled), nil
 		}
 	}
@@ -501,17 +511,26 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 			return nil, err
 		}
 		if stored.LastSeenAt.After(now) {
+			outcome = ingestguard.HeartbeatSuperseded
 			return s.toView(stored), nil
 		}
 		if s.repo.SameHeartbeatTick(stored.LastSeenAt, now) && (version == "" || stored.AgentVersion == version) &&
 			matchingHeartbeat(stored, persistenceJSON, edgeJSON, terminalEnabled) {
+			outcome = ingestguard.HeartbeatEquivalent
 			return s.toView(stored), nil
 		}
 		return nil, wrapDBError(errors.New("heartbeat update was not applied"))
 	}
 	if write.Stored != nil {
-		if write.Stored.ID != agentID || write.Stored.Status != model.AgentStatusAllowed {
+		if write.Stored.ID != agentID {
 			return nil, wrapDBError(errors.New("invalid stored heartbeat identity"))
+		}
+		if write.Stored.Status != model.AgentStatusAllowed {
+			return nil, apperrors.Forbidden("agent is blocked")
+		}
+		outcome = ingestguard.HeartbeatWritten
+		if current == nil {
+			outcome = ingestguard.HeartbeatDirect
 		}
 		rememberHeartbeat(ctx, agentID, time.Until(now.Add(persistTTL)))
 		return s.toView(write.Stored), nil
@@ -519,6 +538,7 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 	if current == nil {
 		return nil, wrapDBError(errors.New("missing heartbeat response"))
 	}
+	outcome = ingestguard.HeartbeatWritten
 	rememberHeartbeat(ctx, agentID, time.Until(now.Add(persistTTL)))
 	return s.heartbeatReply(current, now, version, persistenceJSON, edgeJSON, terminalEnabled), nil
 }

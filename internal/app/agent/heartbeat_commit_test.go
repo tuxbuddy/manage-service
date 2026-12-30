@@ -6,6 +6,7 @@ import (
 	"time"
 
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/ingestguard"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -116,5 +117,48 @@ func TestHeartbeatConditionalWriteRejectsBlocked(t *testing.T) {
 	if err != nil || row.Status != model.AgentStatusBlocked || row.AgentVersion == "wrong" ||
 		row.PersistenceStatsJSON != "" || row.EdgeStatusJSON != "" || row.TerminalEnabled != nil {
 		t.Error("blocked asset was changed", err)
+	}
+}
+
+func TestHeartbeatStorageEffects(t *testing.T) {
+	svc := newTestService(t, 3*time.Minute)
+	ctx := t.Context()
+	item, err := svc.Register(ctx, sampleInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := ingestguard.HeartbeatStorageSnapshot()
+	call := func(id uint64, ok bool) {
+		t.Helper()
+		_, err := svc.Heartbeat(ctx, id, "v1", nil, nil)
+		if (err == nil) != ok {
+			t.Fatalf("heartbeat success=%t err=%v", ok, err)
+		}
+	}
+	g := db.GetDB()
+	if err = g.Exec("CREATE TRIGGER omit_once BEFORE UPDATE OF last_seen_at ON agents BEGIN SELECT RAISE(IGNORE); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	call(item.ID, false)
+	if err = g.Exec("DROP TRIGGER omit_once").Error; err != nil {
+		t.Fatal(err)
+	}
+	call(item.ID, true)
+	call(item.ID, true)
+	if err = g.Model(&model.Agent{}).Where("id = ?", item.ID).Update("last_seen_at", time.Now().UTC().Add(time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	call(item.ID, true)
+	if err = svc.repo.UpdateStatus(ctx, item.ID, model.AgentStatusBlocked); err != nil {
+		t.Fatal(err)
+	}
+	call(item.ID, false)
+	call(item.ID+1, false)
+	after := ingestguard.HeartbeatStorageSnapshot()
+	if after.Completed != before.Completed+6 || after.Written != before.Written+1 || after.Direct != before.Direct ||
+		after.Reused != before.Reused+1 || after.Superseded != before.Superseded+1 ||
+		after.Equivalent != before.Equivalent || after.Rejected != before.Rejected+2 ||
+		after.Unconfirmed != before.Unconfirmed+1 || after.LastUnconfirmed == nil {
+		t.Fatalf("storage outcomes inconsistent: before=%+v after=%+v", before, after)
 	}
 }
