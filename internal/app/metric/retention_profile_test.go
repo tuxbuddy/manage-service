@@ -91,11 +91,11 @@ func TestRetentionUpgradeProfile(t *testing.T) {
 	}
 	result["ready"] = capacity()
 	for idx, age := range []time.Duration{60 * time.Hour, 10 * time.Minute} {
-		setRollupCursor(t, svc, ctx, age)
+		setRollupCursor(t, svc, ctx, now, age)
 		plan := svc.retentionPlan(ctx, now, 720)
 		held := len(plan.waiting) > 0
 		if held != (idx == 0) {
-			t.Fatalf("bad guard state %t", held)
+			t.Fatalf("unexpected retention guard at %s: cursor age=%s waiting=%v cutoff=%s", now, age, plan.waiting, plan.cutoff)
 		}
 		start := time.Now()
 		count, err := svc.purgeScheduled(ctx, plan)
