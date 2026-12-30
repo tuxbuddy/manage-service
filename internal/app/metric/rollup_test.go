@@ -372,17 +372,45 @@ func samplesOlderThan(t *testing.T, ctx context.Context, cutoff time.Time) int64
 	return n
 }
 
-// setRollupCursor 令 1h 汇总追平，只模拟 5m 游标落后。
-func setRollupCursor(t *testing.T, svc *Service, ctx context.Context, age time.Duration) time.Time {
+// Use the planner's clock for both tiers. A later wall clock could place a
+// supposedly sealed bucket ahead of a replay or an hour-aligned upgrade.
+func setRollupCursor(t *testing.T, svc *Service, ctx context.Context, now time.Time, age time.Duration) time.Time {
 	t.Helper()
-	if err := svc.metrics.RollupStateSet(ctx, 3600, time.Now().UTC().Truncate(time.Hour).Add(-time.Hour).Unix()); err != nil {
+	if err := svc.metrics.RollupStateSet(ctx, 3600, now.UTC().Truncate(time.Hour).Add(-time.Hour).Unix()); err != nil {
 		t.Fatal(err)
 	}
-	bucket := time.Now().UTC().Add(-age).Unix() / 300 * 300
+	bucket := now.UTC().Add(-age).Truncate(5 * time.Minute).Unix()
 	if err := svc.metrics.RollupStateSet(ctx, 300, bucket); err != nil {
 		t.Fatalf("set cursor: %v", err)
 	}
 	return time.Unix(bucket, 0).UTC()
+}
+
+// A cursor names the start of a bucket. At the last instant of an open
+// bucket it cannot justify shrinking the window, even if the other tier is ready.
+func TestRetentionOnlyAfterBucketCloses(t *testing.T) {
+	svc, _, _, _ := setup(t)
+	ctx := t.Context()
+	start := time.Date(2025, 3, 1, 0, 0, 0, 0, time.UTC)
+	for _, step := range []int{300, 3600} {
+		span := time.Duration(step) * time.Second
+		t.Run(span.String(), func(t *testing.T) {
+			setRollupCursor(t, svc, ctx, start, 10*time.Minute)
+			if err := svc.metrics.RollupStateSet(ctx, step, start.Unix()); err != nil {
+				t.Fatal(err)
+			}
+			closed := start.Add(span)
+			open := closed.Add(-time.Nanosecond)
+			plan := svc.retentionPlan(ctx, open, 720)
+			if !plan.cutoff.Equal(open.Add(-720*time.Hour)) || !reflect.DeepEqual(plan.waiting, []int{step}) {
+				t.Fatalf("open bucket at %s: cutoff=%s waiting=%v", open, plan.cutoff, plan.waiting)
+			}
+			plan = svc.retentionPlan(ctx, closed, 720)
+			if !plan.cutoff.Equal(closed.Add(-48*time.Hour)) || len(plan.waiting) != 0 {
+				t.Fatalf("closed bucket at %s: cutoff=%s waiting=%v", closed, plan.cutoff, plan.waiting)
+			}
+		})
+	}
 }
 
 // TestRetentionPurgesAtRawWindow 分层开启：原始样本按 raw_retention_hours（48h）清理，
@@ -393,7 +421,7 @@ func TestRetentionPurgesAtRawWindow(t *testing.T) {
 	conf.GlobalConfig.Metric.RetentionHours = 168
 	conf.GlobalConfig.Metric.RawRetentionHours = 48
 	now := time.Now().UTC()
-	setRollupCursor(t, svc, ctx, 10*time.Minute)
+	setRollupCursor(t, svc, ctx, now, 10*time.Minute)
 	for _, age := range []time.Duration{72 * time.Hour, 50 * time.Hour, 47 * time.Hour, time.Hour} {
 		insertAgedSample(t, svc, agent, age)
 	}
@@ -427,7 +455,7 @@ func TestRetentionHeldBackByRollupCursor(t *testing.T) {
 	conf.GlobalConfig.Metric.RetentionHours = 168
 	conf.GlobalConfig.Metric.RawRetentionHours = 48
 	now := time.Now().UTC()
-	cursor := setRollupCursor(t, svc, ctx, 60*time.Hour)
+	cursor := setRollupCursor(t, svc, ctx, now, 60*time.Hour)
 	for _, age := range []time.Duration{72 * time.Hour, 55 * time.Hour, 47 * time.Hour} {
 		insertAgedSample(t, svc, agent, age)
 	}
@@ -458,7 +486,7 @@ func TestRetentionTieringDisabledKeepsHardWindow(t *testing.T) {
 	conf.GlobalConfig.Metric.RetentionHours = 168
 	conf.GlobalConfig.Metric.RawRetentionHours = 0
 	now := time.Now().UTC()
-	setRollupCursor(t, svc, ctx, 10*time.Minute)
+	setRollupCursor(t, svc, ctx, now, 10*time.Minute)
 	insertAgedSample(t, svc, agent, 100*time.Hour)
 	insertAgedSample(t, svc, agent, 200*time.Hour)
 
@@ -500,7 +528,7 @@ func TestRetentionRawWindowLongerThanHardWindow(t *testing.T) {
 	conf.GlobalConfig.Metric.RetentionHours = 48
 	conf.GlobalConfig.Metric.RawRetentionHours = 720
 	now := time.Now().UTC()
-	setRollupCursor(t, svc, ctx, 10*time.Minute)
+	setRollupCursor(t, svc, ctx, now, 10*time.Minute)
 	insertAgedSample(t, svc, agent, 100*time.Hour)
 	insertAgedSample(t, svc, agent, 40*time.Hour)
 

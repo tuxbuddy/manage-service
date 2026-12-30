@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,12 +32,13 @@ const (
 var chIdentifier = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
 
 type clickhouseStore struct {
-	baseURL  string
-	database string
-	table    string
-	user     string
-	password string
-	client   *http.Client
+	baseURL     string
+	database    string
+	table       string
+	user        string
+	password    string
+	client      *http.Client
+	uploadReady bool
 }
 
 var (
@@ -90,7 +92,31 @@ func newClickHouseStore(cfg conf.ClickHouseConfig) (*clickhouseStore, error) {
 	if err := store.ensureTable(context.Background()); err != nil {
 		return nil, err
 	}
+	// Keep existing unmarked collectors available when the account lacks
+	// ALTER permission. A marked upload must never silently lose its key.
+	store.uploadReady = store.ensureUploadReference(context.Background())
+	if !store.uploadReady {
+		logx.Warn("ClickHouse plugin uploads need the manage_upload_ref column", "table", store.table)
+	}
 	return store, nil
+}
+
+func (c *clickhouseStore) ensureUploadReference(ctx context.Context) bool {
+	available := func() bool {
+		sql := fmt.Sprintf("SELECT count() FROM system.columns WHERE database=%s AND table=%s AND name='manage_upload_ref' AND type='String' FORMAT TabSeparated", chQuote(c.database), chQuote(c.table))
+		rows, err := c.exec(ctx, sql)
+		return err == nil && strings.TrimSpace(string(rows)) == "1"
+	}
+	if available() {
+		return true
+	}
+	// Additive upgrade: old rows read the empty default. The latest table
+	// and its view explicitly select the public measurement columns.
+	sql := fmt.Sprintf("ALTER TABLE %s.%s ADD COLUMN IF NOT EXISTS manage_upload_ref String DEFAULT ''", c.database, c.table)
+	if _, err := c.exec(ctx, sql); err != nil {
+		return false
+	}
+	return available()
 }
 
 func newClickHouseHTTPClient() *http.Client {
@@ -174,6 +200,43 @@ func (c *clickhouseStore) ensureDatabase(ctx context.Context) error {
 }
 
 func (c *clickhouseStore) Insert(ctx context.Context, rows []*model.InstancePluginData) error {
+	return c.insert(ctx, rows, "")
+}
+
+// confirmUpload binds a complete reservation to its original ingest time.
+// The date strings are the same UTC wall times written by insert, including
+// milliseconds. Do not substitute the recovery request's clock.
+func (c *clickhouseStore) confirmUpload(ctx context.Context, agent uint64, ref string, count int) (time.Time, error) {
+	if !c.uploadReady || agent == 0 || !dao.ValidPluginUploadID(ref) || count < 1 {
+		return time.Time{}, dao.ErrPluginExternalUnknown
+	}
+	sql := fmt.Sprintf("SELECT count(), min(created_at), max(created_at) FROM %s.%s WHERE agent_id=%d AND manage_upload_ref=%s FORMAT TabSeparated", c.database, c.table, agent, chQuote(ref))
+	data, err := c.exec(ctx, sql)
+	if err != nil {
+		return time.Time{}, err
+	}
+	fields := strings.Split(strings.TrimSuffix(string(data), "\n"), "\t")
+	if len(fields) != 3 || fields[0] != strconv.Itoa(count) || fields[1] != fields[2] {
+		return time.Time{}, dao.ErrPluginExternalUnknown
+	}
+	// DateTime64 may omit trailing zeroes. Accept whole seconds through
+	// milliseconds, but no extra rows, malformed fields or sentinel dates.
+	const layout = "2006-01-02 15:04:05"
+	raw := fields[1]
+	if len(raw) != len(layout) && (len(raw) < len(layout)+2 || len(raw) > len(layout)+4 || raw[len(layout)] != '.') {
+		return time.Time{}, dao.ErrPluginExternalUnknown
+	}
+	first, err := time.ParseInLocation(layout, raw, time.UTC)
+	if err != nil || first.Unix() <= 0 {
+		return time.Time{}, dao.ErrPluginExternalUnknown
+	}
+	return first, nil
+}
+
+func (c *clickhouseStore) insert(ctx context.Context, rows []*model.InstancePluginData, ref string) error {
+	if ref != "" && (!c.uploadReady || !dao.ValidPluginUploadID(ref)) {
+		return dao.ErrPluginExternalUnknown
+	}
 	if len(rows) == 0 {
 		return nil
 	}
@@ -201,6 +264,9 @@ func (c *clickhouseStore) Insert(ctx context.Context, rows []*model.InstancePlug
 			"ts":          ts.Format("2006-01-02 15:04:05.000"),
 			"created_at":  createdAt.Format("2006-01-02 15:04:05.000"),
 		}
+		if ref != "" {
+			item["manage_upload_ref"] = ref
+		}
 		raw, err := json.Marshal(item)
 		if err != nil {
 			return err
@@ -208,9 +274,17 @@ func (c *clickhouseStore) Insert(ctx context.Context, rows []*model.InstancePlug
 		buf.Write(raw)
 		buf.WriteByte('\n')
 	}
-	sql := fmt.Sprintf("INSERT INTO %s.%s (agent_id, plugin, version, data_type, group_name, metric_name, num_value, str_value, tags_json, ts, created_at) FORMAT JSONEachRow",
-		c.database, c.table)
-	_, err := c.execBody(ctx, sql, buf.Bytes())
+	extra := ""
+	if ref != "" {
+		extra = ", manage_upload_ref"
+	}
+	sql := fmt.Sprintf("INSERT INTO %s.%s (agent_id, plugin, version, data_type, group_name, metric_name, num_value, str_value, tags_json, ts, created_at%s) FORMAT JSONEachRow", c.database, c.table, extra)
+	data, err := c.execBody(ctx, sql, buf.Bytes())
+	if err == nil && ref != "" && len(bytes.TrimSpace(data)) != 0 {
+		// Even an HTTP 2xx with an unexpected response body is not proof
+		// that the complete insert succeeded. Reconcile on retry.
+		return dao.ErrPluginExternalUnknown
+	}
 	return err
 }
 

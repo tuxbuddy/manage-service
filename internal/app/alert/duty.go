@@ -20,6 +20,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/app/event"
 	"github.com/tuxbuddy/manage-service/internal/app/metric"
 	"github.com/tuxbuddy/manage-service/internal/app/otelexport"
+	"github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/ingestguard"
@@ -276,6 +277,7 @@ type TelemetryView struct {
 	Traffic          *ingestguard.TrafficStatus          `json:"agent_traffic,omitempty"`
 	HeartbeatStorage *ingestguard.HeartbeatStorageStatus `json:"heartbeat_storage,omitempty"`
 	IncompleteWrites *dao.IncompleteWriteStatus          `json:"incomplete_writes,omitempty"`
+	PluginUploads    *plugindata.UploadStatus            `json:"plugin_uploads,omitempty"`
 	HostReplay       *metric.HostReplayStatus            `json:"host_replay,omitempty"`
 	SQLiteWrites     *dao.SQLiteWriteStatus              `json:"sqlite_writes,omitempty"`
 	Ingest           *ingestguard.Status                 `json:"ingest,omitempty"`
@@ -299,6 +301,8 @@ func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project ui
 		view.Histograms = &histograms
 		replay := metric.HostReplaySnapshot()
 		view.HostReplay = &replay
+		plugin := plugindata.UploadSnapshot()
+		view.PluginUploads = &plugin
 		pull := ingestguard.OpsPullSnapshot()
 		view.OpsPull = &pull
 		view.Ingest = ingestguard.Snapshot()

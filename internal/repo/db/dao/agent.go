@@ -218,6 +218,12 @@ type AgentAccessState struct {
 	AgentInstalled bool   `gorm:"column:agent_installed"`
 }
 
+// IsSQLiteReadBusy identifies contention on this repository's database.
+// Only the caller can determine whether the request has already written anything.
+func (r *AgentRepository) IsSQLiteReadBusy(err error) bool {
+	return r.db.Name() == "sqlite" && db.IsSQLiteBusy(err)
+}
+
 // AccessStateByID 查询节点准入/安装状态（窄列）。
 func (r *AgentRepository) AccessStateByID(ctx context.Context, id uint64) (*AgentAccessState, error) {
 	var row AgentAccessState

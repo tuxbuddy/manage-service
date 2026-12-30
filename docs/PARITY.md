@@ -123,6 +123,8 @@
 | 控制台补齐 | 指标收藏（`/favorites`）、实例多 IP 映射、Agent 踢下线、远程节点同步/发布、revision 回收、任务日志下载、校验报告链接、AI Markdown/摘要/推荐问题 |
 | 审计与命令 | `AUDIT_READ_ENABLED` 可选记录控制台 GET 读操作；内置命令补到 11 个（ethtool 丢包、auditd 文件/时间/事件查询） |
 
+普通插件指标的回执、升级顺序和跨库限制见[插件上报说明](plugin-upload.md)。
+
 验证：`TestDecodePluginDataCompressedAndStringMetrics` 与 agent 侧插件上报测试覆盖插件数据解码与 HTTP 上报；全部 service/agent 测试与前端 build 通过。
 
 ## 第八轮补齐（2026-12-06 远程节点任务队列）
@@ -221,17 +223,17 @@ parity HTTP 与旧 `/api/v1/ai` 兼容入口计数（见上表）。
 ## 全量路由清单统计（issue #13）
 
 <!-- route-inventory:begin 以下内容由 go test ./internal/transport/http/routeinv -update 生成，勿手改 -->
-清单文件：[`routes.json`](routes.json)（机器可读，共 419 条；每条含 method/path/domain/source/contract/auth/risk/listeners/handler）。
+清单文件：[`routes.json`](routes.json)（机器可读，共 421 条；每条含 method/path/domain/source/contract/auth/risk/listeners/handler）。
 采集方式：构造不监听端口的 Hertz 实例，调用与生产相同的 `cmd/server/bootstrap.RegisterMainRoutes/RegisterAgentRoutes` 遍历路由树；
 校验：`go test ./internal/transport/http/routeinv -run TestRoutesInventory`（CI 全量 `go test ./...` 覆盖），清单与实际注册不一致即判红；重新生成加 `-update`。
 
 | 来源 source | 路由数 | 契约 contract | 说明 |
 |---|---:|---|---|
 | idl | 52 | idl | `idl/*.proto` 定义 + hz 生成（gen/http） |
-| parity | 357 | manual | parity 层手写，契约只在代码里——IDL 迁移缺口 |
+| parity | 359 | manual | parity 层手写，契约只在代码里——IDL 迁移缺口 |
 | legacy-mirror | 4 | legacy-mirror | `/repo/*` 仓库文件镜像（mirror 包） |
 | infra | 6 | infra | 探活 / 构建版本 / Prometheus 指标 |
-| **合计** | **419** | | |
+| **合计** | **421** | | |
 
 按域（domain = handler 所在源文件/包，未命中规则即判红）：
 
@@ -256,6 +258,7 @@ parity HTTP 与旧 `/api/v1/ai` 兼容入口计数（见上表）。
 | common | 2 | idl=2 |
 | config | 1 | manual=1 |
 | diagnosis | 10 | manual=10 |
+| duty_week | 2 | manual=2 |
 | events | 7 | manual=7 |
 | favorite | 4 | manual=4 |
 | health | 3 | idl=3 |
@@ -285,9 +288,9 @@ parity HTTP 与旧 `/api/v1/ai` 兼容入口计数（见上表）。
 | verification | 7 | manual=7 |
 | vuln | 7 | manual=7 |
 
-鉴权分布：agent-token=23 ark-token=1 inbound-token=2 metrics-token=1 node-token=6 public=24 service-account=1 user=361
+鉴权分布：agent-token=23 ark-token=1 inbound-token=2 metrics-token=1 node-token=6 public=24 service-account=1 user=363
 
-风险分布：admin=40 read=203 write=176
+风险分布：admin=41 read=204 write=176
 
 <!-- route-inventory:end -->
 

@@ -127,6 +127,11 @@ func (s *Service) IngestWithResult(ctx context.Context, agentID uint64, samples 
 func (s *Service) ingest(ctx context.Context, agentID uint64, samples []Sample, result *IngestResult) error {
 	state, err := metricCache.loadAgentState(ctx, s.agents, agentID)
 	if err != nil {
+		// This is the admission read. Never classify a later failure as a
+		// non-write just because an error contains a SQLite busy message.
+		if ctx.Err() == nil && s.agents.IsSQLiteReadBusy(err) {
+			return apperrors.RefusedIngest("sqlite busy: agent status unavailable before ingest", err)
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return apperrors.NotFound("agent not found")
 		}

@@ -18,6 +18,8 @@ func registerIncidents(h *server.Hertz) {
 	g := h.Group("/api/v1/projects/:project_id")
 	g.GET("/telemetry-status", projectTelemetryStatus)
 	g.GET("/alert-duty", getDutyPolicy)
+	g.GET("/duty-weekly", getDutyWeek)
+	g.PUT("/duty-weekly/review", reviewDutyItem)
 	g.PUT("/alert-duty", updateDutyPolicy)
 	g.POST("/alert-silences", createAlertSilence)
 	g.DELETE("/alert-silences/:silence_id", cancelAlertSilence)

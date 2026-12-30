@@ -203,8 +203,58 @@ func TestDutyQueuePublishedContract(t *testing.T) {
 	memberFields(dataFor(project+"incidents/{incident_id}", "get"), "can_manage", "alerts", "events", "incident", "candidates")
 	memberFields(dataFor(alert+"incident", "post"), "version", "status", "group_name", "owner_id")
 	memberFields(dataFor(alert+"investigation", "get"), "series", "comparisons", "judgment", "impact", "next_step")
+	week := dataFor(project+"duty-weekly", "get")
+	memberFields(week, "project_id", "week_start", "end_exclusive", "calculated_at", "can_review", "kind", "summary", "items", "next_before", "retention_days", "may_be_incomplete")
+	memberFields(properties(get(week, "items", "items")), "kind", "id", "version", "outcome", "occurred_at", "observation", "attempts", "first_evidence_utc")
+	summary := properties(get(week, "summary"))
+	memberFields(summary, "signals", "observation", "recovery", "attempts", "without_attempt", "handoffs", "resolved", "reviewed")
+	for _, key := range []string{"wrong_recovery", "conclusive", "independent"} {
+		prop := properties(get(summary, key))
+		memberFields(prop, "count", "denominator", "fraction")
+		if get(prop, "fraction")["nullable"] != true {
+			t.Fatalf("%s must distinguish no denominator from zero", key)
+		}
+	}
+	timing := properties(get(summary, "evidence"))
+	memberFields(timing, "valid", "missing", "median_seconds", "p90_seconds")
+	for _, key := range []string{"median_seconds", "p90_seconds"} {
+		if get(timing, key)["nullable"] != true {
+			t.Errorf("empty timing %s", key)
+		}
+	}
+	memberFields(bodyFor(project+"duty-weekly/review", "put"), "kind", "id", "version", "outcome", "occurred_at", "first_evidence_utc")
+	memberFields(dataFor(project+"duty-weekly/review", "put"), "kind", "id", "version")
+	q, ok := get(doc, "paths", project+"duty-weekly", "get")["parameters"].([]any)
+	if !ok {
+		t.Fatal("weekly query")
+	}
+	foundStart := false
+	for _, input := range q {
+		p, _ := input.(map[string]any)
+		if p["name"] == "start" && p["in"] == "query" && p["required"] == true {
+			foundStart = true
+		}
+	}
+	if !foundStart {
+		t.Error("start date should be required")
+	}
 	status := dataFor(project+"telemetry-status", "get")
 	memberFields(status, "store", "export", "host_replay", "agent_traffic", "sqlite_writes", "ingest", "heartbeat_storage", "incomplete_writes")
+	memberFields(properties(get(status, "plugin_uploads")), "stored_batches_total", "unmarked_batches_total", "replayed_batches_total", "deduplicated_rows_total", "conflicts_total", "evictions_total", "projection_failures_total", "external_unconfirmed_total", "external_reconciled_total", "external_unavailable_total", "receipt_limit", "receipt_seconds")
+	upload := get(doc, "paths", "/api/v1/agents/{agent_id}/plugin-data", "post")
+	params, _ := upload["parameters"].([]any)
+	matches := 0
+	for _, item := range params {
+		p, _ := item.(map[string]any)
+		if p["name"] == "X-Manage-Plugin-Upload" && p["in"] == "header" && p["required"] == false && get(p, "schema")["pattern"] == "^[0-9a-f]{32}$" {
+			matches++
+		}
+	}
+	if matches != 1 || get(upload, "requestBody", "content", "application/octet-stream", "schema")["format"] != "binary" {
+		t.Fatal("plugin delivery request")
+	}
+	memberFields(get(upload, "responses"), "200", "400", "409", "500", "503")
+	memberFields(dataFor("/api/v1/agents/{agent_id}/plugin-data", "post"), "ok", "rows")
 	memberFields(properties(get(status, "incomplete_writes")), "total", "metric_batches_total", "plugin_batches_total",
 		"receipts_total", "histograms_total", "kernel_events_total", "last_detected_at")
 	storage := properties(get(status, "heartbeat_storage"))
