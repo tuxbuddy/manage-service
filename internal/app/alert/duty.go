@@ -275,6 +275,7 @@ type TelemetryView struct {
 	Histograms       *bpftelemetry.HistogramWriteStatus  `json:"histogram_writes,omitempty"`
 	Traffic          *ingestguard.TrafficStatus          `json:"agent_traffic,omitempty"`
 	HeartbeatStorage *ingestguard.HeartbeatStorageStatus `json:"heartbeat_storage,omitempty"`
+	IncompleteWrites *dao.IncompleteWriteStatus          `json:"incomplete_writes,omitempty"`
 	HostReplay       *metric.HostReplayStatus            `json:"host_replay,omitempty"`
 	SQLiteWrites     *dao.SQLiteWriteStatus              `json:"sqlite_writes,omitempty"`
 	Ingest           *ingestguard.Status                 `json:"ingest,omitempty"`
@@ -304,6 +305,8 @@ func (s *Service) TelemetryStatus(ctx context.Context, u *model.User, project ui
 		view.Traffic = ingestguard.CurrentTraffic().Snapshot()
 		storage := ingestguard.HeartbeatStorageSnapshot()
 		view.HeartbeatStorage = &storage
+		missed := dao.IncompleteWrites()
+		view.IncompleteWrites = &missed
 		if view.Store.Storage == "sqlite" {
 			status := dao.TelemetryWriteStatus()
 			view.SQLiteWrites = &status

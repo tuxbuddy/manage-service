@@ -17,12 +17,12 @@ func TestTelemetryReplicaCountersAreAdminOnly(t *testing.T) {
 	ctx := t.Context()
 	view, err := s.TelemetryStatus(ctx, admin, p.ID)
 	noDutyError(t, err)
-	if view.AuditWrites == nil || view.AuditWrites.QueueCapacity != 8192 || view.EventWatch == nil || view.OpsPull == nil || view.Rollup == nil || view.Histograms == nil || view.HeartbeatStorage == nil || view.HostReplay == nil {
+	if view.AuditWrites == nil || view.AuditWrites.QueueCapacity != 8192 || view.EventWatch == nil || view.OpsPull == nil || view.Rollup == nil || view.Histograms == nil || view.IncompleteWrites == nil || view.HeartbeatStorage == nil || view.HostReplay == nil {
 		t.Fatal("missing administrator replica counters")
 	}
 	view, err = s.TelemetryStatus(ctx, member, p.ID)
 	noDutyError(t, err)
-	if view.AuditWrites != nil || view.EventWatch != nil || view.OpsPull != nil || view.Rollup != nil || view.Histograms != nil || view.Traffic != nil || view.HeartbeatStorage != nil || view.HostReplay != nil || view.SQLiteWrites != nil || view.Ingest != nil {
+	if view.AuditWrites != nil || view.EventWatch != nil || view.OpsPull != nil || view.Rollup != nil || view.Histograms != nil || view.Traffic != nil || view.IncompleteWrites != nil || view.HeartbeatStorage != nil || view.HostReplay != nil || view.SQLiteWrites != nil || view.Ingest != nil {
 		t.Fatal("replica counters visible to project member")
 	}
 	_, err = s.EventReceipts(ctx, member, p.ID, 0, "")
