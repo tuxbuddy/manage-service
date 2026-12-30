@@ -121,7 +121,9 @@ func TestAuthHumanJWTDenied(t *testing.T) {
 // TestAuthValidKeyInjectsPrincipal 有效密钥：合成主体三件套入 ctx
 // （svc:<name> + TokenMeta{api-key, 前缀} + ServiceAccount），与 HTTP 面同口径。
 func TestAuthValidKeyInjectsPrincipal(t *testing.T) {
-	auth, key, view := newAuthEnv(t)
+	// #177 后超管合成只认 admin scope：本用例断言「机器集成键的超管数据面」，
+	// 因此签发 admin scope 集成键（read/write 全局键不再越过 handler 层超管闸）。
+	auth, key, view := newAuthEnv(t, "admin")
 	ctx, err := authenticateRPC(auth, withKey(context.Background(), key), "ListAgents")
 	if err != nil {
 		t.Fatalf("valid key must pass: %v", err)

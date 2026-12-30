@@ -1,0 +1,65 @@
+{
+  "degraded": {
+    "node": "node-d",
+    "reason": "engine missing",
+    "tier": "C"
+  },
+  "rows": [
+    {
+      "event_id": "S103",
+      "node": "node-b",
+      "received_at": "2026-12-20T10:00:43Z",
+      "event": {
+        "schema": "security-event/v1",
+        "kind": "fixture.gamma",
+        "severity": "medium",
+        "observed_at": "2026-12-20T10:00:40Z",
+        "engine": "auditd"
+      },
+      "tier": "B"
+    },
+    {
+      "event_id": "S102",
+      "node": "node-a",
+      "received_at": "2026-12-20T10:00:40Z",
+      "event": {
+        "schema": "security-event/v1",
+        "kind": "fixture.beta",
+        "severity": "low",
+        "observed_at": "2026-12-20T10:00:38Z",
+        "engine": "falco"
+      },
+      "tier": "A"
+    },
+    {
+      "event_id": "S101",
+      "node": "node-a",
+      "received_at": "2026-12-20T10:00:31Z",
+      "event": {
+        "schema": "security-event/v1",
+        "kind": "fixture.alpha",
+        "severity": "high",
+        "observed_at": "2026-12-20T10:00:30Z",
+        "engine": "falco"
+      },
+      "tier": "A",
+      "alert_ref": "sample-S101",
+      "external_severity": "warning"
+    },
+    {
+      "event_id": "S104",
+      "node": "node-a",
+      "received_at": "2026-12-20T10:01:05Z",
+      "event": {
+        "schema": "security-event/v1",
+        "kind": "fixture.alpha",
+        "severity": "critical",
+        "observed_at": "2026-12-20T10:00:05Z",
+        "engine": "falco"
+      },
+      "tier": "A",
+      "alert_ref": "sample-S104",
+      "external_severity": "critical"
+    }
+  ]
+}

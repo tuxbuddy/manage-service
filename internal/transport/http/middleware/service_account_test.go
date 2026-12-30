@@ -82,6 +82,8 @@ func saEngine(auth *authsvc.Service, withAudit bool) *server.Hertz {
 	h.POST("/api/v1/repositories/1/sync", func(ctx context.Context, c *app.RequestContext) {
 		c.String(200, "synced")
 	})
+	h.POST("/api/v1/alert-channels", func(_ context.Context, c *app.RequestContext) { c.String(200, "bound") })
+	h.POST("/api/v1/projects/:project_id/alert-silences", func(_ context.Context, c *app.RequestContext) { c.String(200, "silenced") })
 	h.POST("/api/v1/users", func(ctx context.Context, c *app.RequestContext) {
 		c.String(200, "created")
 	})
@@ -198,6 +200,11 @@ func TestAPIKeyScopeDeny(t *testing.T) {
 
 	auth2, writeKey, _ := newServiceAccountMWEnv(t, "write")
 	h2 := saEngine(auth2, false)
+	for _, path := range []string{"/api/v1/alert-channels", "/api/v1/projects/17/alert-silences"} {
+		if code, body := saPerform(h2, http.MethodPost, path, writeKey); code != 403 || !strings.Contains(body, "does not allow admin") {
+			t.Fatalf("write key on %s = %d %s", path, code, body)
+		}
+	}
 	// write 键：写端点放行、读端点放行。
 	if code, _ := saPerform(h2, http.MethodPost, "/api/v1/repositories/1/sync", writeKey); code != 200 {
 		t.Fatalf("write key POST write = %d, want 200", code)

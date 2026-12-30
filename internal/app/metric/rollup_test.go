@@ -73,7 +73,7 @@ func TestRollupWorkerGeneratesAndSeals(t *testing.T) {
 		}
 	}
 
-	// 首轮回放从 48h 前开始、单轮上限 240 桶：循环调用直到追平 b0。
+	// 此库没有早于 48h 的样本，单轮上限 240 桶。循环调用直到追平 b0。
 	state, _ := svc.metrics.RollupStateGet(ctx, 300)
 	for i := 0; i < 10 && (state == nil || state.LastBucket < b0); i++ {
 		if err := svc.rollupOnce(ctx, 300); err != nil {
@@ -372,9 +372,12 @@ func samplesOlderThan(t *testing.T, ctx context.Context, cutoff time.Time) int64
 	return n
 }
 
-// setRollupCursor 把 5m 游标摆到「age 之前」的桶起点（step 对齐）。
+// setRollupCursor 令 1h 汇总追平，只模拟 5m 游标落后。
 func setRollupCursor(t *testing.T, svc *Service, ctx context.Context, age time.Duration) time.Time {
 	t.Helper()
+	if err := svc.metrics.RollupStateSet(ctx, 3600, time.Now().UTC().Truncate(time.Hour).Add(-time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
 	bucket := time.Now().UTC().Add(-age).Unix() / 300 * 300
 	if err := svc.metrics.RollupStateSet(ctx, 300, bucket); err != nil {
 		t.Fatalf("set cursor: %v", err)
@@ -481,7 +484,7 @@ func TestRetentionWithoutRollupCursorFallsBackToHardWindow(t *testing.T) {
 	insertAgedSample(t, svc, agent, 200*time.Hour)
 
 	cutoff, heldBack := svc.retentionCutoff(ctx, now, 168)
-	if heldBack || !cutoff.Equal(now.Add(-168*time.Hour)) {
+	if !heldBack || !cutoff.Equal(now.Add(-168*time.Hour)) {
 		t.Fatalf("cutoff = %v heldBack=%v, want 168h 前", cutoff, heldBack)
 	}
 	removed, err := svc.PurgeBefore(ctx, cutoff)

@@ -87,3 +87,48 @@ func TestPublishedOpenAPI(t *testing.T) {
 		t.Error("Error must match the HTTP error envelope; data and trace_id are optional")
 	}
 }
+
+// Guard the client-visible shape independently of any Go type names. A list of
+// bare incidents would leave the queue without a link back to its source.
+func TestDutyQueuePublishedContract(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), SpecFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	get := func(at map[string]any, keys ...string) map[string]any {
+		t.Helper()
+		for _, k := range keys {
+			next, ok := at[k].(map[string]any)
+			if !ok {
+				t.Fatalf("missing published object %q in %v", k, keys)
+			}
+			at = next
+		}
+		return at
+	}
+	properties := func(obj map[string]any) map[string]any {
+		t.Helper()
+		if ref, ok := obj["$ref"].(string); ok {
+			obj = get(doc, "components", "schemas", strings.TrimPrefix(ref, "#/components/schemas/"))
+		}
+		return get(obj, "properties")
+	}
+	entry := properties(get(doc, "paths", "/api/v1/projects/{project_id}/incidents",
+		"get", "responses", "200", "content", "application/json", "schema",
+		"properties", "data", "properties", "list", "items"))
+	for _, field := range []string{"id", "version", "owner_id", "group_name", "status"} {
+		get(entry, field)
+	}
+	preview := properties(get(entry, "preview"))
+	for _, field := range []string{"alert_id", "target_label", "target_value", "fired_at", "active_count", "alert_count", "more"} {
+		get(preview, field)
+	}
+	peer := properties(get(preview, "peers", "items"))
+	for _, field := range []string{"incident_id", "alert_id", "target_label", "target_value"} {
+		get(peer, field)
+	}
+}

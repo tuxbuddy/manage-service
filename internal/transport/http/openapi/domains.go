@@ -24,6 +24,7 @@ var domainDescriptions = map[string]string{
 	"favorite":            "用户收藏",
 	"health":              "健康检查探针",
 	"infra":               "框架/运维探针（健康、指标、构建版本）",
+	"incidents":           "故障队列、处置交接、项目值班策略、维护静默、通知回执与取证",
 	"instance":            "实例/资产/集群清单与纳管",
 	"metric":              "指标查询与元数据",
 	"oidc":                "OIDC RP 单点登录（login/callback/登出联动）",

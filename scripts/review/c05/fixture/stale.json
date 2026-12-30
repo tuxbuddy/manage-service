@@ -1,0 +1,107 @@
+[
+  {
+    "case": "cgroup-cpu-throttling-stale",
+    "cited": [
+      {
+        "evidence_id": "ev_001",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      },
+      {
+        "evidence_id": "ev_002",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      },
+      {
+        "evidence_id": "ev_003",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      },
+      {
+        "evidence_id": "ev_004",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      },
+      {
+        "evidence_id": "ev_005",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      }
+    ]
+  },
+  {
+    "case": "oom-kill-stale",
+    "cited": [
+      {
+        "evidence_id": "ev_001",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      },
+      {
+        "evidence_id": "ev_002",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      },
+      {
+        "evidence_id": "ev_003",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      },
+      {
+        "evidence_id": "ev_004",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      },
+      {
+        "evidence_id": "ev_005",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      }
+    ]
+  },
+  {
+    "case": "write-latency-backend-storage-stale",
+    "cited": [
+      {
+        "evidence_id": "ev_001",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      },
+      {
+        "evidence_id": "ev_002",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      },
+      {
+        "evidence_id": "ev_003",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      },
+      {
+        "evidence_id": "ev_004",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      },
+      {
+        "evidence_id": "ev_005",
+        "observed_at": "2026-12-20T08:59:59Z",
+        "quality": "stale",
+        "reason": "旧窗迟到，未取得当前值。"
+      }
+    ]
+  }
+]

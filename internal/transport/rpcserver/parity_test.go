@@ -52,7 +52,9 @@ type parityEnv struct {
 // 真实 Kitex server + Hertz 引擎）。
 func startParityEnv(t *testing.T) *parityEnv {
 	t.Helper()
-	auth, key, _ := newAuthEnv(t, "read", "write")
+	// #177 后全局 read/write 键不再合成超管位；对账环境的集成键需要全量
+	// 数据面，签发 admin scope（机器超管的正规形态）。
+	auth, key, _ := newAuthEnv(t, "admin")
 
 	services.Init()
 

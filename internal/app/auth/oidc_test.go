@@ -72,6 +72,8 @@ func newMockOIDCProvider(t *testing.T) *mockOIDCProvider {
 			"userinfo_endpoint":                     m.issuer + "/userinfo",
 			"jwks_uri":                              m.issuer + "/jwks",
 			"end_session_endpoint":                  m.issuer + "/endsession",
+			"revocation_endpoint":                   m.issuer + "/revoke",
+			"introspection_endpoint":                m.issuer + "/introspect",
 			"response_types_supported":              []string{"code"},
 			"subject_types_supported":               []string{"public"},
 			"id_token_signing_alg_values_supported": []string{"RS256"},
@@ -123,6 +125,9 @@ func newMockOIDCProvider(t *testing.T) *mockOIDCProvider {
 		for k, v := range m.extra {
 			claims[k] = v
 		}
+		if _, ok := claims["sid"]; !ok {
+			claims["sid"] = "sid-test"
+		}
 		m.mu.Unlock()
 
 		if r.FormValue("grant_type") != "authorization_code" || r.FormValue("code") != "valid-code" {
@@ -162,10 +167,10 @@ func newMockOIDCProvider(t *testing.T) *mockOIDCProvider {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": "mock-access", "id_token": signed, "token_type": "Bearer",
+			"access_token": "mock-access", "id_token": signed, "token_type": "Bearer", "expires_in": 3600,
 		})
 	})
-	m.srv = httptest.NewServer(mux)
+	m.srv = httptest.NewTLSServer(mux)
 	t.Cleanup(m.srv.Close)
 	m.issuer = m.srv.URL
 	return m
@@ -216,7 +221,7 @@ func newOIDCTestService(t *testing.T, m *mockOIDCProvider, mutate func(*conf.Aut
 	}
 	oidcConf := conf.AuthOIDCConfig{
 		Enabled: true, IssuerURL: m.issuer, ClientID: mockClientID, ClientSecret: "sec",
-		RedirectURL: "http://localhost/api/v1/auth/oidc/callback",
+		RedirectURL: "https://app.example.test/api/v1/auth/oidc/callback",
 		EmailClaim:  "email",
 	}
 	if mutate != nil {
@@ -229,7 +234,9 @@ func newOIDCTestService(t *testing.T, m *mockOIDCProvider, mutate func(*conf.Aut
 		OIDC:   oidcConf,
 	}}
 	t.Cleanup(func() { conf.GlobalConfig = old })
-	return NewService()
+	svc := NewService()
+	svc.oidcHTTP = m.srv.Client()
+	return svc
 }
 
 // startOIDCFlow 走 login：解析授权 URL 取 state/nonce/challenge 并注入 mock，
@@ -610,6 +617,7 @@ func TestOIDCMultiReplicaStateCookie(t *testing.T) {
 	ctx := context.Background()
 
 	s2 := NewService()
+	s2.oidcHTTP = m.srv.Client()
 	if s2 == s {
 		t.Fatal("s2 应为独立实例")
 	}
@@ -621,6 +629,7 @@ func TestOIDCMultiReplicaStateCookie(t *testing.T) {
 	// JWT 密钥轮换后的副本应拒绝旧密钥封装的 state Cookie。
 	conf.GlobalConfig.Auth.JWTSecret = "rotated-secret"
 	s3 := NewService()
+	s3.oidcHTTP = m.srv.Client()
 	state, sealed = startOIDCFlow(t, s, m, nil)
 	if _, err := s3.OIDCCallbackResult(ctx, "valid-code", state, sealed); err == nil {
 		t.Fatal("密钥不一致的副本应拒绝 state Cookie")
@@ -692,7 +701,7 @@ func TestOIDCIdentityKeyIncludesIssuer(t *testing.T) {
 
 // TestOIDCBackChannelLogout 判据 3 登出联动（按 sid 精确吊销）：
 // 只吊销 sid 对应的 OIDC 会话及其 JWT，其他设备 OIDC 会话与本地口令会话保留；
-// 校验 typ/aud/iat/jti/nonce/events；jti 重放幂等；缺 sid 时按 (iss, sub) 降级。
+// 校验 typ/aud/iat/jti/nonce/events；jti 重放幂等；SDK 要求 logout token 必须带 sid。
 func TestOIDCBackChannelLogout(t *testing.T) {
 	m := newMockOIDCProvider(t)
 	s := newOIDCTestService(t, m, nil)
@@ -784,7 +793,7 @@ func TestOIDCBackChannelLogout(t *testing.T) {
 	now := time.Now()
 	validClaims := func() map[string]any {
 		return map[string]any{
-			"iss": m.issuer, "aud": []string{mockClientID}, "sub": m.sub,
+			"iss": m.issuer, "aud": []string{mockClientID}, "sub": m.sub, "sid": "sid-unknown",
 			"iat": now.Unix(), "exp": now.Add(time.Minute).Unix(),
 			"jti":    nextTestJTI(),
 			"events": map[string]any{backChannelLogoutEvent: map[string]any{}},
@@ -817,24 +826,15 @@ func TestOIDCBackChannelLogout(t *testing.T) {
 		t.Fatalf("未知 sid（含 sub）应幂等成功: %v", err)
 	}
 
-	// 缺 sid 的降级路径：只吊销该 (iss, sub) 的 OIDC 会话，本地口令会话保留。
-	oidcSess3, err := s.CreateSession(view.ID, SessionMeta{
-		Source: SessionSourceOIDC, OIDCIssuer: m.issuer, OIDCSub: m.sub, OIDCSID: "sid-3",
-	})
-	if err != nil {
-		t.Fatalf("create session 3: %v", err)
+	// 缺 sid 的 logout token 由本服务拒绝（Zeus 的 back-channel 通知必带 sid）。
+	if err := s.OIDCBackChannelLogout(ctx, signLogoutTokenFor(t, m, m.sub, "")); err == nil {
+		t.Fatal("缺 sid 的 logout token 应拒绝")
 	}
-	if err := s.OIDCBackChannelLogout(ctx, signLogoutTokenFor(t, m, m.sub, "")); err != nil {
-		t.Fatalf("缺 sid 降级登出: %v", err)
-	}
-	if _, _, err := s.ValidateSession(ctx, oidcSess3.ID); err == nil {
-		t.Fatal("降级路径应吊销 OIDC 会话")
-	}
-	if _, _, err := s.ValidateSession(ctx, oidcSess2.ID); err == nil {
-		t.Fatal("降级路径应吊销该用户全部 OIDC 会话")
+	if _, _, err := s.ValidateSession(ctx, oidcSess2.ID); err != nil {
+		t.Fatalf("被拒通知不得吊销现有 OIDC 会话: %v", err)
 	}
 	if _, _, err := s.ValidateSession(ctx, localSess.ID); err != nil {
-		t.Fatalf("降级路径仍应保留本地口令会话: %v", err)
+		t.Fatalf("被拒通知不得吊销本地口令会话: %v", err)
 	}
 }
 

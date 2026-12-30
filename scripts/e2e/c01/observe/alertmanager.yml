@@ -1,0 +1,11 @@
+route:
+  receiver: lab
+  group_by: [job, alertname, instance]
+  group_wait: 1s
+  group_interval: 10s
+  repeat_interval: 1m
+receivers:
+  - name: lab
+    webhook_configs:
+      - url: http://edge:18081/receive
+        send_resolved: true

@@ -16,6 +16,7 @@ import (
 
 // RegisterAlerts 注册告警规则与告警实例路由。
 func RegisterAlerts(h *server.Hertz) {
+	registerIncidents(h)
 	g := h.Group("/api/v1")
 	// 规则面
 	g.GET("/alert-template-mappings", listAlertTemplateMappings)

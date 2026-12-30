@@ -545,3 +545,48 @@ func TestCloseRechecksDiagnosisBoundAfterInitialRead(t *testing.T) {
 		t.Fatalf("missed concurrent diagnosis: ok=%v err=%v cancels=%d row=%+v", ok, err, cancels, got)
 	}
 }
+
+func TestDutyLeaderResumesAtOldestEnabledReceipt(t *testing.T) {
+	s, _, _, _, p, _, clock := setup(t)
+	ctx := t.Context()
+	period := 10 * time.Second
+	now := s.now().Truncate(time.Second)
+	(*clock)(now)
+	check := func(want time.Duration) {
+		t.Helper()
+		got, err := s.firstEvaluationDelay(ctx, period)
+		if err != nil || got != want {
+			t.Fatalf("got %v err %v want %v", got, err, want)
+		}
+	}
+	check(period)
+	active := &model.AlertRule{ProjectID: p.ID, Name: "first", Enabled: true}
+	noDutyError(t, s.rules.CreateRule(ctx, active))
+	check(0)
+	record := func(r *model.AlertRule, at time.Time) {
+		t.Helper()
+		noDutyError(t, s.rules.RecordEvaluation(ctx, []uint64{r.ID}, r.ConditionVersion, "evaluated", at))
+	}
+	record(active, now.Add(-3*time.Second))
+	check(7 * time.Second)
+	// A late completion from an older round cannot rewind the receipt.
+	record(active, now.Add(-time.Minute))
+	check(7 * time.Second)
+	second := &model.AlertRule{ProjectID: p.ID, Name: "incomplete page", Enabled: true}
+	noDutyError(t, s.rules.CreateRule(ctx, second))
+	check(0)
+	record(second, now.Add(-9*time.Second))
+	check(time.Second)
+	(*clock)(now.Add(12 * time.Second))
+	check(0)
+	(*clock)(now.Add(-time.Minute))
+	check(period)
+	(*clock)(now)
+	noDutyError(t, s.rules.UpdateRule(ctx, second.ID, map[string]any{"enabled": false}))
+	check(7 * time.Second)
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	if got, err := s.firstEvaluationDelay(stopped, period); err == nil || got != 0 {
+		t.Errorf("query failure silently postponed evaluation: delay=%s err=%v", got, err)
+	}
+}

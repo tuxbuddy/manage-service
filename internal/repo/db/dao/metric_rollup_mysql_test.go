@@ -91,9 +91,68 @@ func TestRollupMySQLBuckets(t *testing.T) {
 		if err := conn.Model(&model.MetricRollup{}).Where("step_sec = ? AND bucket = ?", 300, start+600).Count(&count).Error; err != nil || count != 0 {
 			t.Fatalf("uncommitted snapshot persisted: count=%d, err=%v", count, err)
 		}
+		if err := conn.Exec("ALTER TABLE metric_rollup_states RENAME COLUMN absent TO last_bucket").Error; err != nil {
+			return err
+		}
+		checkRollupRepair(t, repo)
+		checkRestoredMySQLSamples(t, repo)
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A restored MySQL DATETIME keeps its former wall time. Changing the
+// service's local zone must not skip an hour or expire a newer sample.
+func checkRestoredMySQLSamples(t *testing.T, repo *MetricRepository) {
+	t.Helper()
+	ctx := t.Context()
+	const start int64 = 1800172800
+	epoch := time.Unix(start, 0).UTC()
+	for _, s := range []struct{ sec, zone, value int64 }{
+		{1, 8, 10}, {299, -5, 20}, {300, 0, 30}, {3600, -8, 40},
+	} {
+		wall := time.Unix(start+s.sec+s.zone*3600, 0).UTC()
+		if err := repo.db.Exec("INSERT INTO metric_samples(agent_id,metric,value,ts,ts_unix) VALUES (11,'restored',?,?,?)",
+			s.value, wall, start+s.sec).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := repo.FirstSampleSince(ctx, epoch)
+	if err != nil || !first.Equal(epoch.Add(time.Second)) {
+		t.Errorf("restored start = %v, want epoch + 1s, error %v", first, err)
+	}
+	if err := repo.StoreRollupRange(ctx, start, start+3600, 300); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RepairRollupHour(ctx, start, 3600); err != nil {
+		t.Fatal(err)
+	}
+	var got []model.MetricRollup
+	if err := repo.db.Where("metric = ?", "restored").Order("step_sec,bucket").Find(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Bucket != start || got[0].Cnt != 2 || got[0].Sum != 30 ||
+		got[1].Bucket != start+300 || got[1].Cnt != 1 || got[1].Sum != 30 ||
+		got[2].StepSec != 3600 || got[2].Cnt != 3 || got[2].Sum != 60 {
+		t.Errorf("restored buckets incomplete: %+v", got)
+	}
+	if err := repo.db.Exec("INSERT INTO metric_samples(agent_id,metric,value,ts,ts_unix) VALUES (11,'restored',50,?,0)", epoch.Add(-time.Hour)).Error; err != nil {
+		t.Fatal(err)
+	}
+	through, err := repo.LastSampleID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.DeleteSamplesThrough(ctx, epoch.Add(time.Hour), 5000, through); err != nil {
+		t.Fatal(err)
+	}
+	var left []int64
+	if err := repo.db.Model(&model.MetricSample{}).Where("metric = ?", "restored").Order("ts_unix").Pluck("ts_unix", &left).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 2 || left[0] != 0 || left[1] != start+3600 {
+		t.Errorf("left %v, want only unknown and boundary %d", left, start+3600)
 	}
 }

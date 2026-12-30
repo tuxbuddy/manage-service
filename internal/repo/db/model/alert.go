@@ -109,11 +109,13 @@ func (AlertRule) TableName() string { return "alert_rules" }
 
 // AlertInstance 一次真实触发的告警（去重粒度：规则 + 节点 + 目标）。
 type AlertInstance struct {
-	ID        uint64 `gorm:"primaryKey" json:"id"`
-	RuleID    uint64 `gorm:"not null;index:idx_alert_dedup,priority:1" json:"rule_id"`
-	RuleName  string `gorm:"size:128" json:"rule_name"`
-	ProjectID uint64 `gorm:"not null;index" json:"project_id"`
-	AgentID   uint64 `gorm:"not null;index:idx_alert_dedup,priority:2" json:"agent_id"`
+	IncidentID  uint64 `gorm:"not null;default:0;index" json:"incident_id,omitempty"`
+	Environment string `gorm:"size:128" json:"environment,omitempty"`
+	ID          uint64 `gorm:"primaryKey" json:"id"`
+	RuleID      uint64 `gorm:"not null;index:idx_alert_dedup,priority:1" json:"rule_id"`
+	RuleName    string `gorm:"size:128" json:"rule_name"`
+	ProjectID   uint64 `gorm:"not null;index" json:"project_id"`
+	AgentID     uint64 `gorm:"not null;index:idx_alert_dedup,priority:2" json:"agent_id"`
 	// ResourceID 稳定资源标识（agent uuid，issue #6 桥接点）。
 	ResourceID string `gorm:"size:64;index" json:"resource_id"`
 	Kind       string `gorm:"size:64;not null" json:"kind"`
@@ -178,6 +180,7 @@ func (AlertInstance) TableName() string { return "alert_instances" }
 // Type 取 webhook / email / dingtalk / wecom / feishu；ConfigJSON 存渠道
 // 配置（含密钥/密码等敏感字段，API 输出一律脱敏）。
 type AlertChannel struct {
+	ChannelScope
 	ID            uint64    `gorm:"primaryKey" json:"id"`
 	Name          string    `gorm:"size:128;not null" json:"name"`
 	Type          string    `gorm:"size:16;not null" json:"type"`

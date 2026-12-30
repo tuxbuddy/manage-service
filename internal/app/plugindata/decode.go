@@ -10,11 +10,8 @@
 package plugindata
 
 import (
-	"bytes"
-	"compress/zlib"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -46,20 +43,9 @@ type Payload struct {
 
 // Decode 解码插件上报。兼容旧的“压缩 PluginData”和未压缩 PluginData。
 func Decode(raw []byte) (*Payload, error) {
-	if len(raw) == 0 {
-		return nil, errors.New("empty plugin payload")
-	}
-	body := raw
-	compressed := false
-	if reader, err := zlib.NewReader(bytes.NewReader(raw)); err == nil {
-		if data, readErr := io.ReadAll(reader); readErr == nil {
-			body = data
-			compressed = true
-		}
-		_ = reader.Close()
-	}
-	if len(body) == 0 {
-		return nil, errors.New("plugin payload decompressed to empty")
+	body, compressed, err := decompress(raw)
+	if err != nil {
+		return nil, err
 	}
 	out := &Payload{Attr: map[string]string{}, Compressed: compressed, DataType: 1}
 	if err := decodePluginData(body, out); err != nil {

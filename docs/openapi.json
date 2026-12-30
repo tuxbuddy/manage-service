@@ -1780,14 +1780,35 @@
           "enabled": {
             "type": "boolean"
           },
+          "environment": {
+            "type": "string"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "min_severity": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status_only": {
+            "type": "boolean"
           },
           "type": {
             "type": "string"
           }
         },
         "required": [
+          "project_id",
+          "group_name",
+          "environment",
+          "min_severity",
+          "status_only",
           "name",
           "type",
           "enabled",
@@ -1816,12 +1837,28 @@
           "enabled": {
             "type": "boolean"
           },
+          "environment": {
+            "type": "string"
+          },
+          "group_name": {
+            "type": "string"
+          },
           "id": {
             "format": "int64",
             "type": "integer"
           },
+          "min_severity": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status_only": {
+            "type": "boolean"
           },
           "type": {
             "type": "string"
@@ -1832,6 +1869,11 @@
           }
         },
         "required": [
+          "project_id",
+          "group_name",
+          "environment",
+          "min_severity",
+          "status_only",
           "id",
           "name",
           "type",
@@ -1840,6 +1882,91 @@
           "created_by_id",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "internal.app.alert.IncidentListItem": {
+        "properties": {
+          "assignment_source": {
+            "type": "string"
+          },
+          "claim_by": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "closed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "escalated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "impact": {
+            "type": "string"
+          },
+          "merged_into": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "next_step": {
+            "type": "string"
+          },
+          "owner_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "owner_name": {
+            "type": "string"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/internal.repo.db.dao.IncidentPreview"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "status",
+          "version",
+          "title",
+          "impact",
+          "next_step",
+          "group_name",
+          "owner_id",
+          "owner_name",
+          "assignment_source",
+          "created_at",
+          "updated_at",
+          "preview"
         ],
         "type": "object"
       },
@@ -5918,12 +6045,28 @@
       },
       "internal.app.verify.View": {
         "properties": {
+          "action": {
+            "type": "string"
+          },
           "agent_id": {
             "format": "int64",
             "type": "integer"
           },
+          "archived": {
+            "type": "boolean"
+          },
           "attempt_id": {
             "type": "integer"
+          },
+          "attempt_started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "baseline": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/internal.app.verify.Summary"
+            },
+            "type": "object"
           },
           "baseline_at": {
             "format": "date-time",
@@ -5931,6 +6074,13 @@
           },
           "baseline_window_sec": {
             "type": "integer"
+          },
+          "canceled_by_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "canceled_by_name": {
+            "type": "string"
           },
           "case_ref": {
             "type": "string"
@@ -6257,6 +6407,96 @@
           "kind",
           "state",
           "raw_status"
+        ],
+        "type": "object"
+      },
+      "internal.repo.db.dao.IncidentPeer": {
+        "properties": {
+          "alert_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "incident_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "rule_name": {
+            "type": "string"
+          },
+          "target_label": {
+            "type": "string"
+          },
+          "target_value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "incident_id",
+          "alert_id",
+          "rule_name",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "internal.repo.db.dao.IncidentPreview": {
+        "properties": {
+          "active_count": {
+            "type": "integer"
+          },
+          "agent_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "alert_count": {
+            "type": "integer"
+          },
+          "alert_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "fired_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "peers": {
+            "items": {
+              "$ref": "#/components/schemas/internal.repo.db.dao.IncidentPeer"
+            },
+            "type": "array"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "target_label": {
+            "type": "string"
+          },
+          "target_value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "alert_id",
+          "alert_count",
+          "active_count",
+          "kind",
+          "severity",
+          "state",
+          "fired_at",
+          "peers",
+          "more"
         ],
         "type": "object"
       },
@@ -6587,6 +6827,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "environment": {
+            "type": "string"
+          },
           "evaluation_status": {
             "type": "string"
           },
@@ -6601,6 +6844,10 @@
             "type": "string"
           },
           "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "incident_id": {
             "format": "int64",
             "type": "integer"
           },
@@ -9473,6 +9720,9 @@
       },
       "internal.transport.http.parity.createVerificationReq": {
         "properties": {
+          "action": {
+            "type": "string"
+          },
           "agent_id": {
             "format": "int64",
             "type": "integer"
@@ -9507,6 +9757,7 @@
           }
         },
         "required": [
+          "action",
           "agent_id",
           "case_ref",
           "diagnosis_task_id",
@@ -9740,7 +9991,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 405 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 108/205；GET query 参数 15/194；响应 data 逐字段声明 329/405。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 417 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 109/210；GET query 参数 15/201；响应 data 逐字段声明 331/417。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -9750,18 +10001,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         15,
-        194
+        201
       ],
-      "operations_total": 405,
+      "operations_total": 417,
       "request_body_typed": [
-        108,
-        205
+        109,
+        210
       ],
       "response_data_typed": [
-        329,
-        405
+        331,
+        417
       ],
-      "routes_total": 405,
+      "routes_total": 417,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -15381,7 +15632,7 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createAlertChannel",
-        "x-risk": "write",
+        "x-risk": "admin",
         "x-source": "parity"
       }
     },
@@ -15450,7 +15701,7 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteAlertChannel",
-        "x-risk": "write",
+        "x-risk": "admin",
         "x-source": "parity"
       },
       "put": {
@@ -15527,7 +15778,7 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateAlertChannel",
-        "x-risk": "write",
+        "x-risk": "admin",
         "x-source": "parity"
       }
     },
@@ -15596,7 +15847,7 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.testAlertChannel",
-        "x-risk": "write",
+        "x-risk": "admin",
         "x-source": "parity"
       }
     },
@@ -16013,6 +16264,138 @@
         "x-source": "parity"
       }
     },
+    "/api/v1/alerts/{alert_id}/incident": {
+      "post": {
+        "operationId": "post_api_v1_alerts__alert_id_incident",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "alert_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "incidents"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.alertDutyAction.func1",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/alerts/{alert_id}/investigation": {
+      "get": {
+        "operationId": "get_api_v1_alerts__alert_id_investigation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "alert_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "incidents"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.alertDutyAction.func1",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
     "/api/v1/alerts/{alert_id}/resolve": {
       "post": {
         "operationId": "post_api_v1_alerts__alert_id_resolve",
@@ -16094,6 +16477,94 @@
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.resolveAlert",
         "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/alerts/{alert_id}/verifications": {
+      "get": {
+        "operationId": "get_api_v1_alerts__alert_id_verifications",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "alert_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "list": {
+                          "items": {
+                            "$ref": "#/components/schemas/internal.app.verify.View"
+                          },
+                          "type": "array"
+                        },
+                        "page": {
+                          "type": "integer"
+                        },
+                        "page_size": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "format": "int64",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "list",
+                        "total",
+                        "page",
+                        "page_size"
+                      ],
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "verification"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listAlertVerifications",
+        "x-risk": "read",
         "x-source": "parity"
       }
     },
@@ -21527,6 +21998,202 @@
         "x-source": "parity"
       }
     },
+    "/api/v1/projects/{project_id}/alert-deliveries": {
+      "get": {
+        "operationId": "get_api_v1_projects__project_id_alert_deliveries",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "incidents"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/alert-duty": {
+      "get": {
+        "operationId": "get_api_v1_projects__project_id_alert_duty",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "incidents"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-risk": "read",
+        "x-source": "parity"
+      },
+      "put": {
+        "operationId": "put_api_v1_projects__project_id_alert_duty",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "incidents"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-risk": "admin",
+        "x-source": "parity"
+      }
+    },
     "/api/v1/projects/{project_id}/alert-rules": {
       "get": {
         "operationId": "get_api_v1_projects__project_id_alert_rules",
@@ -21665,6 +22332,146 @@
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createAlertRule",
         "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/alert-silences": {
+      "post": {
+        "operationId": "post_api_v1_projects__project_id_alert_silences",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "incidents"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-risk": "admin",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/alert-silences/{silence_id}": {
+      "delete": {
+        "operationId": "delete_api_v1_projects__project_id_alert_silences__silence_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "silence_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "incidents"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-risk": "admin",
         "x-source": "parity"
       }
     },
@@ -23952,6 +24759,242 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.grantDiagnosisApproval",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/incidents": {
+      "get": {
+        "operationId": "get_api_v1_projects__project_id_incidents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "list": {
+                          "items": {
+                            "$ref": "#/components/schemas/internal.app.alert.IncidentListItem"
+                          },
+                          "type": "array"
+                        },
+                        "page": {
+                          "type": "integer"
+                        },
+                        "page_size": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "format": "int64",
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "list",
+                        "total",
+                        "page",
+                        "page_size"
+                      ],
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "incidents"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listIncidents",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/incidents/{incident_id}": {
+      "get": {
+        "operationId": "get_api_v1_projects__project_id_incidents__incident_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "incidents"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/incidents/{incident_id}/actions": {
+      "post": {
+        "operationId": "post_api_v1_projects__project_id_incidents__incident_id_actions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "incidents"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
         "x-risk": "write",
         "x-source": "parity"
       }
@@ -27241,6 +28284,72 @@
         ],
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getStorageNodeOverview",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/projects/{project_id}/telemetry-status": {
+      "get": {
+        "operationId": "get_api_v1_projects__project_id_telemetry_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "incidents"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectDuty.func1",
         "x-risk": "read",
         "x-source": "parity"
       }
@@ -38288,12 +39397,16 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "attempt_id": {
+                    "type": "integer"
+                  },
                   "message": {
                     "type": "string"
                   }
                 },
                 "required": [
-                  "message"
+                  "message",
+                  "attempt_id"
                 ],
                 "type": "object"
               }
@@ -38371,6 +39484,28 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "attempt_id": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "attempt_id",
+                  "action"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -39798,6 +40933,10 @@
     {
       "description": "健康检查探针",
       "name": "health"
+    },
+    {
+      "description": "故障队列、处置交接、项目值班策略、维护静默、通知回执与取证",
+      "name": "incidents"
     },
     {
       "description": "框架/运维探针（健康、指标、构建版本）",

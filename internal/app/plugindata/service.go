@@ -102,6 +102,9 @@ func (s *Service) Ingest(ctx context.Context, agentID uint64, raw []byte) (int, 
 		return 0, apperrors.BadRequest("invalid plugin payload: " + err.Error())
 	}
 	if typed != nil {
+		if typed.EdgePlan != nil {
+			return s.ingestEdgePlan(ctx, agentID, state.ProjectID, typed.EdgePlan)
+		}
 		if typed.DataType == DataTypeRelayOpenEvent {
 			if typed.Plugin != "relay" {
 				return 0, apperrors.BadRequest("relay open events require plugin name relay")
@@ -277,7 +280,6 @@ func (s *Service) RunRetention(ctx context.Context, logger interface {
 		// ClickHouse 表已按保留期配置 TTL；周期清理不再发 ALTER DELETE，
 		// 避免每小时对千万行表创建 mutation。
 		logger.Info("plugin data retention delegated to clickhouse table TTL", "hours", hours)
-		return
 	}
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
@@ -287,6 +289,13 @@ func (s *Service) RunRetention(ctx context.Context, logger interface {
 			return
 		case <-ticker.C:
 			cutoff := time.Now().UTC().Add(-time.Duration(hours) * time.Hour)
+			// 离线回执保存在控制库，按签收时间保留。迟到的快照也有完整保留期。
+			if _, err := s.rows.DeleteEdgePlansBefore(ctx, cutoff); err != nil {
+				logger.Warn("offline plan retention failed", "error", err.Error())
+			}
+			if s.ch != nil {
+				continue
+			}
 			deleted, err := s.rows.DeleteBefore(ctx, cutoff)
 			if err != nil {
 				logger.Warn("plugin data retention failed", "error", err.Error())

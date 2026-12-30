@@ -2,29 +2,27 @@ package auth
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
-	"fmt"
-	"io"
+	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
-	authjwt "github.com/oekit/authx/jwt"
-	"github.com/oekit/authx/jwt/jwks"
+	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
+
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 )
 
-// oidc_provider.go OIDC RP 的最小平移实现：discovery 拉取 + JWKS 验签。
-//
-// 用 oekit/authx/jwt（RS256-only、强制 exp/iss/aud）+ authx/jwt/jwks
-// （JWKS 拉取/缓存/kid 轮换/未知 kid 限流刷新）替代直接依赖
-// coreos/go-oidc；换票仍由 golang.org/x/oauth2 完成。
+const (
+	oidcDiscoveryTimeout = 10 * time.Second
+	maxOIDCTokenSize     = 64 << 10
+)
 
-const oidcDiscoveryTimeout = 10 * time.Second
-
-// oidcHTTPClient 统一 discovery / token / JWKS / UserInfo 客户端：有界超时 +
-// 调优连接池（复用 TLS 连接减少每次登录/回调的握手开销，避免 IdP 卡死登录面）。
 var oidcHTTPClient = &http.Client{
 	Timeout: oidcDiscoveryTimeout,
 	Transport: &http.Transport{
@@ -38,175 +36,212 @@ var oidcHTTPClient = &http.Client{
 	},
 }
 
-// oidcDiscoveryDocument 是 OIDC discovery 文档中本服务实际消费的字段。
-type oidcDiscoveryDocument struct {
-	Issuer                string `json:"issuer"`
-	AuthorizationEndpoint string `json:"authorization_endpoint"`
-	TokenEndpoint         string `json:"token_endpoint"`
-	UserinfoEndpoint      string `json:"userinfo_endpoint"`
-	JWKSURI               string `json:"jwks_uri"`
-	EndSessionEndpoint    string `json:"end_session_endpoint"`
-
-	ResponseTypesSupported            []string `json:"response_types_supported"`
-	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
-	IDTokenSigningAlgValuesSupported  []string `json:"id_token_signing_alg_values_supported"`
-	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
+// 仅保留服务端 HTTPS 客户端。禁止把授权码、客户端凭据或访问令牌跟随重定向转发。
+func oidcClient(base *http.Client) *http.Client {
+	c := &http.Client{Timeout: oidcDiscoveryTimeout, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	if base != nil {
+		c.Transport = base.Transport
+		if base.Timeout > 0 && base.Timeout < c.Timeout {
+			c.Timeout = base.Timeout
+		}
+	}
+	return c
 }
 
-// validOIDCEndpoint 校验 discovery 返回的端点地址是绝对 http(s) URL（无凭据/片段）。
+// 多个白名单入口共用同一 issuer 和 JWKS，回调地址只绑定到本次登录。
+type oidcProvider struct {
+	issuer     string
+	client     *http.Client
+	provider   *oidc.Provider
+	verifier   *oidc.IDTokenVerifier
+	endpoint   oauth2.Endpoint
+	endSession string
+}
+
+type oidcMetadata struct {
+	JWKS          string   `json:"jwks_uri"`
+	EndSession    string   `json:"end_session_endpoint"`
+	ResponseTypes []string `json:"response_types_supported"`
+	PKCE          []string `json:"code_challenge_methods_supported"`
+	Algorithms    []string `json:"id_token_signing_alg_values_supported"`
+	Methods       []string `json:"token_endpoint_auth_methods_supported"`
+}
+
+// 服务端仅信任配置的 issuer 所在的 HTTPS 主机和端口。浏览器回调另按配置或白名单选择。
+func oidcEndpointHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || !validOIDCURL(u) || u.Scheme != "https" || strings.ContainsAny(raw, "?#") {
+		return ""
+	}
+	return u.Host
+}
+
 func validOIDCEndpoint(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	return err == nil && validOIDCURL(u)
+	return oidcEndpointHost(raw) != ""
 }
 
-// containsString 报告 list 是否含 want（逐字匹配，大小写敏感）。
-func containsString(list []string, want string) bool {
-	for _, v := range list {
-		if v == want {
-			return true
+func discoverOIDC(ctx context.Context, issuer, clientID string, client *http.Client) (*oidcProvider, error) {
+	issuerHost := oidcEndpointHost(issuer)
+	if issuerHost == "" {
+		return nil, errors.New("invalid OIDC issuer")
+	}
+	ctx, cancel := context.WithTimeout(oidc.ClientContext(ctx, client), oidcDiscoveryTimeout)
+	defer cancel()
+	p, err := oidc.NewProvider(ctx, issuer)
+	if err != nil {
+		return nil, errors.New("OIDC discovery failed")
+	}
+	var doc oidcMetadata
+	if err := p.Claims(&doc); err != nil || !slices.Contains(doc.ResponseTypes, "code") ||
+		!slices.Contains(doc.PKCE, "S256") || !slices.Contains(doc.Algorithms, "RS256") {
+		return nil, errors.New("incompatible OIDC provider metadata")
+	}
+	ep := p.Endpoint()
+	for _, raw := range []string{ep.AuthURL, ep.TokenURL, doc.JWKS, p.UserInfoEndpoint(), doc.EndSession} {
+		if !strings.EqualFold(issuerHost, oidcEndpointHost(raw)) {
+			return nil, errors.New("invalid OIDC endpoint")
 		}
 	}
-	return false
-}
-
-// oidcRPProvider 缓存 discovery 结果与 JWKS 验签器。
-type oidcRPProvider struct {
-	issuer    string
-	discovery oidcDiscoveryDocument
-	verifier  *jwks.JWKSVerifier
-}
-
-// oidcVerifiedClaims 是验签通过的 OIDC token 的规范化视图。
-type oidcVerifiedClaims struct {
-	Issuer    string
-	Subject   string
-	ExpiresAt time.Time
-	IssuedAt  time.Time
-	Header    map[string]any
-	Claims    map[string]any
-}
-
-// newOIDCProvider 拉取 issuer 的 discovery 文档并构造验签器；任何字段缺失/
-// issuer 不一致/网络失败都 fail-closed 返回 error（由调用方映射错误码）。
-func newOIDCProvider(ctx context.Context, issuerURL string) (*oidcRPProvider, error) {
-	issuer := strings.TrimRight(strings.TrimSpace(issuerURL), "/")
-	if issuer == "" {
-		return nil, fmt.Errorf("oidc discovery: issuer is empty")
-	}
-	wellKnown := issuer + "/.well-known/openid-configuration"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, wellKnown, nil)
-	if err != nil {
-		return nil, fmt.Errorf("oidc discovery request: %w", err)
-	}
-	resp, err := oidcHTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("oidc discovery fetch: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, fmt.Errorf("oidc discovery read: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("oidc discovery %s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	var doc oidcDiscoveryDocument
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, fmt.Errorf("oidc discovery decode: %w", err)
-	}
-	if doc.Issuer != issuer {
-		return nil, fmt.Errorf("oidc discovery issuer mismatch: configured %q, discovered %q", issuer, doc.Issuer)
-	}
-	for _, ep := range []struct{ name, value string }{
-		{"authorization_endpoint", doc.AuthorizationEndpoint},
-		{"token_endpoint", doc.TokenEndpoint},
-		{"userinfo_endpoint", doc.UserinfoEndpoint},
-		{"jwks_uri", doc.JWKSURI},
-	} {
-		if !validOIDCEndpoint(ep.value) {
-			return nil, fmt.Errorf("oidc discovery missing or invalid %s", ep.name)
-		}
-	}
-	if doc.EndSessionEndpoint != "" && !validOIDCEndpoint(doc.EndSessionEndpoint) {
-		return nil, fmt.Errorf("oidc discovery invalid end_session_endpoint")
-	}
-	// 严格 OIDC：只接受授权码 + PKCE S256 + RS256 id_token 的 IdP（zeus 对接标准 §2）。
-	if !containsString(doc.ResponseTypesSupported, "code") {
-		return nil, fmt.Errorf("oidc discovery does not advertise response_type=code")
-	}
-	if !containsString(doc.CodeChallengeMethodsSupported, "S256") {
-		return nil, fmt.Errorf("oidc discovery does not advertise PKCE S256")
-	}
-	if !containsString(doc.IDTokenSigningAlgValuesSupported, "RS256") {
-		return nil, fmt.Errorf("oidc discovery does not advertise RS256 id_token")
-	}
-	if len(doc.TokenEndpointAuthMethodsSupported) > 0 &&
-		!containsString(doc.TokenEndpointAuthMethodsSupported, "client_secret_basic") &&
-		!containsString(doc.TokenEndpointAuthMethodsSupported, "client_secret_post") {
-		return nil, fmt.Errorf("oidc discovery token endpoint does not support client_secret_basic/post")
-	}
-	verifier, err := jwks.NewJWKSVerifier(doc.JWKSURI, jwks.WithHTTPClient(oidcHTTPClient))
-	if err != nil {
-		return nil, fmt.Errorf("oidc jwks verifier: %w", err)
-	}
-	return &oidcRPProvider{issuer: issuer, discovery: doc, verifier: verifier}, nil
-}
-
-// Endpoint 返回 oauth2 换票/授权端点。
-func (p *oidcRPProvider) Endpoint() oauth2.Endpoint {
-	return oauth2.Endpoint{
-		AuthURL:  p.discovery.AuthorizationEndpoint,
-		TokenURL: p.discovery.TokenEndpoint,
-	}
-}
-
-// verifyToken 校验 RS256 签名、iss、aud、exp（零 leeway，保持原有严格语义），
-// 并把注册声明与业务 claim 合并为 map 供调用方读取 nonce/sid/email 等字段。
-func (p *oidcRPProvider) verifyToken(ctx context.Context, rawToken, clientID string) (*oidcVerifiedClaims, error) {
-	claims, err := authjwt.Parse(rawToken, nil,
-		authjwt.WithKeyIDResolver(p.verifier.ResolveKey),
-		authjwt.WithExpectedIssuer(p.issuer),
-		authjwt.WithAudience(clientID),
-		authjwt.WithLeeway(0),
-	)
-	if err != nil {
-		return nil, err
-	}
-	out := &oidcVerifiedClaims{
-		Issuer:  claims.Issuer,
-		Subject: claims.Subject,
-		Header:  claims.Header,
-		Claims:  make(map[string]any, len(claims.Extra)+8),
-	}
-	for k, v := range claims.Extra {
-		out.Claims[k] = v
-	}
-	if claims.ExpiresAt != nil {
-		out.ExpiresAt = claims.ExpiresAt.Time
-		out.Claims["exp"] = claims.ExpiresAt.Unix()
-	}
-	if claims.IssuedAt != nil {
-		out.IssuedAt = claims.IssuedAt.Time
-		out.Claims["iat"] = claims.IssuedAt.Unix()
-	}
-	if claims.NotBefore != nil {
-		out.Claims["nbf"] = claims.NotBefore.Unix()
-	}
-	if claims.ID != "" {
-		out.Claims["jti"] = claims.ID
-	}
-	if claims.Issuer != "" {
-		out.Claims["iss"] = claims.Issuer
-	}
-	if claims.Subject != "" {
-		out.Claims["sub"] = claims.Subject
-	}
-	switch len(claims.Audience) {
-	case 0:
-	case 1:
-		out.Claims["aud"] = claims.Audience[0]
+	// 明确选择一种客户端认证方式，避免自动探测时用同一授权码重试。
+	switch {
+	case doc.Methods == nil || slices.Contains(doc.Methods, "client_secret_basic"):
+		ep.AuthStyle = oauth2.AuthStyleInHeader
+	case slices.Contains(doc.Methods, "client_secret_post"):
+		ep.AuthStyle = oauth2.AuthStyleInParams
 	default:
-		out.Claims["aud"] = []string(claims.Audience)
+		return nil, errors.New("unsupported OIDC client authentication method")
 	}
-	return out, nil
+	verifier := p.Verifier(&oidc.Config{ClientID: clientID, SupportedSigningAlgs: []string{oidc.RS256}})
+	return &oidcProvider{issuer: issuer, client: client, provider: p, verifier: verifier, endpoint: ep, endSession: doc.EndSession}, nil
+}
+
+func (s *Service) oidcProviderFor(ctx context.Context) (*oidcProvider, error) {
+	s.oidcMu.Lock()
+	defer s.oidcMu.Unlock()
+	if s.provider != nil {
+		return s.provider, nil
+	}
+	p, err := discoverOIDC(ctx, s.oidc.IssuerURL, s.oidc.ClientID, oidcClient(s.oidcHTTP))
+	if err != nil {
+		return nil, oidcError(OIDCErrProviderUnavailable, apperrors.New(apperrors.CodeInternalError, err.Error()))
+	}
+	s.provider = p
+	return p, nil
+}
+
+func (s *Service) authorizationConfig(p *oidcProvider, redirect string) oauth2.Config {
+	return oauth2.Config{ClientID: s.oidc.ClientID, ClientSecret: s.oidc.ClientSecret,
+		Endpoint: p.endpoint, RedirectURL: redirect, Scopes: s.oidcScopes()}
+}
+
+// 签名、算法、issuer、aud 和 exp 由 go-oidc 校验。仅对已经验证的 JWT
+// 检查应用额外要求的 kid 和用途，避免把登录、登出和业务令牌混用。
+func validOIDCHeader(raw string, logout bool) bool {
+	header, _, ok := strings.Cut(raw, ".")
+	if !ok {
+		return false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(header)
+	var h struct {
+		KeyID string          `json:"kid"`
+		Type  json.RawMessage `json:"typ"`
+	}
+	if err != nil || json.Unmarshal(b, &h) != nil || strings.TrimSpace(h.KeyID) == "" {
+		return false
+	}
+	if !logout && h.Type == nil {
+		return true
+	}
+	var typ string
+	if json.Unmarshal(h.Type, &typ) != nil {
+		return false
+	}
+	if logout {
+		return typ == "logout+jwt"
+	}
+	return typ == "JWT"
+}
+
+type oidcIdentity struct {
+	idToken, issuer, subject, sid string
+	claims                        map[string]any
+}
+
+func invalidIdentity() error {
+	return oidcError(OIDCErrIDTokenInvalid, apperrors.Unauthorized("invalid OIDC identity"))
+}
+
+func (p *oidcProvider) exchange(ctx context.Context, cfg oauth2.Config, code string, rec oidcState) (*oidcIdentity, error) {
+	ctx = oidc.ClientContext(ctx, p.client)
+	t, err := cfg.Exchange(ctx, code, oauth2.VerifierOption(rec.Verifier))
+	if err != nil {
+		// OAuth 提供方的报错正文可能包含敏感数据，不透传到日志或浏览器。
+		if classifyOIDCExchangeError(err) == OIDCErrProviderUnavailable {
+			return nil, oidcError(OIDCErrProviderUnavailable, apperrors.New(apperrors.CodeInternalError, "OIDC provider unavailable"))
+		}
+		return nil, oidcError(OIDCErrExchangeFailed, apperrors.Unauthorized("OIDC exchange failed"))
+	}
+	raw, _ := t.Extra("id_token").(string)
+	if raw == "" || len(raw) > maxOIDCTokenSize || !strings.EqualFold(t.TokenType, "Bearer") ||
+		!t.Valid() || t.Expiry.IsZero() || time.Until(t.Expiry) > 24*time.Hour || strings.ContainsAny(t.AccessToken, " \r\n\t") {
+		return nil, invalidIdentity()
+	}
+	id, err := p.verifier.Verify(ctx, raw)
+	if err != nil || !validOIDCHeader(raw, false) || id.Issuer != p.issuer || len(id.Audience) != 1 || id.Subject == "" ||
+		strings.TrimSpace(id.Subject) != id.Subject || id.IssuedAt.IsZero() || id.IssuedAt.After(time.Now().Add(time.Minute)) ||
+		!id.IssuedAt.Before(id.Expiry) || subtle.ConstantTimeCompare([]byte(id.Nonce), []byte(rec.Nonce)) != 1 {
+		return nil, invalidIdentity()
+	}
+	if id.AccessTokenHash != "" && id.VerifyAccessToken(t.AccessToken) != nil {
+		return nil, invalidIdentity()
+	}
+	var claims map[string]any
+	if id.Claims(&claims) != nil {
+		return nil, invalidIdentity()
+	}
+	// 退出事件与业务令牌不能用来建立登录会话。
+	_, event := claims["events"]
+	_, tokenType := claims["token_type"]
+	if azp, ok := claims["azp"]; event || tokenType || (ok && azp != cfg.ClientID) {
+		return nil, invalidIdentity()
+	}
+	sid, _ := claims["sid"].(string)
+	if strings.TrimSpace(sid) == "" || sid != strings.TrimSpace(sid) {
+		return nil, invalidIdentity()
+	}
+	info, err := p.provider.UserInfo(ctx, oauth2.StaticTokenSource(t))
+	if err != nil {
+		return nil, oidcError(OIDCErrProviderUnavailable, apperrors.New(apperrors.CodeInternalError, "OIDC userinfo unavailable"))
+	}
+	if info.Subject != id.Subject {
+		return nil, invalidIdentity()
+	}
+	return &oidcIdentity{idToken: raw, issuer: id.Issuer, subject: id.Subject, sid: sid, claims: claims}, nil
+}
+
+const logoutWindow = 5 * time.Minute
+
+// 只接受带 sid 的会话级通知。跨副本去重和原子吊销由现有数据库事务完成。
+func (p *oidcProvider) verifyLogout(ctx context.Context, raw string) (*oidc.LogoutToken, error) {
+	if len(raw) > maxOIDCTokenSize {
+		return nil, apperrors.Unauthorized("invalid OIDC logout token")
+	}
+	ev, err := p.verifier.VerifyLogout(oidc.ClientContext(ctx, p.client), raw)
+	now := time.Now()
+	if err != nil || !validOIDCHeader(raw, true) || len(ev.Audience) != 1 ||
+		strings.TrimSpace(ev.SessionID) == "" || strings.TrimSpace(ev.SessionID) != ev.SessionID ||
+		ev.Issuer != p.issuer || strings.TrimSpace(ev.TokenID) == "" || ev.IssuedAt.Before(now.Add(-logoutWindow)) ||
+		ev.IssuedAt.After(now.Add(time.Minute)) || !ev.IssuedAt.Before(ev.Expiry) || ev.Expiry.Sub(ev.IssuedAt) > logoutWindow {
+		return nil, apperrors.Unauthorized("invalid OIDC logout token")
+	}
+	var claims struct {
+		Events map[string]json.RawMessage `json:"events"`
+	}
+	var event map[string]json.RawMessage
+	if ev.Claims(&claims) != nil || json.Unmarshal(claims.Events[backChannelLogoutEvent], &event) != nil || event == nil {
+		return nil, apperrors.Unauthorized("invalid OIDC logout event")
+	}
+	return ev, nil
 }

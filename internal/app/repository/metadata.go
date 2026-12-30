@@ -59,7 +59,7 @@ func buildRPMRevision(repo *model.Repository, pkgs []*model.RepositoryPackage, d
 		`<metadata xmlns="http://linux.duke.edu/metadata/common" xmlns:rpm="http://linux.duke.edu/metadata/rpm" packages="%d">`+"\n",
 		len(pkgs)))
 	for _, pkg := range pkgs {
-		element, err := readPackageMetadata(pkg)
+		element, err := readPackageMetadata(pkg, model.PackageFormatRPM)
 		if err != nil {
 			return nil, err
 		}
@@ -170,7 +170,7 @@ func buildDEBRevision(repo *model.Repository, pkgs []*model.RepositoryPackage, d
 		for _, component := range components {
 			var packages bytes.Buffer
 			for _, pkg := range componentGroups[component] {
-				paragraph, err := readPackageMetadata(pkg)
+				paragraph, err := readPackageMetadata(pkg, model.PackageFormatDEB)
 				if err != nil {
 					return nil, err
 				}
@@ -297,7 +297,7 @@ func writeSigningKeys(dir string, signer *Signer, publicName string) ([]revision
 	return files, nil
 }
 
-func readPackageMetadata(pkg *model.RepositoryPackage) ([]byte, error) {
+func readPackageMetadata(pkg *model.RepositoryPackage, format string) ([]byte, error) {
 	if strings.TrimSpace(pkg.MetadataPath) == "" {
 		return nil, fmt.Errorf("package %s-%s has no preserved metadata; re-sync the repository", pkg.Name, pkg.Version)
 	}
@@ -308,7 +308,26 @@ func readPackageMetadata(pkg *model.RepositoryPackage) ([]byte, error) {
 	if len(data) > maxPackageMetadataBytes {
 		return nil, fmt.Errorf("metadata of %s exceeds %d bytes", pkg.Name, maxPackageMetadataBytes)
 	}
-	return data, nil
+	if pkg.Origin != "upload" {
+		return data, nil
+	}
+	// Older upload metadata used uploads/... instead of packages/uploads/...
+	// Rebuild the reference from the same key LinkPayloads uses, in memory,
+	// before generating checksums and signatures. Never edit an old revision.
+	location, err := cleanRelativePath(pkg.Location)
+	if err != nil || strings.ContainsAny(pkg.Location, "\r\n") {
+		return nil, fmt.Errorf("invalid upload location for %s", pkg.Name)
+	}
+	href := "packages/" + location
+	switch format {
+	case model.PackageFormatRPM:
+		return rewriteLocationHref(data, href)
+	case model.PackageFormatDEB:
+		text, err := rewriteDebFilename(string(data), href)
+		return []byte(text), err
+	default:
+		return nil, fmt.Errorf("unsupported upload format %q", format)
+	}
 }
 
 // VerifyPayloads 确认索引中的包体与元数据都在镜像目录内。

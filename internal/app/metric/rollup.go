@@ -107,6 +107,19 @@ func (s *Service) RunRollup(ctx context.Context, logger interface {
 	}
 }
 
+// rollupWindow is the lifetime of the output layer, not the raw sample TTL.
+// An upgraded database may already contain weeks of still usable raw history.
+func rollupWindow(step int) int64 {
+	hours := 720
+	if conf.GlobalConfig != nil && conf.GlobalConfig.Metric.RetentionHours > 0 {
+		hours = conf.GlobalConfig.Metric.RetentionHours
+	}
+	if step == 300 {
+		hours = rollup5mRetentionHours
+	}
+	return int64(hours) * 3600
+}
+
 // rollupOnce 把游标推进到最近一个已完整封口的桶（单轮最多回放 max 桶数）。
 func (s *Service) rollupOnce(ctx context.Context, step int) error {
 	return s.rollupAt(ctx, step, time.Now().UTC().Unix())
@@ -124,13 +137,21 @@ func (s *Service) rollupAt(ctx context.Context, step int, now int64) error {
 	if state != nil && state.LastBucket > 0 {
 		last = state.LastBucket
 	} else {
-		// 首轮：从原始保留窗口的起点开始回放（历史原始数据在保留期内仍可查，
-		// 汇总随后分轮补齐；单轮有桶数上限，不阻塞巡检也不做超长事务）。
-		backTo := rawRetentionSeconds()
-		if backTo <= 0 {
-			backTo = 48 * 3600
+		// A first pass must also see older raw rows already present on upgrade.
+		// Skip empty leading hours but retain the normal initial lookback.
+		horizon := rollupWindow(step)
+		earliest, err := s.metrics.FirstSampleSince(ctx, time.Unix(now-horizon, 0).UTC())
+		if err != nil {
+			return err
 		}
-		first := now - backTo
+		lookback := rawRetentionSeconds()
+		if lookback == 0 {
+			lookback = 48 * 3600
+		}
+		first := now - min(lookback, horizon)
+		if !earliest.IsZero() {
+			first = min(first, earliest.Unix())
+		}
 		last = first/int64(step)*int64(step) - int64(step)
 	}
 	// seal 是右开边界。当前尚未结束或处于宽限期的桶留到下轮，避免提前推进游标。

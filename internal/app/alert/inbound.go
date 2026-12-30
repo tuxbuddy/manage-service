@@ -191,7 +191,7 @@ func (s *Service) ingestOne(ctx context.Context, in InboundAlert) (IngestResult,
 		Summary: summary, DetailJSON: detail,
 		FiredAt: firedAt, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := s.rules.CreateInstance(ctx, row); err != nil {
+	if err := s.openDuty(ctx, row, agent, nil); err != nil {
 		return result, fmt.Errorf("create external alert: %w", err)
 	}
 	result.Action = "created"

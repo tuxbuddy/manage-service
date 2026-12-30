@@ -206,6 +206,12 @@ func RequireAgentAuth(svc *agentapp.Service, sharedToken string, onetimeOnly boo
 					}
 					c.Next(ctx)
 					return
+				} else if apperrors.GetErrorCode(err) == apperrors.CodeDBError {
+					// 凭据存储不可用时仍拒绝接入。避免节点把暂时故障当作令牌失效。
+					resp.Fail(ctx, c, apperrors.Wrap(apperrors.CodeServiceUnavailable,
+						"agent authentication temporarily unavailable", err))
+					c.Abort()
+					return
 				}
 			}
 		}

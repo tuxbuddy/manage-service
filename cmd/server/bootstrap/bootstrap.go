@@ -31,6 +31,7 @@ import (
 	ekitmetrics "github.com/oekit/metrics"
 	mw "github.com/oekit/middleware"
 	"github.com/oekit/tracing"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	async "github.com/oekit/concurrency/async"
 	agentapp "github.com/tuxbuddy/manage-service/internal/app/agent"
@@ -478,7 +479,15 @@ func initDataLayer(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
 		logger.Error("get sql.DB failed", logx.ErrKey, err)
 		return nil, svcDeps{}, err
 	}
+	// 固定逻辑标签，避免向 /metrics 输出数据库名、SQLite 路径或连接串。
+	registry := ekitmetrics.Registry
+	poolStats := collectors.NewDBStatsCollector(sqlDB, "manage")
+	if err := registry.Register(poolStats); err != nil {
+		_ = sqlDB.Close()
+		return nil, svcDeps{}, fmt.Errorf("register database pool metrics: %w", err)
+	}
 	app.AddResourceTimeout("database", 5*time.Second, func(ctx context.Context) error {
+		registry.Unregister(poolStats)
 		return sqlDB.Close()
 	})
 	return sqlDB, svcDeps{auth: authSvc, agent: agentSvc, command: commandSvc}, nil
@@ -523,14 +532,26 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	async.GoSafeLabeled("diagnosis-reaper", func() {
 		parityhttp.DiagnosisReaper(app.Context())
 	})
+	// HTTP 处置与后台评估分别拥有通知队列。前者随应用退出，后者随
+	// 每轮领导租约退出，禁止旧任期的异步任务继续向外发送。
+	if services := appservices.Get(); services != nil && services.Alert != nil {
+		notifyCtx, stop := context.WithCancel(app.Context())
+		wait := services.Alert.StartNotificationWorkers(notifyCtx)
+		app.AddResourceTimeout("alert-notifications", 5*time.Second, func(context.Context) error {
+			stop()
+			wait()
+			return nil
+		})
+	}
 	// 告警评估引擎（issue #10）：周期评估规则（去重/冷却防风暴）、L1→L2
 	// 联动任务的完成回写与终态告警保留期清理。
 	// issue #22：评估会产生告警实例与自动诊断任务（创建副作用）⇒ 领导门，
 	// 非 leader 副本跳过；coordination.enabled=false 时回退全副本执行。
 	async.GoSafeLabeled("alert-evaluator", func() {
+		beat := alertLeaseInterval(cfg)
 		coord.Supervise(app.Context(),
-			coord.New("alert-evaluator", coord.LeaderTTL(alertEvalInterval(cfg))),
-			alertEvalInterval(cfg),
+			coord.New("alert-evaluator", coord.LeaderTTL(beat)),
+			beat,
 			func(ctx context.Context) { alertapp.NewService().RunEvaluator(ctx, logger) })
 	})
 	// CVE 定时扫描（TuxBuddy#32 分期 1）：vuln.scan_enabled 且 interval>0
@@ -608,8 +629,19 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	}
 }
 
-// alertEvalInterval 告警评估周期（与 alert.evalInterval 同口径：缺省 60s，
-// 收敛到 [10s, 1h]）——供领导门推导租约时长与重试间隔。
+// On shared databases, renew early enough to hand over within a normal
+// evaluation interval. Supervise renews independently of the scan loop.
+// SQLite is the single-instance deployment. Avoid extra lease writes there.
+func alertLeaseInterval(cfg *conf.Config) time.Duration {
+	period := alertEvalInterval(cfg)
+	switch strings.ToLower(strings.TrimSpace(cfg.Database.Driver)) {
+	case "mysql", "postgres", "postgresql":
+		return min(5*time.Second, period/5)
+	}
+	return period
+}
+
+// alertEvalInterval uses the same bounds as the evaluator.
 func alertEvalInterval(cfg *conf.Config) time.Duration {
 	sec := cfg.Alert.EvalIntervalSec
 	if sec <= 0 {
