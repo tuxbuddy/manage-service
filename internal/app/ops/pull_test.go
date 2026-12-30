@@ -67,7 +67,14 @@ func TestOpsPullSingleLookupWhenIdle(t *testing.T) {
 	}
 	pollTarget(t, g, other.ID, model.OpsTargetPending)
 	var statements []string
+	var builtOnly int
 	if err := g.Callback().Query().After("gorm:query").Register("test:ops_pull_queries", func(q *gorm.DB) {
+		// GORM also invokes Query while building a nested SELECT. DryRun
+		// statements never reach the database driver.
+		if q.DryRun {
+			builtOnly++
+			return
+		}
 		statements = append(statements, q.Statement.SQL.String())
 	}); err != nil {
 		t.Fatal(err)
@@ -81,6 +88,7 @@ func TestOpsPullSingleLookupWhenIdle(t *testing.T) {
 			t.Fatalf("wire result %s err=%v", payload, err)
 		}
 	}
+	t.Logf("Dry-run subqueries built = %d", builtOnly)
 	t.Logf("SQL reads per 4 idle polls = %d", len(statements))
 	if len(statements) != 4 {
 		t.Fatalf("idle polls issued %d reads, want 4", len(statements))
