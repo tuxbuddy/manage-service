@@ -2275,6 +2275,12 @@
           "ingest": {
             "$ref": "#/components/schemas/internal.pkg.ingestguard.Status"
           },
+          "ops_pull": {
+            "$ref": "#/components/schemas/internal.pkg.ingestguard.OpsPullStatus"
+          },
+          "rollup_worker": {
+            "$ref": "#/components/schemas/internal.app.metric.RollupWorkerStatus"
+          },
           "sqlite_writes": {
             "$ref": "#/components/schemas/internal.repo.db.dao.SQLiteWriteStatus"
           },
@@ -3924,6 +3930,70 @@
           "purged",
           "held_back",
           "failed"
+        ],
+        "type": "object"
+      },
+      "internal.app.metric.RollupAttempt": {
+        "properties": {
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "failed_stages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ended_at",
+          "duration_ms",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "internal.app.metric.RollupWorkerStatus": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "completed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "interrupted_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last": {
+            "$ref": "#/components/schemas/internal.app.metric.RollupAttempt"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode",
+          "active",
+          "running",
+          "completed_total",
+          "failed_total",
+          "interrupted_total"
         ],
         "type": "object"
       },
@@ -6938,6 +7008,33 @@
           "open_total",
           "scan_enabled",
           "remediation_enabled"
+        ],
+        "type": "object"
+      },
+      "internal.pkg.ingestguard.OpsPullStatus": {
+        "properties": {
+          "no_pending_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pending_empty_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "targets_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "with_tasks_total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "no_pending_total",
+          "pending_empty_total",
+          "with_tasks_total",
+          "targets_total"
         ],
         "type": "object"
       },
