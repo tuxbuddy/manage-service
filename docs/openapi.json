@@ -2275,6 +2275,9 @@
           "ingest": {
             "$ref": "#/components/schemas/internal.pkg.ingestguard.Status"
           },
+          "rollup_worker": {
+            "$ref": "#/components/schemas/internal.app.metric.RollupWorkerStatus"
+          },
           "sqlite_writes": {
             "$ref": "#/components/schemas/internal.repo.db.dao.SQLiteWriteStatus"
           },
@@ -3924,6 +3927,70 @@
           "purged",
           "held_back",
           "failed"
+        ],
+        "type": "object"
+      },
+      "internal.app.metric.RollupAttempt": {
+        "properties": {
+          "duration_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "failed_stages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ended_at",
+          "duration_ms",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "internal.app.metric.RollupWorkerStatus": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "completed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "interrupted_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last": {
+            "$ref": "#/components/schemas/internal.app.metric.RollupAttempt"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode",
+          "active",
+          "running",
+          "completed_total",
+          "failed_total",
+          "interrupted_total"
         ],
         "type": "object"
       },
