@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -78,6 +79,18 @@ func (r *AgentRepository) UpdateRegistration(ctx context.Context, id uint64, fie
 	return r.db.WithContext(ctx).Model(&model.Agent{}).Where("id = ?", id).Updates(fields).Error
 }
 
+// HeartbeatWrite distinguishes a skipped statement from a changed row.
+// Stored is populated only by a database supporting UPDATE ... RETURNING.
+type HeartbeatWrite struct {
+	Applied bool
+	Stored  *model.Agent
+}
+
+// ReturnsHeartbeat reports whether the write can supply the response itself.
+func (r *AgentRepository) ReturnsHeartbeat() bool {
+	return r.db.Name() == "postgres"
+}
+
 // Touch 刷新最后心跳时间、agent 版本、终端能力开关与最近一次心跳的运行时
 // 观测块快照。persistenceJSON / edgeJSON 为原样 JSON 文本：空串即清空该块
 // （最新快照里没有它），非空即整体覆盖。terminalEnabled 三态：nil = 本次
@@ -86,7 +99,7 @@ func (r *AgentRepository) UpdateRegistration(ctx context.Context, id uint64, fie
 // 仅写入仍然允许接入的节点。调用方须区分写入成功和没有匹配行。
 func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time,
 	agentVersion, persistenceJSON, edgeJSON string, terminalEnabled *bool,
-) (bool, error) {
+) (HeartbeatWrite, error) {
 	fields := map[string]any{
 		"last_seen_at":           seenAt,
 		"persistence_stats_json": persistenceJSON,
@@ -100,9 +113,32 @@ func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time
 	}
 	// The observed time and all of its associated fields advance together.
 	// A delayed writer from a previous request or replica must not undo it.
-	res := r.db.WithContext(ctx).Model(&model.Agent{}).
-		Where("id = ? AND status = ? AND last_seen_at <= ?", id, model.AgentStatusAllowed, seenAt).Updates(fields)
-	return res.RowsAffected == 1 && res.Error == nil, res.Error
+	var row model.Agent
+	q := r.db.WithContext(ctx).Model(&row).
+		Where("id = ? AND status = ? AND last_seen_at <= ?", id, model.AgentStatusAllowed, seenAt)
+	if r.ReturnsHeartbeat() {
+		// Same projection as GetForHeartbeat. Read back the actual stored
+		// values (including server timestamps and BEFORE trigger changes).
+		if err := q.Statement.Parse(&row); err != nil {
+			return HeartbeatWrite{}, err
+		}
+		cols := make([]clause.Column, 0, len(q.Statement.Schema.DBNames))
+		for _, name := range q.Statement.Schema.DBNames {
+			if name != "description" {
+				cols = append(cols, clause.Column{Name: name})
+			}
+		}
+		q = q.Clauses(clause.Returning{Columns: cols})
+	}
+	res := q.Updates(fields)
+	if res.Error != nil || res.RowsAffected != 1 {
+		return HeartbeatWrite{}, res.Error
+	}
+	result := HeartbeatWrite{Applied: true}
+	if r.ReturnsHeartbeat() {
+		result.Stored = &row
+	}
+	return result, nil
 }
 
 // SameHeartbeatTick allows MySQL's zero changed-row result when the database

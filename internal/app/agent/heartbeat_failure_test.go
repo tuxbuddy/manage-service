@@ -69,11 +69,11 @@ func TestHeartbeatDelayedWriteCannotRewindAgent(t *testing.T) {
 	late := time.Now().UTC()
 	newest := late.Add(time.Minute)
 	yes, no := true, false
-	if applied, err := svc.repo.Touch(ctx, id, newest, "latest", "fresh", "edge", &yes); err != nil || !applied {
-		t.Fatalf("newest heartbeat applied=%t err=%v", applied, err)
+	if result, err := svc.repo.Touch(ctx, id, newest, "latest", "fresh", "edge", &yes); err != nil || !result.Applied {
+		t.Fatalf("newest heartbeat applied=%t err=%v", result.Applied, err)
 	}
-	if applied, err := svc.repo.Touch(ctx, id, late, "stale", "old", "late", &no); err != nil || applied {
-		t.Fatalf("stale heartbeat applied=%t err=%v", applied, err)
+	if result, err := svc.repo.Touch(ctx, id, late, "stale", "old", "late", &no); err != nil || result.Applied {
+		t.Fatalf("stale heartbeat applied=%t err=%v", result.Applied, err)
 	}
 	var actual model.Agent
 	if err = db.GetDB().First(&actual, id).Error; err != nil {

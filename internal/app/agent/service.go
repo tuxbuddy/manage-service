@@ -36,6 +36,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/pkg/ids"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
+	"github.com/tuxbuddy/manage-service/internal/repo/redis"
 )
 
 const (
@@ -455,59 +456,79 @@ func tokenID(row *model.AgentRegisterToken) uint64 {
 // 终端能力开关（terminalEnabled：nil = 本次心跳未上报，保留旧值，issue #96）。
 // 每次心跳整体覆盖观测块。与已提交快照不同或明确变更终端开关时立即写库，
 // 包括旧版本不再上报某个块的情况。只有重复快照能沿用心跳写入节流窗口。
-// 复用已加载的行构造响应，避免写入后再读。
+// PostgreSQL 单机模式下首次必写，直接用 UPDATE RETURNING 返回已确认的数据。
 func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion string,
 	blocks *HeartbeatBlocks, terminalEnabled *bool,
 ) (*View, error) {
 	// Record receipt before waiting for a database connection.
 	now := time.Now().UTC()
-	current, err := s.heartbeatAgent(ctx, agentID)
-	if err != nil {
-		return nil, err
-	}
-	// Another replica may already have committed a later receipt, even on
-	// the identical-snapshot path where there is no conditional UPDATE.
-	if current.LastSeenAt.After(now) {
-		return s.toView(current), nil
-	}
 	version := strings.TrimSpace(agentVersion)
 	var persistenceJSON, edgeJSON string
 	if blocks != nil {
 		persistenceJSON = string(blocks.PersistenceStats)
 		edgeJSON = string(blocks.Edge)
 	}
-	// Only a recent persisted observation can justify throttling writes.
-	// A stale database row takes precedence over any surviving cache entry.
 	persistTTL := s.offlineThreshold / 2
-	changed := current.PersistenceStatsJSON != persistenceJSON || current.EdgeStatusJSON != edgeJSON ||
-		(terminalEnabled != nil && (current.TerminalEnabled == nil || *terminalEnabled != *current.TerminalEnabled))
-	if changed || now.Sub(current.LastSeenAt) >= persistTTL || !heartbeatAlreadyPersisted(ctx, agentID) {
-		applied, err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON, terminalEnabled)
+	// Without a local marker there is no valid reason to skip the write.
+	// Leave the shared Redis path lazy when snapshots have changed.
+	localReturning := s.repo.ReturnsHeartbeat() && redis.GetClient() == nil
+	marked := localReturning && heartbeatAlreadyPersisted(ctx, agentID)
+	var current *model.Agent
+	if !localReturning || marked {
+		var err error
+		current, err = s.heartbeatAgent(ctx, agentID)
 		if err != nil {
-			return nil, wrapDBError(err)
+			return nil, err
 		}
-		if !applied {
-			// An update that matched no rows did not persist this request.
-			// Re-check membership and report only a stored observation.
-			stored, err := s.heartbeatAgent(ctx, agentID)
-			if err != nil {
-				return nil, err
-			}
-			if stored.LastSeenAt.After(now) {
-				return s.toView(stored), nil
-			}
-			if s.repo.SameHeartbeatTick(stored.LastSeenAt, now) &&
-				stored.PersistenceStatsJSON == persistenceJSON && stored.EdgeStatusJSON == edgeJSON &&
-				(version == "" || stored.AgentVersion == version) &&
-				(terminalEnabled == nil || (stored.TerminalEnabled != nil && *stored.TerminalEnabled == *terminalEnabled)) {
-				// MySQL may report zero affected rows for identical millisecond values.
-				// Do not create or extend the marker for this request.
-				return s.toView(stored), nil
-			}
-			return nil, wrapDBError(errors.New("heartbeat update was not applied"))
+		if current.LastSeenAt.After(now) {
+			return s.toView(current), nil
+		}
+		// A stale row takes precedence over any surviving throttle marker.
+		unchanged := matchingHeartbeat(current, persistenceJSON, edgeJSON, terminalEnabled)
+		if unchanged && now.Sub(current.LastSeenAt) < persistTTL && (marked || heartbeatAlreadyPersisted(ctx, agentID)) {
+			return s.heartbeatReply(current, now, version, persistenceJSON, edgeJSON, terminalEnabled), nil
+		}
+	}
+	write, err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON, terminalEnabled)
+	if err != nil {
+		return nil, wrapDBError(err)
+	}
+	if !write.Applied {
+		// Re-check membership and return only an observation already in
+		// storage. Do not create or extend the throttle marker in this case.
+		stored, err := s.heartbeatAgent(ctx, agentID)
+		if err != nil {
+			return nil, err
+		}
+		if stored.LastSeenAt.After(now) {
+			return s.toView(stored), nil
+		}
+		if s.repo.SameHeartbeatTick(stored.LastSeenAt, now) && (version == "" || stored.AgentVersion == version) &&
+			matchingHeartbeat(stored, persistenceJSON, edgeJSON, terminalEnabled) {
+			return s.toView(stored), nil
+		}
+		return nil, wrapDBError(errors.New("heartbeat update was not applied"))
+	}
+	if write.Stored != nil {
+		if write.Stored.ID != agentID || write.Stored.Status != model.AgentStatusAllowed {
+			return nil, wrapDBError(errors.New("invalid stored heartbeat identity"))
 		}
 		rememberHeartbeat(ctx, agentID, time.Until(now.Add(persistTTL)))
+		return s.toView(write.Stored), nil
 	}
+	if current == nil {
+		return nil, wrapDBError(errors.New("missing heartbeat response"))
+	}
+	rememberHeartbeat(ctx, agentID, time.Until(now.Add(persistTTL)))
+	return s.heartbeatReply(current, now, version, persistenceJSON, edgeJSON, terminalEnabled), nil
+}
+
+func matchingHeartbeat(row *model.Agent, persistenceJSON, edgeJSON string, terminalEnabled *bool) bool {
+	return row.PersistenceStatsJSON == persistenceJSON && row.EdgeStatusJSON == edgeJSON &&
+		(terminalEnabled == nil || (row.TerminalEnabled != nil && *row.TerminalEnabled == *terminalEnabled))
+}
+
+func (s *Service) heartbeatReply(current *model.Agent, now time.Time, version, persistenceJSON, edgeJSON string, terminalEnabled *bool) *View {
 	if version != "" {
 		current.AgentVersion = version
 	}
@@ -517,7 +538,7 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 	current.LastSeenAt = now
 	current.PersistenceStatsJSON = persistenceJSON
 	current.EdgeStatusJSON = edgeJSON
-	return s.toView(current), nil
+	return s.toView(current)
 }
 
 func (s *Service) heartbeatAgent(ctx context.Context, agentID uint64) (*model.Agent, error) {

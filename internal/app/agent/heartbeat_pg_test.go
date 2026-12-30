@@ -66,7 +66,7 @@ func testHeartbeatPG(t *testing.T, g *gorm.DB) {
 	BEGIN
 		IF NEW.agent_version='ignore' THEN RETURN NULL; END IF;
 		IF NEW.agent_version='fail' THEN RAISE EXCEPTION 'forced rollback'; END IF;
-		IF NEW.agent_version='written' THEN NEW.edge_status_json='{"stored":1}'; END IF;
+		IF NEW.agent_version='written' AND OLD.agent_version IS DISTINCT FROM NEW.agent_version THEN NEW.edge_status_json='{"stored":1}'; END IF;
 		RETURN NEW;
 	END; $$`)
 	exec("CREATE TRIGGER check_write BEFORE UPDATE OF last_seen_at ON agents FOR EACH ROW EXECUTE FUNCTION pg_temp.store_hb()")
@@ -133,5 +133,10 @@ func testHeartbeatPG(t *testing.T, g *gorm.DB) {
 	replaced, err := svc.Heartbeat(ctx, 51, "", nil, &no)
 	if err != nil || replaced.AgentVersion != "written" || len(replaced.Edge) > 0 || len(replaced.PersistenceStats) > 0 {
 		t.Error("replacement must retain missing version only", err)
+	}
+	actual, err = svc.repo.GetByID(ctx, 51)
+	if err != nil || actual.TerminalEnabled == nil || *actual.TerminalEnabled ||
+		actual.PersistenceStatsJSON != "" || actual.EdgeStatusJSON != "" || actual.AgentVersion != "written" {
+		t.Error("replacement did not clear blocks or persist explicit false", err)
 	}
 }

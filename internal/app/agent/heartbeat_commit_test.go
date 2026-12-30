@@ -108,9 +108,9 @@ func TestHeartbeatConditionalWriteRejectsBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := true
-	applied, err := svc.repo.Touch(ctx, reg.ID, time.Now().UTC(), "wrong", "[]", "{}", &b)
-	if err != nil || applied {
-		t.Errorf("write to blocked agent was accepted=%t err=%v", applied, err)
+	result, err := svc.repo.Touch(ctx, reg.ID, time.Now().UTC(), "wrong", "[]", "{}", &b)
+	if err != nil || result.Applied {
+		t.Errorf("write to blocked agent was accepted=%t err=%v", result.Applied, err)
 	}
 	row, err := svc.repo.GetByID(ctx, reg.ID)
 	if err != nil || row.Status != model.AgentStatusBlocked || row.AgentVersion == "wrong" ||
