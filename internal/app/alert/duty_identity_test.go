@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	authsvc "github.com/tuxbuddy/manage-service/internal/app/auth"
+	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/ingestguard"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -12,6 +13,9 @@ import (
 
 func TestDutyAccountScopeAndHumanMembershipAreIndependent(t *testing.T) {
 	s, _, _, _, p, n, _ := setup(t)
+	// setup installs an isolated config for the duration of this test. Match
+	// its storage setting to the actual in-memory database used below.
+	conf.GlobalConfig.Database.Driver = "sqlite"
 	member := dutyUser(t, p.ID, "shift-member")
 	a := dutyAlert(t, s, n, "disk_util")
 	denied := func(t *testing.T, err error) {
@@ -59,7 +63,7 @@ func TestDutyAccountScopeAndHumanMembershipAreIndependent(t *testing.T) {
 		noDutyError(t, err)
 		if view.AuditWrites == nil || view.OpsPull == nil || view.EventWatch == nil ||
 			view.Rollup == nil || view.Histograms == nil || view.HostReplay == nil || view.SQLiteWrites == nil {
-			t.Fatal("missing administrator counters")
+			t.Fatalf("missing administrator counters for %q", view.Store.Storage)
 		}
 		// Memory admission exists only when a cgroup limit was detected.
 		// SQLite has no per-lane external connection pool.
