@@ -1,0 +1,13 @@
+redis_version:7.4.12
+total_commands_processed:1135672
+rejected_connections:0
+evicted_keys:0
+cmdstat_ping:calls=819,usec=435,usec_per_call=0.53,rejected_calls=0,failed_calls=0
+cmdstat_get:calls=372679,usec=710751,usec_per_call=1.91,rejected_calls=0,failed_calls=0
+cmdstat_expire:calls=1,usec=7,usec_per_call=7.00,rejected_calls=0,failed_calls=0
+cmdstat_set:calls=48779,usec=185011,usec_per_call=3.79,rejected_calls=0,failed_calls=0
+cmdstat_del:calls=2000,usec=945,usec_per_call=0.47,rejected_calls=0,failed_calls=0
+cmdstat_hello:calls=20,usec=44,usec_per_call=2.20,rejected_calls=0,failed_calls=0
+cmdstat_client|setinfo:calls=40,usec=14,usec_per_call=0.35,rejected_calls=0,failed_calls=0
+cmdstat_exists:calls=711333,usec=199337,usec_per_call=0.28,rejected_calls=0,failed_calls=0
+cmdstat_sadd:calls=1,usec=20,usec_per_call=20.00,rejected_calls=0,failed_calls=0

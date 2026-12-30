@@ -20,10 +20,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"math/rand"
+	"net"
 	"net/http"
 	"os"
 	"sort"
@@ -38,7 +41,7 @@ import (
 // 分档顺序（报告表格按此排列）：接入面 / 任务下发 / 查询面 / 资产面。
 var classOrder = []string{
 	"ingest/heartbeat", "ingest/metrics", "ingest/telemetry",
-	"dispatch/pull", "dispatch/create",
+	"dispatch/pull", "dispatch/create", "dispatch/result", "terminal/idle",
 	"query/instances", "query/overview",
 	"asset/inventory", "asset/packages",
 }
@@ -64,13 +67,15 @@ type api struct {
 	client     *http.Client
 	token      string
 	agentToken string
+	requestID  string
 }
 
 func newAPI(base string) *api {
 	return &api{
 		base: strings.TrimRight(base, "/"),
 		client: &http.Client{
-			Timeout: 15 * time.Second,
+			Timeout:       15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
 				MaxIdleConns:        2048,
 				MaxIdleConnsPerHost: 1024,
@@ -118,6 +123,9 @@ func (a *api) callAuth(mode authMode, regToken, method, path string, body any, o
 	} else {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if a.requestID != "" {
+		req.Header.Set("X-Request-Id", a.requestID)
+	}
 	switch mode {
 	case authAgent:
 		req.Header.Set("X-Agent-Token", a.agentToken)
@@ -138,14 +146,14 @@ func (a *api) callAuth(mode authMode, regToken, method, path string, body any, o
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("status %d: %s", resp.StatusCode, truncate(string(raw), 200))
+		return httpStatus(resp.StatusCode)
 	}
 	var env envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return fmt.Errorf("decode envelope: %w", err)
 	}
 	if env.Code != 0 {
-		return fmt.Errorf("code %d: %s", env.Code, env.Message)
+		return fmt.Errorf("business code %d", env.Code)
 	}
 	if out != nil && len(env.Data) > 0 {
 		if err := json.Unmarshal(env.Data, out); err != nil {
@@ -155,20 +163,20 @@ func (a *api) callAuth(mode authMode, regToken, method, path string, body any, o
 	return nil
 }
 
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
-}
+type httpStatus int
+
+func (s httpStatus) Error() string { return fmt.Sprintf("HTTP %d", s) }
 
 // classStats 单档延迟统计。
 type classStats struct {
 	requests atomic.Int64
 	errors   atomic.Int64
+	timeouts atomic.Int64
+	limited  atomic.Int64
 	mu       sync.Mutex
 	lat      []time.Duration
 	buckets  map[int][]time.Duration
+	failed   map[int]int64
 	lastErr  atomic.Value // string
 }
 
@@ -199,8 +207,8 @@ func (r *recorder) get(name string) *classStats {
 	return c
 }
 
-// measure 计时执行 fn 并按档记录（fn 返回 error 计入 errors，延迟照记）。
-func (r *recorder) measure(class string, fn func() error) {
+// measure 计时执行 fn 并按档记录，延迟分位只用成功样本。
+func (r *recorder) measure(class string, fn func() error) error {
 	c := r.get(class)
 	start := time.Now()
 	err := fn()
@@ -208,10 +216,19 @@ func (r *recorder) measure(class string, fn func() error) {
 	c.requests.Add(1)
 	if err != nil {
 		c.errors.Add(1)
+		var nerr net.Error
+		if errors.As(err, &nerr) && nerr.Timeout() {
+			c.timeouts.Add(1)
+		}
+		if errors.Is(err, httpStatus(http.StatusTooManyRequests)) {
+			c.limited.Add(1)
+		}
 		c.lastErr.Store(err.Error())
 	}
 	c.mu.Lock()
-	c.lat = append(c.lat, elapsed)
+	if err == nil {
+		c.lat = append(c.lat, elapsed)
+	}
 	if r.bucket > 0 && !r.windowStart.IsZero() {
 		idx := int(start.Sub(r.windowStart) / r.bucket)
 		if idx < 0 {
@@ -219,10 +236,19 @@ func (r *recorder) measure(class string, fn func() error) {
 		}
 		if c.buckets == nil {
 			c.buckets = map[int][]time.Duration{}
+			c.failed = map[int]int64{}
 		}
-		c.buckets[idx] = append(c.buckets[idx], elapsed)
+		if err == nil {
+			c.buckets[idx] = append(c.buckets[idx], elapsed)
+		} else {
+			if _, ok := c.buckets[idx]; !ok {
+				c.buckets[idx] = nil
+			}
+			c.failed[idx]++
+		}
 	}
 	c.mu.Unlock()
+	return err
 }
 
 // curveRow 单个时间桶的曲线点。
@@ -231,6 +257,8 @@ type curveRow struct {
 	Seconds  int              `json:"seconds"`
 	Requests int64            `json:"requests"`
 	QPS      float64          `json:"qps"`
+	Failures map[string]int64 `json:"errors,omitempty"`
+	ByClass  map[string]int64 `json:"requests_by_class"`
 	P99NS    map[string]int64 `json:"p99_ns"`
 }
 
@@ -252,11 +280,18 @@ func (r *recorder) curve(bucket time.Duration) []curveRow {
 				row = &curveRow{
 					Bucket:  idx,
 					Seconds: int((time.Duration(idx) * bucket).Seconds()),
-					P99NS:   map[string]int64{},
+					P99NS:   map[string]int64{}, Failures: map[string]int64{}, ByClass: map[string]int64{},
 				}
 				buckets[idx] = row
 			}
-			row.Requests += int64(len(lat))
+			row.ByClass[name] = int64(len(lat)) + c.failed[idx]
+			row.Requests += row.ByClass[name]
+			if c.failed[idx] > 0 {
+				row.Failures[name] = c.failed[idx]
+			}
+			if len(lat) == 0 {
+				continue
+			}
 			sorted := append([]time.Duration(nil), lat...)
 			sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
 			row.P99NS[name] = int64(percentile(sorted, 0.99))
@@ -278,23 +313,27 @@ func (r *recorder) curve(bucket time.Duration) []curveRow {
 }
 
 type classRow struct {
-	Class    string        `json:"class"`
-	Requests int64         `json:"requests"`
-	Errors   int64         `json:"errors"`
-	QPS      float64       `json:"qps"`
-	P50      time.Duration `json:"p50_ns"`
-	P95      time.Duration `json:"p95_ns"`
-	P99      time.Duration `json:"p99_ns"`
-	Max      time.Duration `json:"max_ns"`
-	Pass     bool          `json:"p99_under_500ms"`
-	LastErr  string        `json:"last_error,omitempty"`
+	Class      string        `json:"class"`
+	Requests   int64         `json:"requests"`
+	Errors     int64         `json:"errors"`
+	Timeouts   int64         `json:"timeouts"`
+	Limited    int64         `json:"http_429"`
+	SuccessQPS float64       `json:"success_qps"`
+	ErrorRate  float64       `json:"error_rate"`
+	QPS        float64       `json:"qps"`
+	P50        time.Duration `json:"p50_ns"`
+	P95        time.Duration `json:"p95_ns"`
+	P99        time.Duration `json:"p99_ns"`
+	Max        time.Duration `json:"max_ns"`
+	Pass       bool          `json:"p99_under_500ms"`
+	LastErr    string        `json:"last_error,omitempty"`
 }
 
 func percentile(sorted []time.Duration, p float64) time.Duration {
 	if len(sorted) == 0 {
 		return 0
 	}
-	index := int(float64(len(sorted)-1) * p)
+	index := int(math.Ceil(float64(len(sorted))*p)) - 1
 	return sorted[index]
 }
 
@@ -310,13 +349,9 @@ func (r *recorder) rows(wall time.Duration) []classRow {
 		lat := append([]time.Duration(nil), c.lat...)
 		c.mu.Unlock()
 		sort.Slice(lat, func(i, j int) bool { return lat[i] < lat[j] })
-		var sum time.Duration
-		for _, d := range lat {
-			sum += d
-		}
 		reqs, errs := c.requests.Load(), c.errors.Load()
 		row := classRow{
-			Class: name, Requests: reqs, Errors: errs,
+			Class: name, Requests: reqs, Errors: errs, Timeouts: c.timeouts.Load(), Limited: c.limited.Load(),
 			P50: percentile(lat, 0.50), P95: percentile(lat, 0.95),
 			P99: percentile(lat, 0.99),
 		}
@@ -325,15 +360,15 @@ func (r *recorder) rows(wall time.Duration) []classRow {
 		}
 		if wall > 0 {
 			row.QPS = float64(reqs) / wall.Seconds()
+			row.SuccessQPS = float64(len(lat)) / wall.Seconds()
+		}
+		if reqs > 0 {
+			row.ErrorRate = float64(errs) / float64(reqs)
 		}
 		if v, _ := c.lastErr.Load().(string); v != "" {
 			row.LastErr = v
 		}
-		for _, gated := range p99GateClasses {
-			if gated == name {
-				row.Pass = row.P99 > 0 && row.P99 < p99Gate
-			}
-		}
+		row.Pass = errs == 0 && row.P99 > 0 && row.P99 < p99Gate
 		rows = append(rows, row)
 	}
 	return rows
@@ -346,10 +381,13 @@ type queueSample struct {
 	AuditDropped      float64   `json:"audit_dropped_total"`
 	Goroutines        float64   `json:"go_goroutines"`
 	ResidentBytes     float64   `json:"process_resident_memory_bytes"`
+	Accepted          float64   `json:"bpf_accepted"`
+	Duplicates        float64   `json:"bpf_duplicate"`
+	Stale             float64   `json:"bpf_stale"`
 	BPFTelemetryItems float64   `json:"bpf_telemetry_items_total"`
 }
 
-// scrapeMetrics 抓 /metrics 文本并抽取关注指标（缺省 0）。
+// scrapeMetrics 抓 /metrics 文本并抽取关注指标，基础指标缺失视为采样失败。
 func (a *api) scrapeMetrics() (queueSample, error) {
 	sample := queueSample{At: time.Now()}
 	req, err := http.NewRequest(http.MethodGet, a.base+"/metrics", nil)
@@ -373,7 +411,12 @@ func (a *api) scrapeMetrics() (queueSample, error) {
 	if err != nil {
 		return sample, err
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
+	return parseMetrics(sample, string(raw))
+}
+
+func parseMetrics(sample queueSample, raw string) (queueSample, error) {
+	seen := map[string]bool{}
+	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -387,6 +430,10 @@ func (a *api) scrapeMetrics() (queueSample, error) {
 			continue
 		}
 		name := fields[0]
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			continue
+		}
+		seen[name] = true
 		switch {
 		case name == "app_audit_queue_depth":
 			sample.AuditDepth = value
@@ -398,6 +445,19 @@ func (a *api) scrapeMetrics() (queueSample, error) {
 			sample.ResidentBytes = value
 		case strings.HasPrefix(name, "bpf_telemetry_items_total"):
 			sample.BPFTelemetryItems += value
+			switch {
+			case strings.Contains(name, `result="accepted"`):
+				sample.Accepted += value
+			case strings.Contains(name, `result="duplicate"`):
+				sample.Duplicates += value
+			case strings.Contains(name, `result="stale"`):
+				sample.Stale += value
+			}
+		}
+	}
+	for _, metric := range []string{"app_audit_queue_depth", "app_audit_queue_dropped_total", "process_resident_memory_bytes", "go_goroutines"} {
+		if !seen[metric] {
+			return sample, fmt.Errorf("missing metric: %s", metric)
 		}
 	}
 	return sample, nil
@@ -405,11 +465,13 @@ func (a *api) scrapeMetrics() (queueSample, error) {
 
 // agentRef 已注册的压测节点。
 type agentRef struct {
-	ID uint64 `json:"id"`
+	ID    uint64 `json:"id"`
+	token string
 }
 
 // setupResult 装配阶段结果。
 type setupResult struct {
+	nodes       []agentRef
 	Agents      int           `json:"agents"`
 	Registered  int           `json:"registered"`
 	Assignments int           `json:"assignments"`
@@ -427,7 +489,8 @@ func setupAgents(a *api, projectID uint64, count, concurrency int) setupResult {
 	if concurrency <= 0 {
 		concurrency = 1
 	}
-	ids := make([]uint64, count)
+	nodes := make([]agentRef, count)
+	result.nodes = nodes
 	var (
 		wg         sync.WaitGroup
 		next       atomic.Int64
@@ -447,7 +510,7 @@ func setupAgents(a *api, projectID uint64, count, concurrency int) setupResult {
 				// 瞬态冲突（如 409 token already used）重试 3 次再判失败。
 				var err error
 				for attempt := 0; attempt < 3; attempt++ {
-					if err = registerOne(a, projectID, i, ids, &registered, &assigned); err == nil {
+					if err = registerOne(a, projectID, i, nodes, &registered, &assigned); err == nil {
 						break
 					}
 					time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
@@ -473,13 +536,13 @@ func setupAgents(a *api, projectID uint64, count, concurrency int) setupResult {
 }
 
 // registerOne 单台：签发一次性令牌 → 注册 → 分配项目。
-// ids[i] 兼作重试标记：注册成功后置位，重试只补分配，不重复计数。
-func registerOne(a *api, projectID uint64, i int, ids []uint64,
+// nodes[i].ID 兼作重试标记：注册成功后置位，重试只补分配，不重复计数。
+func registerOne(a *api, projectID uint64, i int, nodes []agentRef,
 	registered, assigned *atomic.Int64,
 ) error {
-	if ids[i] != 0 {
+	if nodes[i].ID != 0 {
 		if err := a.call(authJWT, http.MethodPatch,
-			fmt.Sprintf("/api/v1/agents/%d/assignment", ids[i]),
+			fmt.Sprintf("/api/v1/agents/%d/assignment", nodes[i].ID),
 			map[string]any{"project_id": projectID}, nil); err != nil {
 			return fmt.Errorf("assign(retry): %w", err)
 		}
@@ -499,6 +562,7 @@ func registerOne(a *api, projectID uint64, i int, ids []uint64,
 	uuid := fmt.Sprintf("perf1000-%04d-%06x", i, rand.Intn(0xffffff))
 	var regResp struct {
 		Agent agentRef `json:"agent"`
+		Token string   `json:"agent_token"`
 	}
 	// 注册凭据只放 X-Register-Token 头（业务层同时兼容 body 字段）。
 	if err := a.callAuth(authRegToken, tokenResp.TokenValue,
@@ -517,7 +581,7 @@ func registerOne(a *api, projectID uint64, i int, ids []uint64,
 	if regResp.Agent.ID == 0 {
 		return fmt.Errorf("register: empty agent id")
 	}
-	ids[i] = regResp.Agent.ID
+	nodes[i] = agentRef{ID: regResp.Agent.ID, token: regResp.Token}
 	registered.Add(1)
 	if err := a.call(authJWT, http.MethodPatch,
 		fmt.Sprintf("/api/v1/agents/%d/assignment", regResp.Agent.ID),
@@ -589,6 +653,7 @@ func main() {
 			"控制台 worker 每请求间隔（0 = 不限速打满）")
 		bucket       = flag.Duration("bucket", 10*time.Second, "曲线分桶时长")
 		setupWorkers = flag.Int("setup-workers", 32, "装配（注册）并发")
+		capacity     = flag.Bool("capacity", false, "隔离空库容量测试，创建新项目并分阶段对账")
 		jsonOut      = flag.String("json-out", "", "把机器可读报告写入该路径")
 	)
 	flag.Parse()
@@ -597,6 +662,9 @@ func main() {
 		os.Exit(2)
 	}
 
+	if *agents <= 0 || *duration <= 0 || *heartbeatEvery <= 0 || *metricsEvery <= 0 || *telemetryEvery <= 0 || *taskEvery <= 0 || *bucket <= 0 || *consoleWorkers < 0 || *consoleEvery < 0 {
+		fatalf("invalid load parameters")
+	}
 	a := newAPI(*base)
 	a.agentToken = *agentToken
 	if strings.TrimSpace(os.Getenv("METRICS_TOKEN")) == "" {
@@ -607,6 +675,16 @@ func main() {
 	// ---- 阶段 1：登录与项目 ----
 	if err := a.login(*username, *password); err != nil {
 		fatalf("login failed: %v", err)
+	}
+	if *capacity {
+		if *projectID != 0 || *jsonOut == "" || os.Getenv("METRICS_TOKEN") == "" {
+			fatalf("-capacity requires a fresh server, -json-out and METRICS_TOKEN (no -project)")
+		}
+		pid, err := a.newProject()
+		if err != nil {
+			fatalf("isolated project: %v", err)
+		}
+		*projectID = pid
 	}
 	if *projectID == 0 {
 		pid, err := a.firstProject()
@@ -630,249 +708,27 @@ func main() {
 	setup := setupAgents(a, *projectID, *agents, *setupWorkers)
 	fmt.Printf("phase: setup done registered=%d assigned=%d elapsed=%s first_err=%q\n",
 		setup.Registered, setup.Assignments, setup.Elapsed.Round(time.Millisecond), setup.FirstErr)
-	if setup.Registered != *agents {
+	if setup.Registered != *agents || setup.Assignments != *agents {
 		fatalf("registration incomplete: %d/%d (%s)", setup.Registered, *agents, setup.FirstErr)
 	}
-	ids := collectIDs(a, *agents)
-	if len(ids) != *agents {
-		fatalf("agent list mismatch: got %d want %d", len(ids), *agents)
+	if err := setup.validate(*capacity); err != nil {
+		fatalf("invalid agents: %v", err)
+	}
+	cfg := loadConfig{project: *projectID, heartbeat: *heartbeatEvery, metrics: *metricsEvery, telemetry: *telemetryEvery, task: *taskEvery, console: *consoleEvery, workers: *consoleWorkers, bucket: *bucket}
+	if *capacity {
+		if metricsErrors.Load() != 0 {
+			fatalf("missing metrics before setup")
+		}
+		if err := runCapacity(a, setup, cfg, *duration, preSetup, *jsonOut); err != nil {
+			fatalf("capacity: %v", err)
+		}
+		return
 	}
 
-	// ---- 阶段 3：稳态窗口 ----
-	fmt.Println("phase: steady state ...")
-	rec := newRecorder()
-	rec.bucket = *bucket
-	rec.windowStart = time.Now()
-	baseline, err := a.scrapeMetrics()
-	if err != nil {
-		metricsErrors.Add(1)
-		fmt.Printf("warn: baseline metrics scrape failed: %v\n", err)
-	}
-	samples := []queueSample{baseline}
-	setupDrops := baseline.AuditDropped - preSetup.AuditDropped
-	var sampleMu sync.Mutex
-
-	done := make(chan struct{})
-	var wg sync.WaitGroup
-
-	// 采样协程：每 5s 抓一次水位。
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ticker.C:
-				if s, err := a.scrapeMetrics(); err == nil {
-					sampleMu.Lock()
-					samples = append(samples, s)
-					sampleMu.Unlock()
-				} else {
-					metricsErrors.Add(1)
-				}
-			}
-		}
-	}()
-
-	// agent 协程：心跳/任务拉取与指标上报分两条错峰循环
-	// （首拍立即执行 + 每间隔一拍，60s 窗口内每台约 2 次心跳、4 次上报）。
-	start := time.Now()
-	for i := 0; i < len(ids); i++ {
-		id := ids[i]
-		offsetHB := time.Duration(int64(*heartbeatEvery) * int64(i) / int64(len(ids)))
-		offsetMet := time.Duration(int64(*metricsEvery) * int64(i) / int64(len(ids)))
-		offsetTel := time.Duration(int64(*telemetryEvery) * int64(i) / int64(len(ids)))
-
-		doBeat := func() {
-			rec.measure("ingest/heartbeat", func() error {
-				return a.call(authAgent, http.MethodPost,
-					fmt.Sprintf("/api/v1/agents/%d/heartbeat", id),
-					heartbeatBody(), nil)
-			})
-			rec.measure("dispatch/pull", func() error {
-				return a.call(authAgent, http.MethodGet,
-					fmt.Sprintf("/api/v1/agents/%d/ops-tasks?limit=5", id),
-					nil, nil)
-			})
-		}
-		doMetrics := func() {
-			body := metricsBody(i, i)
-			rec.measure("ingest/metrics", func() error {
-				return a.call(authAgent, http.MethodPost,
-					fmt.Sprintf("/api/v1/agents/%d/metrics", id),
-					body, nil)
-			})
-		}
-		doTelemetry := func() {
-			raw := telemetryBody(i)
-			rec.measure("ingest/telemetry", func() error {
-				return a.call(authAgent, http.MethodPost,
-					fmt.Sprintf("/api/v1/agents/%d/plugin-data", id),
-					raw, nil)
-			})
-		}
-
-		wg.Add(3)
-		go func() {
-			defer wg.Done()
-			select {
-			case <-done:
-				return
-			case <-time.After(offsetHB):
-			}
-			doBeat()
-			ticker := time.NewTicker(*heartbeatEvery)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-done:
-					return
-				case <-ticker.C:
-					doBeat()
-				}
-			}
-		}()
-		go func() {
-			defer wg.Done()
-			select {
-			case <-done:
-				return
-			case <-time.After(offsetMet):
-			}
-			doMetrics()
-			ticker := time.NewTicker(*metricsEvery)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-done:
-					return
-				case <-ticker.C:
-					doMetrics()
-				}
-			}
-		}()
-		go func() {
-			defer wg.Done()
-			select {
-			case <-done:
-				return
-			case <-time.After(offsetTel):
-			}
-			doTelemetry()
-			ticker := time.NewTicker(*telemetryEvery)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-done:
-					return
-				case <-ticker.C:
-					doTelemetry()
-				}
-			}
-		}()
-	}
-
-	// 控制台 worker：查询 / 资产两档轮转。
-	for w := 0; w < *consoleWorkers; w++ {
-		wg.Add(1)
-		go func(w int) {
-			defer wg.Done()
-			jobs := []struct {
-				class string
-				path  string
-			}{
-				{"query/instances", fmt.Sprintf("/api/v1/projects/%d/instances?page=1&page_size=20", *projectID)},
-				{"query/overview", fmt.Sprintf("/api/v1/projects/%d/overview", *projectID)},
-				{"asset/inventory", ""},
-				{"asset/packages", ""},
-			}
-			rng := rand.New(rand.NewSource(int64(w) + 7))
-			for i := 0; ; i++ {
-				select {
-				case <-done:
-					return
-				default:
-				}
-				job := jobs[i%len(jobs)]
-				path := job.path
-				if path == "" {
-					path = fmt.Sprintf("/api/v1/agents/%d/%s", ids[rng.Intn(len(ids))],
-						strings.TrimPrefix(job.class, "asset/"))
-					if job.class == "asset/packages" {
-						path += "?page=1&page_size=20"
-					}
-				}
-				rec.measure(job.class, func() error {
-					return a.call(authJWT, http.MethodGet, path, nil, nil)
-				})
-				if *consoleEvery > 0 {
-					select {
-					case <-done:
-						return
-					case <-time.After(*consoleEvery):
-					}
-				}
-			}
-		}(w)
-	}
-
-	// 任务下发：每 2s 创建一个 10 目标的运维任务。
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		ticker := time.NewTicker(*taskEvery)
-		defer ticker.Stop()
-		rng := rand.New(rand.NewSource(99))
-		for {
-			select {
-			case <-done:
-				return
-			case <-ticker.C:
-				targets := make([]uint64, 0, 10)
-				for len(targets) < 10 {
-					targets = append(targets, ids[rng.Intn(len(ids))])
-				}
-				body := map[string]any{
-					"action":    "restart",
-					"agent_ids": targets,
-					"payload":   map[string]any{"reason": "perf1000"},
-				}
-				rec.measure("dispatch/create", func() error {
-					return a.call(authJWT, http.MethodPost,
-						fmt.Sprintf("/api/v1/projects/%d/ops-tasks", *projectID),
-						body, nil)
-				})
-			}
-		}
-	}()
-
-	// 稳态窗口结束。
-	windowEnd := time.After(*duration)
-	<-windowEnd
-	close(done)
-	wg.Wait()
-	wall := time.Since(start)
-
-	// 收尾采样。
-	if s, err := a.scrapeMetrics(); err == nil {
-		sampleMu.Lock()
-		samples = append(samples, s)
-		sampleMu.Unlock()
-	} else {
-		metricsErrors.Add(1)
-	}
-
-	// ---- 阶段 4：心跳新鲜度与报告 ----
-	fresh := freshness(a)
-	rows := rec.rows(wall)
-	queue := summarizeSamples(samples, baseline)
-	queue.AuditDroppedBeforeWindow = setupDrops
-
-	printReport(setup, wall, rows, queue, fresh, len(ids),
-		rec.curve(*bucket), bucket.String(), metricsErrors.Load())
+	v := runWindow(a, setup, cfg, window{Name: "steady", Duration: *duration}, nil)
+	v.Queue.AuditDroppedBeforeWindow = v.Baseline.AuditDropped - preSetup.AuditDropped
+	metricsErrors.Add(v.ScrapeErrors)
+	printReport(setup, v.Wall, v.Classes, v.Queue, v.Fresh, *agents, v.Curve, bucket.String(), metricsErrors.Load())
 	if *jsonOut != "" {
 		report := map[string]any{
 			"env": map[string]any{
@@ -884,11 +740,11 @@ func main() {
 				"metrics_scrape_errors": metricsErrors.Load(),
 			},
 			"setup_ns":  setup.Elapsed.Nanoseconds(),
-			"wall_ns":   wall.Nanoseconds(),
-			"classes":   rows,
-			"curve":     rec.curve(*bucket),
-			"queue":     queue,
-			"freshness": fresh,
+			"wall_ns":   v.Wall.Nanoseconds(),
+			"classes":   v.Classes,
+			"curve":     v.Curve,
+			"queue":     v.Queue,
+			"freshness": v.Fresh,
 		}
 		raw, _ := json.MarshalIndent(report, "", "  ")
 		if err := os.WriteFile(*jsonOut, append(raw, '\n'), 0o644); err != nil {
@@ -939,33 +795,6 @@ func (a *api) firstProject() (uint64, error) {
 	return data.List[0].ID, nil
 }
 
-// collectIDs 拉全量节点列表拿 id（page_size 上限 100，翻页取齐）。
-func collectIDs(a *api, want int) []uint64 {
-	ids := make([]uint64, 0, want)
-	for page := 1; len(ids) < want; page++ {
-		var data struct {
-			List  []agentRef `json:"list"`
-			Total int64      `json:"total"`
-		}
-		path := fmt.Sprintf("/api/v1/agents?page=%d&page_size=100", page)
-		if err := a.call(authJWT, http.MethodGet, path, nil, &data); err != nil {
-			fmt.Printf("warn: list agents page %d: %v\n", page, err)
-			break
-		}
-		if len(data.List) == 0 {
-			break
-		}
-		for _, item := range data.List {
-			ids = append(ids, item.ID)
-		}
-		if int64(len(ids)) >= data.Total {
-			break
-		}
-	}
-	return ids
-}
-
-// freshnessReport 心跳新鲜度（issue #15 判据 2 的控制面侧观测：接入无积压）。
 type freshnessReport struct {
 	Agents      int           `json:"agents"`
 	P50Age      time.Duration `json:"p50_age_ns"`
@@ -1126,13 +955,13 @@ func printReport(setup setupResult, wall time.Duration, rows []classRow,
 	for _, row := range rows {
 		if contains(p99GateClasses, row.Class) && !row.Pass {
 			failed++
-			fmt.Printf("GATE FAIL %s p99=%s (≥500ms)\n", row.Class, row.P99.Round(time.Microsecond))
+			fmt.Printf("GATE FAIL %s p99=%s (错误、无成功样本或 ≥500ms)\n", row.Class, row.P99.Round(time.Microsecond))
 		}
 	}
 	if failed == 0 {
 		fmt.Println("GATE: query/dispatch/asset p99 < 500ms — PASS")
 	} else {
-		fmt.Printf("GATE: %d class(es) over 500ms — FAIL\n", failed)
+		fmt.Printf("GATE: %d class(es) failed — FAIL\n", failed)
 	}
 }
 
