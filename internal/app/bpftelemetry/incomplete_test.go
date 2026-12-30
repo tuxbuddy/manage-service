@@ -104,11 +104,84 @@ func TestPluginMetricsCannotConfirmTruncatedBatch(t *testing.T) {
 		t.Fatal("invalid fixture", err)
 	}
 	n, err := plugindata.NewService().Ingest(t.Context(), id, wire)
-	if n != 0 || err == nil || apperrors.IsRefusedIngest(err) {
+	if n != 0 || apperrors.GetErrorCode(err) != apperrors.CodePayloadTooLarge || apperrors.IsRefusedIngest(err) {
 		t.Errorf("received partial confirmation %d, err=%v", n, err)
 	}
 	var rows int64
 	if err := db.GetDB().Table("instance_plugin_data").Count(&rows).Error; err != nil || rows != 0 {
 		t.Errorf("committed %d rows, err=%v", rows, err)
+	}
+}
+
+func TestKernelPartialEnvelopeDoesNotAuthorizeBlindRetry(t *testing.T) {
+	id, _ := newBPFTestEnv(t)
+	g := db.GetDB()
+	svc := NewService()
+	now := time.Now().UTC()
+	first, second := kernelEventItem(t, rfc3339(now.Add(-time.Second))), kernelEventItem(t, rfc3339(now))
+	first.ResourceID = "a"
+	second.ResourceID = "b"
+	p := &plugindata.TypedPayload{Plugin: "sensor", DataType: plugindata.DataTypeBPFKernelEvent, Items: []plugindata.TypedItem{first, second}}
+	if err := g.Exec("CREATE TRIGGER only_first BEFORE INSERT ON bpf_kernel_events WHEN NEW.resource_id='b' BEGIN SELECT RAISE(IGNORE); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	if n, err := svc.IngestTyped(t.Context(), id, p); n != 1 || err == nil || apperrors.IsRefusedIngest(err) {
+		t.Fatalf("partial receipt %d %v", n, err)
+	}
+	if err := g.Exec("DROP TRIGGER only_first").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{1, 0} {
+		if n, err := svc.IngestTyped(t.Context(), id, p); n != want || err != nil {
+			t.Fatalf("replay %d %v", n, err)
+		}
+	}
+	var count int64
+	if err := g.Table("bpf_kernel_events").Count(&count).Error; err != nil || count != 2 {
+		t.Fatalf("events %d %v", count, err)
+	}
+	if err := g.Exec("UPDATE bpf_kernel_events SET resource_id='wrong' WHERE resource_id='b'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if n, err := svc.IngestTyped(t.Context(), id, p); n != 0 || err == nil || apperrors.IsRefusedIngest(err) {
+		t.Fatalf("mismatched duplicate %d %v", n, err)
+	}
+}
+
+func TestLegacyPluginShortInsertBoundaries(t *testing.T) {
+	for _, raw := range []bool{true, false} {
+		table := "metric_samples"
+		if raw {
+			table = "instance_plugin_data"
+		}
+		t.Run(table, func(t *testing.T) {
+			id, _ := newBPFTestEnv(t)
+			g := db.GetDB()
+			svc := plugindata.NewService()
+			makeValue := func(name string, value float64) []byte {
+				return appendDoubleField(appendStringField(nil, 1, name), 8, value)
+			}
+			group := appendBytesField(nil, 10, makeValue("cpu_usage", 8.5))
+			group = appendBytesField(group, 10, makeValue("mem_usage", 7.5))
+			wire := buildPluginDataBytes("os_monitor", 0, appendBytesField(nil, 10, group))
+			if err := g.Exec("CREATE TRIGGER omit BEFORE INSERT ON " + table + " BEGIN SELECT RAISE(IGNORE); END").Error; err != nil {
+				t.Fatal(err)
+			}
+			n, err := svc.Ingest(t.Context(), id, wire)
+			if raw {
+				if n != 0 || !apperrors.IsRefusedIngest(err) {
+					t.Fatalf("raw refusal missing: %d %v", n, err)
+				}
+			} else if n != 2 || err != nil {
+				t.Fatalf("projection invalidated committed plugin data: %d %v", n, err)
+			}
+			var stored int64
+			if err := g.Table("instance_plugin_data").Count(&stored).Error; err != nil || int(stored) != n {
+				t.Fatalf("receipt=%d stored=%d err=%v", n, stored, err)
+			}
+			if err := g.Table("metric_samples").Count(&stored).Error; err != nil || stored != 0 {
+				t.Fatal("unexpected metric projection")
+			}
+		})
 	}
 }

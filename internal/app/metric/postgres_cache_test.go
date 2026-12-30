@@ -9,6 +9,7 @@ import (
 	"github.com/oekit/gormx/postgresdrv"
 	"gorm.io/gorm"
 
+	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -184,4 +185,34 @@ func testPostgresPacket(t *testing.T, g *gorm.DB) {
 	want("SELECT COUNT(*) FROM changes", 0)
 	want("SELECT COUNT(*) FROM metric_samples WHERE metric LIKE 'outer%'", 0)
 	want("SELECT COUNT(*) FROM metric_latest WHERE metric LIKE 'outer%'", 0)
+	// A BEFORE trigger returning NULL is a successful SQL command with
+	// fewer rows. Neither the receipt nor the cache may outlive this packet.
+	exec(`CREATE FUNCTION pg_temp.skip_metric() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.metric='ignored' THEN RETURN NULL; END IF; RETURN NEW; END; $$`)
+	exec("CREATE TRIGGER omit BEFORE INSERT ON metric_samples FOR EACH ROW EXECUTE FUNCTION pg_temp.skip_metric()")
+	packet := hostSnapshot(ts+408, "replayed")
+	for i := 0; i < 500; i++ {
+		next := packet[0]
+		next.Metric = fmt.Sprintf("late_%d", i)
+		packet = append(packet, next)
+	}
+	packet[len(packet)-1].Metric = "ignored"
+	for _, attempt := range [][]Sample{packet, packet[4:]} {
+		r, err := svc.IngestWithResult(ctx, 53, attempt)
+		if !apperrors.IsRefusedIngest(err) || r != (IngestResult{}) {
+			t.Fatalf("incomplete SQL response %+v: %v", r, err)
+		}
+		want("SELECT COUNT(*) FROM metric_samples", afterRotation)
+		want("SELECT COUNT(*) FROM changes", 0)
+	}
+	exec("DROP TRIGGER omit ON metric_samples")
+	// Raw and latest share a commit, together with the hot receipt and,
+	// when a full receipt list rotates, the archive page.
+	r, err := svc.IngestWithResult(ctx, 53, packet)
+	if err != nil || r.Inserted != len(packet) || !r.Protected {
+		t.Fatalf("retry %+v %v", r, err)
+	}
+	want("SELECT COUNT(*) FROM metric_samples", int64(afterRotation+len(packet)))
+	want("SELECT COUNT(DISTINCT xid) FROM changes", 1)
+	send(packet, 0, 0)
 }

@@ -1,9 +1,14 @@
 package dao
 
 import (
+	"context"
 	"crypto/sha256"
+	"database/sql"
+	"errors"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -66,7 +71,7 @@ func TestTelemetryShortInsertDoesNotCommit(t *testing.T) {
 						return repo.InsertWithLatest(t.Context(), rows)
 					}
 				}
-				if err := send(); err == nil {
+				if err := send(); !errors.Is(err, ErrIncompleteBatchRolledBack) {
 					t.Error("acknowledged omitted SQL row")
 				}
 				packetCount(t, g, table, 0)
@@ -149,4 +154,98 @@ func TestHostArchiveWriteMustChangeOnePage(t *testing.T) {
 		t.Fatalf("archived receipt lost: %+v %v", result, err)
 	}
 	packetCount(t, g, "metric_samples", HostReceiptLimit+1)
+}
+
+// The database performed the rollback but the driver could not confirm it.
+// The result belongs to the uncertain class even though no row is visible.
+type lostPacketRollback struct{ *sql.DB }
+
+func (p lostPacketRollback) GetDBConn() (*sql.DB, error) { return p.DB, nil }
+func (p lostPacketRollback) BeginTx(ctx context.Context, options *sql.TxOptions) (gorm.ConnPool, error) {
+	tx, err := p.DB.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	return &failedPacketRollback{tx}, nil
+}
+
+type failedPacketRollback struct{ *sql.Tx }
+
+var errRollbackResponse = errors.New("lost rollback response")
+
+func (tx *failedPacketRollback) Rollback() error {
+	if err := tx.Tx.Rollback(); err != nil {
+		return err
+	}
+	return errRollbackResponse
+}
+
+func TestTelemetryShortInsertRequiresKnownRollback(t *testing.T) {
+	for _, path := range []string{"host", "plugin", "plain", "nested", "external"} {
+		t.Run(path, func(t *testing.T) {
+			g, _ := packetFixture(t)
+			pool, err := g.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			table := "metric_samples"
+			if path == "plugin" {
+				table = "instance_plugin_data"
+			}
+			packetSQL(t, g, "CREATE TRIGGER omit BEFORE INSERT ON "+table+" BEGIN SELECT RAISE(IGNORE); END")
+			writer := g.Session(&gorm.Session{NewDB: true, Initialized: true})
+			if path == "nested" {
+				writer = g.Begin()
+				defer writer.Rollback()
+			} else if path != "external" {
+				writer.Statement.ConnPool = lostPacketRollback{pool}
+			}
+			repo := &MetricRepository{db: writer}
+			rows, marks := receiptRows(71, 3)
+			switch path {
+			case "host":
+				_, err = repo.InsertHostBatch(t.Context(), rows, marks, nil)
+			case "external":
+				_, err = repo.InsertHostBatch(t.Context(), rows, marks, func(context.Context, []*model.MetricSample) error { return errIncompleteRows })
+			case "plugin":
+				err = (&PluginDataRepository{db: writer}).Insert(t.Context(), []*model.InstancePluginData{{AgentID: 71, Plugin: "test", MetricName: "raw", TS: time.Now()}})
+			default:
+				err = repo.InsertWithLatest(t.Context(), rows)
+			}
+			ambiguous := path != "nested" && path != "external"
+			if !errors.Is(err, errIncompleteRows) || errors.Is(err, ErrIncompleteBatchRolledBack) ||
+				errors.Is(err, ErrTelemetryNotWritten) || errors.Is(err, errRollbackResponse) != ambiguous {
+				t.Fatalf("wrong marker %s: %v", path, err)
+			}
+			if path != "nested" {
+				packetCount(t, g, table, 0)
+				packetCount(t, g, "metric_upload_receipts", 0)
+			}
+		})
+	}
+}
+
+func TestTelemetryIntegrityCounts(t *testing.T) {
+	start := IncompleteWrites()
+	var wg sync.WaitGroup
+	for _, part := range []writePart{metricPart, pluginPart, receiptPart, histogramPart, kernelPart} {
+		wg.Go(func() {
+			for range 50 {
+				incomplete(part)
+				got := IncompleteWrites()
+				if got.Metrics+got.Plugins+got.Receipts+got.Histograms+got.KernelEvents != got.Total || got.LastDetected == nil {
+					t.Errorf("torn snapshot %+v", got)
+					return
+				}
+				*got.LastDetected = time.Time{}
+			}
+		})
+	}
+	wg.Wait()
+	after := IncompleteWrites()
+	if after.Total != start.Total+250 || after.Metrics != start.Metrics+50 || after.Plugins != start.Plugins+50 ||
+		after.Receipts != start.Receipts+50 || after.Histograms != start.Histograms+50 || after.KernelEvents != start.KernelEvents+50 ||
+		after.LastDetected == nil || after.LastDetected.IsZero() {
+		t.Fatalf("bad totals %+v -> %+v", start, after)
+	}
 }
