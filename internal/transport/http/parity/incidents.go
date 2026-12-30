@@ -107,20 +107,21 @@ func updateDutyPolicy(ctx context.Context, c *app.RequestContext) {
 	resp.Success(c, data)
 }
 
-// createAlertSilence 为项目创建维护静默。时间使用 RFC3339，项目和操作者由服务端确定。
+// createAlertSilence 为项目创建维护静默。时间使用 RFC3339。无范围时必须显式传 confirm_all=true，指定范围时只能省略或传 false。
 func createAlertSilence(ctx context.Context, c *app.RequestContext) {
 	u, p, ok := dutyScope(ctx, c, "project_id")
 	if !ok {
 		return
 	}
 	var in struct {
-		GroupName string    `json:"group_name"`
-		Kind      string    `json:"kind"`
-		AgentID   uint64    `json:"agent_id"`
-		Severity  string    `json:"severity"`
-		Reason    string    `json:"reason"`
-		StartsAt  time.Time `json:"starts_at"`
-		EndsAt    time.Time `json:"ends_at"`
+		GroupName  string    `json:"group_name,omitempty"`
+		Kind       string    `json:"kind,omitempty"`
+		AgentID    uint64    `json:"agent_id,omitempty"`
+		Severity   string    `json:"severity,omitempty"`
+		Reason     string    `json:"reason"`
+		ConfirmAll bool      `json:"confirm_all,omitempty"`
+		StartsAt   time.Time `json:"starts_at"`
+		EndsAt     time.Time `json:"ends_at"`
 	}
 	if err := bindJSON(c, &in); err != nil {
 		resp.Fail(ctx, c, err)
@@ -128,7 +129,7 @@ func createAlertSilence(ctx context.Context, c *app.RequestContext) {
 	}
 	silence := model.AlertSilence{GroupName: in.GroupName, Kind: in.Kind, AgentID: in.AgentID,
 		Severity: in.Severity, Reason: in.Reason, StartsAt: in.StartsAt, EndsAt: in.EndsAt}
-	data, err := S().Alert.Mute(ctx, u, p, silence)
+	data, err := S().Alert.Mute(ctx, u, p, silence, in.ConfirmAll)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

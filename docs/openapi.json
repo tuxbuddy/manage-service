@@ -23892,7 +23892,7 @@
     },
     "/api/v1/projects/{project_id}/alert-silences": {
       "post": {
-        "description": "createAlertSilence 为项目创建维护静默。时间使用 RFC3339，项目和操作者由服务端确定。",
+        "description": "createAlertSilence 为项目创建维护静默。时间使用 RFC3339。无范围时必须显式传 confirm_all=true，指定范围时只能省略或传 false。",
         "operationId": "post_api_v1_projects__project_id_alert_silences",
         "parameters": [
           {
@@ -23912,6 +23912,9 @@
                   "agent_id": {
                     "format": "int64",
                     "type": "integer"
+                  },
+                  "confirm_all": {
+                    "type": "boolean"
                   },
                   "ends_at": {
                     "format": "date-time",
@@ -23935,10 +23938,6 @@
                   }
                 },
                 "required": [
-                  "group_name",
-                  "kind",
-                  "agent_id",
-                  "severity",
                   "reason",
                   "starts_at",
                   "ends_at"
@@ -23991,7 +23990,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "createAlertSilence 为项目创建维护静默。时间使用 RFC3339，项目和操作者由服务端确定",
+        "summary": "createAlertSilence 为项目创建维护静默。时间使用 RFC3339。无范围时必须显式传 confirm_all=true，指定范围时只能省略或传 false",
         "tags": [
           "incidents"
         ],

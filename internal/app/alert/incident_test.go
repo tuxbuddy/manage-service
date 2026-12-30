@@ -261,7 +261,7 @@ func TestDutyRoutingIsolationSilenceAndEscalation(t *testing.T) {
 		return agentsvc.AssetContext{State: "stale", Environment: "prod", HostOwners: []string{"orders"}}
 	}
 	m := model.AlertSilence{AgentID: n.ID, GroupName: "primary", Kind: "cpu_usage", Reason: "发布", StartsAt: s.now(), EndsAt: s.now().Add(time.Minute)}
-	mute, err := s.Mute(ctx, admin, p.ID, m)
+	mute, err := s.Mute(ctx, admin, p.ID, m, false)
 	noDutyError(t, err)
 	b := dutyAlert(t, s, n, "cpu_usage")
 	s.notifyAlert(ctx, b)
@@ -287,13 +287,13 @@ func TestDutyRoutingIsolationSilenceAndEscalation(t *testing.T) {
 	if len(sink.got("esc")) != 2 {
 		t.Fatal("claimed alert was escalated or unclaimed alert missed")
 	}
-	_, err = s.Mute(ctx, admin, other.ID, m)
+	_, err = s.Mute(ctx, admin, other.ID, m, false)
 	mustBeDenied(t, err)
 	noDutyError(t, s.Unmute(ctx, admin, p.ID, mustNewMute(t, s, admin, p.ID)))
 }
 func mustNewMute(t *testing.T, s *Service, u *model.User, p uint64) uint64 {
 	t.Helper()
-	mute, err := s.Mute(t.Context(), u, p, model.AlertSilence{StartsAt: s.now(), EndsAt: s.now().Add(time.Hour), Reason: "全项目维护"})
+	mute, err := s.Mute(t.Context(), u, p, model.AlertSilence{StartsAt: s.now(), EndsAt: s.now().Add(time.Hour), Reason: "全项目维护"}, true)
 	noDutyError(t, err)
 	return mute.ID
 }
@@ -561,7 +561,7 @@ func TestDutyRecoveredEventHonorsExpiredMaintenance(t *testing.T) {
 	ctx := t.Context()
 	sink := newDutyReceiver(t)
 	sink.hook(t, s, admin, model.ChannelScope{ProjectID: p.ID}, "local")
-	m, err := s.Mute(ctx, admin, p.ID, model.AlertSilence{Reason: "known outage", StartsAt: s.now(), EndsAt: s.now().Add(20 * time.Second)})
+	m, err := s.Mute(ctx, admin, p.ID, model.AlertSilence{Reason: "known outage", StartsAt: s.now(), EndsAt: s.now().Add(20 * time.Second)}, true)
 	noDutyError(t, err)
 	(*advance)(s.now().Add(time.Second))
 	a := dutyAlert(t, s, n, "maintenance")

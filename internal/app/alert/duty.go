@@ -152,13 +152,19 @@ func (s *Service) SetDuty(ctx context.Context, u *model.User, project uint64, p 
 	return &p, nil
 }
 
-func (s *Service) Mute(ctx context.Context, u *model.User, project uint64, m model.AlertSilence) (*model.AlertSilence, error) {
+// Mute requires explicit confirmation for a silence without a target. Check
+// the normalized scope, and never store a confirmation for reuse.
+func (s *Service) Mute(ctx context.Context, u *model.User, project uint64, m model.AlertSilence, confirmAll bool) (*model.AlertSilence, error) {
 	if err := s.requireRuleAdmin(ctx, u, project); err != nil {
 		return nil, err
 	}
 	m.Reason = strings.TrimSpace(m.Reason)
 	m.GroupName = strings.TrimSpace(m.GroupName)
 	m.Kind = strings.TrimSpace(m.Kind)
+	all := m.GroupName == "" && m.AgentID == 0 && m.Kind == "" && m.Severity == ""
+	if all != confirmAll {
+		return nil, apperrors.BadRequest("静默范围与确认不一致。仅在明确确认全部告警时设置 confirm_all=true")
+	}
 	now := s.now()
 	if !validName(m.Reason, 512) || m.StartsAt.IsZero() || !m.EndsAt.After(now) || !m.StartsAt.Before(m.EndsAt) ||
 		m.EndsAt.Sub(m.StartsAt) > 90*24*time.Hour || m.GroupName != "" && !validName(m.GroupName, 128) ||

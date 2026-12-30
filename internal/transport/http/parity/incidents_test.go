@@ -91,6 +91,71 @@ func TestEventReceiptScopeAndCursor(t *testing.T) {
 	}
 }
 
+func TestAlertSilenceScopeConfirmation(t *testing.T) {
+	h, token, node := newDiagnosisAPIEnv(t)
+	RegisterAlerts(h)
+	endpoint := "/api/v1/projects/1/alert-silences"
+	now := time.Now().UTC()
+	base := map[string]any{"starts_at": now.Add(-time.Minute), "ends_at": now.Add(time.Hour), "reason": "maintenance"}
+	tests := []struct {
+		label string
+		add   map[string]any
+		want  int
+	}{
+		{"missing", nil, 400},
+		{"no", map[string]any{"confirm_all": false}, 400},
+		{"null", map[string]any{"confirm_all": nil}, 400},
+		{"string", map[string]any{"confirm_all": "true"}, 400},
+		{"number", map[string]any{"confirm_all": 1}, 400},
+		{"whitespace", map[string]any{"group_name": "   ", "kind": "\t", "agent_id": 0}, 400},
+		{"unknown target", map[string]any{"instance": node}, 400},
+		{"confirmed", map[string]any{"confirm_all": true}, 200},
+		{"agent", map[string]any{"agent_id": node}, 200},
+		{"kind", map[string]any{"kind": " cpu_usage "}, 200},
+		{"team", map[string]any{"group_name": " team "}, 200},
+		{"severity", map[string]any{"severity": "warning", "confirm_all": false}, 200},
+		{"conflicting", map[string]any{"kind": "cpu_usage", "confirm_all": true}, 400},
+		{"wrong severity", map[string]any{"severity": "nope"}, 400},
+	}
+	var written int64
+	for _, tc := range tests {
+		t.Run(tc.label, func(t *testing.T) {
+			body := map[string]any{}
+			for k, v := range base {
+				body[k] = v
+			}
+			for k, v := range tc.add {
+				body[k] = v
+			}
+			b, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, raw := diagPerform(h, "POST", endpoint, string(b), ut.Header{Key: "Content-Type", Value: "application/json"}, ut.Header{Key: "Authorization", Value: "Bearer " + token})
+			if code != tc.want {
+				t.Errorf("status=%d want %d", code, tc.want)
+			}
+			if tc.want == 200 {
+				written++
+				var out struct {
+					Data model.AlertSilence `json:"data"`
+				}
+				if json.Unmarshal(raw, &out) != nil || out.Data.ProjectID != 1 || out.Data.ID == 0 || strings.Contains(string(raw), "confirm_all") {
+					t.Fatal("invalid receipt")
+				}
+				broad := out.Data.AgentID == 0 && out.Data.Severity == "" && out.Data.Kind == "" && out.Data.GroupName == ""
+				if broad != (tc.label == "confirmed") {
+					t.Fatal("unexpected saved scope")
+				}
+			}
+			var rows int64
+			if err := db.GetDB().Model(&model.AlertSilence{}).Count(&rows).Error; err != nil || rows != written {
+				t.Errorf("saved %d rows, want %d", rows, written)
+			}
+		})
+	}
+}
+
 func TestIncidentHTTPAuthorizationAndCAS(t *testing.T) {
 	h, token, node := newDiagnosisAPIEnv(t)
 	RegisterAlerts(h)
@@ -168,7 +233,7 @@ func TestIncidentHTTPAuthorizationAndCAS(t *testing.T) {
 	if policy["project_id"] != float64(1) || policy["default_group"] != "orders" {
 		t.Fatalf("policy id injection: %v", policy)
 	}
-	silence := fmt.Sprintf(`{"starts_at":%q,"ends_at":%q,"reason":"upgrade","project_id":9,"created_by_id":12345,"canceled_at":"2026-01-01T00:00:00Z"}`, time.Now().UTC().Add(-time.Minute).Format(time.RFC3339), time.Now().UTC().Add(time.Hour).Format(time.RFC3339))
+	silence := fmt.Sprintf(`{"starts_at":%q,"ends_at":%q,"reason":"upgrade","confirm_all":true,"project_id":9,"created_by_id":12345,"canceled_at":"2026-01-01T00:00:00Z"}`, time.Now().UTC().Add(-time.Minute).Format(time.RFC3339), time.Now().UTC().Add(time.Hour).Format(time.RFC3339))
 	mute := request(token, "POST", p+"alert-silences", silence, 200)
 	if mute["project_id"] != float64(1) || mute["created_by_id"] == float64(12345) || mute["canceled_at"] != nil {
 		t.Fatal("silence id injection")

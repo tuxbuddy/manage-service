@@ -171,11 +171,17 @@
 | `GET /projects/:project_id/incidents/:incident_id` | 传 `alert_id` 选择参照告警，传 `before` 翻查时间线。候选限同项目、节点与资源，前后各十分钟 |
 | `POST /projects/:project_id/incidents/:incident_id/actions` | 传 `version` 执行认领、指派、转组、交接、记录、合并、拆分、关闭、重开。合并同时核对另一条记录版本 |
 | `GET / PUT /projects/:project_id/alert-duty` | 读取或由项目管理员更新默认组、认领时限、后备组与外部排班。旧版策略写入返回 409 |
-| `POST /projects/:project_id/alert-silences` | 项目管理员创建维护期。取消时在路径后加 `/:silence_id` 并调用 DELETE |
+| `POST /projects/:project_id/alert-silences` | 项目管理员创建维护期。全部告警静默须显式传 `confirm_all: true`。取消时在路径后加 `/:silence_id` 并调用 DELETE |
 | `GET /projects/:project_id/alert-deliveries` | 查看本项目记录，可按 `incident_id` 或 `alert_id` 过滤。只返回回执，不返回通知正文或地址 |
 | `GET /projects/:project_id/telemetry-status` | 读取实际存储、清理和本副本 OTel 状态。识别到 Linux 内存限额时，超级管理员还可读取本副本的 `ingest` 预算、最近拒收时间及累计拒收批次 |
 
 列表中的 `preview` 包含全部成员数、仍在触发或诊断中的数量、最近收录的告警编号、级别、原目标和触发时间。原告警均已清理时为 `null`，故障记录仍可回访。未结束的故障按这一条告警查询同项目、同节点、同资源身份、触发时间前后 10 分钟内的其他未结束故障。候选跨分页和负责人筛选，每条最多显示三个不同故障，`more` 指示还有候选。点击候选按对应的原始告警重新查当前归属。请在合并前核对实际影响和因果证据。
+
+### 创建维护期
+
+先选择责任组、告警级别、节点或指标。以上条件都留空时，静默覆盖本项目全部告警。后台会先去掉责任组和指标名两端的空白，再判断请求范围。对全项目操作，`confirm_all` 必须是布尔值 `true`。指定任何条件时应省略此字段或传 `false`。不一致的请求返回 400，不创建维护期。项目成员无权创建维护期。
+
+控制台在范围、时间、原因或项目变化后清除原确认。最长维护时间为 90 天。沿用早期预览版脚本调用全项目静默的团队，需要在核实影响范围后更新请求。当前端还没升级时，服务端会拒绝未确认的全项目静默。
 
 ### 路由顺序
 
