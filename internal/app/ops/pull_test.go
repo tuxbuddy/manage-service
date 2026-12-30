@@ -214,7 +214,7 @@ func TestOpsPullNoFalseEmptyOnReadError(t *testing.T) {
 	var rejected atomic.Bool
 	if err := g.Callback().Query().Before("gorm:query").Register("test:fail_ops_lookup", func(q *gorm.DB) {
 		if rejected.CompareAndSwap(false, true) {
-			q.AddError(errors.New("synthetic read failure"))
+			_ = q.AddError(errors.New("synthetic read failure"))
 		}
 	}); err != nil {
 		t.Fatal(err)

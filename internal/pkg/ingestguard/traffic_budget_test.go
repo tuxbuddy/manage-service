@@ -104,7 +104,7 @@ func TestTrafficTimingBoundaries(t *testing.T) {
 			hold, _ := tr.Enter(t.Context(), Heartbeat)
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
-			var waiter context.Context = ctx
+			waiter := ctx
 			if late {
 				waiter = &delayedDecision{Context: ctx, pause: queueBudget}
 			}

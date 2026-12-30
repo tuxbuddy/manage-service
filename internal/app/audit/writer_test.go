@@ -61,7 +61,7 @@ func TestAuditCommitAcknowledgementLost(t *testing.T) {
 	if err := db.GetDB().Callback().Create().After("gorm:commit_or_rollback_transaction").Register(
 		"test:lose-ack", func(tx *gorm.DB) {
 			if tx.Error == nil && tx.Statement.Table == "audit_logs" && attempts.Add(1) == 1 {
-				tx.AddError(errors.New("lost ack after commit"))
+				_ = tx.AddError(errors.New("lost ack after commit"))
 			}
 		}); err != nil {
 		t.Fatal(err)

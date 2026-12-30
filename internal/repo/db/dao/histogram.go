@@ -73,7 +73,7 @@ func (r *BPFTelemetryRepository) InsertHistogram(ctx context.Context, sample mod
 		})
 	}
 	var err error
-	if g.Dialector.Name() == "sqlite" {
+	if g.Name() == "sqlite" {
 		err = withSQLiteWriter(ctx, g, write)
 	} else {
 		_, err = write()

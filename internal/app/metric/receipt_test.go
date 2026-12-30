@@ -200,7 +200,6 @@ func TestHostReceiptsSeparateClickHouseFromSQL(t *testing.T) {
 	}
 	written := make(chan int, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
 		d := json.NewDecoder(r.Body)
 		count := 0
 		for d.More() {

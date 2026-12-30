@@ -485,7 +485,7 @@ func initDataLayer(app *oekibootstrap.App, cfg *conf.Config, logger logx.Logger,
 		logger.Error("get sql.DB failed", logx.ErrKey, err)
 		return nil, svcDeps{}, err
 	}
-	ingestguard.ConfigureTraffic(sqlDB, db.GetDB().Dialector.Name())
+	ingestguard.ConfigureTraffic(sqlDB, db.GetDB().Name())
 	// 固定逻辑标签，避免向 /metrics 输出数据库名、SQLite 路径或连接串。
 	registry := ekitmetrics.Registry
 	poolStats := collectors.NewDBStatsCollector(sqlDB, "manage")

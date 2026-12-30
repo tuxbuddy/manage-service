@@ -30,7 +30,11 @@ func TestPostgresHeartbeatStoredReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	defer func() {
+		if err := pool.Close(); err != nil {
+			t.Errorf("close test pool: %v", err)
+		}
+	}()
 	if err := g.WithContext(t.Context()).Connection(func(pinned *gorm.DB) error {
 		testHeartbeatPG(t, pinned.Session(&gorm.Session{NewDB: true}))
 		return nil
@@ -54,7 +58,7 @@ func testHeartbeatPG(t *testing.T, g *gorm.DB) {
 	}
 	var cols []string
 	for _, name := range stmt.Schema.DBNames {
-		cols = append(cols, stmt.Quote(name)+" "+g.Dialector.DataTypeOf(stmt.Schema.FieldsByDBName[name]))
+		cols = append(cols, stmt.Quote(name)+" "+g.DataTypeOf(stmt.Schema.FieldsByDBName[name]))
 	}
 	exec("CREATE TEMP TABLE agents (" + strings.Join(cols, ",") + ", PRIMARY KEY(id))")
 	exec(`INSERT INTO agents (id, project_id, status, hostname, last_seen_at, agent_installed,

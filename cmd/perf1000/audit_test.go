@@ -30,7 +30,11 @@ app_audit_write_unconfirmed_total 5
 app_audit_write_retry_overflow_total 3
 `
 	scrape := func(body string) queueSample {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if _, err := fmt.Fprint(w, body); err != nil {
+				t.Errorf("write metrics response: %v", err)
+			}
+		}))
 		defer server.Close()
 		s, err := newAPI(server.URL).scrapeMetrics()
 		if err != nil {

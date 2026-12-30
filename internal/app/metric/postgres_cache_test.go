@@ -30,7 +30,11 @@ func TestPostgresMetricCacheTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	defer func() {
+		if err := pool.Close(); err != nil {
+			t.Errorf("close test pool: %v", err)
+		}
+	}()
 	if err := g.WithContext(t.Context()).Connection(func(pinned *gorm.DB) error {
 		// A reconnect must fail the test rather than fall back to public.
 		testPostgresPacket(t, pinned.Session(&gorm.Session{NewDB: true}))

@@ -23,7 +23,7 @@ func receiptRows(id uint64, n int) ([]*model.MetricSample, [][sha256.Size]byte) 
 	hash := sha256.New()
 	for i := range rows {
 		rows[i] = &model.MetricSample{AgentID: id, TS: time.Unix(1700000000+int64(i), 0).UTC(), Metric: "cpu_usage", Value: float64(i)}
-		fmt.Fprintln(hash, i)
+		_, _ = fmt.Fprintln(hash, i) // hash.Hash.Write never returns an error.
 		hash.Sum(marks[i][:0])
 	}
 	return rows, marks

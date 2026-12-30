@@ -125,7 +125,7 @@ func TestEventQueueTracksSeedAndReadFailures(t *testing.T) {
 	if err := g.Callback().Query().Before("gorm:query").Register("fixture:task-subs", func(tx *gorm.DB) {
 		if tx.Statement.Table == "event_subscriptions" && fail {
 			fail = false
-			tx.AddError(errors.New("temporary"))
+			_ = tx.AddError(errors.New("temporary"))
 		}
 	}); err != nil {
 		t.Fatal(err)

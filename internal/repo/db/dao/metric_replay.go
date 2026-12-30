@@ -109,7 +109,7 @@ func checkReplayPages(tx *gorm.DB, agent uint64, current hostReceipt, displaced 
 		return false, false, changed.Error
 	}
 	// An update appends a different receipt. MySQL counts a changed upsert as two.
-	if changed.RowsAffected != 1 && !(tx.Name() == "mysql" && changed.RowsAffected == 2) {
+	if changed.RowsAffected != 1 && (tx.Name() != "mysql" || changed.RowsAffected != 2) {
 		return false, false, incomplete(receiptPart)
 	}
 	return false, evicted, nil

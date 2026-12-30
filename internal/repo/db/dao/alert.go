@@ -34,7 +34,7 @@ func (r *AlertRepository) CreateRule(ctx context.Context, rule *model.AlertRule)
 		return tx.Model(row).UpdateColumn("enabled", false).Error
 	}
 	_, ownedByCaller := store.Statement.ConnPool.(gorm.TxCommitter)
-	if store.Dialector.Name() != "sqlite" || ownedByCaller {
+	if store.Name() != "sqlite" || ownedByCaller {
 		if enabled {
 			return store.Create(rule).Error
 		}

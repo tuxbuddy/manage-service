@@ -32,7 +32,7 @@ func TestRuleCreationRefusalContract(t *testing.T) {
 			if err := g.Callback().Create().After("gorm:create").Before("gorm:commit_or_rollback_transaction").Register("test:rule_refused", func(tx *gorm.DB) {
 				if _, ok := tx.Statement.Dest.(*model.AlertRule); ok {
 					attempts++
-					tx.AddError(tc.injected)
+					_ = tx.AddError(tc.injected)
 				}
 			}); err != nil {
 				t.Fatal(err)

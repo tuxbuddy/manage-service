@@ -146,7 +146,7 @@ func TestTelemetrySQLiteCancellationAfterAutomaticRollback(t *testing.T) {
 				if calls != 2 {
 					return
 				}
-				tx.AddError(busy)
+				_ = tx.AddError(busy)
 				cancel()
 				barrier, stop := context.WithTimeout(t.Context(), 5*time.Second)
 				defer stop()

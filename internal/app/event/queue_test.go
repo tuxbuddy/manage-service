@@ -94,7 +94,7 @@ func TestEventQueueAgentReadRetry(t *testing.T) {
 	fail.Store(true)
 	if err := g.Callback().Query().Before("gorm:query").Register("fixture:deny-subscriptions", func(tx *gorm.DB) {
 		if tx.Statement.Table == "event_subscriptions" && fail.Swap(false) {
-			tx.AddError(errors.New("read subscription fixture"))
+			_ = tx.AddError(errors.New("read subscription fixture"))
 		}
 	}); err != nil {
 		t.Fatal(err)

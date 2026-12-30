@@ -87,7 +87,7 @@ func (r *MetricRepository) InsertHostBatch(ctx context.Context, rows []*model.Me
 	if _, nested := g.Statement.ConnPool.(gorm.TxCommitter); nested {
 		return HostBatchResult{}, errors.New("host receipts require ownership of the write transaction")
 	}
-	sqlite := g.Dialector.Name() == "sqlite"
+	sqlite := g.Name() == "sqlite"
 	var result HostBatchResult
 	write := func() (bool, error) {
 		result = HostBatchResult{}

@@ -231,7 +231,10 @@ func TestTelemetryIntegrityCounts(t *testing.T) {
 	for _, part := range []writePart{metricPart, pluginPart, receiptPart, histogramPart, kernelPart} {
 		wg.Go(func() {
 			for range 50 {
-				incomplete(part)
+				if err := incomplete(part); !errors.Is(err, errIncompleteRows) {
+					t.Errorf("unexpected incomplete-write result for %v: %v", part, err)
+					return
+				}
 				got := IncompleteWrites()
 				if got.Metrics+got.Plugins+got.Receipts+got.Histograms+got.KernelEvents != got.Total || got.LastDetected == nil {
 					t.Errorf("torn snapshot %+v", got)

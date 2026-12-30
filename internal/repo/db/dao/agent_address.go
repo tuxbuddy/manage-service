@@ -20,7 +20,7 @@ type AddressMatch struct {
 // MatchAddress searches the caller's visible inventory before any pagination.
 // Two matches already make the address ambiguous. Stream the small projection
 // so alternate IPv6 spellings cannot crowd the intended target off the page.
-func (r *AgentRepository) MatchAddress(ctx context.Context, addr netip.Addr, projects []uint64, all bool) ([]AddressMatch, error) {
+func (r *AgentRepository) MatchAddress(ctx context.Context, addr netip.Addr, projects []uint64, all bool) (matches []AddressMatch, err error) {
 	out := make([]AddressMatch, 0, 2)
 	if !addr.IsValid() || addr.Zone() != "" || (!all && len(projects) == 0) {
 		return out, nil
@@ -40,7 +40,11 @@ func (r *AgentRepository) MatchAddress(ctx context.Context, addr netip.Addr, pro
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); err == nil && closeErr != nil {
+			matches, err = nil, closeErr
+		}
+	}()
 	for rows.Next() {
 		var match AddressMatch
 		var name sql.NullString

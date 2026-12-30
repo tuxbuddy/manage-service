@@ -54,7 +54,7 @@ func insertTelemetry[T any](ctx context.Context, conn *gorm.DB, rows []*T, part 
 		}))
 	}
 	var err error
-	if g.Dialector.Name() == "sqlite" {
+	if g.Name() == "sqlite" {
 		err = withSQLiteWriter(ctx, g, write)
 	} else {
 		_, err = write()

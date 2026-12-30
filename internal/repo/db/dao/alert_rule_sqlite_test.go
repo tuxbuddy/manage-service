@@ -72,7 +72,11 @@ func TestAlertRuleSQLiteRealBusyBegin(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer lock.Rollback()
+			defer func() {
+				if err := lock.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+					t.Errorf("release test lock: %v", err)
+				}
+			}()
 			wrapped := &lockedRulePool{DB: pool, holder: lock}
 			writer := g.Session(&gorm.Session{NewDB: true, Initialized: true})
 			writer.Statement.ConnPool = wrapped
@@ -122,7 +126,7 @@ func TestAlertRuleSQLiteRollbackBoundaries(t *testing.T) {
 			}
 			inject := func(tx *gorm.DB) {
 				if attempts == 1 || tc.persistent {
-					tx.AddError(tc.fail)
+					_ = tx.AddError(tc.fail)
 					if tc.cancel {
 						cancel()
 					}
@@ -185,7 +189,7 @@ func TestAlertRuleNoRetryOutsideOwnedSQLiteTransaction(t *testing.T) {
 			attempts := 0
 			if err := g.Callback().Create().Before("gorm:create").Register("test:locked", func(tx *gorm.DB) {
 				attempts++
-				tx.AddError(errors.New("database is locked"))
+				_ = tx.AddError(errors.New("database is locked"))
 			}); err != nil {
 				t.Fatal(err)
 			}

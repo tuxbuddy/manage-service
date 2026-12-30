@@ -117,7 +117,7 @@ func TestLateTerminalFailedReceiptReadAndFilterEdit(t *testing.T) {
 	if err := g.Callback().Query().Before("gorm:query").Register("fixture:deny-history", func(tx *gorm.DB) {
 		if pending && tx.Statement.Table == "event_deliveries" {
 			pending = false
-			tx.AddError(errors.New("unavailable"))
+			_ = tx.AddError(errors.New("unavailable"))
 		}
 	}); err != nil {
 		t.Fatal(err)

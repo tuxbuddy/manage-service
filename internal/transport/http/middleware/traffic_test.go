@@ -17,7 +17,11 @@ type unusedConnector struct{ driver.Connector }
 
 func TestAgentTrafficBudgetsSharedAcrossListeners(t *testing.T) {
 	pool := sql.OpenDB(unusedConnector{})
-	defer pool.Close()
+	defer func() {
+		if err := pool.Close(); err != nil {
+			t.Errorf("close test pool: %v", err)
+		}
+	}()
 	pool.SetMaxOpenConns(4)
 	ingestguard.ConfigureTraffic(pool, "sqlite")
 	if ingestguard.CurrentTraffic() != nil {
@@ -88,7 +92,11 @@ func TestAgentTrafficBudgetsSharedAcrossListeners(t *testing.T) {
 
 func TestHeartbeatAfterDispatchHasNoAdmissionReceipt(t *testing.T) {
 	pool := sql.OpenDB(unusedConnector{})
-	defer pool.Close()
+	defer func() {
+		if err := pool.Close(); err != nil {
+			t.Errorf("close test pool: %v", err)
+		}
+	}()
 	pool.SetMaxOpenConns(4)
 	ingestguard.ConfigureTraffic(pool, "postgres")
 	defer ingestguard.ConfigureTraffic(nil, "")
