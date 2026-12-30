@@ -205,6 +205,13 @@ func TestDutyQueuePublishedContract(t *testing.T) {
 	memberFields(dataFor(alert+"investigation", "get"), "series", "comparisons", "judgment", "impact", "next_step")
 	status := dataFor(project+"telemetry-status", "get")
 	memberFields(status, "store", "export", "host_replay", "agent_traffic", "sqlite_writes", "ingest")
+	traffic := properties(get(status, "agent_traffic"))
+	for _, class := range []string{"upload", "heartbeat", "task_pull"} {
+		lane := properties(get(traffic, class))
+		memberFields(lane, "queued_total", "resumed_total", "canceled_total", "full_total", "timeouts_total")
+		memberFields(properties(get(lane, "timing")), "wait_finished_total", "wait_ge_500ms_total", "wait_max_ms",
+			"handler_finished_total", "handler_ge_500ms_total", "handler_max_ms", "deadline_after_acquire_total")
+	}
 	memberFields(properties(get(status, "host_replay")), "receipt_limit", "receipt_hours", "archive_buckets", "archive_per_bucket", "archive_hits_total", "archive_evictions_total")
 	memberFields(properties(get(status, "histogram_writes")), "accepted_total", "failed_total", "duplicate_total", "last_failure", "rollups_enabled")
 	distribution := properties(get(dataFor(project+"bpf/histograms", "get"), "list", "items"))

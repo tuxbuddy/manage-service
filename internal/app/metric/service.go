@@ -246,11 +246,12 @@ func (s *Service) authorizeQuery(ctx context.Context, operator *model.User, q Qu
 		return err
 	}
 	if q.AgentID > 0 {
-		agent, err := s.agents.GetByID(ctx, q.AgentID)
+		// 查询权限实时核对项目归属，不能复用上报侧的短期缓存。
+		projectID, err := s.agents.ProjectIDByID(ctx, q.AgentID)
 		if err != nil {
 			return apperrors.NotFound("agent not found")
 		}
-		if agent.ProjectID != q.ProjectID {
+		if projectID != q.ProjectID {
 			return apperrors.BadRequest("agent does not belong to the project")
 		}
 	}

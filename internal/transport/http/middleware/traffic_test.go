@@ -105,7 +105,8 @@ func TestHeartbeatAfterDispatchHasNoAdmissionReceipt(t *testing.T) {
 		t.Fatal("a response from the handler must never confirm a pre-dispatch refusal")
 	}
 	lane := ingestguard.CurrentTraffic().Snapshot().Heartbeat
-	if lane.Active != 0 || lane.Waiting != 0 || lane.TimedOut != 0 || lane.Full != 0 {
+	if lane.Active != 0 || lane.Waiting != 0 || lane.TimedOut != 0 || lane.Full != 0 ||
+		lane.Timing.HandlerFinished != 1 || lane.Timing.WaitFinished != 0 {
 		t.Fatalf("handler failure leaked capacity or counted as a refusal: %+v", lane)
 	}
 }

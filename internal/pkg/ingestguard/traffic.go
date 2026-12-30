@@ -22,17 +22,31 @@ const (
 	trafficClasses
 )
 
+// TrafficTiming contains process-local counters. Each queue departure
+// contributes exactly one wait, including cancellations and timeouts.
+// Handler time starts at admission and includes failures and panics.
+type TrafficTiming struct {
+	WaitFinished        uint64 `json:"wait_finished_total"`
+	WaitSlow            uint64 `json:"wait_ge_500ms_total"`
+	WaitMaxMillis       int64  `json:"wait_max_ms"`
+	HandlerFinished     uint64 `json:"handler_finished_total"`
+	HandlerSlow         uint64 `json:"handler_ge_500ms_total"`
+	HandlerMaxMillis    int64  `json:"handler_max_ms"`
+	ExpiredAcquisitions uint64 `json:"deadline_after_acquire_total"`
+}
+
 type TrafficLane struct {
-	Limit       int        `json:"limit"`
-	QueueLimit  int        `json:"queue_limit"`
-	Active      int        `json:"active"`
-	Waiting     int        `json:"waiting"`
-	Queued      uint64     `json:"queued_total"`
-	Resumed     uint64     `json:"resumed_total"`
-	TimedOut    uint64     `json:"timeouts_total"`
-	Full        uint64     `json:"full_total"`
-	Canceled    uint64     `json:"canceled_total"`
-	LastRefusal *time.Time `json:"last_refusal,omitempty"`
+	Timing      TrafficTiming `json:"timing"`
+	Limit       int           `json:"limit"`
+	QueueLimit  int           `json:"queue_limit"`
+	Active      int           `json:"active"`
+	Waiting     int           `json:"waiting"`
+	Queued      uint64        `json:"queued_total"`
+	Resumed     uint64        `json:"resumed_total"`
+	TimedOut    uint64        `json:"timeouts_total"`
+	Full        uint64        `json:"full_total"`
+	Canceled    uint64        `json:"canceled_total"`
+	LastRefusal *time.Time    `json:"last_refusal,omitempty"`
 }
 
 type TrafficStatus struct {
@@ -130,9 +144,10 @@ func (t *Traffic) Enter(ctx context.Context, class TrafficClass) (func(), bool) 
 	}
 	select {
 	case l.active <- struct{}{}:
-		return l.leave, true
+		return l.handler(), true
 	default:
 	}
+	queued := time.Now()
 	l.mu.Lock()
 	if l.state.Waiting >= l.state.QueueLimit {
 		l.refuse(false)
@@ -143,7 +158,7 @@ func (t *Traffic) Enter(ctx context.Context, class TrafficClass) (func(), bool) 
 	l.state.Waiting++
 	l.mu.Unlock()
 
-	timer := time.NewTimer(t.wait)
+	timer := time.NewTimer(t.wait - time.Since(queued))
 	defer timer.Stop()
 	acquired := false
 	select {
@@ -155,20 +170,49 @@ func (t *Traffic) Enter(ctx context.Context, class TrafficClass) (func(), bool) 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.state.Waiting--
-	switch {
-	case ctx.Err() != nil:
-		l.state.Canceled++
+	// A timer does not take precedence over a ready slot. A woken
+	// goroutine may also spend time waiting for CPU or the accounting lock.
+	// Recheck the monotonic budget at the point of admission.
+	canceled := ctx.Err() != nil
+	waited := time.Since(queued)
+	timing := &l.state.Timing
+	timing.WaitFinished++
+	timing.WaitMaxMillis = max(timing.WaitMaxMillis, waited.Milliseconds())
+	if waited >= 500*time.Millisecond {
+		timing.WaitSlow++
+	}
+	if canceled || !acquired || waited >= t.wait {
+		if canceled {
+			l.state.Canceled++
+		} else {
+			l.refuse(true)
+			if acquired {
+				timing.ExpiredAcquisitions++
+			}
+		}
 		if acquired {
-			l.leave()
+			<-l.active
 		}
 		return nil, false
-	case !acquired:
-		l.refuse(true)
-		return nil, false
-	default:
-		l.state.Resumed++
-		return l.leave, true
 	}
+	l.state.Resumed++
+	return l.handler(), true
 }
 
-func (l *lane) leave() { <-l.active }
+// The caller defers this callback exactly once. Capture the duration before
+// taking the stats lock and free the slot before updating the counters.
+func (l *lane) handler() func() {
+	admitted := time.Now()
+	return func() {
+		elapsed := time.Since(admitted)
+		<-l.active
+		l.mu.Lock()
+		timing := &l.state.Timing
+		timing.HandlerFinished++
+		timing.HandlerMaxMillis = max(timing.HandlerMaxMillis, elapsed.Milliseconds())
+		if elapsed >= 500*time.Millisecond {
+			timing.HandlerSlow++
+		}
+		l.mu.Unlock()
+	}
+}

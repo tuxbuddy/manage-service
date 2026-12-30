@@ -7284,11 +7284,15 @@
             "format": "int64",
             "type": "integer"
           },
+          "timing": {
+            "$ref": "#/components/schemas/internal.pkg.ingestguard.TrafficTiming"
+          },
           "waiting": {
             "type": "integer"
           }
         },
         "required": [
+          "timing",
           "limit",
           "queue_limit",
           "active",
@@ -7344,6 +7348,48 @@
           "upload",
           "heartbeat",
           "task_pull"
+        ],
+        "type": "object"
+      },
+      "internal.pkg.ingestguard.TrafficTiming": {
+        "properties": {
+          "deadline_after_acquire_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "handler_finished_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "handler_ge_500ms_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "handler_max_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wait_finished_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wait_ge_500ms_total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wait_max_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "wait_finished_total",
+          "wait_ge_500ms_total",
+          "wait_max_ms",
+          "handler_finished_total",
+          "handler_ge_500ms_total",
+          "handler_max_ms",
+          "deadline_after_acquire_total"
         ],
         "type": "object"
       },
