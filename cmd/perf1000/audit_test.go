@@ -10,9 +10,15 @@ import (
 
 func TestAuditSnapshotIsNotInferredFromQueueDrops(t *testing.T) {
 	t.Setenv("METRICS_TOKEN", "")
-	const metrics = `# TYPE app_audit_queue_depth gauge
+	const base = `# TYPE app_audit_queue_depth gauge
 app_audit_queue_depth 0
 app_audit_queue_dropped_total 0
+go_goroutines 12
+process_resident_memory_bytes 1024
+`
+	const metrics = base + `bpf_telemetry_items_total{result="accepted",type="histogram"} 9
+bpf_telemetry_items_total{result="duplicate",type="histogram"} 2
+bpf_telemetry_items_total{result="stale",type="histogram"} 1
 app_audit_write_submitted_total 2e+01
 app_audit_write_confirmed_total 12
 app_audit_write_pending 3
@@ -32,8 +38,11 @@ app_audit_write_retry_overflow_total 3
 		}
 		return s
 	}
-	legacy := scrape("app_audit_queue_dropped_total 0\n")
+	legacy := scrape(base)
 	sample := scrape(metrics)
+	if sample.BPFTelemetryItems != 12 || sample.Accepted != 9 || sample.Duplicates != 2 || sample.Stale != 1 {
+		t.Fatalf("lost BPF counters alongside audit writes: %+v", sample)
+	}
 	if s := sample.AuditWrites; s == nil || s.HTTPDropped != 0 || s.Errors != 2 || s.Recovered != 4 || s.RetryPending != 1 || s.Unconfirmed != 5 || s.RetryOverflow != 3 {
 		t.Fatalf("bad sample %+v", s)
 	}

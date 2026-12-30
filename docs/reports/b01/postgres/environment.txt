@@ -1,0 +1,9 @@
+Linux 7.0.0-1020-azure aarch64
+NAME="Ubuntu"
+VERSION_ID="24.04"
+4
+MemTotal:       16324084 kB
+go version go1.27.5 linux/arm64
+28.0.4
+Docker Compose version v2.38.2
+f264a2310cc907f6d70d3b94a5c2363144bf869f
