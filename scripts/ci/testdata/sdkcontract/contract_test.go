@@ -179,7 +179,11 @@ func TestSDKContract(t *testing.T) {
 	check(nil)
 	must(t, accounts.RevokeServiceAccount(ctx, admin, account.ID))
 	check(tuxbuddy.ErrUnauthorized)
-	_, readKey, err := accounts.CreateServiceAccount(ctx, admin, auth.CreateServiceAccountInput{Name: "reader", ProjectID: p.ID, Scopes: []string{auth.ScopeRead}, TTLHours: 1})
+	// #177 后全局 read 键不再合成超管位，而 agents:read 是独占 scope（不可
+	// 与其他 scope 组合）。本键的职责是「传输面读契约」（HTTP/RPC/NNS 三通道
+	// 一致性），范围语义已由 scopes_test 的三 facet 子测试覆盖——这里签发
+	// admin 集成键（机器超管正规形态）保证读面可过。
+	_, readKey, err := accounts.CreateServiceAccount(ctx, admin, auth.CreateServiceAccountInput{Name: "reader", Scopes: []string{auth.ScopeAdmin}, TTLHours: 1})
 	must(t, err)
 	must(t, os.WriteFile(keyFile, []byte(readKey), 0600))
 	check(nil)
