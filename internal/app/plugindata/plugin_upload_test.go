@@ -35,10 +35,10 @@ const testUpload = "00001111222233334444555566667777"
 
 func TestBusyAdmissionPrecedesPluginWrite(t *testing.T) {
 	s, g, id, body := pluginTrial(t)
-	var blocked error = errors.New("database is locked (SQLITE_BUSY)")
+	blocked := errors.New("database is locked (SQLITE_BUSY)")
 	if err := g.Callback().Query().Before("gorm:query").Register("test:busy_state", func(tx *gorm.DB) {
 		if tx.Statement.Table == "agents" && blocked != nil {
-			tx.AddError(blocked)
+			_ = tx.AddError(blocked)
 		}
 	}); err != nil {
 		t.Fatal(err)

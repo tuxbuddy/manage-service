@@ -322,7 +322,8 @@ func (s *Service) ReviewDutyItem(ctx context.Context, u *model.User, project uin
 	err = s.rules.AppendDutyReview(ctx, row, func(it dao.DutyWeekItem) error {
 		if it.Kind == "signal" {
 			expected := currentOutcome(it)
-			if expected != in.Outcome && !(expected == "not_checked" && recoveryReview(in.Outcome)) {
+			canReview := expected == "not_checked" && recoveryReview(in.Outcome)
+			if expected != in.Outcome && !canReview {
 				return dao.ErrDutyConflict
 			}
 		}

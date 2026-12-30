@@ -15,6 +15,13 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
+func writeClickHouseReply(t *testing.T, w http.ResponseWriter, format string, args ...any) {
+	t.Helper()
+	if _, err := fmt.Fprintf(w, format, args...); err != nil {
+		t.Errorf("write ClickHouse test response: %v", err)
+	}
+}
+
 func TestExternalPluginConfirmationRechecksOnlyThePendingReference(t *testing.T) {
 	s, g, agent, body := pluginTrial(t)
 	var sent, probes atomic.Int32
@@ -33,7 +40,7 @@ func TestExternalPluginConfirmationRechecksOnlyThePendingReference(t *testing.T)
 			}
 			stored.Store(row.Ref)
 			// A 2xx response with an exception is not a positive confirmation.
-			fmt.Fprint(w, "DB::Exception")
+			writeClickHouseReply(t, w, "DB::Exception")
 		case strings.HasPrefix(sql, "SELECT count(), min(created_at), max(created_at) FROM lab.plugin_data "):
 			expected := fmt.Sprintf("WHERE agent_id=%d AND manage_upload_ref='%s'", agent, stored.Load())
 			if !strings.Contains(sql, expected) {
@@ -41,14 +48,14 @@ func TestExternalPluginConfirmationRechecksOnlyThePendingReference(t *testing.T)
 			}
 			switch probes.Add(1) {
 			case 1:
-				fmt.Fprintln(w, "0")
+				writeClickHouseReply(t, w, "0\n")
 			case 2:
-				fmt.Fprintln(w, "2")
+				writeClickHouseReply(t, w, "2\n")
 			case 3:
-				fmt.Fprintln(w, "1 trailing")
+				writeClickHouseReply(t, w, "1 trailing\n")
 			default:
 				timestamp := time.Now().UTC().Format("2006-01-02 15:04:05")
-				fmt.Fprintf(w, "1\t%s\t%s\n", timestamp, timestamp)
+				writeClickHouseReply(t, w, "1\t%s\t%s\n", timestamp, timestamp)
 			}
 		default:
 			t.Error("unexpected query")
@@ -93,7 +100,7 @@ func TestPluginUploadSchemaGuardAndUpgrade(t *testing.T) {
 			if !strings.Contains(query, "name='manage_upload_ref'") || !strings.Contains(query, "type='String'") {
 				t.Error("name and type")
 			}
-			fmt.Fprintln(w, schema.Load())
+			writeClickHouseReply(t, w, "%d\n", schema.Load())
 			return
 		}
 		if !strings.Contains(query, "ALTER TABLE lab.plugin_data ADD COLUMN IF NOT EXISTS manage_upload_ref String DEFAULT ''") {
@@ -116,8 +123,11 @@ func TestPluginUploadSchemaGuardAndUpgrade(t *testing.T) {
 			t.Fatal(n, err)
 		}
 	}
-	if !c.ensureUploadReference(t.Context()) || !c.ensureUploadReference(t.Context()) || alters.Load() != 1 {
-		t.Fatal("reference migration")
+	if !c.ensureUploadReference(t.Context()) || alters.Load() != 1 {
+		t.Fatal("expected one reference column migration")
+	}
+	if !c.ensureUploadReference(t.Context()) || alters.Load() != 1 {
+		t.Fatal("reference migration must be idempotent")
 	}
 	c.uploadReady = true
 	if when, err := c.confirmUpload(context.Background(), aid, "bogus", 1); !when.IsZero() || err == nil {

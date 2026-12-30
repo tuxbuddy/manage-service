@@ -12,11 +12,10 @@ import (
 func TestBusyAdmissionPrecedesMetricWrite(t *testing.T) {
 	service, _, _, agent := setup(t)
 	g := db.GetDB()
-	busy := errors.New("database is locked (SQLITE_BUSY)")
-	var blocked error = busy
+	blocked := errors.New("database is locked (SQLITE_BUSY)")
 	if err := g.Callback().Query().Before("gorm:query").Register("test:busy_state", func(tx *gorm.DB) {
 		if tx.Statement.Table == "agents" && blocked != nil {
-			tx.AddError(blocked)
+			_ = tx.AddError(blocked)
 		}
 	}); err != nil {
 		t.Fatal(err)

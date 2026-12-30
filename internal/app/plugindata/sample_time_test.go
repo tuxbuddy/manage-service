@@ -1,7 +1,6 @@
 package plugindata
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,14 +38,14 @@ func TestPluginReplayPreservesOriginalTime(t *testing.T) {
 				switch {
 				case strings.HasPrefix(sql, "INSERT INTO lab.plugin_data "):
 					inserts.Add(1)
-					fmt.Fprintln(w, "DB::Exception")
+					writeClickHouseReply(t, w, "DB::Exception\n")
 				case strings.HasPrefix(sql, "SELECT count()"):
 					queries.Add(1)
 					if !strings.Contains(sql, "created_at") {
-						fmt.Fprintln(w, "1")
+						writeClickHouseReply(t, w, "1\n")
 						return
 					}
-					fmt.Fprintf(w, "1\t%s\t%s\n", stamp, stamp)
+					writeClickHouseReply(t, w, "1\t%s\t%s\n", stamp, stamp)
 				default:
 					t.Error("unknown query")
 				}
@@ -78,7 +77,7 @@ func TestPluginReplayRejectsAmbiguousTime(t *testing.T) {
 		sql := r.URL.Query().Get("query")
 		if strings.HasPrefix(sql, "INSERT INTO lab.plugin_data ") {
 			inserts.Add(1)
-			fmt.Fprintln(w, "DB::Exception")
+			writeClickHouseReply(t, w, "DB::Exception\n")
 			return
 		}
 		n := int(probes.Add(1))
@@ -86,7 +85,7 @@ func TestPluginReplayRejectsAmbiguousTime(t *testing.T) {
 			t.Error("extra confirmation")
 			return
 		}
-		fmt.Fprintln(w, replies[n-1])
+		writeClickHouseReply(t, w, "%s\n", replies[n-1])
 	}))
 	defer upstream.Close()
 	s.ch = &clickhouseStore{database: "lab", table: "plugin_data", client: upstream.Client(), baseURL: upstream.URL, uploadReady: true}

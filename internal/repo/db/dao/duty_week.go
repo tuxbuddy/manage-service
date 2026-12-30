@@ -197,12 +197,16 @@ func weeklyAttempts(tx *gorm.DB, project uint64, alerts []model.AlertInstance, i
 }
 
 // Stream snapshots to avoid retaining an entire week's evidence in memory.
-func readWeeklyHistory(tx *gorm.DB, ids []uint64, parents map[uint64]*model.VerificationTask, slot map[string]int, items []DutyWeekItem) error {
+func readWeeklyHistory(tx *gorm.DB, ids []uint64, parents map[uint64]*model.VerificationTask, slot map[string]int, items []DutyWeekItem) (err error) {
 	rows, err := tx.Model(&model.VerificationAttempt{}).Select("task_id", "attempt_id", "snapshot_json").Where("task_id IN ?", ids).Rows()
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); err == nil && closeErr != nil {
+			err = closeErr
+		}
+	}()
 	for rows.Next() {
 		var task uint64
 		var generation int
