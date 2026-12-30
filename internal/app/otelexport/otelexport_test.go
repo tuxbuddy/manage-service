@@ -74,6 +74,7 @@ type otlpSink struct {
 	metrics  [][]byte
 	logs     [][]byte
 	status   int
+	logACK   <-chan struct{}
 	block    chan struct{} // 非 nil 时请求阻塞到关闭（或收到为止）
 	requests int
 }
@@ -105,6 +106,9 @@ func (s *otlpSink) handler() http.HandlerFunc {
 		s.mu.Unlock()
 		if block != nil {
 			<-block
+		}
+		if r.URL.Path == "/v1/logs" && s.logACK != nil {
+			<-s.logACK
 		}
 		w.WriteHeader(status)
 	}
@@ -195,9 +199,16 @@ func TestExportEndToEnd(t *testing.T) {
 	insertEvent(t, agent.ID, "ev-oom-1", "memory.oom", "critical",
 		`{"pid":42,"comm":"python3","pod_name":"pod-x","namespace":"ns-x"}`)
 
-	sink := &otlpSink{}
+	logACK := make(chan struct{})
+	acknowledge := sync.OnceFunc(func() { close(logACK) })
+	sink := &otlpSink{logACK: logACK}
 	srv := httptest.NewServer(sink.handler())
 	defer srv.Close()
+	defer acknowledge()
+	exported := func() float64 {
+		return counterValue(t, "otel_export_batches_total", map[string]string{"signal": "logs", "result": "exported"})
+	}
+	baseline := exported()
 
 	beforeUnmapped := counterValue(t, "otel_export_rows_total",
 		map[string]string{"signal": "metrics", "result": "unmapped"})
@@ -217,6 +228,14 @@ func TestExportEndToEnd(t *testing.T) {
 		m, l := sink.counts()
 		return m >= 1 && l >= 1
 	})
+
+	// The test server records each request before writing its HTTP response.
+	// No export success may be recorded while the acknowledgement is held.
+	if got := exported() - baseline; got != 0 {
+		t.Fatalf("logs counted before response: %v", got)
+	}
+	acknowledge()
+	waitFor(t, "接收端确认后更新日志批次计数", func() bool { return exported()-baseline >= 1 })
 
 	// ---- 指标面 ----
 	var mreq collectormetricsv1.ExportMetricsServiceRequest
@@ -288,10 +307,8 @@ func TestExportEndToEnd(t *testing.T) {
 	if attrs["k8s.namespace.name"] != "ns-x" {
 		t.Fatalf("k8s.namespace.name = %q, want ns-x", attrs["k8s.namespace.name"])
 	}
-	// 导出成功批次计数。
-	if got := counterValue(t, "otel_export_batches_total",
-		map[string]string{"signal": "logs", "result": "exported"}); got < 1 {
-		t.Fatalf("logs exported 批次 = %v, want ≥1", got)
+	if got := exported() - baseline; got != 1 {
+		t.Fatalf("logs exported 增量 = %v, want 1", got)
 	}
 }
 
