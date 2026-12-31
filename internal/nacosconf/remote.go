@@ -75,6 +75,12 @@ func LoadRemote(ctx context.Context, live *conf.Config) ([]string, error) {
 	if err := nacospkg.LoadAndMerge(ctx, client, bs, &baseline); err != nil {
 		return nil, err
 	}
+	// 与本地 Load 同口径：非 sqlite 驱动缺省 max_open_conns = DefaultSQLMaxOpenConns
+	// （本地由 DB_MAX_OPEN_CONNS / YAML 算出；远程把 driver 切成 mysql/postgres
+	// 且没写 max_open_conns 时同样补缺省，不因缺省值被判非法）。
+	if baseline.Database.Driver != "sqlite" && baseline.Database.MaxOpenConns <= 0 {
+		baseline.Database.MaxOpenConns = conf.DefaultSQLMaxOpenConns
+	}
 	// 合并后的整体必须先过与本地 Load 同口径的校验：远程把 release 模式
 	// 必需项改坏时整份拒绝、回落本地配置，绝不半套用。
 	if err := conf.Validate(&baseline); err != nil {
