@@ -2,12 +2,18 @@ package repository
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
+	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
 
 // TestStorageNodeBaseURLValidation 存储节点 base_url 只接受 http(s) 绝对地址：
@@ -96,5 +102,71 @@ func TestProbeStorageNodeLegacyInvalidURL(t *testing.T) {
 	}
 	if probed.Status == "" || probed.Message == "" {
 		t.Fatalf("probe result incomplete: %+v", probed)
+	}
+}
+
+// openFDCount 统计当前进程打开的 fd 数（Linux /proc/self/fd，macOS /dev/fd）。
+func openFDCount() int {
+	dir := "/proc/self/fd"
+	if _, err := os.Stat(dir); err != nil {
+		dir = "/dev/fd"
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return -1
+	}
+	return len(entries)
+}
+
+// TestPushRepositoryToNodeClosesEachFile 校验 issue #165：Walk 回调内
+// 每个上传文件用完即关，遍历多文件目录时 fd 数不随文件数累积。
+func TestPushRepositoryToNodeClosesEachFile(t *testing.T) {
+	svc, _, _ := newUploadTestEnv(t, ":memory:")
+	const repoID = uint64(4242)
+	const files = 80
+	payload := []byte(strings.Repeat("x", 256))
+	pkgDir := filepath.Join(svc.store.RepoRoot(repoID), "packages")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for i := 0; i < files; i++ {
+		name := filepath.Join(pkgDir, fmt.Sprintf("pkg-%03d.rpm", i))
+		if err := os.WriteFile(name, payload, 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	var peak atomic.Int64
+	var received atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		received.Add(n)
+		if cur := openFDCount(); cur > 0 {
+			for {
+				old := peak.Load()
+				if int64(cur) <= old || peak.CompareAndSwap(old, int64(cur)) {
+					break
+				}
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	baseline := openFDCount()
+	if baseline < 0 {
+		t.Skip("fd directory unavailable")
+	}
+	node := &model.RepositoryStorageNode{BaseURL: srv.URL, Secret: "test-secret"}
+	if err := svc.pushRepositoryToNode(context.Background(), node, repoID); err != nil {
+		t.Fatalf("pushRepositoryToNode: %v", err)
+	}
+	if got, want := received.Load(), int64(files*len(payload)); got != want {
+		t.Fatalf("received bytes = %d, want %d", got, want)
+	}
+	growth := int(peak.Load()) - baseline
+	if growth > 20 {
+		t.Fatalf("fd growth during walk = %d (baseline=%d peak=%d files=%d); files not closed per iteration",
+			growth, baseline, peak.Load(), files)
 	}
 }

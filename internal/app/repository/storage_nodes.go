@@ -425,17 +425,20 @@ func (s *Service) pushRepositoryToNode(ctx context.Context, node *model.Reposito
 		if err != nil {
 			return err
 		}
-		defer file.Close()
 		endpoint := strings.TrimRight(node.BaseURL, "/") + "/api/v1/repository-node/import?path=" +
 			url.QueryEscape(filepath.ToSlash(filepath.Join(strconv.FormatUint(repositoryID, 10), rel)))
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, file)
 		if err != nil {
+			_ = file.Close()
 			return err
 		}
 		req.Header.Set("X-Repository-Node-Token", node.Secret)
 		req.Header.Set("Content-Type", "application/octet-stream")
 		req.ContentLength = info.Size()
 		resp, err := client.Do(req)
+		// 每轮立即关闭当前文件：defer 在 Walk 回调里会累积到整棵目录遍历结束，
+		// 大仓库会随文件数线性占用 fd，触发 EMFILE（issue #165）。
+		_ = file.Close()
 		if err != nil {
 			return err
 		}
@@ -482,15 +485,17 @@ func copyTree(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		defer in.Close()
 		out, err := os.Create(target)
 		if err != nil {
+			_ = in.Close()
 			return err
 		}
 		if _, err := io.Copy(out, in); err != nil {
 			_ = out.Close()
+			_ = in.Close()
 			return err
 		}
+		_ = in.Close()
 		return out.Close()
 	})
 }
