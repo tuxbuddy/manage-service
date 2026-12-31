@@ -96,9 +96,11 @@ func (r *AgentRepository) ReturnsHeartbeat() bool {
 // （最新快照里没有它），非空即整体覆盖。terminalEnabled 三态：nil = 本次
 // 心跳未上报（旧版本 agent），保留旧值不动；非 nil = 覆盖为上报值
 // （issue #96，manage-agent#115 字段契约 terminal_enabled bool omitempty）。
+// fileManagerEnabled 同为三态：nil = 本次心跳未上报（旧版本 agent），保留旧值不动；
+// 非 nil = 覆盖为上报值（字段契约 file_manager_enabled bool omitempty）。
 // 仅写入仍然允许接入的节点。调用方须区分写入成功和没有匹配行。
 func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time,
-	agentVersion, persistenceJSON, edgeJSON string, terminalEnabled *bool,
+	agentVersion, persistenceJSON, edgeJSON string, terminalEnabled, fileManagerEnabled *bool,
 ) (HeartbeatWrite, error) {
 	fields := map[string]any{
 		"last_seen_at":           seenAt,
@@ -110,6 +112,9 @@ func (r *AgentRepository) Touch(ctx context.Context, id uint64, seenAt time.Time
 	}
 	if terminalEnabled != nil {
 		fields["terminal_enabled"] = *terminalEnabled
+	}
+	if fileManagerEnabled != nil {
+		fields["file_manager_enabled"] = *fileManagerEnabled
 	}
 	// The observed time and all of its associated fields advance together.
 	// A delayed writer from a previous request or replica must not undo it.

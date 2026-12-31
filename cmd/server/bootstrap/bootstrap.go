@@ -43,6 +43,7 @@ import (
 	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
 	commandapp "github.com/tuxbuddy/manage-service/internal/app/command"
 	eventapp "github.com/tuxbuddy/manage-service/internal/app/event"
+	filemanagerapp "github.com/tuxbuddy/manage-service/internal/app/filemanager"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	opsapp "github.com/tuxbuddy/manage-service/internal/app/ops"
 	otelexport "github.com/tuxbuddy/manage-service/internal/app/otelexport"
@@ -538,6 +539,9 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 	// 7 天）+ 空闲兜底关闭（浏览器轮询停更超 TERMINAL_IDLE_TIMEOUT_MIN 缺省
 	// 30 分钟，issue #95/#96：从 AgentWork 请求路径移出的 30s 后台巡检）。
 	async.GoSafeLabeled("terminal-retention", func() { terminalapp.NewService().RunRetention(app.Context(), logger) })
+	// 文件管理只读请求的过期（pending 2 分钟 / running 租约过期 → expired）与
+	// 终态请求/下载分块保留期清理（FILE_RESULT_RETENTION_MIN 缺省 30 分钟）。
+	async.GoSafeLabeled("file-request-retention", func() { filemanagerapp.NewService().RunRetention(app.Context(), logger) })
 	// bpf 遥测保留期（issue #8）：直方图/内核事件过期行清理。
 	async.GoSafeLabeled("bpf-telemetry-retention", func() { bpftelemetry.NewService().RunRetention(app.Context(), logger) })
 	// OTel 语义导出（issue #39）：缺省关闭（OTEL_EXPORT_ENABLED=false →

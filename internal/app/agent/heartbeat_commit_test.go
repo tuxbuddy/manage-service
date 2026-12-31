@@ -39,7 +39,7 @@ func TestHeartbeatNeedsCommittedObservation(t *testing.T) {
 			if err := g.Exec("CREATE TRIGGER suppress_heartbeat BEFORE UPDATE OF last_seen_at ON agents WHEN NEW.agent_version='pending' BEGIN " + action + " SELECT RAISE(IGNORE); END").Error; err != nil {
 				t.Fatal(err)
 			}
-			view, err := svc.Heartbeat(ctx, id, "pending", nil, nil)
+			view, err := svc.Heartbeat(ctx, id, "pending", nil, nil, nil)
 			if heartbeatAlreadyPersisted(ctx, id) {
 				t.Error("a zero-row write installed a throttle marker")
 			}
@@ -63,7 +63,7 @@ func TestHeartbeatNeedsCommittedObservation(t *testing.T) {
 			if err := g.Exec("DROP TRIGGER suppress_heartbeat").Error; err != nil {
 				t.Fatal(err)
 			}
-			if _, err := svc.Heartbeat(ctx, id, "retry", nil, nil); err != nil {
+			if _, err := svc.Heartbeat(ctx, id, "retry", nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			actual, err := svc.repo.GetByID(ctx, id)
@@ -81,7 +81,7 @@ func TestHeartbeatCachedReplyDoesNotRegress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = svc.Heartbeat(ctx, reg.ID, "prime", nil, nil); err != nil || !heartbeatAlreadyPersisted(ctx, reg.ID) {
+	if _, err = svc.Heartbeat(ctx, reg.ID, "prime", nil, nil, nil); err != nil || !heartbeatAlreadyPersisted(ctx, reg.ID) {
 		t.Fatal("no throttle marker", err)
 	}
 	later := time.Now().UTC().Add(time.Minute)
@@ -91,7 +91,7 @@ func TestHeartbeatCachedReplyDoesNotRegress(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, blocks := range []*HeartbeatBlocks{nil, mustParseBlocks(t, `{"edge":{"delayed":true}}`)} {
-		reply, err := svc.Heartbeat(ctx, reg.ID, "older", blocks, nil)
+		reply, err := svc.Heartbeat(ctx, reg.ID, "older", blocks, nil, nil)
 		if err != nil || !reply.LastSeenAt.Equal(later) || reply.AgentVersion != "newer" || reply.Edge != nil {
 			t.Errorf("older reply after newer observation, changed=%t: %v", blocks != nil, err)
 		}
@@ -109,7 +109,7 @@ func TestHeartbeatConditionalWriteRejectsBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := true
-	result, err := svc.repo.Touch(ctx, reg.ID, time.Now().UTC(), "wrong", "[]", "{}", &b)
+	result, err := svc.repo.Touch(ctx, reg.ID, time.Now().UTC(), "wrong", "[]", "{}", &b, nil)
 	if err != nil || result.Applied {
 		t.Errorf("write to blocked agent was accepted=%t err=%v", result.Applied, err)
 	}
@@ -130,7 +130,7 @@ func TestHeartbeatStorageEffects(t *testing.T) {
 	before := ingestguard.HeartbeatStorageSnapshot()
 	call := func(id uint64, ok bool) {
 		t.Helper()
-		_, err := svc.Heartbeat(ctx, id, "v1", nil, nil)
+		_, err := svc.Heartbeat(ctx, id, "v1", nil, nil, nil)
 		if (err == nil) != ok {
 			t.Fatalf("heartbeat success=%t err=%v", ok, err)
 		}

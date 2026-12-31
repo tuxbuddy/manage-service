@@ -79,6 +79,23 @@ func ParseHeartbeatTerminalEnabled(body []byte) *bool {
 	return raw.TerminalEnabled
 }
 
+// ParseHeartbeatFileManagerEnabled 从心跳原始 JSON 体解析文件管理只读能力位
+// （字段契约 file_manager_enabled bool omitempty）。返回 nil = 字段缺席
+// （旧版本 agent 或未开启 enable_file_manager），一律视为不支持；解析失败
+// 与缺席同口径返回 nil（能力标志异常绝不影响心跳本体）。
+func ParseHeartbeatFileManagerEnabled(body []byte) *bool {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return nil
+	}
+	var raw struct {
+		FileManagerEnabled *bool `json:"file_manager_enabled"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil
+	}
+	return raw.FileManagerEnabled
+}
+
 // rawJSON 把落库的 JSON 文本转成响应用的 RawMessage；空串 → nil（omitempty 省略）。
 func rawJSON(text string) json.RawMessage {
 	if text == "" {

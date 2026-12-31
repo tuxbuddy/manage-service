@@ -77,9 +77,13 @@ type Agent struct {
 	// terminal_enabled bool omitempty，manage-agent#115）：NULL = 该 agent
 	// 从未上报过（旧版本，创建会话时按 agent_version >= 0.4.0 兜底判定）；
 	// true/false = 最近一次心跳的实际 enable_terminal 值。
-	TerminalEnabled *bool     `gorm:"column:terminal_enabled" json:"-"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	TerminalEnabled *bool `gorm:"column:terminal_enabled" json:"-"`
+	// FileManagerEnabled 心跳上报的文件管理只读能力位（字段契约
+	// file_manager_enabled bool omitempty）：NULL = 该 agent 未上报（旧版本或
+	// 未开启 enable_file_manager），一律视为不支持；true/false = 最近一次心跳的实际值。
+	FileManagerEnabled *bool     `gorm:"column:file_manager_enabled" json:"-"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 // TableName 固定表名，避免 GORM 复数化规则变化。

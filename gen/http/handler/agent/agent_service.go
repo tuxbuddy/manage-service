@@ -145,7 +145,9 @@ func Heartbeat(ctx context.Context, c *app.RequestContext) {
 	// 终端能力开关（issue #96，manage-agent#115 字段契约）：缺席（旧版本
 	// agent）保持旧值不动，由业务层按 agent_version 兜底判定能力。
 	terminalEnabled := appagent.ParseHeartbeatTerminalEnabled(rawBody)
-	view, err := appagent.NewService().Heartbeat(ctx, agentID, req.AgentVersion, blocks, terminalEnabled)
+	// 文件管理只读能力位（字段契约 file_manager_enabled）：缺席 = 旧 agent，不支持。
+	fileManagerEnabled := appagent.ParseHeartbeatFileManagerEnabled(rawBody)
+	view, err := appagent.NewService().Heartbeat(ctx, agentID, req.AgentVersion, blocks, terminalEnabled, fileManagerEnabled)
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

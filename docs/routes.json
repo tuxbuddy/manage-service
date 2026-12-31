@@ -1,17 +1,17 @@
 {
   "summary": {
-    "total": 423,
+    "total": 428,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "parity": 361
+      "parity": 366
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "manual": 361
+      "manual": 366
     },
     "by_domain": {
       "agent": 12,
@@ -36,6 +36,7 @@
       "duty_week": 2,
       "events": 7,
       "favorite": 4,
+      "file": 5,
       "health": 3,
       "incidents": 12,
       "infra": 6,
@@ -65,7 +66,7 @@
       "vuln": 7
     },
     "by_auth": {
-      "agent-token": 23,
+      "agent-token": 25,
       "ark-token": 1,
       "inbound-token": 2,
       "metrics-token": 1,
@@ -73,12 +74,12 @@
       "peer-hmac": 2,
       "public": 24,
       "service-account": 1,
-      "user": 363
+      "user": 366
     },
     "by_risk": {
       "admin": 41,
-      "read": 205,
-      "write": 177
+      "read": 208,
+      "write": 179
     }
   },
   "routes": [
@@ -427,6 +428,34 @@
         "agent"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ReportAgentDiagnosisTask"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/agents/:agent_id/file-result",
+      "domain": "file",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "write",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.reportAgentFileResult"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/:agent_id/file-work",
+      "domain": "file",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "agent-token",
+      "risk": "read",
+      "listeners": [
+        "main",
+        "agent"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.pullAgentFileWork"
     },
     {
       "method": "POST",
@@ -1988,6 +2017,45 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteAllFavorites"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/files/requests",
+      "domain": "file",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createFileRequest"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/files/requests/:request_id",
+      "domain": "file",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getFileRequest"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/files/requests/:request_id/content",
+      "domain": "file",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.downloadFileRequestContent"
     },
     {
       "method": "GET",

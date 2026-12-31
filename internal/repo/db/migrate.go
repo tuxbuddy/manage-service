@@ -184,6 +184,8 @@ func schemaModels() []any {
 		&model.TerminalSession{},
 		&model.TerminalInput{},
 		&model.TerminalOutput{},
+		&model.FileRequest{},
+		&model.FileChunk{},
 		&model.OpsTask{},
 		&model.OpsTaskTarget{},
 		&model.DiagnosisTask{},

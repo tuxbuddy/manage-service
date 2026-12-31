@@ -3430,6 +3430,212 @@
         ],
         "type": "object"
       },
+      "internal.app.filemanager.AgentChunk": {
+        "properties": {
+          "data": {
+            "format": "byte",
+            "type": "string"
+          },
+          "last": {
+            "type": "boolean"
+          },
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "data",
+          "last"
+        ],
+        "type": "object"
+      },
+      "internal.app.filemanager.AgentResult": {
+        "properties": {
+          "chunk": {
+            "$ref": "#/components/schemas/internal.app.filemanager.AgentChunk"
+          },
+          "error": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "request_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "result": {
+            "format": "byte",
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "total_size": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "request_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "internal.app.filemanager.AgentWork": {
+        "properties": {
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/internal.app.filemanager.AgentWorkItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "requests"
+        ],
+        "type": "object"
+      },
+      "internal.app.filemanager.AgentWorkItem": {
+        "properties": {
+          "args": {
+            "format": "byte",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lease_until": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "op": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "op",
+          "path",
+          "lease_until"
+        ],
+        "type": "object"
+      },
+      "internal.app.filemanager.CreateInput": {
+        "properties": {
+          "agent_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "args": {
+            "format": "byte",
+            "type": "string"
+          },
+          "op": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "op",
+          "path"
+        ],
+        "type": "object"
+      },
+      "internal.app.filemanager.DownloadView": {
+        "properties": {
+          "chunk_count": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "total_size": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chunk_count",
+          "total_size",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "internal.app.filemanager.RequestResult": {
+        "properties": {
+          "download": {
+            "$ref": "#/components/schemas/internal.app.filemanager.DownloadView"
+          },
+          "request": {
+            "$ref": "#/components/schemas/internal.app.filemanager.RequestView"
+          },
+          "result": {
+            "format": "byte",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "type": "object"
+      },
+      "internal.app.filemanager.RequestView": {
+        "properties": {
+          "agent_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "op": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "agent_id",
+          "op",
+          "path",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "internal.app.instance.BusinessCount": {
         "properties": {
           "business_level1": {
@@ -12033,7 +12239,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 423 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 114/212；GET query 参数 26/205；响应 data 逐字段声明 344/423。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 428 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 116/214；GET query 参数 26/208；响应 data 逐字段声明 348/428。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -12043,18 +12249,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         26,
-        205
+        208
       ],
-      "operations_total": 423,
+      "operations_total": 428,
       "request_body_typed": [
-        114,
-        212
+        116,
+        214
       ],
       "response_data_typed": [
-        344,
-        423
+        348,
+        428
       ],
-      "routes_total": 423,
+      "routes_total": 428,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -14035,6 +14241,149 @@
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.ReportAgentDiagnosisTask",
         "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/agents/{agent_id}/file-result": {
+      "post": {
+        "operationId": "post_api_v1_agents__agent_id_file_result",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.app.filemanager.AgentResult"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "agentTokenAuth": []
+          }
+        ],
+        "tags": [
+          "file"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.reportAgentFileResult",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/agents/{agent_id}/file-work": {
+      "get": {
+        "operationId": "get_api_v1_agents__agent_id_file_work",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/internal.app.filemanager.AgentWork"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "agentTokenAuth": []
+          }
+        ],
+        "tags": [
+          "file"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.pullAgentFileWork",
+        "x-risk": "read",
         "x-source": "parity"
       }
     },
@@ -22456,6 +22805,205 @@
         "x-contract": "manual",
         "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteAllFavorites",
         "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/files/requests": {
+      "post": {
+        "operationId": "post_api_v1_files_requests",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/internal.app.filemanager.CreateInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "request": {
+                          "$ref": "#/components/schemas/internal.app.filemanager.RequestView"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "file"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createFileRequest",
+        "x-risk": "write",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/files/requests/{request_id}": {
+      "get": {
+        "operationId": "get_api_v1_files_requests__request_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/internal.app.filemanager.RequestResult"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "file"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getFileRequest",
+        "x-risk": "read",
+        "x-source": "parity"
+      }
+    },
+    "/api/v1/files/requests/{request_id}/content": {
+      "get": {
+        "operationId": "get_api_v1_files_requests__request_id_content",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "未认证 / 令牌无效或已吊销"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "file"
+        ],
+        "x-contract": "manual",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.downloadFileRequestContent",
+        "x-risk": "read",
         "x-source": "parity"
       }
     },
@@ -43825,6 +44373,9 @@
     {
       "description": "用户收藏",
       "name": "favorite"
+    },
+    {
+      "name": "file"
     },
     {
       "description": "健康检查探针",

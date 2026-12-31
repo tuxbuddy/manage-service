@@ -30,7 +30,7 @@ func TestHeartbeatRetryAfterRollback(t *testing.T) {
 			if err = g.Exec("CREATE TRIGGER fail_heartbeat BEFORE UPDATE OF last_seen_at ON agents BEGIN SELECT RAISE(ABORT,'temporary failure'); END").Error; err != nil {
 				t.Fatal(err)
 			}
-			if _, err = svc.Heartbeat(ctx, id, "first", nil, nil); err == nil {
+			if _, err = svc.Heartbeat(ctx, id, "first", nil, nil, nil); err == nil {
 				t.Fatal("expected rollback")
 			}
 			if err = g.Exec("DROP TRIGGER fail_heartbeat").Error; err != nil {
@@ -38,7 +38,7 @@ func TestHeartbeatRetryAfterRollback(t *testing.T) {
 			}
 			started := time.Now().UTC()
 			yes := true
-			if _, err = svc.Heartbeat(ctx, id, "retry", nil, &yes); err != nil {
+			if _, err = svc.Heartbeat(ctx, id, "retry", nil, &yes, nil); err != nil {
 				t.Fatal(err)
 			}
 			var actual model.Agent
@@ -48,7 +48,7 @@ func TestHeartbeatRetryAfterRollback(t *testing.T) {
 			if actual.AgentVersion != "retry" || actual.LastSeenAt.Before(started) || actual.TerminalEnabled == nil || !*actual.TerminalEnabled {
 				t.Fatalf("retry acknowledged but left stale heartbeat, version=%q", actual.AgentVersion)
 			}
-			if _, err = svc.Heartbeat(ctx, id, "throttled", nil, nil); err != nil {
+			if _, err = svc.Heartbeat(ctx, id, "throttled", nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err = g.First(&actual, id).Error; err != nil || actual.AgentVersion != "retry" {
@@ -69,10 +69,10 @@ func TestHeartbeatDelayedWriteCannotRewindAgent(t *testing.T) {
 	late := time.Now().UTC()
 	newest := late.Add(time.Minute)
 	yes, no := true, false
-	if result, err := svc.repo.Touch(ctx, id, newest, "latest", "fresh", "edge", &yes); err != nil || !result.Applied {
+	if result, err := svc.repo.Touch(ctx, id, newest, "latest", "fresh", "edge", &yes, nil); err != nil || !result.Applied {
 		t.Fatalf("newest heartbeat applied=%t err=%v", result.Applied, err)
 	}
-	if result, err := svc.repo.Touch(ctx, id, late, "stale", "old", "late", &no); err != nil || result.Applied {
+	if result, err := svc.repo.Touch(ctx, id, late, "stale", "old", "late", &no, nil); err != nil || result.Applied {
 		t.Fatalf("stale heartbeat applied=%t err=%v", result.Applied, err)
 	}
 	var actual model.Agent
@@ -98,7 +98,7 @@ func TestHeartbeatStaleDatabaseOverridesMarker(t *testing.T) {
 				t.Fatal(err)
 			}
 			id := res.Agent.ID
-			if _, err = svc.Heartbeat(ctx, id, "before", nil, nil); err != nil {
+			if _, err = svc.Heartbeat(ctx, id, "before", nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if !heartbeatAlreadyPersisted(ctx, id) {
@@ -109,7 +109,7 @@ func TestHeartbeatStaleDatabaseOverridesMarker(t *testing.T) {
 			if err = g.Model(&model.Agent{}).Where("id = ?", id).Update("last_seen_at", time.Now().UTC().Add(-5*time.Minute)).Error; err != nil {
 				t.Fatal(err)
 			}
-			if _, err = svc.Heartbeat(ctx, id, "after", nil, nil); err != nil {
+			if _, err = svc.Heartbeat(ctx, id, "after", nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			var actual model.Agent
@@ -148,7 +148,7 @@ func TestHeartbeatChangeInsideThrottleWindow(t *testing.T) {
 				if stats != "" || mode != "" {
 					b = &HeartbeatBlocks{PersistenceStats: []byte(stats), Edge: []byte(mode)}
 				}
-				if _, e := svc.Heartbeat(ctx, reg.ID, "0.6.1", b, nil); e != nil {
+				if _, e := svc.Heartbeat(ctx, reg.ID, "0.6.1", b, nil, nil); e != nil {
 					t.Fatal(e)
 				}
 				status, e := svc.RuntimeStatusFor(ctx, admin, reg.ID)
@@ -184,7 +184,7 @@ func TestHeartbeatChangedQueueRetryWhileMarked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = svc.Heartbeat(ctx, reg.ID, "1", nil, nil); err != nil {
+	if _, err = svc.Heartbeat(ctx, reg.ID, "1", nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	g := db.GetDB()
@@ -192,13 +192,13 @@ func TestHeartbeatChangedQueueRetryWhileMarked(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocks := mustParseBlocks(t, `{"persistence_stats":[{"mechanism":"host_metrics","degraded":true}]}`)
-	if _, err = svc.Heartbeat(ctx, reg.ID, "1", blocks, nil); err == nil {
+	if _, err = svc.Heartbeat(ctx, reg.ID, "1", blocks, nil, nil); err == nil {
 		t.Error("state change lost on rollback")
 	}
 	if err = g.Exec("DROP TRIGGER fail_runtime").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err = svc.Heartbeat(ctx, reg.ID, "1", blocks, nil); err != nil {
+	if _, err = svc.Heartbeat(ctx, reg.ID, "1", blocks, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	var saved model.Agent

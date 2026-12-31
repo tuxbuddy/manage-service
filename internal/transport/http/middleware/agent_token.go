@@ -119,16 +119,28 @@ var agentEndpointLimiters = newKeyedTokenBucket(agentEndpointInterval, agentEndp
 // terminalEndpointLimiters 终端端点独立桶（与 agentEndpointLimiters 同构）。
 var terminalEndpointLimiters = newKeyedTokenBucket(terminalEndpointInterval, terminalEndpointBurst)
 
+// fileEndpointLimiters 文件管理拉取/回传端点独立桶（与 terminal 同口径）：
+// file-worker 空闲 3s、活跃 1s 轮询，避免与心跳/指标共享桶互相挤占。
+var fileEndpointLimiters = newKeyedTokenBucket(terminalEndpointInterval, terminalEndpointBurst)
+
 // isTerminalEndpointPath 判断是否终端拉取/回传端点（两面同路径模板）。
 func isTerminalEndpointPath(path string) bool {
 	return strings.HasSuffix(path, "/terminal-work") || strings.HasSuffix(path, "/terminal-output")
 }
 
+// isFileEndpointPath 判断是否文件管理拉取/回传端点（两面同路径模板）。
+func isFileEndpointPath(path string) bool {
+	return strings.HasSuffix(path, "/file-work") || strings.HasSuffix(path, "/file-result")
+}
+
 // allowAgentEndpointRate 按路径选择桶族后判断该计量键是否允许继续
-// （超出速率返回 false）：终端端点走独立桶，其余走通用接入桶。
+// （超出速率返回 false）：终端/文件管理端点走各自独立桶，其余走通用接入桶。
 func allowAgentEndpointRate(path, key string) bool {
 	if isTerminalEndpointPath(path) {
 		return terminalEndpointLimiters.Allow(key)
+	}
+	if isFileEndpointPath(path) {
+		return fileEndpointLimiters.Allow(key)
 	}
 	return agentEndpointLimiters.Allow(key)
 }
@@ -146,6 +158,11 @@ func resetAgentEndpointLimitersForTest() {
 // resetTerminalEndpointLimitersForTest 重置终端端点限流器（测试隔离）。
 func resetTerminalEndpointLimitersForTest() {
 	terminalEndpointLimiters.resetForTest()
+}
+
+// resetFileEndpointLimitersForTest 重置文件管理端点限流器（测试隔离）。
+func resetFileEndpointLimitersForTest() {
+	fileEndpointLimiters.resetForTest()
 }
 
 // agentRateKey 返回接入端点的限流计量键：路径带 agent_id 时按 agent 维度，
@@ -343,6 +360,7 @@ func IsAgentEndpoint(method, path string) bool {
 		strings.Contains(path, "/ops-tasks") || strings.Contains(path, "/diagnosis-tasks") ||
 		strings.Contains(path, "/relay-certificates") ||
 		strings.HasSuffix(path, "/terminal-work") || strings.HasSuffix(path, "/terminal-output") ||
+		strings.HasSuffix(path, "/file-work") || strings.HasSuffix(path, "/file-result") ||
 		strings.HasSuffix(path, "/cert-renew") {
 		return true
 	}

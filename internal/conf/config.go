@@ -42,6 +42,8 @@ type Config struct {
 	Metric     MetricConfig     `yaml:"metric"`
 	// Terminal 远程终端控制面行为（issue #95/#96）。
 	Terminal TerminalConfig `yaml:"terminal"`
+	// File 主机文件管理（只读）控制面行为。
+	File FileConfig `yaml:"file"`
 	// Metrics /metrics 抓取面鉴权（issue #66）：Token 空 = 端点关闭。
 	Metrics      MetricsConfig      `yaml:"metrics"`
 	BPFTelemetry BPFTelemetryConfig `yaml:"bpf_telemetry"`
@@ -516,6 +518,16 @@ type TerminalConfig struct {
 	// false）：true 时 Input/Output/Close 恢复「项目成员即可」，false 时
 	// 只有会话属主（或超管代管）可以操作（issue #96）。
 	LegacyAuthz bool `yaml:"legacy_authz"`
+}
+
+// FileConfig 主机文件管理（只读）控制面行为。
+type FileConfig struct {
+	// PendingTTLMin pending 请求超过该时长未领取即 expired（FILE_PENDING_TTL_MIN，缺省 2）。
+	PendingTTLMin int `yaml:"pending_ttl_min"`
+	// ResultRetentionMin 终态请求与下载分块保留时长（FILE_RESULT_RETENTION_MIN，缺省 30）。
+	ResultRetentionMin int `yaml:"result_retention_min"`
+	// DownloadMaxBytes 服务端下载大小闸（FILE_DOWNLOAD_MAX_BYTES，缺省 64 MiB）。
+	DownloadMaxBytes int64 `yaml:"download_max_bytes"`
 }
 
 // RelayConfig 中继证书签发能力开关（manage-service#81）。
@@ -1126,6 +1138,13 @@ func Load() (*Config, error) {
 			IdleTimeoutMin:  config.GetIntWithDefault("TERMINAL_IDLE_TIMEOUT_MIN", yamlIntNonZero(fc.Terminal.IdleTimeoutMin, 30)),
 			LegacyAuthz:     parseBoolDefault("TERMINAL_LEGACY_AUTHZ", fc.Terminal.LegacyAuthz),
 		},
+		// 主机文件管理（只读）：pending 2 分钟过期、终态与分块保留 30 分钟、
+		// 下载大小闸 64 MiB（与 agent 侧双重校验）。
+		File: FileConfig{
+			PendingTTLMin:      config.GetIntWithDefault("FILE_PENDING_TTL_MIN", yamlIntNonZero(fc.File.PendingTTLMin, 2)),
+			ResultRetentionMin: config.GetIntWithDefault("FILE_RESULT_RETENTION_MIN", yamlIntNonZero(fc.File.ResultRetentionMin, 30)),
+			DownloadMaxBytes:   parseInt64Default("FILE_DOWNLOAD_MAX_BYTES", yamlInt64NonZero(fc.File.DownloadMaxBytes, 64<<20)),
+		},
 		// issue #66：/metrics 抓取令牌，缺省空 = 端点关闭。
 		Metrics: MetricsConfig{
 			Token: config.GetStringWithDefault("METRICS_TOKEN", fc.Metrics.Token),
@@ -1644,6 +1663,11 @@ type fileConfig struct {
 		IdleTimeoutMin  int  `yaml:"idle_timeout_min"`
 		LegacyAuthz     bool `yaml:"legacy_authz"`
 	} `yaml:"terminal"`
+	File struct {
+		PendingTTLMin      int   `yaml:"pending_ttl_min"`
+		ResultRetentionMin int   `yaml:"result_retention_min"`
+		DownloadMaxBytes   int64 `yaml:"download_max_bytes"`
+	} `yaml:"file"`
 	Metrics struct {
 		Token string `yaml:"token"`
 	} `yaml:"metrics"`

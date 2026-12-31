@@ -99,19 +99,19 @@ func testHeartbeatPG(t *testing.T, g *gorm.DB) {
 		{52, "blocked", apperrors.CodeForbidden},
 		{54, "missing", apperrors.CodeNotFound},
 	} {
-		got, err := svc.Heartbeat(ctx, c.id, c.name, nil, nil)
+		got, err := svc.Heartbeat(ctx, c.id, c.name, nil, nil, nil)
 		var api *apperrors.AppError
 		if got != nil || !errors.As(err, &api) || int(api.BizCode) != c.code || heartbeatAlreadyPersisted(ctx, c.id) {
 			t.Fatalf("%s returned a false observation or marker, err=%v", c.name, err)
 		}
 	}
-	future, err := svc.Heartbeat(ctx, 53, "late", nil, nil)
+	future, err := svc.Heartbeat(ctx, 53, "late", nil, nil, nil)
 	if err != nil || future.AgentVersion != "ahead" || heartbeatAlreadyPersisted(ctx, 53) {
 		t.Fatal("earlier heartbeat changed a later observation", err)
 	}
 	report := mustParseBlocks(t, `{"persistence_stats":[{"x":2}],"edge":{"pending":1}}`)
 	reads, writes = 0, 0
-	got, err := svc.Heartbeat(ctx, 51, " written ", report, nil)
+	got, err := svc.Heartbeat(ctx, 51, " written ", report, nil, nil)
 	if err != nil || got == nil {
 		t.Fatal("first confirmed heartbeat", err)
 	}
@@ -129,12 +129,12 @@ func testHeartbeatPG(t *testing.T, g *gorm.DB) {
 		t.Error("reply timestamps differ from storage or legacy terminal capability was cleared", err)
 	}
 	reads, writes = 0, 0
-	_, err = svc.Heartbeat(ctx, 51, "written", mustParseBlocks(t, `{"persistence_stats":[{"x":2}],"edge":{"stored":1}}`), nil)
+	_, err = svc.Heartbeat(ctx, 51, "written", mustParseBlocks(t, `{"persistence_stats":[{"x":2}],"edge":{"stored":1}}`), nil, nil)
 	if err != nil || reads != 1 || writes != 0 {
 		t.Errorf("repeat snapshot reads=%d writes=%d err=%v", reads, writes, err)
 	}
 	no := false
-	replaced, err := svc.Heartbeat(ctx, 51, "", nil, &no)
+	replaced, err := svc.Heartbeat(ctx, 51, "", nil, &no, nil)
 	if err != nil || replaced.AgentVersion != "written" || len(replaced.Edge) > 0 || len(replaced.PersistenceStats) > 0 {
 		t.Error("replacement must retain missing version only", err)
 	}

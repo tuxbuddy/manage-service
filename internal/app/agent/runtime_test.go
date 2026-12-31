@@ -124,7 +124,7 @@ func TestHeartbeatPersistsRuntimeBlocks(t *testing.T) {
 
 	blocks := mustParseBlocks(t, `{"agent_version":"1.0.0","persistence_stats":`+
 		samplePersistenceStats+`,"edge":`+sampleEdge+`}`)
-	beat, err := svc.Heartbeat(ctx, view.ID, "1.0.0", blocks, nil)
+	beat, err := svc.Heartbeat(ctx, view.ID, "1.0.0", blocks, nil, nil)
 	if err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestHeartbeatWithoutBlocksClearsSnapshot(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	full := mustParseBlocks(t, `{"persistence_stats":`+samplePersistenceStats+`,"edge":`+sampleEdge+`}`)
-	if _, err := svc.Heartbeat(ctx, view.ID, "1.0.0", full, nil); err != nil {
+	if _, err := svc.Heartbeat(ctx, view.ID, "1.0.0", full, nil, nil); err != nil {
 		t.Fatalf("heartbeat with blocks: %v", err)
 	}
 
@@ -174,7 +174,7 @@ func TestHeartbeatWithoutBlocksClearsSnapshot(t *testing.T) {
 	if blocks := ParseHeartbeatBlocks([]byte(`{"agent_version":"0.9.0"}`)); blocks != nil {
 		t.Fatalf("老 agent 心跳应无块，got %+v", blocks)
 	}
-	beat, err := svc.Heartbeat(ctx, view.ID, "0.9.0", nil, nil)
+	beat, err := svc.Heartbeat(ctx, view.ID, "0.9.0", nil, nil, nil)
 	if err != nil {
 		t.Fatalf("heartbeat without blocks: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestRuntimeStatusFreshness(t *testing.T) {
 	admin := seedUser(t, "super-rt", true)
 
 	blocks := mustParseBlocks(t, `{"edge":`+sampleEdge+`}`)
-	if _, err := svc.Heartbeat(ctx, view.ID, "1.0.0", blocks, nil); err != nil {
+	if _, err := svc.Heartbeat(ctx, view.ID, "1.0.0", blocks, nil, nil); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
 	st, err := svc.RuntimeStatusFor(ctx, admin, view.ID)
@@ -319,7 +319,7 @@ func TestHeartbeatTerminalEnabled(t *testing.T) {
 		return &row
 	}
 	// 缺席：保持 NULL（从未上报 → 创建会话时按版本兜底）。
-	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "0.3.9", nil, nil); err != nil {
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "0.3.9", nil, nil, nil); err != nil {
 		t.Fatalf("heartbeat without flag: %v", err)
 	}
 	if row := load(); row.TerminalEnabled != nil {
@@ -327,7 +327,7 @@ func TestHeartbeatTerminalEnabled(t *testing.T) {
 	}
 	// 心跳节流窗口内上报变化也要立即生效。
 	flag := true
-	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "0.4.0", nil, &flag); err != nil {
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "0.4.0", nil, &flag, nil); err != nil {
 		t.Fatalf("heartbeat flag=true: %v", err)
 	}
 	if row := load(); row.TerminalEnabled == nil || !*row.TerminalEnabled {
@@ -335,7 +335,7 @@ func TestHeartbeatTerminalEnabled(t *testing.T) {
 	}
 	// 携带 false：覆盖为 false（agent 关闭 enable_terminal）。
 	off := false
-	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "0.4.0", nil, &off); err != nil {
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "0.4.0", nil, &off, nil); err != nil {
 		t.Fatalf("heartbeat flag=false: %v", err)
 	}
 	if row := load(); row.TerminalEnabled == nil || *row.TerminalEnabled {
@@ -353,5 +353,55 @@ func TestHeartbeatTerminalEnabled(t *testing.T) {
 	}
 	if got := ParseHeartbeatTerminalEnabled([]byte(`{"terminal_enabled":true}`)); got == nil || !*got {
 		t.Fatalf(`{"terminal_enabled":true} must parse true, got %v`, got)
+	}
+}
+
+// TestHeartbeatFileManagerEnabled 心跳上报的 file_manager_enabled 三态：
+// 缺席保持旧值（NULL = 不支持）、携带即覆盖；解析函数与存储一致。
+func TestHeartbeatFileManagerEnabled(t *testing.T) {
+	svc := newTestService(t, time.Minute)
+	ctx := context.Background()
+	res, err := svc.RegisterWithOptions(ctx, sampleInput(), RegisterOptions{})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	load := func() *model.Agent {
+		var row model.Agent
+		if err := db.GetDB().First(&row, res.Agent.ID).Error; err != nil {
+			t.Fatalf("load agent: %v", err)
+		}
+		return &row
+	}
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "0.4.0", nil, nil, nil); err != nil {
+		t.Fatalf("heartbeat without flag: %v", err)
+	}
+	if row := load(); row.FileManagerEnabled != nil {
+		t.Fatalf("absent flag must keep NULL, got %v", *row.FileManagerEnabled)
+	}
+	flag := true
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "0.5.0", nil, nil, &flag); err != nil {
+		t.Fatalf("heartbeat flag=true: %v", err)
+	}
+	if row := load(); row.FileManagerEnabled == nil || !*row.FileManagerEnabled {
+		t.Fatalf("flag=true must persist, got %v", row.FileManagerEnabled)
+	}
+	off := false
+	if _, err := svc.Heartbeat(ctx, res.Agent.ID, "0.5.0", nil, nil, &off); err != nil {
+		t.Fatalf("heartbeat flag=false: %v", err)
+	}
+	if row := load(); row.FileManagerEnabled == nil || *row.FileManagerEnabled {
+		t.Fatalf("flag=false must persist, got %v", row.FileManagerEnabled)
+	}
+	if got := ParseHeartbeatFileManagerEnabled(nil); got != nil {
+		t.Fatalf("empty body must parse nil, got %v", *got)
+	}
+	if got := ParseHeartbeatFileManagerEnabled([]byte(`{"terminal_enabled":true}`)); got != nil {
+		t.Fatalf("absent flag must parse nil, got %v", *got)
+	}
+	if got := ParseHeartbeatFileManagerEnabled([]byte(`{"file_manager_enabled":false}`)); got == nil || *got {
+		t.Fatalf(`{"file_manager_enabled":false} must parse false, got %v`, got)
+	}
+	if got := ParseHeartbeatFileManagerEnabled([]byte(`{"file_manager_enabled":true}`)); got == nil || !*got {
+		t.Fatalf(`{"file_manager_enabled":true} must parse true, got %v`, got)
 	}
 }

@@ -454,12 +454,13 @@ func tokenID(row *model.AgentRegisterToken) uint64 {
 }
 
 // Heartbeat 刷新节点心跳，并落库本次携带的运行时观测块快照（可为 nil）与
-// 终端能力开关（terminalEnabled：nil = 本次心跳未上报，保留旧值，issue #96）。
-// 每次心跳整体覆盖观测块。与已提交快照不同或明确变更终端开关时立即写库，
+// 终端能力开关（terminalEnabled：nil = 本次心跳未上报，保留旧值，issue #96）
+// 与文件管理能力位（fileManagerEnabled，同三态口径）。
+// 每次心跳整体覆盖观测块。与已提交快照不同或明确变更能力开关时立即写库，
 // 包括旧版本不再上报某个块的情况。只有重复快照能沿用心跳写入节流窗口。
 // PostgreSQL 单机模式下首次必写，直接用 UPDATE RETURNING 返回已确认的数据。
 func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion string,
-	blocks *HeartbeatBlocks, terminalEnabled *bool,
+	blocks *HeartbeatBlocks, terminalEnabled, fileManagerEnabled *bool,
 ) (view *View, err error) {
 	// Record receipt before waiting for a database connection.
 	now := time.Now().UTC()
@@ -493,13 +494,13 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 			return s.toView(current), nil
 		}
 		// A stale row takes precedence over any surviving throttle marker.
-		unchanged := matchingHeartbeat(current, persistenceJSON, edgeJSON, terminalEnabled)
+		unchanged := matchingHeartbeat(current, persistenceJSON, edgeJSON, terminalEnabled, fileManagerEnabled)
 		if unchanged && now.Sub(current.LastSeenAt) < persistTTL && (marked || heartbeatAlreadyPersisted(ctx, agentID)) {
 			outcome = ingestguard.HeartbeatReused
-			return s.heartbeatReply(current, now, version, persistenceJSON, edgeJSON, terminalEnabled), nil
+			return s.heartbeatReply(current, now, version, persistenceJSON, edgeJSON, terminalEnabled, fileManagerEnabled), nil
 		}
 	}
-	write, err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON, terminalEnabled)
+	write, err := s.repo.Touch(ctx, agentID, now, version, persistenceJSON, edgeJSON, terminalEnabled, fileManagerEnabled)
 	if err != nil {
 		return nil, wrapDBError(err)
 	}
@@ -515,7 +516,7 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 			return s.toView(stored), nil
 		}
 		if s.repo.SameHeartbeatTick(stored.LastSeenAt, now) && (version == "" || stored.AgentVersion == version) &&
-			matchingHeartbeat(stored, persistenceJSON, edgeJSON, terminalEnabled) {
+			matchingHeartbeat(stored, persistenceJSON, edgeJSON, terminalEnabled, fileManagerEnabled) {
 			outcome = ingestguard.HeartbeatEquivalent
 			return s.toView(stored), nil
 		}
@@ -540,20 +541,24 @@ func (s *Service) Heartbeat(ctx context.Context, agentID uint64, agentVersion st
 	}
 	outcome = ingestguard.HeartbeatWritten
 	rememberHeartbeat(ctx, agentID, time.Until(now.Add(persistTTL)))
-	return s.heartbeatReply(current, now, version, persistenceJSON, edgeJSON, terminalEnabled), nil
+	return s.heartbeatReply(current, now, version, persistenceJSON, edgeJSON, terminalEnabled, fileManagerEnabled), nil
 }
 
-func matchingHeartbeat(row *model.Agent, persistenceJSON, edgeJSON string, terminalEnabled *bool) bool {
+func matchingHeartbeat(row *model.Agent, persistenceJSON, edgeJSON string, terminalEnabled, fileManagerEnabled *bool) bool {
 	return row.PersistenceStatsJSON == persistenceJSON && row.EdgeStatusJSON == edgeJSON &&
-		(terminalEnabled == nil || (row.TerminalEnabled != nil && *row.TerminalEnabled == *terminalEnabled))
+		(terminalEnabled == nil || (row.TerminalEnabled != nil && *row.TerminalEnabled == *terminalEnabled)) &&
+		(fileManagerEnabled == nil || (row.FileManagerEnabled != nil && *row.FileManagerEnabled == *fileManagerEnabled))
 }
 
-func (s *Service) heartbeatReply(current *model.Agent, now time.Time, version, persistenceJSON, edgeJSON string, terminalEnabled *bool) *View {
+func (s *Service) heartbeatReply(current *model.Agent, now time.Time, version, persistenceJSON, edgeJSON string, terminalEnabled, fileManagerEnabled *bool) *View {
 	if version != "" {
 		current.AgentVersion = version
 	}
 	if terminalEnabled != nil {
 		current.TerminalEnabled = terminalEnabled
+	}
+	if fileManagerEnabled != nil {
+		current.FileManagerEnabled = fileManagerEnabled
 	}
 	current.LastSeenAt = now
 	current.PersistenceStatsJSON = persistenceJSON
