@@ -1386,16 +1386,6 @@ func Load() (*Config, error) {
 
 // 生产模式（SERVER_MODE=release）拒绝开发默认值，避免“默认口令/开放注册”上线。
 func validateProduction(cfg *Config) error {
-	return Validate(cfg)
-}
-
-// Validate 对配置做完整性校验：Load 末尾与 Nacos 首读合并后的快照同口径
-// （远程配置也可能把 release 模式必需项改坏，合并不合法时调用方放弃远程
-// 结果、回落本地配置）。
-func Validate(cfg *Config) error {
-	if cfg == nil {
-		return nil
-	}
 	if !strings.EqualFold(strings.TrimSpace(cfg.Server.Mode), "release") {
 		return nil
 	}
@@ -1415,6 +1405,37 @@ func Validate(cfg *Config) error {
 		return fmt.Errorf("config: release 模式 agent 监听器必须配置 TLS（AGENT_TLS_CERT_FILE / AGENT_TLS_KEY_FILE）")
 	}
 	return nil
+}
+
+// Validate 对配置做完整性校验：Load 末尾与 Nacos 首读合并后的快照同口径。
+//
+// 涵盖 Load 的启动期结构校验（APP_NAME / DB_DRIVER / DB_NAME / max_open_conns）
+// 与生产模式必需项。远程配置也可能把启动必需项改坏——合并不合法时调用方
+// 放弃远程结果、回落本地配置。
+func Validate(cfg *Config) error {
+	if cfg == nil {
+		return nil
+	}
+	if cfg.App.Name == "" {
+		return fmt.Errorf("config: APP_NAME 必填")
+	}
+	if cfg.Database.Driver == "" {
+		return fmt.Errorf("config: DB_DRIVER 必填")
+	}
+	switch cfg.Database.Driver {
+	case "sqlite", "mysql", "postgres":
+	default:
+		return fmt.Errorf("config: unsupported DB_DRIVER %q", cfg.Database.Driver)
+	}
+	if cfg.Database.Driver != "sqlite" {
+		if cfg.Database.MaxOpenConns <= 0 {
+			return fmt.Errorf("config: DB_MAX_OPEN_CONNS (database.max_open_conns) must be positive")
+		}
+		if cfg.Database.DBName == "" {
+			return fmt.Errorf("config: DB_NAME 必填（非 sqlite）")
+		}
+	}
+	return validateProduction(cfg)
 }
 
 // fileConfig 是 etc/config.yaml（或显式 CONFIG_PATH）的结构（仅作 env 缺省底）。
