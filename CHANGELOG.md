@@ -3,6 +3,12 @@
 > 本文件由 `scripts/gen-changelog.sh` 从 git tag + 提交信息自动生成，请勿手工编辑。
 > 发版流程见 docs/RELEASE.md：`--new vX.Y.Z` 生成待发版段 → 提交 → 立刻打 tag。
 
+## [v0.10.4] - 2026-12-31
+
+### 文档
+
+- 同步 peerfs 写穿复制 PUT 路由契约 (#180) (8adcdc2)
+
 ## [v0.10.3] - 2026-12-31
 
 ### 修复
