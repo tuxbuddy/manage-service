@@ -30,6 +30,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/app/aisvc"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/peerfs"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 
@@ -244,7 +245,7 @@ func (s *Service) DeleteSessionLocal(ctx context.Context, user *model.User, sess
 		return apperrors.Wrap(apperrors.CodeDBError, "delete session failed", err)
 	}
 	for _, row := range attachments {
-		_ = os.Remove(row.StoragePath)
+		_ = peerfs.Remove(ctx, row.StoragePath)
 	}
 	_ = os.RemoveAll(filepath.Join(s.attachmentDir, strconv.FormatUint(sessionID, 10)))
 	return nil

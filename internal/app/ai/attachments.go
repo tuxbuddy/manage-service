@@ -20,6 +20,7 @@ import (
 	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/pkg/encoding"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/peerfs"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 	"gorm.io/gorm"
 )
@@ -119,7 +120,7 @@ func (s *Service) SweepExpiredAttachments(ctx context.Context) (int, error) {
 		if _, err := s.repo.DeleteAttachment(ctx, row.ID); err != nil {
 			continue
 		}
-		_ = os.Remove(row.StoragePath)
+		_ = peerfs.Remove(ctx, row.StoragePath)
 		removed++
 	}
 	return removed, nil
@@ -170,7 +171,7 @@ func (s *Service) DeleteAttachment(ctx context.Context, user *model.User, attach
 	if _, err := s.repo.DeleteAttachment(ctx, attachmentID); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "delete attachment failed", err)
 	}
-	_ = os.Remove(row.StoragePath)
+	_ = peerfs.Remove(ctx, row.StoragePath)
 	return nil
 }
 
@@ -298,6 +299,7 @@ func (s *Service) attachmentContext(row *model.AIAttachment) string {
 
 // attachmentBytes 读取可注入的文本；docx/pdf 做有限解析，其他二进制返回说明。
 func (s *Service) attachmentBytes(row *model.AIAttachment) ([]byte, string) {
+	_ = peerfs.EnsureLocal(context.Background(), row.StoragePath)
 	switch strings.ToLower(filepath.Ext(row.Filename)) {
 	case ".docx":
 		text, err := extractDocxText(row.StoragePath, s.attachmentText)

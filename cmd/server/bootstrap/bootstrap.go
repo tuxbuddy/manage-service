@@ -55,6 +55,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/nacosconf"
 	"github.com/tuxbuddy/manage-service/internal/pkg/coord"
 	"github.com/tuxbuddy/manage-service/internal/pkg/ingestguard"
+	"github.com/tuxbuddy/manage-service/internal/pkg/peerfs"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/redis"
@@ -94,6 +95,21 @@ func Run() error {
 			logger.Info("nacos remote config applied", "dataId", cfg.Nacos.DataId, "fields", applied)
 		}
 		cancelRead()
+	}
+
+	// 多副本 per-replica /data 卷的跨副本文件读取/删除（issue #180）。
+	// 未配置 STORAGE_PEER_DISCOVERY 时保持本地语义。
+	peerfs.Configure(peerfs.Config{
+		Secret: cfg.Auth.JWTSecret,
+		Roots: []string{
+			cfg.Artifact.Root, cfg.Repository.PublishRoot,
+			cfg.AI.AttachmentDir, cfg.Release.Dir,
+		},
+		Discovery: os.Getenv("STORAGE_PEER_DISCOVERY"),
+		Port:      strconv.Itoa(cfg.Server.Port),
+	})
+	if peerfs.Enabled() {
+		logger.Info("peerfs enabled", "discovery", os.Getenv("STORAGE_PEER_DISCOVERY"))
 	}
 
 	// 指标统一抓取面：app_build_info / go_* / process_* + 业务计数器
@@ -275,6 +291,10 @@ func Run() error {
 			}
 			// 已发布仓库的只读文件面：节点按 URL 直接拉取（不经过控制台鉴权）
 			if strings.HasPrefix(path, "/repo/") {
+				return true
+			}
+			// 副本间文件面：handler 内以 HMAC 签名校验（peerfs），不走用户会话。
+			if strings.HasPrefix(path, "/internal/peerfs/") {
 				return true
 			}
 			// agent 自助升级的清单与制品直链：公开只读 —— 清单条目自带 ed25519 签名，

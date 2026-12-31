@@ -10,6 +10,7 @@ import (
 	"github.com/oekit/logx"
 
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/peerfs"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 	"io"
@@ -169,6 +170,7 @@ func (s *Service) CompletePackageUpload(ctx context.Context, operator *model.Use
 	hash := sha256.New()
 	var written int64
 	for _, chunk := range chunks {
+		_ = peerfs.EnsureLocal(ctx, chunk.Path)
 		file, err := os.Open(chunk.Path)
 		if err != nil {
 			_ = tmp.Close()

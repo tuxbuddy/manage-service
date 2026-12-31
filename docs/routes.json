@@ -1,17 +1,17 @@
 {
   "summary": {
-    "total": 421,
+    "total": 423,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "parity": 359
+      "parity": 361
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "manual": 359
+      "manual": 361
     },
     "by_domain": {
       "agent": 12,
@@ -47,6 +47,7 @@
       "openapi": 2,
       "ops": 8,
       "org": 10,
+      "peer_storage": 2,
       "plugin_data": 3,
       "project": 7,
       "relay": 12,
@@ -69,14 +70,15 @@
       "inbound-token": 2,
       "metrics-token": 1,
       "node-token": 6,
+      "peer-hmac": 2,
       "public": 24,
       "service-account": 1,
       "user": 363
     },
     "by_risk": {
       "admin": 41,
-      "read": 204,
-      "write": 176
+      "read": 205,
+      "write": 177
     }
   },
   "routes": [
@@ -5433,6 +5435,32 @@
         "main"
       ],
       "handler": "github.com/oekit/hertz/health.PingHandler"
+    },
+    {
+      "method": "DELETE",
+      "path": "/internal/peerfs/file",
+      "domain": "peer_storage",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "peer-hmac",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.peerStorageDelete"
+    },
+    {
+      "method": "GET",
+      "path": "/internal/peerfs/file",
+      "domain": "peer_storage",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "peer-hmac",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.peerStorageGet"
     },
     {
       "method": "POST",

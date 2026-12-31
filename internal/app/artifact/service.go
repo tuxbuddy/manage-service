@@ -21,6 +21,7 @@ import (
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
+	"github.com/tuxbuddy/manage-service/internal/pkg/peerfs"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -327,11 +328,14 @@ func (s *Service) Delete(ctx context.Context, id uint64) error {
 	if err := s.repo.Delete(ctx, id); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "delete artifact failed", err)
 	}
-	s.removeCASIfUnreferenced(ctx, artifact)
+	if err := s.removeCASIfUnreferenced(ctx, artifact); err != nil {
+		return apperrors.Wrap(apperrors.CodeInternalError, "remove artifact file failed", err)
+	}
 	return nil
 }
 
 func (s *Service) Open(artifact *model.Artifact) (*os.File, error) {
+	_ = peerfs.EnsureLocal(context.Background(), artifact.StoragePath)
 	return os.Open(artifact.StoragePath)
 }
 
@@ -468,6 +472,7 @@ func (s *Service) CompleteUpload(ctx context.Context, operator *model.User, uplo
 		_ = os.Remove(tmpPath)
 	}()
 	for _, chunk := range chunks {
+		_ = peerfs.EnsureLocal(ctx, chunk.Path)
 		file, err := os.Open(chunk.Path)
 		if err != nil {
 			return nil, apperrors.Wrap(apperrors.CodeInternalError, "open chunk failed", err)
@@ -629,7 +634,7 @@ func (s *Service) sweepOnce(ctx context.Context, now time.Time) (sweepResult, er
 				if kept[row.ID] {
 					continue
 				}
-				s.removeCASIfUnreferenced(ctx, row)
+				_ = s.removeCASIfUnreferenced(ctx, row)
 			}
 		}
 	}
@@ -677,18 +682,19 @@ func (s *Service) liveDiagnosisRefs(ctx context.Context, ids []uint64,
 
 // removeCASIfUnreferenced 删除不再被任何行引用的 CAS 文件。
 // 查库失败时保守处理（保留文件）：宁可多占磁盘，不可把在用制品删掉。
-func (s *Service) removeCASIfUnreferenced(ctx context.Context, row *model.Artifact) {
+func (s *Service) removeCASIfUnreferenced(ctx context.Context, row *model.Artifact) error {
 	if row == nil || row.StoragePath == "" {
-		return
+		return nil
 	}
 	_, err := s.repo.GetBySHA256(ctx, row.SHA256)
 	if err == nil {
-		return // 同 sha 还有其它行在用，保留文件
+		return nil // 同 sha 还有其它行在用，保留文件
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return // 查库异常，保守保留
+		return nil // 查库异常，保守保留
 	}
-	_ = os.Remove(row.StoragePath)
+	// 删除本地并广播所有副本，避免经非属主副本删除时留下孤儿文件（issue #180）。
+	return peerfs.Remove(ctx, row.StoragePath)
 }
 
 // removeStaleTempFiles 删除超过宽限时间的临时文件（崩溃残留）。

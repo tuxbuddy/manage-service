@@ -45,6 +45,9 @@ func authFor(method, path string) string {
 	if path == "/internal/v1/ark/access" {
 		return AuthTokenArk
 	}
+	if path == "/internal/peerfs/file" {
+		return AuthPeer
+	}
 	if path == "/metrics" {
 		return AuthTokenMetrics
 	}

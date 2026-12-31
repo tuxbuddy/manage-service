@@ -109,6 +109,8 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	// agent 自助升级发布面（M5 发布脚本闭环）：清单发布 + 制品上传/直链。
 	// 清单 GET 与事件上报由 RegisterSelfUpdate 注册，此处只补发布面。
 	parityhttp.RegisterAgentRelease(h)
+	// 副本间 /data 文件按需读取与删除传播（issue #180，HMAC 签名守门）。
+	parityhttp.RegisterPeerStorage(h)
 	// 机读 API 契约发布（issue #16）：OpenAPI JSON + 自包含文档页。
 	parityhttp.RegisterOpenAPI(h)
 	// 服务账号（API Key）管理面（issue #17）：签发/列表/吊销/轮换。

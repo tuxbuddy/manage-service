@@ -18,6 +18,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 
 	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
+	"github.com/tuxbuddy/manage-service/internal/pkg/peerfs"
 )
 
 // Handler 提供发布目录的只读文件服务。
@@ -61,6 +62,8 @@ func (h *Handler) serve(ctx *app.RequestContext, revisionKey string) {
 		ctx.AbortWithStatus(404)
 		return
 	}
+	// 发布树在 per-replica /data 上时，本地缺失可从其他副本按需拉取（issue #180）。
+	_ = peerfs.EnsureLocal(context.Background(), target)
 	info, err := os.Stat(target)
 	if err != nil || !info.Mode().IsRegular() {
 		ctx.AbortWithStatus(404)

@@ -1806,7 +1806,7 @@ func downloadNodeArtifact(ctx context.Context, c *app.RequestContext) {
 	}
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", row.Filename))
 	// ServeFileUncompressed：c.File 会按 Accept-Encoding 把已压缩的 RPM/附件再 gzip 一份写到同目录（<file>.hertzgzip），浪费 CPU 且发布目录膨胀。
-	app.ServeFileUncompressed(c, row.StoragePath)
+	serveStorageFile(ctx, c, row.StoragePath)
 }
 
 func deleteNodeArtifact(ctx context.Context, c *app.RequestContext) {

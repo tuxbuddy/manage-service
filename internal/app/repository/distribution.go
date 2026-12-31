@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
+	"github.com/tuxbuddy/manage-service/internal/pkg/peerfs"
 	"github.com/tuxbuddy/manage-service/internal/repo/db"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
@@ -309,7 +310,7 @@ func (s *Service) DeleteNodeArtifact(ctx context.Context, operator *model.User,
 	if err := db.GetDB().WithContext(ctx).Delete(&model.RepositoryNodeArtifact{}, row.ID).Error; err != nil {
 		return wrapDBError(err)
 	}
-	_ = os.Remove(row.StoragePath)
+	_ = peerfs.Remove(ctx, row.StoragePath)
 	return nil
 }
 

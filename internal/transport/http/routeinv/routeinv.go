@@ -46,6 +46,7 @@ const (
 	AuthTokenInbound   = "inbound-token"   // 外部告警入站共享令牌（handler 内校验，issue #38）
 	AuthTokenArk       = "ark-token"       // Ark 鉴权专用服务凭据
 	AuthTokenMetrics   = "metrics-token"   // /metrics 抓取令牌（METRICS_TOKEN，issue #66）
+	AuthPeer           = "peer-hmac"       // 副本间 peerfs HMAC 签名（issue #180）
 )
 
 // 风险级别取值。

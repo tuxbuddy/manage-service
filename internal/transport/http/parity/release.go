@@ -51,7 +51,7 @@ func DownloadReleaseArtifact(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", c.Param("name")))
-	app.ServeFileUncompressed(c, path)
+	serveStorageFile(ctx, c, path)
 }
 
 // PublishReleaseManifest 校验并发布一份清单（覆盖该 channel）。
