@@ -1386,6 +1386,16 @@ func Load() (*Config, error) {
 
 // 生产模式（SERVER_MODE=release）拒绝开发默认值，避免“默认口令/开放注册”上线。
 func validateProduction(cfg *Config) error {
+	return Validate(cfg)
+}
+
+// Validate 对配置做完整性校验：Load 末尾与 Nacos 首读合并后的快照同口径
+// （远程配置也可能把 release 模式必需项改坏，合并不合法时调用方放弃远程
+// 结果、回落本地配置）。
+func Validate(cfg *Config) error {
+	if cfg == nil {
+		return nil
+	}
 	if !strings.EqualFold(strings.TrimSpace(cfg.Server.Mode), "release") {
 		return nil
 	}

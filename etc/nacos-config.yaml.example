@@ -12,7 +12,12 @@
 #   连接参数（NACOS_CONFIG_* / NNS_SERVER_ADDR 等）永远只走环境变量——
 #   远程配置不能改「从哪读配置」（schema 上 nacos/nns 两节是 yaml:"-"）。
 #
-# ── 热更（Listen 推送）白名单：只有下列字段运行期生效 ──────────────────
+# ── 启动期首读：整份文档的全部非敏感字段都是启动配置 ──────────────────
+#   服务尚未装配任何运行态资源时首读，server/database/redis/tls/tracing 等
+#   全量字段都从 Nacos 取（合并结果先过 conf.Validate，不合法整份拒绝并回落本地）。
+#   敏感字段（yaml:"-"）不在解码面：远程写了也不解析，只走 env / 本地 YAML。
+#
+# ── 运行期热更（Listen 推送）白名单：只有下列字段运行期生效 ────────────
 #   log.level, audit.read_enabled,
 #   alert.autodiag_enabled, alert.cooldown_sec, alert.node_concurrency,
 #   alert.global_concurrency, alert.webhook_url, alert.webhook_timeout_sec,
@@ -20,7 +25,7 @@
 #   diagnosis.default_duration_sec, diagnosis.max_duration_sec,
 #   diagnosis.max_evidence_bytes, diagnosis.result_ttl_hours,
 #   diagnosis.lease_grace_sec, diagnosis.pending_ttl_minutes
-#   其余键远程可以写、但进程忽略并打 warn（改了不生效，需重启）——
+#   运行期其余键远程可以写、但进程忽略并打 warn（改了不生效，需重启）——
 #   DB/端口/监听地址/TLS/追踪端点等连接拓扑在启动期固化。
 #   alert.eval_interval_sec 也不在白名单：周期被评估引擎 ticker 与领导门
 #   租约/重试间隔两处消费，只热更一半会造成半生效状态。

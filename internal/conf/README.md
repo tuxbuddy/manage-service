@@ -104,7 +104,18 @@ addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
   其中 ADDR/NAMESPACE/GROUP 缺省复用注册面连接（`NNS_SERVER_ADDR` /
   `NNS_NAMESPACE` / `NNS_GROUP`），显式 `NACOS_CONFIG_*` 优先。
 
-### 热更（Listen 推送）白名单
+### 启动期首读 vs 运行期热更
+
+- **启动期首读（`nacosconf.LoadRemote` → `conf.ApplyStartup`）**：远程合并
+  快照里的**全部非敏感字段**整份生效。此时 DB/Redis 连接池、监听器、中间件、
+  后台协程都还没构造，`server.port` / `database.*` / `redis.*` / TLS /
+  `tracing.*` 等都可以由 Nacos 给出（不再局限热更白名单）。合并结果先过
+  `conf.Validate`（与 `Load` 同口径）：远程把 release 模式必需项改坏时
+  整份拒绝、回落本地配置，绝不半套用。
+- **运行期 Listen 推送（`nacosconf.WatchRemote` → `conf.ApplyHotReload`）**：
+  只应用下面的白名单字段；其余字段已启动固化，远程改了只 warn。
+
+### 运行期热更（Listen 推送）白名单
 
 只有下列字段运行期生效（消费方每次使用都从 `conf.GlobalConfig` 现读，或有显式钩子）：
 
@@ -116,7 +127,7 @@ addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 - `diagnosis.default_duration_sec` / `max_duration_sec` / `max_evidence_bytes` /
   `result_ttl_hours` / `lease_grace_sec` / `pending_ttl_minutes`（每任务现读）
 
-**其余键远程写了会被解析但不应用，并打 warn（需重启生效）**：DB/Redis 连接、
+**运行期其余键远程写了会被解析但不应用，并打 warn（需重启生效）**：DB/Redis 连接、
 server/rpc 端口与监听地址、TLS、tracing/clickhouse/ai_service 端点、
 `alert.eval_interval_sec`（领导门租约/重试间隔启动期固化，只热更一半会半生效）、
 auth 锁定与 agent 限流参数（构造期固化）、metric/audit/plugindata 保留期

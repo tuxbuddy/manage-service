@@ -93,6 +93,26 @@ func ApplyHotReload(live, next *Config) (applied, ignored []string) {
 	return applied, ignored
 }
 
+// ApplyStartup 把启动期首读得到的远程合并快照整份写回 live。
+//
+// 与 ApplyHotReload 的分工：启动期还没有装配任何运行态资源（连接池、监听器、
+// 中间件、后台协程都在其后才构造），远程 dataId 里**所有非敏感字段**都可以
+// 作为启动配置生效——不再受「热更白名单」限制（白名单是运行期的安全边界：
+// 运行期改 DB/端口/TLS 只会半生效，所以运行期仍然只走 ApplyHotReload）。
+//
+// 敏感字段与连接参数（yaml:"-"）不在远程文档的解码面：next（baseline）是
+// live 的深拷贝叠上远程非零值，这些字段原样保留。
+//
+// 返回发生变化的字段路径（yaml 键名，如 "server.port"），供启动日志留痕。
+func ApplyStartup(live, next *Config) []string {
+	if live == nil || next == nil {
+		return nil
+	}
+	changed := diffConfigPaths(live, next)
+	*live = *next
+	return changed
+}
+
 // applyHotFields 白名单字段的显式逐条搬运（不用反射写入：白名单是安全
 // 边界，必须在 code review 里逐行可见）。只在值确有变化时写入并记录路径。
 func applyHotFields(live, next *Config) []string {
