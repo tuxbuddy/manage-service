@@ -175,6 +175,12 @@ func (s *Service) save(ctx context.Context, operator *model.User, projectID uint
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "move artifact failed", err)
 	}
 	cleanup = false
+	// 写穿复制到其他副本：否则弹性缩容移除唯一持有该 CAS 文件的副本后，
+	// 其他副本下载会 404（peerfs 仅按需拉取无法从已下线副本取回）。
+	if err := peerfs.Replicate(ctx, storagePath); err != nil {
+		_ = os.Remove(storagePath)
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "replicate artifact failed", err)
+	}
 	now := time.Now().UTC()
 	artifact := &model.Artifact{
 		Name: strings.TrimSpace(name), Filename: strings.TrimSpace(filename),
@@ -401,6 +407,10 @@ func (s *Service) PutChunk(ctx context.Context, operator *model.User, uploadID u
 	path := filepath.Join(s.uploadDir(upload.ID), fmt.Sprintf("%06d.part", index))
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "write chunk failed", err)
+	}
+	if err := peerfs.Replicate(ctx, path); err != nil {
+		_ = os.Remove(path)
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "replicate chunk failed", err)
 	}
 	if err := s.repo.PutChunk(ctx, &model.ArtifactChunk{
 		UploadID: upload.ID, Index: index, Size: int64(len(data)), Path: path,

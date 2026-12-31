@@ -3,6 +3,7 @@ package peerfs
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ type fakePeer struct {
 	files      map[string][]byte
 	deleted    map[string]int
 	getCalls   int32
+	putCalls   int32
 	delCalls   int32
 	failDelete bool
 }
@@ -44,6 +46,15 @@ func newFakePeer(t *testing.T, port string) (*fakePeer, *httptest.Server) {
 			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(data)
+		case http.MethodPut:
+			atomic.AddInt32(&fp.putCalls, 1)
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			fp.files[path] = body
+			w.WriteHeader(http.StatusNoContent)
 		case http.MethodDelete:
 			atomic.AddInt32(&fp.delCalls, 1)
 			if fp.failDelete {
@@ -119,6 +130,55 @@ func TestEnsureLocalRejectsOutsideRoots(t *testing.T) {
 	}
 	if _, ok := ValidateRequestPath("relative/file"); ok {
 		t.Fatal("ValidateRequestPath accepted relative path")
+	}
+}
+
+func TestReplicatePushesFileToPeers(t *testing.T) {
+	root := t.TempDir()
+	fp, srv := newFakePeer(t, "")
+	configureForPeer(t, []string{root}, srv)
+	t.Setenv("POD_IP", "")
+	target := filepath.Join(root, "objects", "ab", "artifact.bin")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("artifact-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Replicate(context.Background(), target); err != nil {
+		t.Fatalf("Replicate: %v", err)
+	}
+	if atomic.LoadInt32(&fp.putCalls) != 1 || string(fp.files[target]) != "artifact-payload" {
+		t.Fatalf("peer putCalls=%d data=%q", fp.putCalls, string(fp.files[target]))
+	}
+	// 路径不在 roots 内不得外发。
+	outside := filepath.Join(filepath.Dir(root), "outside-replicate.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(outside) })
+	if err := Replicate(context.Background(), outside); err != nil {
+		t.Fatalf("outside Replicate: %v", err)
+	}
+	if atomic.LoadInt32(&fp.putCalls) != 1 {
+		t.Fatalf("outside-root file must not replicate, calls=%d", fp.putCalls)
+	}
+}
+
+func TestReplicateSkipsSelfEndpointByPODIP(t *testing.T) {
+	root := t.TempDir()
+	fp, srv := newFakePeer(t, "")
+	configureForPeer(t, []string{root}, srv)
+	t.Setenv("POD_IP", "127.0.0.1")
+	target := filepath.Join(root, "self.bin")
+	if err := os.WriteFile(target, []byte("self"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Replicate(context.Background(), target); err != nil {
+		t.Fatalf("Replicate: %v", err)
+	}
+	if atomic.LoadInt32(&fp.putCalls) != 0 {
+		t.Fatalf("self endpoint should be skipped, putCalls=%d", fp.putCalls)
 	}
 }
 

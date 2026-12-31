@@ -298,6 +298,75 @@ func fetchFromPeer(ctx context.Context, endpoint, path string) error {
 	return nil
 }
 
+func isSelfEndpoint(endpoint string) bool {
+	self := strings.TrimSpace(os.Getenv("POD_IP"))
+	if self == "" {
+		return false
+	}
+	host := strings.TrimPrefix(endpoint, "http://")
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return host == self
+}
+
+// Replicate 把已完整落盘的本地文件主动推送给所有可达副本（写穿复制）。
+// 弹性缩容会删除高序副本的 Pod（其 local-path PVC 不再挂载），仅按需拉取时
+// 若该副本是唯一持有点，文件会随缩容暂时不可用；写入后主动复制到所有副本，
+// 保证任一当前副本被移除后文件仍可读。未启用 peerfs 或路径不在 roots 时为空操作。
+func Replicate(ctx context.Context, path string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	clean := cleanAbs(path)
+	if !Enabled() || !AllowedPath(clean) {
+		return nil
+	}
+	info, err := os.Stat(clean)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	var errs []error
+	for _, ep := range endpoints(ctx) {
+		if isSelfEndpoint(ep) {
+			continue
+		}
+		if err := pushToPeer(ctx, ep, clean, info.Size()); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", ep, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func pushToPeer(ctx context.Context, endpoint, path string, size int64) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	u := endpoint + InternalPath + "?path=" + url.QueryEscape(path)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, file)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = size
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	req.Header.Set(HeaderTimestamp, ts)
+	req.Header.Set(HeaderSignature, Sign(http.MethodPut, path, ts))
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("peer status %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // Remove 删除本地文件并把删除广播给所有副本；本地缺失不视为错误（可能并非属主），
 // 但任意副本删除失败会返回错误，避免静默留下孤儿文件。
 func Remove(ctx context.Context, path string) error {
