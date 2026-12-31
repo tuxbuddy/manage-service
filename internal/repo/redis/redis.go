@@ -12,11 +12,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/oekit/concurrency/breaker"
 	"github.com/oekit/logx"
 	"github.com/oekit/redisx"
+	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
 )
@@ -37,7 +39,23 @@ func newRedisBreaker() breaker.Breaker {
 // Init 创建客户端并 Ping：Ping 失败不返回 error（降级运行，业务回落 DB），
 // 仅保留 client 让 go-redis 自动重连 + breaker 冷却后半开探活。
 func Init(cfg *conf.RedisConfig) error {
-	c, err := redisx.NewClientFromAddr(cfg.Addr(), cfg.Password, cfg.DB)
+	var (
+		c    *redisx.Client
+		err  error
+		addr string
+	)
+	if cfg.UseSentinel() {
+		addr = strings.Join(cfg.SentinelAddrs, ",") + " master=" + cfg.MasterName
+		c, err = redisx.NewClient(&goredis.UniversalOptions{
+			Addrs:      cfg.SentinelAddrs,
+			MasterName: cfg.MasterName,
+			Password:   cfg.Password,
+			DB:         cfg.DB,
+		})
+	} else {
+		addr = cfg.Addr()
+		c, err = redisx.NewClientFromAddr(cfg.Addr(), cfg.Password, cfg.DB)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to connect redis: %w", err)
 	}
@@ -47,10 +65,10 @@ func Init(cfg *conf.RedisConfig) error {
 	defer cancel()
 	if err := c.Ping(ctx).Err(); err != nil {
 		logx.Warn("redis unavailable; running degraded (DB fallback)",
-			"addr", cfg.Addr(), logx.ErrKey, err)
+			"addr", addr, logx.ErrKey, err)
 		return nil
 	}
-	logx.Info("redis connected", "addr", cfg.Addr())
+	logx.Info("redis connected", "addr", addr)
 	return nil
 }
 

@@ -423,10 +423,19 @@ type RedisConfig struct {
 	// Password 敏感值只走 env/本地（yaml:"-"）。
 	Password string `yaml:"-"`
 	DB       int    `yaml:"db"`
+	// SentinelAddrs / MasterName 非空时走 Sentinel 故障转移客户端
+	//（REDIS_SENTINEL_ADDRS 逗号分隔、REDIS_MASTER_NAME），忽略 Host/Port。
+	SentinelAddrs []string `yaml:"-"`
+	MasterName    string   `yaml:"-"`
 }
 
 func (c *RedisConfig) Addr() string {
 	return fmt.Sprintf("%s:%d", c.Host, c.Port)
+}
+
+// UseSentinel 是否配置为 Redis Sentinel 模式。
+func (c *RedisConfig) UseSentinel() bool {
+	return c != nil && len(c.SentinelAddrs) > 0 && strings.TrimSpace(c.MasterName) != ""
 }
 
 type LogConfig struct {
@@ -1295,19 +1304,30 @@ func Load() (*Config, error) {
 	}
 
 	redisAddr := config.Get("REDIS_ADDR")
-	if enabledRedis || redisAddr != "" || fileDefaults.redisEnabled {
+	var sentinelAddrs []string
+	if raw := strings.TrimSpace(config.Get("REDIS_SENTINEL_ADDRS")); raw != "" {
+		for _, a := range strings.Split(raw, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				sentinelAddrs = append(sentinelAddrs, a)
+			}
+		}
+	}
+	redisMaster := strings.TrimSpace(config.Get("REDIS_MASTER_NAME"))
+	if enabledRedis || redisAddr != "" || len(sentinelAddrs) > 0 || fileDefaults.redisEnabled {
 		host, port := "127.0.0.1", 6379
 		if redisAddr != "" {
 			host, port = splitHostPort(redisAddr, host, port)
-		} else {
+		} else if len(sentinelAddrs) == 0 {
 			host = config.GetStringWithDefault("REDIS_HOST", fileDefaults.redisHost)
 			port = config.GetIntWithDefault("REDIS_PORT", fileDefaults.redisPort)
 		}
 		cfg.Redis = &RedisConfig{
-			Host:     host,
-			Port:     port,
-			Password: config.GetStringWithDefault("REDIS_PASSWORD", fileDefaults.redisPassword),
-			DB:       config.GetIntWithDefault("REDIS_DB", redisDB),
+			Host:          host,
+			Port:          port,
+			Password:      config.GetStringWithDefault("REDIS_PASSWORD", fileDefaults.redisPassword),
+			DB:            config.GetIntWithDefault("REDIS_DB", redisDB),
+			SentinelAddrs: sentinelAddrs,
+			MasterName:    redisMaster,
 		}
 	}
 

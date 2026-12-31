@@ -118,6 +118,24 @@ redis:
 	}
 }
 
+// REDIS_SENTINEL_ADDRS / REDIS_MASTER_NAME 启用 Sentinel 故障转移模式。
+func TestInitRedisSentinelEnv(t *testing.T) {
+	t.Setenv("ENABLE_REDIS", "true")
+	t.Setenv("REDIS_SENTINEL_ADDRS", "redis-0:26379, redis-1:26379,redis-2:26379")
+	t.Setenv("REDIS_MASTER_NAME", "manage-master")
+	path := writeConfig(t, "database:\n  driver: sqlite\n  db_name: ./data/app.db\n")
+	if err := Init(path); err != nil {
+		t.Fatalf("Init 失败: %v", err)
+	}
+	r := GlobalConfig.Redis
+	if r == nil || !r.UseSentinel() {
+		t.Fatalf("Redis sentinel not enabled: %+v", r)
+	}
+	if len(r.SentinelAddrs) != 3 || r.SentinelAddrs[1] != "redis-1:26379" || r.MasterName != "manage-master" {
+		t.Fatalf("unexpected sentinel config: %+v", r)
+	}
+}
+
 // $$ 等 shell 特殊语法不受展开影响。
 func TestInitPreservesShellSpecialSyntax(t *testing.T) {
 	path := writeConfig(t, `
@@ -907,6 +925,7 @@ func unsetEnvForTest(t *testing.T, keys ...string) {
 // parityEnvKeys 后补段落对应的 env 键（YAML-only 用例必须全部清空）。
 var parityEnvKeys = []string{
 	"APP_VERSION", "DB_MAX_OPEN_CONNS", "DB_SSL_MODE", "DATABASE_SSL_MODE", "SSL_MODE", "REDIS_DB",
+	"REDIS_SENTINEL_ADDRS", "REDIS_MASTER_NAME",
 	"AGENT_TCP_REQUIRE_CERT", "AGENT_TOKEN_CACHE_TTL_SEC", "AGENT_HTTP_MAX_BODY_BYTES",
 	"AUTH_SESSION_TOUCH_INTERVAL_SEC",
 	"ARTIFACT_RETENTION_HOURS", "ARTIFACT_UPLOAD_GRACE_HOURS",
