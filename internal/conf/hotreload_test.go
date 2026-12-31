@@ -178,6 +178,70 @@ func redisPassword(c *RedisConfig) string {
 	return c.Password
 }
 
+// 启动期首读：远程合并快照里的**全部非敏感字段**整份生效——包括运行期
+// 不可热更的 server.port / database.host / redis 连接（启动时尚未构造连接池，
+// 远程就是启动配置真相源）；敏感字段保持 baseline 深拷贝里的本地值。
+func TestApplyStartupAppliesFullConfigAndKeepsSecrets(t *testing.T) {
+	live := &Config{}
+	live.Server.Port = 18080
+	live.Server.Mode = "release"
+	live.Auth.JWTSecret = "local-secret"
+	live.Auth.AdminInitialPassword = "local-admin"
+	live.Database.Host = "db.local"
+	live.Redis = &RedisConfig{Host: "redis.local", Port: 6379, Password: "local-redis-pass", DB: 0}
+
+	next := *live
+	next.Server.Port = 9999
+	next.Database.Host = "remote.db"
+	next.Log.Level = "debug"
+	next.Alert.CooldownSec = 60
+	next.Redis = &RedisConfig{Host: "remote.redis", Port: 6380, Password: live.Redis.Password, DB: 3}
+
+	applied := ApplyStartup(live, &next)
+
+	if live.Server.Port != 9999 || live.Database.Host != "remote.db" || live.Log.Level != "debug" || live.Alert.CooldownSec != 60 {
+		t.Fatalf("启动期远程字段未整份生效: port=%d db=%q log=%q cooldown=%d",
+			live.Server.Port, live.Database.Host, live.Log.Level, live.Alert.CooldownSec)
+	}
+	if live.Redis == nil || live.Redis.Host != "remote.redis" || live.Redis.Port != 6380 || live.Redis.DB != 3 {
+		t.Fatalf("redis 段未生效: %+v", live.Redis)
+	}
+	// yaml:"-" 的敏感字段不在远程解码面：baseline 深拷贝带入的本地值原样保留。
+	if live.Auth.JWTSecret != "local-secret" || live.Auth.AdminInitialPassword != "local-admin" {
+		t.Fatalf("敏感字段被改写: jwt=%q admin=%q", live.Auth.JWTSecret, live.Auth.AdminInitialPassword)
+	}
+	if live.Redis.Password != "local-redis-pass" {
+		t.Fatalf("redis.password 被改写: %q", live.Redis.Password)
+	}
+
+	want := map[string]bool{"server.port": true, "database.host": true, "log.level": true, "alert.cooldown_sec": true}
+	got := map[string]bool{}
+	for _, p := range applied {
+		got[p] = true
+	}
+	for p := range want {
+		if !got[p] {
+			t.Errorf("applied 缺少变化字段 %s: %v", p, applied)
+		}
+	}
+	for p := range got {
+		if strings.HasPrefix(p, "auth.") {
+			t.Errorf("敏感字段不应出现在 applied: %s", p)
+		}
+	}
+}
+
+// nil 安全：调用方传 nil 时 no-op。
+func TestApplyStartupNilSafe(t *testing.T) {
+	if got := ApplyStartup(nil, &Config{}); got != nil {
+		t.Fatalf("nil live 应 no-op: %v", got)
+	}
+	live := &Config{}
+	if got := ApplyStartup(live, nil); got != nil {
+		t.Fatalf("nil next 应 no-op: %v", got)
+	}
+}
+
 // 配置模板入库（issue #21 交付）：必须能整体解析进 Config，且模板自身
 // 不含任何敏感键——防止模板被当成「往 Nacos 里抄什么」的错误示范。
 func TestNacosConfigExampleTemplate(t *testing.T) {

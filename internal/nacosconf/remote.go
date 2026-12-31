@@ -2,9 +2,10 @@
 // Listen 热更。
 //
 // 职责切分：
-//   - internal/conf：schema（yaml tag / 敏感字段 yaml:"-"）+ prod dataId
-//     强校验（NacosConfig.validate）+ 热更白名单 applier（conf.ApplyHotReload）
-//     ——纯函数，可单测；
+//
+//   - internal/conf：schema（yaml tag / 敏感字段 yaml:"-"）、prod dataId 强校验
+//     （NacosConfig.validate）、启动期整份应用（conf.ApplyStartup）、运行期
+//     热更白名单 applier（conf.ApplyHotReload）——纯函数，可单测；
 //   - 本包：SDK 客户端装配（依赖隔离纪律：nacos-sdk-go 只经 registry/nacos
 //     嵌套模块进入，本包不直接 import SDK）+ LoadAndMerge / ListenCtx 编排。
 //
@@ -47,11 +48,15 @@ func Bootstrap(c conf.NacosConfig) nacospkg.Bootstrap {
 //
 // 流程：新建 config client → 把 live 深拷贝成基线 → LoadAndMerge（首读带
 // 退避重试，NACOS_FIRST_READ_ATTEMPTS 透传 Bootstrap.FirstReadAttempts）→
-// 白名单字段应用回 live。
+// 校验合并结果 → 整份应用回 live（conf.ApplyStartup）。
+//
+// 启动期应用**全部非敏感字段**（不再局限热更白名单）：此时 DB/Redis/监听器/
+// 中间件都还没构造，远程 dataId 就是启动配置的真相源；运行期热更仍走
+// WatchRemote 的白名单（conf.ApplyHotReload）。
 //
 // 返回：
-//   - applied：实际生效的白名单字段路径（yaml 键名）；
-//   - err：首读/合并失败——此时 live 未被改写，调用方 warn 后继续用本地
+//   - applied：实际生效的字段路径（yaml 键名）；
+//   - err：首读/合并/校验失败——此时 live 未被改写，调用方 warn 后继续用本地
 //     配置（env + CONFIG_PATH YAML），进程不阻断。
 func LoadRemote(ctx context.Context, live *conf.Config) ([]string, error) {
 	if live == nil || !live.Nacos.ConfigEnabled {
@@ -70,8 +75,15 @@ func LoadRemote(ctx context.Context, live *conf.Config) ([]string, error) {
 	if err := nacospkg.LoadAndMerge(ctx, client, bs, &baseline); err != nil {
 		return nil, err
 	}
-	applied, ignored := conf.ApplyHotReload(live, &baseline)
-	logApply("nacos config loaded", bs, applied, ignored)
+	// 合并后的整体必须先过与本地 Load 同口径的校验：远程把 release 模式
+	// 必需项改坏时整份拒绝、回落本地配置，绝不半套用。
+	if err := conf.Validate(&baseline); err != nil {
+		return nil, fmt.Errorf("validate nacos remote config: %w", err)
+	}
+	applied := conf.ApplyStartup(live, &baseline)
+	if len(applied) > 0 {
+		logger.Info("nacos config loaded", "dataId", bs.DataId, "applied", applied)
+	}
 	return applied, nil
 }
 

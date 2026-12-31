@@ -82,9 +82,11 @@ func Run() error {
 	hlog.SetSilentMode(true)
 	hlog.SetLogger(oekithz.NewLogger(logger))
 
-	// Nacos 配置面首读（issue #21 判据 3）：从 dataId 拉远程配置并把白名单
-	// 字段应用进 cfg。首读失败回落本地配置（env + CONFIG_PATH）并 warn，
-	// 不阻断启动——对齐 fuxi 行为。30s 上限兜住首读退避（缺省 3 次 × 2s 基数）。
+	// Nacos 配置面首读（issue #21 判据 3）：从 dataId 拉远程配置并把**全部
+	// 非敏感字段**整份应用进 cfg（启动期尚未构造连接池/监听器/中间件，
+	// 远程就是启动配置的真相源；运行期热更仍受白名单约束）。首读/校验失败
+	// 回落本地配置（env + CONFIG_PATH）并 warn，不阻断启动——对齐 fuxi 行为。
+	// 30s 上限兜住首读退避（缺省 3 次 × 2s 基数）。
 	if cfg.Nacos.ConfigEnabled {
 		readCtx, cancelRead := context.WithTimeout(context.Background(), 30*time.Second)
 		if applied, err := nacosconf.LoadRemote(readCtx, cfg); err != nil {
