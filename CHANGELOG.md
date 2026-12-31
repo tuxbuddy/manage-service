@@ -3,6 +3,12 @@
 > 本文件由 `scripts/gen-changelog.sh` 从 git tag + 提交信息自动生成，请勿手工编辑。
 > 发版流程见 docs/RELEASE.md：`--new vX.Y.Z` 生成待发版段 → 提交 → 立刻打 tag。
 
+## [v0.10.1] - 2026-12-31
+
+### 新增
+
+- 支持 Sentinel 故障转移模式（REDIS_SENTINEL_ADDRS / REDIS_MASTER_NAME） (ad461f1)
+
 ## [v0.10.0] - 2026-12-31
 
 ### 新增
