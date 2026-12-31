@@ -1,17 +1,17 @@
 {
   "summary": {
-    "total": 423,
+    "total": 424,
     "by_source": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "parity": 361
+      "parity": 362
     },
     "by_contract": {
       "idl": 52,
       "infra": 6,
       "legacy-mirror": 4,
-      "manual": 361
+      "manual": 362
     },
     "by_domain": {
       "agent": 12,
@@ -47,7 +47,7 @@
       "openapi": 2,
       "ops": 8,
       "org": 10,
-      "peer_storage": 2,
+      "peer_storage": 3,
       "plugin_data": 3,
       "project": 7,
       "relay": 12,
@@ -70,7 +70,7 @@
       "inbound-token": 2,
       "metrics-token": 1,
       "node-token": 6,
-      "peer-hmac": 2,
+      "peer-hmac": 3,
       "public": 24,
       "service-account": 1,
       "user": 363
@@ -78,7 +78,7 @@
     "by_risk": {
       "admin": 41,
       "read": 205,
-      "write": 177
+      "write": 178
     }
   },
   "routes": [
@@ -5461,6 +5461,19 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.peerStorageGet"
+    },
+    {
+      "method": "PUT",
+      "path": "/internal/peerfs/file",
+      "domain": "peer_storage",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "peer-hmac",
+      "risk": "write",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.peerStoragePut"
     },
     {
       "method": "POST",
