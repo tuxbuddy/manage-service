@@ -9,8 +9,8 @@ require (
 	github.com/oekit/kitex v0.15.3
 	github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel v0.7.20
 	github.com/oekit/nns v0.19.2
-	github.com/oekit/pkg v0.94.3
-	github.com/oekit/registry v0.12.3
+	github.com/oekit/pkg v0.94.4
+	github.com/oekit/registry v0.12.4
 	github.com/oekit/tracing v0.11.2
 )
 
@@ -43,9 +43,9 @@ require (
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.2 // indirect
 	github.com/oekit/bootstrap v0.9.6 // indirect
-	github.com/oekit/concurrency v0.55.7 // indirect
-	github.com/oekit/core v0.25.5 // indirect
-	github.com/oekit/logx v0.20.1 // indirect
+	github.com/oekit/concurrency v0.55.8 // indirect
+	github.com/oekit/core v0.25.6 // indirect
+	github.com/oekit/logx v0.20.2 // indirect
 	github.com/petermattis/goid v0.0.0-20261217195242-a75ce129392c // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
 	github.com/tidwall/gjson v1.21.3 // indirect
