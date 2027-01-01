@@ -34,6 +34,21 @@ func (r *K8sResourceRepository) ReplaceByAgent(ctx context.Context,
 		if len(rows) == 0 {
 			return nil
 		}
+		// resource_id 是全局唯一稳定身份。旧注册删除后可能留下指向已删 agent 的
+		// 孤儿行（或同主机重新注册后旧 agent 尚未清理），仅按 agent_id 删除仍会
+		// 撞唯一键；按本次上报的 resource_id 清理后再写入，由当前上报者接管。
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if row.ResourceID != "" {
+				ids = append(ids, row.ResourceID)
+			}
+		}
+		if len(ids) > 0 {
+			if err := tx.Where("resource_id IN ?", ids).
+				Delete(&model.K8sResource{}).Error; err != nil {
+				return err
+			}
+		}
 		return tx.Create(rows).Error
 	})
 }
