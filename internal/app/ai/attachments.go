@@ -67,7 +67,7 @@ func (s *Service) UploadAttachment(ctx context.Context, user *model.User, sessio
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "create attachment file failed", err)
 	}
 	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
+	defer func() { _ = os.Remove(tmpPath) }()
 
 	src := encoding.NewHashingSHA256Reader(io.LimitReader(reader, s.maxAttachmentSize+1))
 	written, err := io.Copy(tmp, src)
@@ -248,7 +248,7 @@ func detectAttachmentMIME(path, filename string) string {
 	if err != nil {
 		return "application/octet-stream"
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	head := make([]byte, 512)
 	n, _ := io.ReadFull(file, head)
 	if n == 0 {
@@ -332,7 +332,7 @@ func (s *Service) attachmentBytes(row *model.AIAttachment) ([]byte, string) {
 	if err != nil {
 		return nil, "（附件读取失败）"
 	}
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 	data, err := io.ReadAll(io.LimitReader(stream, s.attachmentText+1))
 	if err != nil {
 		return nil, "（附件读取失败）"
@@ -349,7 +349,7 @@ func (s *Service) readAttachmentAll(row *model.AIAttachment) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 	return io.ReadAll(io.LimitReader(stream, s.maxAttachmentSize+1))
 }
 
@@ -367,7 +367,7 @@ func extractDocxText(data []byte, limit int64) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		defer reader.Close()
+		defer func() { _ = reader.Close() }()
 		decoder := xml.NewDecoder(io.LimitReader(reader, limit*8))
 		var builder strings.Builder
 		for {
@@ -444,7 +444,7 @@ func extractPDFTextFromBytes(data []byte, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	name := tmp.Name()
-	defer os.Remove(name)
+	defer func() { _ = os.Remove(name) }()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return nil, err

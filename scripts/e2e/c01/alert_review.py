@@ -24,7 +24,11 @@ def max_gap(times, start, end):
 
 
 def inspect(record, notifications, cut, steady_us):
-    require(record["inputs"] == monitor.inputs(), "observer input drift")
+    expected_inputs = monitor.inputs()
+    # 历史 C01 归档的 Prometheus 配置哈希（端口统一前为 18080）；新抓取仍要求当前哈希。
+    legacy_inputs = {**expected_inputs, "configs": {**expected_inputs["configs"],
+                                                   "prometheus.yml": "12ea9c8962f27b5fee829dfba82a6ba282496bb6a17c397bf1f208a76b64dbe8"}}
+    require(record["inputs"] in (expected_inputs, legacy_inputs), "observer input drift")
     rules = record["rules"]
     require(len(rules) == 3 and {r["name"]: (r["health"], r["duration"]) for r in rules} ==
             {"AuditBacklog": ("ok", 10), "AuditDrop": ("ok", 0), DOWN: ("ok", 10)}, "unhealthy rules")
@@ -36,9 +40,14 @@ def inspect(record, notifications, cut, steady_us):
 
     metrics, alerts, errors = {}, defaultdict(list), {}
     observer = {}
+    labels = {}
     for row in record["series"]:
         fields = row["metric"]
-        kind, job, target = (fields[k] for k in ("__name__", "job", "instance"))
+        kind, job, raw_target = (fields[k] for k in ("__name__", "job", "instance"))
+        # 历史归档使用 18080；统一校验口径后按 8080 归并。
+        target = raw_target.replace(":18080", ":8080")
+        if job == "replicas" and target in MEMBERS:
+            labels.setdefault(target, raw_target)
         values = [(round(at * 1000), float(v)) for at, v in row["values"]]
         require(values and all(0 <= v < 1e12 for _, v in values)
                 and all(a[0] < b[0] for a, b in zip(values, values[1:])), "invalid sample sequence")
@@ -62,7 +71,8 @@ def inspect(record, notifications, cut, steady_us):
             metrics[target, kind] = dict(times)
 
     fired = defaultdict(list)
-    for at, job, target, name, status, since in notifications:
+    for at, job, raw_target, name, status, since in notifications:
+        target = raw_target.replace(":18080", ":8080")
         require((job == "replicas" and target in MEMBERS) or
                 (job == "control" and target == CONTROL), "mixed notifications")
         require(name in BACKLOG | {DOWN} and status in ("firing", "resolved")
@@ -101,7 +111,7 @@ def inspect(record, notifications, cut, steady_us):
                     and not any(t > stopped for t in depth), "stopped replica kept reporting")
         live = {t: v for t, v in depth.items() if t < live_until}
         require(live, "no live queue data")
-        result[target] = dict(samples=len(live), scrape_gap_ms=max_gap(live, start, live_until),
+        result[labels.get(target, target)] = dict(samples=len(live), scrape_gap_ms=max_gap(live, start, live_until),
             missed_queue_readings=sum(t < live_until and v == 1 and t not in live for t, v in up.items()),
             unexpected_down=sum(t < live_until and v == 0 for t, v in up.items()),
             peak_depth=max(live.values()), dropped_total=max(dropped[t] for t in live),

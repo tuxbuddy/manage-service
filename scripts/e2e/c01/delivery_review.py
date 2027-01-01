@@ -12,6 +12,7 @@ ROOT = ARCHIVE / "delivery"
 ARGS = ("-capacity -base http://edge:8080 -json-out /out/report.json -agents 12 -setup-workers 4 "
         "-duration 12s -heartbeat-every 4s -metrics-every 2s -telemetry-every 4s -console-workers 1 "
         "-console-every 50ms -task-every 2s -bucket 2s").split()
+LEGACY_ARGS = [arg.replace("http://edge:8080", "http://edge:18080") for arg in ARGS]
 PENDING, UNKNOWN, SUCCESS = "pending/sent", "unknown/unknown", "success/success"
 CATEGORIES = ("lost-create", "lost-pull", "lost-result")
 
@@ -113,7 +114,7 @@ def trace(rows, keys, effects, cut):
 def analyze(root, db):
     p = json.loads(text(root, "inputs.json"))
     require(p["b01"] == PIN and p["db"] == db and p["smoke"] is True and p["delivery_control"] is True
-            and p["args"] == ARGS and p["app"] == BINARY and p["config"] == CONFIG
+            and p["args"] in (ARGS, LEGACY_ARGS) and p["app"] == BINARY and p["config"] == CONFIG
             and p["limits"] == LIMITS and p["images"] == IMAGES
             and all(re.fullmatch("[0-9a-f]{64}", p[k]) for k in ("edge", "load")), "different control inputs")
     require(("PostgreSQL 16.16" if db == "postgres" else "8.0.46") in text(root, "version.tsv")

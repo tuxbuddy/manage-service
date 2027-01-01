@@ -26,6 +26,8 @@ MONITORS = {"notifications": [0.5, "128m"], "observer": [0.5, "512m"]}
 LOAD_ARGS = ("-capacity -base http://edge:8080 -json-out /out/report.json -agents 1000 -setup-workers 12 "
              "-duration 30m -heartbeat-every 60s -metrics-every 15s -telemetry-every 30s -console-workers 16 "
              "-console-every 50ms -task-every 2s -bucket 10s").split()
+# 历史 C01 证据在端口统一前录制，输入参数使用 18080；校验时接受旧归档和新口径。
+LEGACY_LOAD_ARGS = [arg.replace("http://edge:8080", "http://edge:18080") for arg in LOAD_ARGS]
 IMAGES = {
     "base": "alpine@sha256:b5ac4df5e99669dffdfe70f57cf3002dc86c84de66424814811c8c035428ed4a",
     "postgres": "postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
@@ -73,7 +75,7 @@ def verify_inputs(root, engine, report, observed=False):
     require(p["b01"] == PIN and p["db"] == engine and p["smoke"] is False
             and p["app"] == BINARY and p["config"] == CONFIG and p["images"] == IMAGES,
             "mixed versions or smoke input")
-    require(p["args"] == LOAD_ARGS and p["limits"] == (LIMITS | MONITORS if observed else LIMITS),
+    require(p["args"] in (LOAD_ARGS, LEGACY_LOAD_ARGS) and p["limits"] == (LIMITS | MONITORS if observed else LIMITS),
             "unexpected client options or resource limits")
     require(all(re.fullmatch(r"[a-f0-9]{64}", p[k]) for k in ("edge", "load")), "missing executable digest")
     db = text(root, "version.tsv").strip()

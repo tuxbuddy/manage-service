@@ -349,7 +349,7 @@ func copyIntoPlace(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	return writeLocalAtomic(dst, func(w io.Writer) error {
 		_, err := io.Copy(w, in)
 		return err
