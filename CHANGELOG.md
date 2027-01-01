@@ -3,6 +3,26 @@
 > 本文件由 `scripts/gen-changelog.sh` 从 git tag + 提交信息自动生成，请勿手工编辑。
 > 发版流程见 docs/RELEASE.md：`--new vX.Y.Z` 生成待发版段 → 提交 → 立刻打 tag。
 
+## [v0.11.0] - 2027-01-01
+
+### 新增
+
+- Nacos 首读整份应用启动配置并升级 oekit 至 BOM v0.18.15 (cebb228)
+
+### 修复
+
+- Nacos 首读合并后的 Validate 覆盖 Load 全部结构校验 (bebbd90)
+
+### 杂项
+
+- oekit 追平各模块 latest 并升级 gorm mysql 驱动到 v1.6.1 (774c739)
+
+### 其他
+
+- Merge pull request #183 from tuxbuddy/feat/nacos-validate-structural-20270101 (0534859)
+- Merge pull request #182 from tuxbuddy/chore/oekit-latest-modules-20270101 (b50ce3d)
+- Merge pull request #181 from tuxbuddy/feat/oekit-latest-nacos-config-20270101 (7282c80)
+
 ## [v0.10.4] - 2026-12-31
 
 ### 文档
