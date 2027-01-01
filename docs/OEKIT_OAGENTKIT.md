@@ -115,7 +115,7 @@ b.Run(func(app *bootstrap.App) error {
     h := server.New(server.WithHostPorts(addr), htrace.Option)
     h.Use(htrace.Middleware)
     h.Use(mw.DefaultMiddleware(mw.StackConfig{
-        SkipPaths:           []string{"/healthz", "/health", "/ping", "/metrics"},
+        SkipPaths:           []string{"/healthz", "/readyz", "/metrics"},
         DisableResponseWrap: true, // 本模板 resp 信封自管
     })...)
     h.Use(mw.NewPrometheusMetrics(mw.PrometheusConfig{
@@ -185,7 +185,7 @@ CloudWeGo Hertz + Kitex
 | 配置 | viper YAML | `core/config` env 优先（12-factor），YAML 可选 |
 | 错误 | AppError | `pkg/errors.BizError` + `mw.Fail` |
 | 指标 | 无 | `metrics.Init` + `/metrics` |
-| 健康 | 手写 /health | `health.RegisterHealthRoutes`（/ping /health /buildVersion） |
+| 健康 | 手写 /health | 统一 ops 接口（/healthz /readyz /version /status） |
 | Agent | 无 | 文档 + 可选依赖说明（oagentkit 按需叠加） |
 
 ---

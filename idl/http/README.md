@@ -1,59 +1,14 @@
 # idl/http/ - HTTP API 定义
 
-此目录存放 Hz HTTP API 的 IDL 定义文件。
-
-## 文件说明
-
-| 文件 | 用途 |
-|------|------|
-| `health.proto` | 健康检查服务 |
-
-## health.proto - 健康检查服务
-
-提供 K8s 风格的健康检查接口。
-
-### 接口列表
-
-| 接口 | 方法 | 路径 | 用途 |
-|------|------|------|------|
-| `Health` | GET | `/health` | 基础健康检查 |
-| `Readiness` | GET | `/ready` | K8s 就绪探针 |
-| `Liveness` | GET | `/live` | K8s 存活探针 |
-| `Version` | GET | `/version` | 版本信息 |
-| `Ping` | GET | `/ping` | Ping/Pong |
-
-### 响应示例
-
-```json
-// GET /health
-{
-    "status": "healthy",
-    "timestamp": "2024-01-01T00:00:00Z"
-}
-
-// GET /ready
-{
-    "status": "ready",
-    "database": true,
-    "redis": true
-}
-
-// GET /version
-{
-    "name": "my-app",
-    "version": "1.0.0",
-    "build_time": "2024-01-01T00:00:00Z",
-    "git_commit": "abc1234",
-    "go_version": "go1.21"
-}
-```
+此目录存放 Hz HTTP API 的服务 IDL 定义文件（agent.proto、common.proto 等）。
+统一运维接口 `/healthz`、`/readyz`、`/version`、`/status` 由 `internal/transport/http/ops`
+直接注册，不再通过 HTTP IDL 定义。
 
 ## 代码生成
 
 ```bash
-# 生成 HTTP 代码
-make gen-http-new IDL=http/health.proto
-make gen-http-update IDL=http/health.proto
+# 生成 HTTP 代码（以具体 IDL 文件为准）
+make gen-http-update IDL=http/agent.proto
 ```
 
 ## 添加新服务

@@ -120,7 +120,7 @@ func refuse(p *controls, x sample, label string) {
 }
 
 func runDelivery(a *api, s setupResult, c loadConfig) error {
-	if a.base != "http://edge:18080" || len(s.nodes) != 12 {
+	if a.base != "http://edge:8080" || len(s.nodes) != 12 {
 		return errors.New("unexpected delivery environment")
 	}
 	var err error

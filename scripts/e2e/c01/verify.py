@@ -23,7 +23,7 @@ CONFIG = "03bb0d210641de3d0fbdaf9104c2172717f887055024e764d161f6f4617e6802"
 LIMITS = {**{name: [2, "1280m"] for name in MEMBERS | {"db"}}, "cache": [1, "256m"],
           "load": [2, "768m"], "edge": [2, "512m"]}
 MONITORS = {"notifications": [0.5, "128m"], "observer": [0.5, "512m"]}
-LOAD_ARGS = ("-capacity -base http://edge:18080 -json-out /out/report.json -agents 1000 -setup-workers 12 "
+LOAD_ARGS = ("-capacity -base http://edge:8080 -json-out /out/report.json -agents 1000 -setup-workers 12 "
              "-duration 30m -heartbeat-every 60s -metrics-every 15s -telemetry-every 30s -console-workers 16 "
              "-console-every 50ms -task-every 2s -bucket 10s").split()
 IMAGES = {

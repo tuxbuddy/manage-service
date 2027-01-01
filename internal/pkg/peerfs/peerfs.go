@@ -51,7 +51,7 @@ var (
 	secret    []byte
 	roots     []string
 	discovery []string
-	port      = "18080"
+	port      = "8080"
 )
 
 var httpClient = &http.Client{
@@ -91,7 +91,7 @@ func Configure(cfg Config) {
 	}
 	port = strings.TrimSpace(cfg.Port)
 	if port == "" {
-		port = "18080"
+		port = "8080"
 	}
 }
 

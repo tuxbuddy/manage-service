@@ -86,7 +86,7 @@ func Audit(svc *auditsvc.Service) app.HandlerFunc {
 		}
 		if isRead {
 			enabled := conf.GlobalConfig != nil && conf.GlobalConfig.Audit.ReadEnabled
-			if !enabled || strings.HasPrefix(path, "/health") || strings.HasPrefix(path, "/ping") ||
+			if !enabled || strings.HasPrefix(path, "/health") || strings.HasPrefix(path, "/ready") ||
 				strings.HasPrefix(path, "/metrics") || strings.HasPrefix(path, "/repo/") ||
 				strings.HasPrefix(path, "/api/v1/audit/") {
 				c.Next(ctx)

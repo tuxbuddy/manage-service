@@ -53,6 +53,7 @@ import (
 	verifyapp "github.com/tuxbuddy/manage-service/internal/app/verify"
 	"github.com/tuxbuddy/manage-service/internal/conf"
 	"github.com/tuxbuddy/manage-service/internal/nacosconf"
+	"github.com/tuxbuddy/manage-service/internal/pkg/blob"
 	"github.com/tuxbuddy/manage-service/internal/pkg/coord"
 	"github.com/tuxbuddy/manage-service/internal/pkg/ingestguard"
 	"github.com/tuxbuddy/manage-service/internal/pkg/peerfs"
@@ -112,6 +113,29 @@ func Run() error {
 	})
 	if peerfs.Enabled() {
 		logger.Info("peerfs enabled", "discovery", os.Getenv("STORAGE_PEER_DISCOVERY"))
+	}
+	// 文件型数据后端（运维物料 / AI 附件 / agent 发布物）：缺省本地目录，
+	// BLOB_DRIVER=s3 时改走 S3 兼容对象存储；库里旧的本地绝对路径引用仍按
+	// 本地文件读取（读按 ref 形态分派）。
+	if err := blob.Configure(blob.Config{
+		Driver: cfg.Blob.Driver,
+		S3: blob.S3Config{
+			Endpoint:           cfg.Blob.S3.Endpoint,
+			Region:             cfg.Blob.S3.Region,
+			Bucket:             cfg.Blob.S3.Bucket,
+			AccessKey:          cfg.Blob.S3.AccessKey,
+			SecretKey:          cfg.Blob.S3.SecretKey,
+			Prefix:             cfg.Blob.S3.Prefix,
+			UsePathStyle:       cfg.Blob.S3.UsePathStyle,
+			InsecureSkipVerify: cfg.Blob.S3.InsecureSkipVerify,
+		},
+	}); err != nil {
+		logger.Error("blob storage init failed", logx.ErrKey, err)
+		return err
+	}
+	if blob.Enabled() {
+		logger.Info("blob storage backend enabled", "driver", cfg.Blob.Driver,
+			"bucket", cfg.Blob.S3.Bucket, "prefix", cfg.Blob.S3.Prefix)
 	}
 
 	// 指标统一抓取面：app_build_info / go_* / process_* + 业务计数器
@@ -198,8 +222,7 @@ func Run() error {
 		h.SetClientIPFunc(clientIPFunc)
 
 		// 标准栈：TraceID → Recovery → AccessLog（DisableResponseWrap：resp 信封自管）
-		skip := []string{"/healthz", "/health", "/ping", "/buildVersion", "/metrics",
-			"/ready", "/readyz", "/live"}
+		skip := []string{"/healthz", "/readyz", "/version", "/status", "/metrics"}
 		h.Use(htrace.Middleware)
 		// 安全响应头（issue #73）：CSP 缺省 Report-Only 观察
 		//（SECURITY_CSP_MODE=report-only|enforce|off），nosniff /
@@ -270,10 +293,8 @@ func Run() error {
 		h.Use(authmw.RequireAuth(authSvc, func(c *hertzapp.RequestContext) bool {
 			path := string(c.Path())
 			switch path {
-			// 探针全公开（issue #77 期望 3）：/health（就绪）与常见别名
-			// /readyz（就绪）、/healthz（存活）、/ping 同口径免凭据。
-			case "/ping", "/health", "/healthz", "/ready", "/readyz", "/buildVersion",
-				"/live", "/version", "/metrics", "/api/v1/auth/login",
+			// 统一运维接口公开：/healthz、/readyz、/version、/status。
+			case "/healthz", "/readyz", "/version", "/status", "/metrics", "/api/v1/auth/login",
 				// 登出幂等且无危险副作用：未登录调用也返回成功并尽力清 Cookie。
 				"/api/v1/auth/logout",
 				"/api/v1/agent-ca/crl", "/api/v1/agent-ca/cert",
@@ -838,7 +859,7 @@ func newAgentServer(cfg *conf.Config, agentSvc *agentapp.Service, sqlDB *sql.DB)
 		TrustedCIDRs:    nil,
 	}))
 	ah.Use(mw.DefaultMiddleware(mw.StackConfig{
-		SkipPaths:           []string{"/health", "/ping", "/buildVersion"},
+		SkipPaths:           []string{"/healthz", "/readyz", "/version", "/status"},
 		DisableResponseWrap: true,
 	})...)
 	// parity HTTP 入口按路由模板计数（issue #5）：agent 监听器没有全局

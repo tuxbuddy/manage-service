@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 export GOWORK="${GOWORK:-off}"
 
 export SERVER_HOST="${E2E_SERVICE_HOST:-127.0.0.1}"
-export SERVER_PORT="${E2E_SERVICE_PORT:-18080}"
+export SERVER_PORT="${E2E_SERVICE_PORT:-8080}"
 export SERVER_MODE="${SERVER_MODE:-debug}"
 export DB_DRIVER=sqlite
 export DB_NAME="${E2E_DB:-$(pwd)/data/e2e-ui.db}"

@@ -161,8 +161,8 @@ func TestInitWithDefaultEnvOverride(t *testing.T) {
 	if got := GlobalConfig.Database.Password; got != "default-path-secret" {
 		t.Fatalf("database.password = %q, want default-path-secret", got)
 	}
-	if got := GlobalConfig.Server.Port; got != 18080 {
-		t.Fatalf("默认值应保留: server.port = %d, want 18080", got)
+	if got := GlobalConfig.Server.Port; got != 8080 {
+		t.Fatalf("默认值应保留: server.port = %d, want 8080", got)
 	}
 }
 
@@ -614,7 +614,7 @@ func TestLoadYAMLServerModeAndLogRotation(t *testing.T) {
 	}
 	writeEtcFile(t, dir, "config.yaml", `server:
   host: "0.0.0.0"
-  port: 18080
+  port: 8080
   mode: release
   read_timeout: 240
   write_timeout: 360

@@ -54,18 +54,18 @@ def spec(db, out, app, load, config, smoke):
                            POSTGRES_PASSWORD=key), "pg_isready -h 127.0.0.1 -U bench -d bench")
     redis = service("redis", 1, "256m", {}, "redis-cli ping | grep -q PONG")
     env = dict(CONFIG_PATH="/etc/manage/config.yaml", SERVER_MODE="release", SERVER_HOST="0.0.0.0",
-               SERVER_PORT="18080", MIGRATION_MODE="auto", DB_DRIVER=db, DB_HOST="db",
+               SERVER_PORT="8080", MIGRATION_MODE="auto", DB_DRIVER=db, DB_HOST="db",
                DB_PORT="3306" if db == "mysql" else "5432", DB_USER="bench", DB_NAME="bench",
                DB_PASSWORD=key, DB_SSL_MODE="disable", REDIS_ADDR="cache:6379", LOG_LEVEL="warn",
                ARTIFACT_ROOT="/data/artifacts", REPOSITORY_PUBLISH_ROOT="/data/publish",
                AI_ATTACHMENT_DIR="/data/ai-attachments", AI_SERVICE_BASE_URL="",
                AUTH_JWT_SECRET=secrets.token_hex(36), AGENT_ONETIME_TOKEN_ONLY="true",
                ADMIN_INITIAL_PASSWORD=admin, METRICS_TOKEN=metrics, GOMAXPROCS="2")
-    svc = service("base", 2, "1280m", env, "wget -q -O /dev/null http://127.0.0.1:18080/health",
+    svc = service("base", 2, "1280m", env, "wget -q -O /dev/null http://127.0.0.1:8080/readyz",
                   entrypoint=["/app"], volumes=[f"{app}:/app:ro", f"{config}:/etc/manage/config.yaml:ro"],
                   depends_on={n: {"condition": "service_healthy"} for n in ("db", "cache")},
                   cap_drop=["ALL"], security_opt=["no-new-privileges"])
-    args = ["-capacity", "-base", "http://service:18080", "-json-out", "/out/report.json",
+    args = ["-capacity", "-base", "http://service:8080", "-json-out", "/out/report.json",
             "-agents", "12" if smoke else "1000", "-setup-workers", "4" if smoke else "12",
             "-duration", "12s" if smoke else "30m", "-heartbeat-every", "4s" if smoke else "60s",
             "-metrics-every", "2s" if smoke else "15s", "-telemetry-every", "4s" if smoke else "30s",

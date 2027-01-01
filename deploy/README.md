@@ -19,7 +19,7 @@ install -d -o manage-service -g manage-service /var/lib/manage-service /var/log/
 
 ```bash
 SERVER_HOST=0.0.0.0
-SERVER_PORT=18080
+SERVER_PORT=8080
 SERVER_MODE=release
 DB_DRIVER=sqlite
 DB_NAME=/var/lib/manage-service/app.db
@@ -72,12 +72,12 @@ systemctl daemon-reload
 systemctl enable --now manage-service
 ```
 
-health：`GET /ping`；指标：`GET /metrics`（issue #66：需 `METRICS_TOKEN`）。
+health：`GET /healthz`（存活）、`GET /readyz`（就绪）；指标：`GET /metrics`（issue #66：需 `METRICS_TOKEN`）。
 
 部署自检（issue #73 判据 5）：断言安全头存在——
 
 ```bash
-curl -sI http://127.0.0.1:18080/ping \
+curl -sI http://127.0.0.1:8080/healthz \
   | grep -iE 'content-security-policy|x-content-type-options|referrer-policy|permissions-policy'
 # 四行都要有；CSP 缺省为 Content-Security-Policy-Report-Only，
 # SECURITY_CSP_MODE=enforce 后应出现 Content-Security-Policy。
@@ -101,7 +101,7 @@ curl -sI http://127.0.0.1:18080/ping \
 2. 替换 `/usr/local/bin/manage-service`。
 3. 生产：执行 `make migrate`（或 `MIGRATION_MODE=auto` 临时打开启动期迁移）；
    然后 `systemctl restart manage-service`（迁移失败 / schema 校验不过会拒绝启动）。
-4. 检查 `/ping`、`/api/v1/repositories`；`/metrics` 需带
+4. 检查 `/healthz`、`/readyz`、`/api/v1/repositories`；`/metrics` 需带
    `Authorization: Bearer $METRICS_TOKEN`（issue #66：未配置令牌时任何
    请求都返回 401，属预期）。
 
@@ -149,12 +149,12 @@ repository-node -listen :19090 -root /data/repositories -token "$TOKEN" \
 ```bash
 # 方式一：手工令牌
 repository-node -root /data/repositories -token "$TOKEN" \
-  -service-url https://manage.example.com:18080 -node-id 7 \
+  -service-url https://manage.example.com:8080 -node-id 7 \
   -service-ca /etc/repo-node/manage-ca.pem
 
 # 方式二：一次性注册令牌（控制台“注册令牌”按钮生成）
 repository-node -root /data/repositories \
-  -service-url https://manage.example.com:18080 \
+  -service-url https://manage.example.com:8080 \
   -enroll-token "$ENROLL_TOKEN" \
   -state-file /var/lib/repository-node/state.json \
   -service-ca /etc/repo-node/manage-ca.pem

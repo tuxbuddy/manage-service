@@ -9,7 +9,7 @@ from verify import (ARCHIVE, BINARY, CONFIG, IMAGES, LIMITS, MEMBERS, PIN, archi
                     ms, require, table, take_over, text, tsv, unique)
 
 ROOT = ARCHIVE / "delivery"
-ARGS = ("-capacity -base http://edge:18080 -json-out /out/report.json -agents 12 -setup-workers 4 "
+ARGS = ("-capacity -base http://edge:8080 -json-out /out/report.json -agents 12 -setup-workers 4 "
         "-duration 12s -heartbeat-every 4s -metrics-every 2s -telemetry-every 4s -console-workers 1 "
         "-console-every 50ms -task-every 2s -bucket 2s").split()
 PENDING, UNKNOWN, SUCCESS = "pending/sent", "unknown/unknown", "success/success"

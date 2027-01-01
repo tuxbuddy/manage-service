@@ -112,7 +112,7 @@ manage-service/
 ├── etc/                        # 本地配置（env 优先，etc/config-{env}.yaml / CONFIG_PATH 可覆盖）
 ├── idl/                        # API 定义（hz 注解）
 │   ├── api/api.proto           # hz 的 HTTP 注解扩展
-│   ├── http/                   # 业务 API（agent.proto / health.proto / common.proto）
+│   ├── http/                   # 业务 API（agent.proto / common.proto 等）
 │   └── manage_rpc.thrift       # 对内 RPC 契约（Kitex/Thrift）
 ├── gen/http/                   # hz 生成：router / handler / model（不要手改 router 与 model）
 ├── kitex_gen/                  # kitex 生成：对内 RPC 的 model / client / server（勿手改）
@@ -136,7 +136,7 @@ manage-service/
 - **错误出口唯一**：业务错误一律 `internal/pkg/errors` 的 BizError，handler 用 `resp.Fail`（底层 `oekit/middleware.Fail`）输出；不要混用两套 errors。
 - **响应信封自管**：响应体统一 `{code, message, data}`（`resp.Success` / `resp.PageData`），middleware 以 `DisableResponseWrap` 运行。
 - **生成代码边界**：`gen/http/router` 与 `gen/http/model` 由 hz 维护；handler 由 hz 生成骨架后填业务逻辑（重跑 `gen-http-update` 不会覆盖已有 handler）。
-- **健康探针**：`/ping`（存活）、`/health`（依赖检查，含 DB）、`/buildVersion` 由 oekit 注册；`/ready`、`/live`、`/version` 见 `idl/http/health.proto`；`/metrics` 为 Prometheus 抓取面。
+- **统一运维接口**（HTTP 8080，免鉴权）：`GET /healthz`（存活）、`GET /readyz`（就绪，含 DB 检查，失败 503）、`GET /version`（构建版本）、`GET /status`（服务状态与依赖检查）；响应统一为 `{code,data,message,trace_id}` 信封；`/metrics` 为 Prometheus 抓取面。
 
 ### Fuxi 和其他服务接入
 
@@ -159,7 +159,7 @@ go install github.com/tuxbuddy/manage-service/sdk/cmd/tuxbuddy-preflight@v0.2.0
 |---|---|
 | 契约 | `idl/manage_rpc.thrift`（namespace `manageapi`） |
 | 生成 | `make gen-manage-rpc` 同步生成服务端和独立 SDK 契约 |
-| 端口 | RPC 9090（HTTP 另口，默认 18080） |
+| 端口 | RPC 9090（HTTP 另口，默认 8080） |
 | 发现名 | `manage-service-rpc`（与 HTTP 发现名 `manage-service` 分离） |
 | 开关 | `RPC_ENABLED=true`（默认关闭，本地开发无需暴露） |
 | 服务发现 | oekit NNS 门面（`oekit/nns` + `oekit/nns/nacos`），注册延迟到就绪门之后，关停先反注册 |
@@ -189,7 +189,7 @@ NNS 开启后按发现名发现实例（降级链：静态 → mock → 缓存 �
 ```bash
 cp etc/config.yaml.example etc/config.yaml   # 按需改端口/DB
 make build          # => bin/manage-service
-make run            # 默认 0.0.0.0:18080，SQLite ./data/app.db
+make run            # 默认 0.0.0.0:8080，SQLite ./data/app.db
 ```
 
 生成发布签名私钥（任选其一；服务只读取 ASCII-armored 私钥）：
@@ -201,36 +201,36 @@ export REPOSITORY_SIGNING_KEY_FILE=$PWD/data/repo-signing-key.asc
 export REPOSITORY_SIGNING_KEY_NAME=manage-service
 
 # 同步 → 发布 → 查看节点配置
-curl -s -X POST http://127.0.0.1:18080/api/v1/repositories/1/sync    -H "Authorization: Bearer $TOKEN"
-curl -s -X POST http://127.0.0.1:18080/api/v1/repositories/1/publish -H "Authorization: Bearer $TOKEN"
-curl -s http://127.0.0.1:18080/api/v1/repositories/1/node-config     -H "Authorization: Bearer $TOKEN"
+curl -s -X POST http://127.0.0.1:8080/api/v1/repositories/1/sync    -H "Authorization: Bearer $TOKEN"
+curl -s -X POST http://127.0.0.1:8080/api/v1/repositories/1/publish -H "Authorization: Bearer $TOKEN"
+curl -s http://127.0.0.1:8080/api/v1/repositories/1/node-config     -H "Authorization: Bearer $TOKEN"
 ```
 
 冒烟：
 
 ```bash
 # 登录（首次启动自动创建 admin，初始密码见配置 admin_initial_password，缺省 admin123）
-TOKEN=$(curl -s -X POST http://127.0.0.1:18080/api/v1/auth/login \
+TOKEN=$(curl -s -X POST http://127.0.0.1:8080/api/v1/auth/login \
   -H 'Content-Type: application/json' -d '{"username":"admin","password":"admin123"}' \
   | python3 -c 'import json,sys;print(json.load(sys.stdin)["data"]["token"])')
 
 # 带令牌访问受保护接口
-curl -s http://127.0.0.1:18080/api/v1/projects -H "Authorization: Bearer $TOKEN"
+curl -s http://127.0.0.1:8080/api/v1/projects -H "Authorization: Bearer $TOKEN"
 
-curl -s -X POST http://127.0.0.1:18080/api/v1/agents/register \
+curl -s -X POST http://127.0.0.1:8080/api/v1/agents/register \
   -H 'Content-Type: application/json' \
   -d '{"agent_uuid":"uuid-1","hostname":"node-a","ip":"10.0.0.11","mac":"aa:bb:cc:dd:ee:01","os_family":"debian","os_version_id":"24.04"}'
 
-curl -s -X POST http://127.0.0.1:18080/api/v1/agents/1/heartbeat -H 'Content-Type: application/json' -d '{}'
-curl -s 'http://127.0.0.1:18080/api/v1/agents?page=1&page_size=20'
-curl -s -X PATCH http://127.0.0.1:18080/api/v1/agents/1/status -H 'Content-Type: application/json' -d '{"status":"blocked"}'
+curl -s -X POST http://127.0.0.1:8080/api/v1/agents/1/heartbeat -H 'Content-Type: application/json' -d '{}'
+curl -s 'http://127.0.0.1:8080/api/v1/agents?page=1&page_size=20'
+curl -s -X PATCH http://127.0.0.1:8080/api/v1/agents/1/status -H 'Content-Type: application/json' -d '{"status":"blocked"}'
 ```
 
 ## 配置
 
 | 配置项 | 环境变量 | 默认值 | 说明 |
 |---|---|---|---|
-| `server.port` | `SERVER_PORT` | `18080` | 监听端口 |
+| `server.port` | `SERVER_PORT` | `8080` | 监听端口 |
 | `database.driver` | `DB_DRIVER` | `sqlite` | `sqlite` / `mysql` / `postgres` |
 | `database.db_name` | `DB_NAME` | `./data/app.db` | SQLite 文件路径 |
 | `redis` | `REDIS_ADDR` | 空（不启用） | Redis 共享缓存地址（`host:port`）。多副本部署配置；单机未配置时 agent 鉴权快照与心跳节流自动使用进程内 map 缓存，无需 Redis 组件 |
@@ -257,7 +257,7 @@ curl -s -X PATCH http://127.0.0.1:18080/api/v1/agents/1/status -H 'Content-Type:
 | `auth.token_ttl_hours` | `AUTH_TOKEN_TTL_HOURS` | `24` | 令牌有效期 |
 | `auth.admin_initial_password` | `ADMIN_INITIAL_PASSWORD` | 空（admin123 + 告警） | 首次启动创建 admin 的密码 |
 | `repository.publish_root` | `REPOSITORY_PUBLISH_ROOT` | `./data/publish` | 包体、元数据与发布版本的落盘根目录 |
-| `repository.public_base_url` | `REPOSITORY_PUBLIC_BASE_URL` | 空（按请求推导） | 节点访问仓库的基地址，如 `http://10.0.0.5:18080` |
+| `repository.public_base_url` | `REPOSITORY_PUBLIC_BASE_URL` | 空（按请求推导） | 节点访问仓库的基地址，如 `http://10.0.0.5:8080` |
 | `repository.signing_key_file` | `REPOSITORY_SIGNING_KEY_FILE` | 空（不签名 + 告警） | ASCII-armored OpenPGP 私钥路径 |
 | `repository.signing_key_passphrase` | `REPOSITORY_SIGNING_KEY_PASSPHRASE` | 空 | 私钥口令（明文私钥留空） |
 | `repository.signing_key_name` | `REPOSITORY_SIGNING_KEY_NAME` | `manage-service` | 公钥名，用于 `RPM-GPG-KEY-<name>` 与 apt keyring |

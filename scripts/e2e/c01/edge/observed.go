@@ -69,7 +69,7 @@ func receiver(out io.Writer) http.Handler {
 		for _, a := range payload.Alerts {
 			job, instance, name := a.Labels["job"], a.Labels["instance"], a.Labels["alertname"]
 			valid := job == "control" && instance == "edge:18081" ||
-				job == "replicas" && (instance == "r1:18080" || instance == "r2:18080" || instance == "r3:18080")
+				job == "replicas" && (instance == "r1:8080" || instance == "r2:8080" || instance == "r3:8080")
 			if !valid || (name != "AuditBacklog" && name != "AuditDrop" && name != "ReplicaUnavailable") ||
 				(a.Status != "firing" && a.Status != "resolved") || a.StartsAt.IsZero() {
 				http.Error(w, "unexpected labels", http.StatusBadRequest)

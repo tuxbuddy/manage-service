@@ -14,6 +14,7 @@
 - [OTEL_EXPORT.md](OTEL_EXPORT.md) — 指标与内核事件的 OpenTelemetry 语义导出：映射表 / 开关 / 背压（issue #39）
 - [AGENT_REGISTRATION.md](AGENT_REGISTRATION.md) — agent 注册凭据（一次性令牌 / 共享令牌）适用场景与迁移
 - [AUTH_COOKIE_SESSION.md](AUTH_COOKIE_SESSION.md) — 控制台 HttpOnly Cookie 会话与 CSRF 双提交（issue #3 后端配套，默认关闭）
+- [OBJECT_STORAGE.md](OBJECT_STORAGE.md) — 文件型数据（运维物料 / AI 附件 / agent 发布物）的 S3 兼容对象存储后端：配置、ref 语义、行为差异
 - [OPENAPI.md](OPENAPI.md) / [openapi.json](openapi.json) — 对外机读 API 契约（issue #16，`GET /api/v1/openapi.json`）
 - API / 架构 / 部署等可按需增补
 

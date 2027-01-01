@@ -10,9 +10,11 @@
 package agentrelease
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/pkg/blob"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 )
 
@@ -43,6 +46,7 @@ var (
 
 type Service struct {
 	dir         string
+	space       *blob.Space // 发布物存储空间：local 落 dir 下，s3 落对象存储（key 前缀 releases/）
 	maxArtifact int64
 	maxManifest int64
 }
@@ -63,6 +67,7 @@ func NewService() *Service {
 	}
 	return &Service{
 		dir:         dir,
+		space:       blob.NewSpace(dir, "releases"),
 		maxArtifact: maxArtifact,
 		maxManifest: maxManifest,
 	}
@@ -105,21 +110,12 @@ func (s *Service) PublishManifest(raw []byte) (string, int, error) {
 	if err := validateManifest(&doc); err != nil {
 		return "", 0, err
 	}
-	if err := os.MkdirAll(s.dir, 0o755); err != nil {
-		return "", 0, fmt.Errorf("create release dir: %w", err)
-	}
 	// 规范化后落盘：重排键序，保证同一份逻辑清单字节稳定（便于比对与缓存）。
 	normalized, err := json.Marshal(&doc)
 	if err != nil {
 		return "", 0, err
 	}
-	path := s.manifestPath(doc.Channel)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, normalized, 0o644); err != nil {
-		return "", 0, fmt.Errorf("write manifest: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := blob.WriteFile(context.Background(), s.manifestRef(doc.Channel), normalized); err != nil {
 		return "", 0, fmt.Errorf("publish manifest: %w", err)
 	}
 	return doc.Channel, len(doc.Releases), nil
@@ -133,9 +129,9 @@ func (s *Service) GetManifest(channel string) ([]byte, error) {
 	if !channelPattern.MatchString(channel) {
 		return nil, apperrors.BadRequest("invalid channel")
 	}
-	raw, err := os.ReadFile(s.manifestPath(channel))
+	raw, err := blob.ReadFile(context.Background(), s.manifestRef(channel))
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, blob.ErrNotFound) {
 			return nil, apperrors.NotFound("no manifest published for channel " + channel)
 		}
 		return nil, err
@@ -143,8 +139,8 @@ func (s *Service) GetManifest(channel string) ([]byte, error) {
 	return raw, nil
 }
 
-func (s *Service) manifestPath(channel string) string {
-	return filepath.Join(s.dir, "manifest-"+channel+".json")
+func (s *Service) manifestRef(channel string) string {
+	return s.space.Ref("manifest-" + channel + ".json")
 }
 
 // PutArtifact 保存一个升级制品（按文件名直链投放）。
@@ -178,7 +174,7 @@ func (s *Service) PutArtifact(name string, declaredSize int64, r io.Reader) erro
 		_ = os.Remove(tmp)
 		return apperrors.BadRequest(fmt.Sprintf("artifact exceeds %d bytes", s.maxArtifact))
 	}
-	if err := os.Rename(tmp, filepath.Join(s.dir, name)); err != nil {
+	if err := blob.PutFile(context.Background(), s.space.Ref(name), tmp); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("publish artifact: %w", err)
 	}
@@ -193,14 +189,14 @@ func (s *Service) ArtifactPath(name string) (string, error) {
 	if !artifactNamePat.MatchString(name) {
 		return "", apperrors.BadRequest("invalid artifact name")
 	}
-	path := filepath.Join(s.dir, name)
-	if _, err := os.Stat(path); err != nil {
-		if os.IsNotExist(err) {
+	ref := s.space.Ref(name)
+	if _, err := blob.Stat(context.Background(), ref); err != nil {
+		if errors.Is(err, blob.ErrNotFound) {
 			return "", apperrors.NotFound("artifact not found: " + name)
 		}
 		return "", err
 	}
-	return path, nil
+	return ref, nil
 }
 
 // validateManifest 做结构校验（与 agent 侧 Release.Validate 同口径）。

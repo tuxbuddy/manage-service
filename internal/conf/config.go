@@ -37,6 +37,9 @@ type Config struct {
 	Repository RepositoryConfig `yaml:"repository"`
 	Artifact   ArtifactConfig   `yaml:"artifact"`
 	Release    ReleaseConfig    `yaml:"release"`
+	// Blob 文件型数据（运维物料 / AI 附件 / agent 发布物）的存储后端：
+	// 缺省 local（本地目录），可切 s3（S3 兼容对象存储）。
+	Blob       BlobConfig       `yaml:"blob"`
 	Command    CommandConfig    `yaml:"command"`
 	PluginData PluginDataConfig `yaml:"plugin_data"`
 	Metric     MetricConfig     `yaml:"metric"`
@@ -644,7 +647,7 @@ type AuthCookieConfig struct {
 type RepositoryConfig struct {
 	// PublishRoot 包体与发布版本的落盘根目录；缺省 ./data/publish。
 	PublishRoot string `yaml:"publish_root"`
-	// PublicBaseURL 节点访问控制面仓库的基地址（如 http://10.0.0.5:18080）；
+	// PublicBaseURL 节点访问控制面仓库的基地址（如 http://10.0.0.5:8080）；
 	// 为空时按请求的 scheme/host 推导，适合控制台手工复制配置的场景。
 	PublicBaseURL string `yaml:"public_base_url"`
 	// SigningKeyFile ASCII-armored OpenPGP 私钥路径；为空 = 发布不签名。
@@ -692,6 +695,42 @@ type ArtifactConfig struct {
 	// 没有新分片的会话视为中断，清理其临时分片与行（孤儿制品）。缺省 24；
 	// 0 表示不清理停滞会话。
 	UploadGraceHours int `yaml:"upload_grace_hours"`
+}
+
+// BlobConfig 控制 manage-service 文件型数据（运维物料 / AI 附件 / agent 发布物）
+// 的存储后端：local（缺省，本地目录）或 s3（S3 兼容对象存储）。
+//
+// 切换后端只影响新写入的位置：库里旧的本地绝对路径引用仍按本地文件读取。
+type BlobConfig struct {
+	// Driver 存储后端：local（缺省）| s3。对应 BLOB_DRIVER。
+	Driver string `yaml:"driver"`
+	// S3 S3 兼容对象存储的连接参数（Driver=s3 时生效）。
+	S3 S3Config `yaml:"s3"`
+}
+
+// S3Config 是 S3 兼容对象存储（MinIO / 云厂商 S3 兼容端点等）的连接参数。
+type S3Config struct {
+	// Endpoint 服务端点（含 scheme），如 http://minio:9000。对应 BLOB_S3_ENDPOINT。
+	Endpoint string `yaml:"endpoint"`
+	// Region 签名区域；自建实现随便填，缺省 us-east-1。对应 BLOB_S3_REGION。
+	Region string `yaml:"region"`
+	// Bucket 写入的桶名；读取按引用里的桶名（s3://bucket/key）。
+	// 对应 BLOB_S3_BUCKET。
+	Bucket string `yaml:"bucket"`
+	// AccessKey / SecretKey 静态凭据；都留空时走 SDK 默认凭据链（环境 / IAM）。
+	// AccessKey 对应 BLOB_S3_ACCESS_KEY；SecretKey 是敏感值，只走 env/本地
+	// （yaml:"-"，远程 dataId 结构性无法覆盖）。
+	AccessKey string `yaml:"access_key"`
+	SecretKey string `yaml:"-"`
+	// Prefix 桶内全局前缀（可选），各组件再拼自己的前缀（artifacts /
+	// ai-attachments / releases）。对应 BLOB_S3_PREFIX。
+	Prefix string `yaml:"prefix"`
+	// UsePathStyle 用 path-style 访问（MinIO 等自建实现通常需要）；缺省 true。
+	// 对应 BLOB_S3_USE_PATH_STYLE。
+	UsePathStyle bool `yaml:"use_path_style"`
+	// InsecureSkipVerify 跳过 TLS 证书校验（自签证书的临时环境）；缺省 false。
+	// 对应 BLOB_S3_INSECURE_SKIP_VERIFY。
+	InsecureSkipVerify bool `yaml:"insecure_skip_verify"`
 }
 
 // DiagnosisConfig 远程内核诊断任务的执行约束（issue #9）。
@@ -1106,6 +1145,19 @@ func Load() (*Config, error) {
 			MaxArtifactBytes: parseInt64Default("RELEASE_MAX_ARTIFACT_BYTES", yamlInt64NonZero(fc.Release.MaxArtifactBytes, 512<<20)),
 			MaxManifestBytes: parseInt64Default("RELEASE_MAX_MANIFEST_BYTES", yamlInt64NonZero(fc.Release.MaxManifestBytes, 1<<20)),
 		},
+		Blob: BlobConfig{
+			Driver: strings.ToLower(strings.TrimSpace(config.GetStringWithDefault("BLOB_DRIVER", fileDefaults.blobDriver))),
+			S3: S3Config{
+				Endpoint:           strings.TrimRight(config.GetStringWithDefault("BLOB_S3_ENDPOINT", fileDefaults.blobS3Endpoint), "/"),
+				Region:             strings.TrimSpace(config.GetStringWithDefault("BLOB_S3_REGION", fileDefaults.blobS3Region)),
+				Bucket:             strings.TrimSpace(config.GetStringWithDefault("BLOB_S3_BUCKET", fileDefaults.blobS3Bucket)),
+				AccessKey:          strings.TrimSpace(config.GetStringWithDefault("BLOB_S3_ACCESS_KEY", fileDefaults.blobS3AccessKey)),
+				SecretKey:          config.GetStringWithDefault("BLOB_S3_SECRET_KEY", fileDefaults.blobS3SecretKey),
+				Prefix:             strings.Trim(config.GetStringWithDefault("BLOB_S3_PREFIX", fileDefaults.blobS3Prefix), "/"),
+				UsePathStyle:       parseBoolDefault("BLOB_S3_USE_PATH_STYLE", fileDefaults.blobS3UsePathStyle),
+				InsecureSkipVerify: parseBoolDefault("BLOB_S3_INSECURE_SKIP_VERIFY", fileDefaults.blobS3InsecureSkipVerify),
+			},
+		},
 		Command: CommandConfig{
 			DefaultTimeoutSec: config.GetIntWithDefault("COMMAND_DEFAULT_TIMEOUT_SEC", fileDefaults.commandDefaultTimeoutSec),
 			MaxTimeoutSec:     config.GetIntWithDefault("COMMAND_MAX_TIMEOUT_SEC", fileDefaults.commandMaxTimeoutSec),
@@ -1378,10 +1430,32 @@ func Load() (*Config, error) {
 	if err := cfg.Nacos.validate(); err != nil {
 		return nil, err
 	}
+	if err := validateBlob(cfg); err != nil {
+		return nil, err
+	}
 	if err := validateProduction(cfg); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// validateBlob 校验文件型数据存储后端：BLOB_DRIVER=s3 时必须给出 endpoint 与
+// bucket；未知 driver 直接拒绝（与 DB_DRIVER 同口径，fail-fast）。
+func validateBlob(cfg *Config) error {
+	switch strings.ToLower(strings.TrimSpace(cfg.Blob.Driver)) {
+	case "", "local":
+		return nil
+	case "s3":
+		if strings.TrimSpace(cfg.Blob.S3.Endpoint) == "" {
+			return fmt.Errorf("config: BLOB_DRIVER=s3 必须设置 BLOB_S3_ENDPOINT")
+		}
+		if strings.TrimSpace(cfg.Blob.S3.Bucket) == "" {
+			return fmt.Errorf("config: BLOB_DRIVER=s3 必须设置 BLOB_S3_BUCKET")
+		}
+		return nil
+	default:
+		return fmt.Errorf("config: unsupported BLOB_DRIVER %q (want local or s3)", cfg.Blob.Driver)
+	}
 }
 
 // 生产模式（SERVER_MODE=release）拒绝开发默认值，避免“默认口令/开放注册”上线。
@@ -1434,6 +1508,9 @@ func Validate(cfg *Config) error {
 		if cfg.Database.DBName == "" {
 			return fmt.Errorf("config: DB_NAME 必填（非 sqlite）")
 		}
+	}
+	if err := validateBlob(cfg); err != nil {
+		return err
 	}
 	return validateProduction(cfg)
 }
@@ -1740,6 +1817,19 @@ type fileConfig struct {
 		MaxArtifactBytes int64  `yaml:"max_artifact_bytes"`
 		MaxManifestBytes int64  `yaml:"max_manifest_bytes"`
 	} `yaml:"release"`
+	Blob struct {
+		Driver string `yaml:"driver"`
+		S3     struct {
+			Endpoint           string `yaml:"endpoint"`
+			Region             string `yaml:"region"`
+			Bucket             string `yaml:"bucket"`
+			AccessKey          string `yaml:"access_key"`
+			SecretKey          string `yaml:"secret_key"`
+			Prefix             string `yaml:"prefix"`
+			UsePathStyle       *bool  `yaml:"use_path_style"`
+			InsecureSkipVerify *bool  `yaml:"insecure_skip_verify"`
+		} `yaml:"s3"`
+	} `yaml:"blob"`
 	AgentRelease struct {
 		ManifestPath string `yaml:"manifest_path"`
 		ManifestURL  string `yaml:"manifest_url"`
@@ -1869,6 +1959,15 @@ type fileDefaultsType struct {
 	artifactRoot              string
 	artifactMaxBytes          int64
 	artifactChunkBytes        int64
+	blobDriver                string
+	blobS3Endpoint            string
+	blobS3Region              string
+	blobS3Bucket              string
+	blobS3AccessKey           string
+	blobS3SecretKey           string
+	blobS3Prefix              string
+	blobS3UsePathStyle        bool
+	blobS3InsecureSkipVerify  bool
 	clickhouseURL             string
 	clickhouseDatabase        string
 	clickhouseTable           string
@@ -1907,7 +2006,7 @@ func applyFileDefaults(f *fileConfig) {
 	if f.Server.Port != 0 {
 		fileDefaults.serverPort = f.Server.Port
 	} else {
-		fileDefaults.serverPort = 18080
+		fileDefaults.serverPort = 8080
 	}
 	if len(f.Server.TrustedProxyCIDRs) > 0 {
 		fileDefaults.serverTrustedProxyCIDRs = f.Server.TrustedProxyCIDRs
@@ -2200,6 +2299,33 @@ func applyFileDefaults(f *fileConfig) {
 	if f.Artifact.ChunkBytes > 0 {
 		fileDefaults.artifactChunkBytes = f.Artifact.ChunkBytes
 	}
+	if v := strings.TrimSpace(f.Blob.Driver); v != "" {
+		fileDefaults.blobDriver = v
+	}
+	if v := strings.TrimSpace(f.Blob.S3.Endpoint); v != "" {
+		fileDefaults.blobS3Endpoint = v
+	}
+	if v := strings.TrimSpace(f.Blob.S3.Region); v != "" {
+		fileDefaults.blobS3Region = v
+	}
+	if v := strings.TrimSpace(f.Blob.S3.Bucket); v != "" {
+		fileDefaults.blobS3Bucket = v
+	}
+	if v := strings.TrimSpace(f.Blob.S3.AccessKey); v != "" {
+		fileDefaults.blobS3AccessKey = v
+	}
+	if v := strings.TrimSpace(f.Blob.S3.SecretKey); v != "" {
+		fileDefaults.blobS3SecretKey = v
+	}
+	if v := strings.TrimSpace(f.Blob.S3.Prefix); v != "" {
+		fileDefaults.blobS3Prefix = v
+	}
+	if f.Blob.S3.UsePathStyle != nil {
+		fileDefaults.blobS3UsePathStyle = *f.Blob.S3.UsePathStyle
+	}
+	if f.Blob.S3.InsecureSkipVerify != nil {
+		fileDefaults.blobS3InsecureSkipVerify = *f.Blob.S3.InsecureSkipVerify
+	}
 	if v := strings.TrimSpace(f.ClickHouse.URL); v != "" {
 		fileDefaults.clickhouseURL = v
 	}
@@ -2260,7 +2386,7 @@ func applyFileDefaults(f *fileConfig) {
 
 func init() {
 	// 无 YAML 时的硬默认
-	fileDefaults.serverPort = 18080
+	fileDefaults.serverPort = 8080
 	fileDefaults.dbDriver = "sqlite"
 	fileDefaults.dbName = "./data/app.db"
 	fileDefaults.logLevel = "info"
@@ -2295,6 +2421,10 @@ func init() {
 	fileDefaults.artifactRoot = "./data/artifacts"
 	fileDefaults.artifactMaxBytes = 2 << 30
 	fileDefaults.artifactChunkBytes = 8 << 20
+	// blob 存储后端：缺省 local（本地目录），S3 兼容端点缺省 path-style。
+	fileDefaults.blobDriver = "local"
+	fileDefaults.blobS3Region = "us-east-1"
+	fileDefaults.blobS3UsePathStyle = true
 	fileDefaults.clickhouseDatabase = "msg_etl"
 	fileDefaults.clickhouseTable = "manage_metrics"
 	fileDefaults.clickhouseUser = "default"

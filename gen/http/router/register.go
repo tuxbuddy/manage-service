@@ -8,7 +8,6 @@ import (
 	auth "github.com/tuxbuddy/manage-service/gen/http/router/auth"
 	command "github.com/tuxbuddy/manage-service/gen/http/router/command"
 	common "github.com/tuxbuddy/manage-service/gen/http/router/common"
-	health "github.com/tuxbuddy/manage-service/gen/http/router/health"
 	project "github.com/tuxbuddy/manage-service/gen/http/router/project"
 	repository "github.com/tuxbuddy/manage-service/gen/http/router/repository"
 )
@@ -25,8 +24,6 @@ func GeneratedRegister(r *server.Hertz) {
 	project.Register(r)
 
 	agent.Register(r)
-
-	health.Register(r)
 
 	common.Register(r)
 }

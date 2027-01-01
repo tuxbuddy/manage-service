@@ -1,6 +1,6 @@
 server:
   host: "0.0.0.0"
-  port: 18080
+  port: 8080
   mode: "debug"
   read_timeout: 120
   write_timeout: 300
@@ -11,7 +11,7 @@ server:
   # trusted_proxy_cidrs: ["10.42.0.0/16"]
 
 # 对内 Kitex RPC 服务面（服务间调用面；对外仍是上面的 HTTP 面）
-# 端口口径：HTTP 18080 / RPC 9090。默认关闭 —— 本地开发无需暴露。
+# 端口口径：HTTP 8080 / RPC 9090。默认关闭 —— 本地开发无需暴露。
 # env 优先：RPC_ENABLED / RPC_HOST / RPC_PORT / RPC_TIMEOUT
 rpc:
   enabled: false
@@ -155,6 +155,26 @@ artifact:
   root: "./data/artifacts"
   max_bytes: 2147483648
   chunk_bytes: 8388608
+
+# 文件型数据（运维物料 / AI 附件 / agent 发布物）的存储后端：
+# local（缺省，落各自的本地目录）或 s3（S3 兼容对象存储）。
+# env 优先：BLOB_DRIVER / BLOB_S3_ENDPOINT / BLOB_S3_REGION / BLOB_S3_BUCKET /
+#   BLOB_S3_ACCESS_KEY / BLOB_S3_SECRET_KEY / BLOB_S3_PREFIX /
+#   BLOB_S3_USE_PATH_STYLE / BLOB_S3_INSECURE_SKIP_VERIFY
+# 切到 s3 后组件各自的 key 前缀是 <prefix>/artifacts、<prefix>/ai-attachments、
+# <prefix>/releases；库里历史的本地绝对路径引用仍按本地文件读取，新写入才落
+# 对象存储。
+blob:
+  driver: "local"
+  s3:
+    endpoint: ""          # 如 http://minio:9000
+    region: "us-east-1"
+    bucket: ""
+    access_key: ""
+    # secret_key 是敏感值：建议只走 env BLOB_S3_SECRET_KEY
+    prefix: ""
+    use_path_style: true
+    insecure_skip_verify: false
 
 # 可选：指标写入 ClickHouse（URL 为空时写关系库）
 clickhouse:

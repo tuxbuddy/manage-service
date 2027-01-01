@@ -119,7 +119,7 @@ docker-build:
 	docker build -t $(APP_NAME):latest .
 
 docker-run:
-	docker run -p 18080:18080 $(APP_NAME):latest
+	docker run -p 8080:8080 $(APP_NAME):latest
 
 # ===== Hz HTTP 代码生成 (生成到 gen/http/) =====
 

@@ -6,7 +6,7 @@ import monitor
 
 START = 1800000000
 CUT = START + 182
-STOPPED = "r1:18080"
+STOPPED = "r1:8080"
 
 
 class Notifications(unittest.TestCase):
@@ -76,7 +76,7 @@ class Notifications(unittest.TestCase):
             self.inspect()
 
     def test_silent_real_backlog(self):
-        self.add("replicas", "r2:18080", "ALERTS", 1, [START + 30],
+        self.add("replicas", "r2:8080", "ALERTS", 1, [START + 30],
                  alertname="AuditBacklog", alertstate="firing")
         self.assertFalse(self.inspect()["no_observed_backlog"])
 
@@ -89,7 +89,7 @@ class Notifications(unittest.TestCase):
     def test_missing_data_is_not_zero(self):
         for row in self.record["series"]:
             m = row["metric"]
-            if m["instance"] == "r3:18080" and m["__name__"] in (audit.DEPTH, audit.DROP):
+            if m["instance"] == "r3:8080" and m["__name__"] in (audit.DEPTH, audit.DROP):
                 del row["values"][3:5]
         self.assertFalse(self.inspect()["no_observed_backlog"])
 

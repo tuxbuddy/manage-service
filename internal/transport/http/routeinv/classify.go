@@ -20,11 +20,10 @@ import (
 // 不重新实现，避免清单与中间件行为漂移）。
 func authFor(method, path string) string {
 	switch path {
-	// 探针别名与主监听器 RequireAuth skip 同一清单（issue #77）。
+	// 探针与主监听器 RequireAuth skip 同一清单。
 	// 注：/metrics 不在此列——RequireAuth 豁免但由 METRICS_TOKEN 守门
 	//（issue #66），归 AuthTokenMetrics。
-	case "/ping", "/health", "/healthz", "/buildVersion", "/ready", "/readyz",
-		"/live", "/version",
+	case "/healthz", "/readyz", "/version", "/status",
 		"/api/v1/auth/login",
 		// 登出幂等且无危险副作用：未登录调用也返回成功并尽力清 Cookie。
 		"/api/v1/auth/logout",

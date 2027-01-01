@@ -30,10 +30,10 @@ COPY --from=builder /app/etc ./etc
 
 # 环境变量优先（oekit/core/config）；默认读 etc/config.yaml / etc/config-{env}.yaml，CONFIG_PATH 可选指向 YAML
 ENV SERVER_HOST=0.0.0.0 \
-    SERVER_PORT=18080 \
+    SERVER_PORT=8080 \
     LOG_LEVEL=info \
     APP_NAME=manage-service
 
-EXPOSE 18080
+EXPOSE 8080
 
 CMD ["./server"]

@@ -52,7 +52,7 @@ func TestInternalNotifications(t *testing.T) {
 	}
 	post("{}", 400)
 	post(strings.ReplaceAll(payload, "control", "replicas"), 400)
-	post(strings.ReplaceAll(payload, "edge:18081", "r1:18080"), 400)
+	post(strings.ReplaceAll(payload, "edge:18081", "r1:8080"), 400)
 	post(strings.ReplaceAll(payload, "AuditBacklog", "other"), 400)
 	if buf.Len() != 0 {
 		t.Fatal("wrote bad notification")
@@ -61,7 +61,7 @@ func TestInternalNotifications(t *testing.T) {
 	if !strings.Contains(buf.String(), "\tcontrol\tedge:18081\tAuditBacklog\tfiring\t") || strings.Contains(buf.String(), "omit-me") {
 		t.Fatal(buf.String())
 	}
-	post(strings.NewReplacer("control", "replicas", "edge:18081", "r1:18080", "AuditBacklog", "ReplicaUnavailable").Replace(payload), 204)
+	post(strings.NewReplacer("control", "replicas", "edge:18081", "r1:8080", "AuditBacklog", "ReplicaUnavailable").Replace(payload), 204)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/fixture", nil))
 	if !strings.Contains(w.Body.String(), "app_audit_queue_depth 1024") || !strings.Contains(w.Body.String(), "app_audit_queue_dropped_total 1") {

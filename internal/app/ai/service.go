@@ -18,8 +18,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,8 +27,8 @@ import (
 
 	"github.com/tuxbuddy/manage-service/internal/app/aisvc"
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/pkg/blob"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
-	"github.com/tuxbuddy/manage-service/internal/pkg/peerfs"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 
@@ -44,6 +42,7 @@ type Service struct {
 	upstream *aisvc.Client
 
 	attachmentDir     string
+	space             *blob.Space // 附件存储空间：local 落 attachmentDir，s3 落对象存储（key 前缀 ai-attachments/）
 	maxAttachmentSize int64
 	maxAttachments    int
 	attachmentText    int64
@@ -100,8 +99,9 @@ func NewService() *Service {
 		repo:          dao.NewAIRepository(),
 		analyses:      dao.NewRepositoryAIRepository(),
 		upstream:      aisvc.Default(),
-		attachmentDir: attachmentDir, maxAttachmentSize: maxAttachmentSize,
-		maxAttachments: maxAttachments, attachmentText: attachmentText,
+		attachmentDir: attachmentDir, space: blob.NewSpace(attachmentDir, "ai-attachments"),
+		maxAttachmentSize: maxAttachmentSize,
+		maxAttachments:    maxAttachments, attachmentText: attachmentText,
 		attachmentTTL: time.Duration(ttlHours) * time.Hour,
 	}
 }
@@ -245,9 +245,9 @@ func (s *Service) DeleteSessionLocal(ctx context.Context, user *model.User, sess
 		return apperrors.Wrap(apperrors.CodeDBError, "delete session failed", err)
 	}
 	for _, row := range attachments {
-		_ = peerfs.Remove(ctx, row.StoragePath)
+		_ = blob.Delete(ctx, row.StoragePath)
 	}
-	_ = os.RemoveAll(filepath.Join(s.attachmentDir, strconv.FormatUint(sessionID, 10)))
+	_ = blob.DeletePrefix(ctx, s.space.Ref(strconv.FormatUint(sessionID, 10)))
 	return nil
 }
 

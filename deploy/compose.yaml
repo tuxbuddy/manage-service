@@ -8,7 +8,7 @@ services:
       dockerfile: Dockerfile
     environment:
       SERVER_HOST: 0.0.0.0
-      SERVER_PORT: "18080"
+      SERVER_PORT: "8080"
       DB_DRIVER: sqlite
       DB_NAME: /data/app.db
       ARTIFACT_ROOT: /data/artifacts
@@ -20,7 +20,7 @@ services:
       # 配置后 Prometheus 用 Authorization: Bearer <token> 抓取。
       METRICS_TOKEN: ${METRICS_TOKEN:-}
     ports:
-      - "18080:18080"
+      - "8080:8080"
     volumes:
       - manage-data:/data
     restart: unless-stopped

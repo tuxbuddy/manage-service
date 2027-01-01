@@ -238,6 +238,8 @@ func sourceOf(handler string) (string, error) {
 		return SourceParity, nil
 	case strings.Contains(handler, "/internal/transport/http/mirror."):
 		return SourceLegacyMirror, nil
+	case strings.Contains(handler, "/internal/transport/http/ops."):
+		return SourceInfra, nil
 	case strings.Contains(handler, "/oekit/hertz/health."),
 		strings.Contains(handler, "/oekit/hertz/metrics."),
 		strings.Contains(handler, "/oekit/hertz/versionh."):

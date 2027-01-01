@@ -6,7 +6,7 @@ import monitor
 
 BACKLOG = {"AuditBacklog", "AuditDrop"}
 DOWN = "ReplicaUnavailable"
-MEMBERS = {"r1:18080", "r2:18080", "r3:18080"}
+MEMBERS = {"r1:8080", "r2:8080", "r3:8080"}
 DEPTH = "app_audit_queue_depth"
 DROP = "app_audit_queue_dropped_total"
 CONTROL = "edge:18081"
@@ -30,7 +30,7 @@ def inspect(record, notifications, cut, steady_us):
             {"AuditBacklog": ("ok", 10), "AuditDrop": ("ok", 0), DOWN: ("ok", 10)}, "unhealthy rules")
     start = steady_us // 1000
     end = start + 1_800_000
-    killed = cut["name"] + ":18080"
+    killed = cut["name"] + ":8080"
     kill, stopped = cut["start_us"] // 1000, cut["stopped_us"] // 1000
     require(killed in MEMBERS and start < kill <= stopped < end, "invalid cut")
 

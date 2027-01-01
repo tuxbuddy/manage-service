@@ -1,15 +1,15 @@
 {
   "summary": {
-    "total": 424,
+    "total": 420,
     "by_source": {
-      "idl": 52,
-      "infra": 6,
+      "idl": 49,
+      "infra": 5,
       "legacy-mirror": 4,
       "parity": 362
     },
     "by_contract": {
-      "idl": 52,
-      "infra": 6,
+      "idl": 49,
+      "infra": 5,
       "legacy-mirror": 4,
       "manual": 362
     },
@@ -36,9 +36,8 @@
       "duty_week": 2,
       "events": 7,
       "favorite": 4,
-      "health": 3,
       "incidents": 12,
-      "infra": 6,
+      "infra": 5,
       "ingress": 11,
       "instance": 30,
       "k8s": 1,
@@ -71,13 +70,13 @@
       "metrics-token": 1,
       "node-token": 6,
       "peer-hmac": 3,
-      "public": 24,
+      "public": 20,
       "service-account": 1,
       "user": 363
     },
     "by_risk": {
       "admin": 41,
-      "read": 205,
+      "read": 201,
       "write": 178
     }
   },
@@ -5397,34 +5396,6 @@
     },
     {
       "method": "GET",
-      "path": "/buildVersion",
-      "domain": "infra",
-      "source": "infra",
-      "contract": "infra",
-      "auth": "public",
-      "risk": "read",
-      "listeners": [
-        "main",
-        "agent"
-      ],
-      "handler": "github.com/oekit/hertz/versionh.Handler"
-    },
-    {
-      "method": "GET",
-      "path": "/health",
-      "domain": "infra",
-      "source": "infra",
-      "contract": "infra",
-      "auth": "public",
-      "risk": "read",
-      "listeners": [
-        "main",
-        "agent"
-      ],
-      "handler": "github.com/oekit/hertz/health.NewHealthHandler.func1"
-    },
-    {
-      "method": "GET",
       "path": "/healthz",
       "domain": "infra",
       "source": "infra",
@@ -5432,9 +5403,10 @@
       "auth": "public",
       "risk": "read",
       "listeners": [
-        "main"
+        "main",
+        "agent"
       ],
-      "handler": "github.com/oekit/hertz/health.PingHandler"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/ops.Register.func1"
     },
     {
       "method": "DELETE",
@@ -5490,19 +5462,6 @@
     },
     {
       "method": "GET",
-      "path": "/live",
-      "domain": "health",
-      "source": "idl",
-      "contract": "idl",
-      "auth": "public",
-      "risk": "read",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/health.Liveness"
-    },
-    {
-      "method": "GET",
       "path": "/metrics",
       "domain": "infra",
       "source": "infra",
@@ -5516,7 +5475,7 @@
     },
     {
       "method": "GET",
-      "path": "/ping",
+      "path": "/readyz",
       "domain": "infra",
       "source": "infra",
       "contract": "infra",
@@ -5526,98 +5485,87 @@
         "main",
         "agent"
       ],
-      "handler": "github.com/oekit/hertz/health.PingHandler"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/ops.Register.func2"
     },
     {
       "method": "GET",
-      "path": "/ready",
-      "domain": "health",
-      "source": "idl",
-      "contract": "idl",
+      "path": "/repo/:repository_id/current/*filepath",
+      "domain": "repository",
+      "source": "legacy-mirror",
+      "contract": "legacy-mirror",
       "auth": "public",
       "risk": "read",
       "listeners": [
         "main"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/health.Readiness"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/mirror.(*Handler).serveCurrent-fm"
+    },
+    {
+      "method": "HEAD",
+      "path": "/repo/:repository_id/current/*filepath",
+      "domain": "repository",
+      "source": "legacy-mirror",
+      "contract": "legacy-mirror",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/mirror.(*Handler).serveCurrent-fm"
     },
     {
       "method": "GET",
-      "path": "/readyz",
+      "path": "/repo/:repository_id/revisions/:revision_key/*filepath",
+      "domain": "repository",
+      "source": "legacy-mirror",
+      "contract": "legacy-mirror",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/mirror.(*Handler).serveRevision-fm"
+    },
+    {
+      "method": "HEAD",
+      "path": "/repo/:repository_id/revisions/:revision_key/*filepath",
+      "domain": "repository",
+      "source": "legacy-mirror",
+      "contract": "legacy-mirror",
+      "auth": "public",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/mirror.(*Handler).serveRevision-fm"
+    },
+    {
+      "method": "GET",
+      "path": "/status",
       "domain": "infra",
       "source": "infra",
       "contract": "infra",
       "auth": "public",
       "risk": "read",
       "listeners": [
-        "main"
+        "main",
+        "agent"
       ],
-      "handler": "github.com/oekit/hertz/health.NewHealthHandler.func1"
-    },
-    {
-      "method": "GET",
-      "path": "/repo/:repository_id/current/*filepath",
-      "domain": "repository",
-      "source": "legacy-mirror",
-      "contract": "legacy-mirror",
-      "auth": "public",
-      "risk": "read",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/mirror.(*Handler).serveCurrent-fm"
-    },
-    {
-      "method": "HEAD",
-      "path": "/repo/:repository_id/current/*filepath",
-      "domain": "repository",
-      "source": "legacy-mirror",
-      "contract": "legacy-mirror",
-      "auth": "public",
-      "risk": "read",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/mirror.(*Handler).serveCurrent-fm"
-    },
-    {
-      "method": "GET",
-      "path": "/repo/:repository_id/revisions/:revision_key/*filepath",
-      "domain": "repository",
-      "source": "legacy-mirror",
-      "contract": "legacy-mirror",
-      "auth": "public",
-      "risk": "read",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/mirror.(*Handler).serveRevision-fm"
-    },
-    {
-      "method": "HEAD",
-      "path": "/repo/:repository_id/revisions/:revision_key/*filepath",
-      "domain": "repository",
-      "source": "legacy-mirror",
-      "contract": "legacy-mirror",
-      "auth": "public",
-      "risk": "read",
-      "listeners": [
-        "main"
-      ],
-      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/mirror.(*Handler).serveRevision-fm"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/ops.Register.func4"
     },
     {
       "method": "GET",
       "path": "/version",
-      "domain": "health",
-      "source": "idl",
-      "contract": "idl",
+      "domain": "infra",
+      "source": "infra",
+      "contract": "infra",
       "auth": "public",
       "risk": "read",
       "listeners": [
-        "main"
+        "main",
+        "agent"
       ],
-      "handler": "github.com/tuxbuddy/manage-service/gen/http/handler/health.Version"
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/ops.Register.func3"
     }
   ]
 }

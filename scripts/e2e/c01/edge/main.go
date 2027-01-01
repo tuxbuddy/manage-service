@@ -43,7 +43,7 @@ func mark(s *server, up bool) {
 }
 
 func member(name string) *server {
-	u, err := url.Parse("http://" + name + ":18080")
+	u, err := url.Parse("http://" + name + ":8080")
 	if err != nil {
 		panic(err)
 	}
@@ -56,7 +56,7 @@ func member(name string) *server {
 		s.failed.Add(1)
 		mark(s, false)
 		kind := "other"
-		if r.URL.Path == "/health" {
+		if r.URL.Path == "/readyz" {
 			kind = "probe"
 		} else if strings.Contains(r.URL.Path, "/ops-tasks") {
 			kind = "task"
@@ -73,7 +73,7 @@ func member(name string) *server {
 		tick := time.NewTicker(100 * time.Millisecond)
 		defer tick.Stop()
 		for range tick.C {
-			resp, e := c.Get(u.String() + "/health")
+			resp, e := c.Get(u.String() + "/readyz")
 			if e != nil {
 				mark(s, false)
 				continue
@@ -148,6 +148,6 @@ func main() {
 			}
 		}
 	}()
-	srv := &http.Server{Addr: ":18080", Handler: http.HandlerFunc(serve), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 90 * time.Second}
+	srv := &http.Server{Addr: ":8080", Handler: http.HandlerFunc(serve), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 90 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }

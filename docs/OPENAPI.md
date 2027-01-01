@@ -137,6 +137,5 @@ struct，或迁到 IDL（见 [`PARITY.md`](PARITY.md) 的 IDL 迁移缺口口径
 | 方法不匹配（路由存在） | 405 + `Allow` 头 | 1010 | `method not allowed` |
 | 无凭据访问任意路径 | 401 | 1002 | `unauthorized`（鉴权先于路由） |
 
-探针路径全部免凭据公开：`/ping`、`/health`（就绪，含依赖检查）、`/healthz`
-（存活，同 `/ping`）、`/ready`、`/readyz`（同 `/health`）、`/live`、`/version`、
-`/buildVersion`、`/metrics`。
+运维接口全部免凭据公开：`/healthz`（存活）、`/readyz`（就绪，含依赖检查）、
+`/version`（构建版本）、`/status`（服务状态）、`/metrics`。

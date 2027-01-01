@@ -95,7 +95,7 @@ func observe(a *api) func() {
 			}
 			start := time.Now().UnixMicro()
 			status, member := 0, "-"
-			r, e := c.Get(a.base + "/health")
+			r, e := c.Get(a.base + "/readyz")
 			if e == nil {
 				_, err := io.Copy(io.Discard, r.Body)
 				_ = r.Body.Close()
@@ -110,7 +110,7 @@ func observe(a *api) func() {
 	for _, host := range []string{"r1", "r2", "r3"} {
 		go func() {
 			defer wg.Done()
-			client := newAPI("http://" + host + ":18080")
+			client := newAPI("http://" + host + ":8080")
 			client.client.Timeout = 3 * time.Second
 			w := newCSV(host + ".csv")
 			line(w, "at_us", "available", "audit_depth", "dropped_total", "rss_bytes", "accepted", "duplicate", "stale")

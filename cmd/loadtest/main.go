@@ -3,7 +3,7 @@
 //
 // 用法：
 //
-//	go run ./cmd/loadtest -base http://127.0.0.1:18080 -duration 30s -concurrency 20
+//	go run ./cmd/loadtest -base http://127.0.0.1:8080 -duration 30s -concurrency 20
 //	go run ./cmd/loadtest -agent 3 -agent-token xxx -mode metrics -duration 60s -concurrency 10
 package main
 
@@ -43,7 +43,7 @@ type client struct {
 
 func main() {
 	var (
-		base        = flag.String("base", "http://127.0.0.1:18080", "manage-service 地址")
+		base        = flag.String("base", "http://127.0.0.1:8080", "manage-service 地址")
 		username    = flag.String("username", "admin", "登录用户名")
 		password    = flag.String("password", os.Getenv("LOADTEST_PASSWORD"), "登录密码")
 		projectID   = flag.Uint64("project", 0, "项目 ID；0 表示自动取第一个项目")

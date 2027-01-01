@@ -19,9 +19,9 @@ import (
 
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	"github.com/tuxbuddy/manage-service/internal/conf"
+	"github.com/tuxbuddy/manage-service/internal/pkg/blob"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/paging"
-	"github.com/tuxbuddy/manage-service/internal/pkg/peerfs"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/dao"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 )
@@ -43,6 +43,7 @@ const (
 type Service struct {
 	repo        *dao.ArtifactRepository
 	root        string
+	space       *blob.Space // 制品存储空间：local 落 root 下，s3 落对象存储（key 前缀 artifacts/）
 	maxBytes    int64
 	chunkBytes  int64
 	retention   int
@@ -76,7 +77,8 @@ func NewService() *Service {
 		}
 	}
 	return &Service{
-		repo: dao.NewArtifactRepository(), root: root, maxBytes: maxBytes,
+		repo: dao.NewArtifactRepository(), root: root,
+		space: blob.NewSpace(root, "artifacts"), maxBytes: maxBytes,
 		chunkBytes: chunkBytes, retention: retention, uploadGrace: uploadGrace,
 		projects: projectsvc.NewService(), projectRepo: dao.NewProjectRepository(),
 	}
@@ -151,7 +153,7 @@ func (s *Service) save(ctx context.Context, operator *model.User, projectID uint
 	}
 	shaHex := hex.EncodeToString(sha.Sum(nil))
 	md5Hex := hex.EncodeToString(md5Hash.Sum(nil))
-	storagePath := s.casPath(shaHex)
+	storageRef := s.casPath(shaHex)
 	// 内容寻址去重只限同一可见作用域：跨项目复用行会让上传者拿到另一个
 	// 项目的记录（列表不可见、元数据泄露，删除还可能影响对方），因此跨项目
 	// 必须新建一行共享同一 CAS 文件（引用计数由 removeCASIfUnreferenced 维护）。
@@ -168,24 +170,16 @@ func (s *Service) save(ctx context.Context, operator *model.User, projectID uint
 		}
 		return existing, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(storagePath), 0o755); err != nil {
-		return nil, apperrors.Wrap(apperrors.CodeInternalError, "create cas dir failed", err)
-	}
-	if err := os.Rename(tmpPath, storagePath); err != nil {
+	// 落 CAS：local 是原子改名加写穿复制，s3 是上传后删本地临时文件。
+	if err := blob.PutFile(ctx, storageRef, tmpPath); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "move artifact failed", err)
 	}
 	cleanup = false
-	// 写穿复制到其他副本：否则弹性缩容移除唯一持有该 CAS 文件的副本后，
-	// 其他副本下载会 404（peerfs 仅按需拉取无法从已下线副本取回）。
-	if err := peerfs.Replicate(ctx, storagePath); err != nil {
-		_ = os.Remove(storagePath)
-		return nil, apperrors.Wrap(apperrors.CodeInternalError, "replicate artifact failed", err)
-	}
 	now := time.Now().UTC()
 	artifact := &model.Artifact{
 		Name: strings.TrimSpace(name), Filename: strings.TrimSpace(filename),
 		MD5: md5Hex, SHA256: shaHex, Size: written, ContentType: contentType,
-		StoragePath: storagePath, CreatedBy: operator.ID, CreatedName: operator.Username,
+		StoragePath: storageRef, CreatedBy: operator.ID, CreatedName: operator.Username,
 		CreatedAt: now, Source: source, ProjectID: projectID,
 	}
 	// 过期时刻（issue #53）：只有节点侧制品带过期时刻（保留期 <= 0 表示不自动
@@ -340,9 +334,10 @@ func (s *Service) Delete(ctx context.Context, id uint64) error {
 	return nil
 }
 
-func (s *Service) Open(artifact *model.Artifact) (*os.File, error) {
-	_ = peerfs.EnsureLocal(context.Background(), artifact.StoragePath)
-	return os.Open(artifact.StoragePath)
+// Open 打开制品内容读取流（本地文件或对象存储由位置串形态决定）。
+func (s *Service) Open(ctx context.Context, artifact *model.Artifact) (io.ReadCloser, error) {
+	rc, _, err := blob.Open(ctx, artifact.StoragePath)
+	return rc, err
 }
 
 // ---- 分片上传 ----
@@ -378,7 +373,6 @@ func (s *Service) BeginUpload(ctx context.Context, operator *model.User, project
 	if err := s.repo.CreateUpload(ctx, upload); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create upload failed", err)
 	}
-	_ = os.MkdirAll(s.uploadDir(upload.ID), 0o755)
 	return upload, nil
 }
 
@@ -404,16 +398,12 @@ func (s *Service) PutChunk(ctx context.Context, operator *model.User, uploadID u
 	if int64(len(data)) > upload.ChunkSize {
 		return nil, apperrors.BadRequest("chunk exceeds chunk_size")
 	}
-	path := filepath.Join(s.uploadDir(upload.ID), fmt.Sprintf("%06d.part", index))
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	ref := s.space.Ref(fmt.Sprintf("uploads/%d/%06d.part", upload.ID, index))
+	if err := blob.WriteFile(ctx, ref, data); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "write chunk failed", err)
 	}
-	if err := peerfs.Replicate(ctx, path); err != nil {
-		_ = os.Remove(path)
-		return nil, apperrors.Wrap(apperrors.CodeInternalError, "replicate chunk failed", err)
-	}
 	if err := s.repo.PutChunk(ctx, &model.ArtifactChunk{
-		UploadID: upload.ID, Index: index, Size: int64(len(data)), Path: path,
+		UploadID: upload.ID, Index: index, Size: int64(len(data)), Path: ref,
 	}); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "save chunk failed", err)
 	}
@@ -482,8 +472,7 @@ func (s *Service) CompleteUpload(ctx context.Context, operator *model.User, uplo
 		_ = os.Remove(tmpPath)
 	}()
 	for _, chunk := range chunks {
-		_ = peerfs.EnsureLocal(ctx, chunk.Path)
-		file, err := os.Open(chunk.Path)
+		file, _, err := blob.Open(ctx, chunk.Path)
 		if err != nil {
 			return nil, apperrors.Wrap(apperrors.CodeInternalError, "open chunk failed", err)
 		}
@@ -509,7 +498,7 @@ func (s *Service) CompleteUpload(ctx context.Context, operator *model.User, uplo
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "mark upload completed failed", err)
 	}
 	done = true
-	_ = os.RemoveAll(s.uploadDir(uploadID))
+	_ = blob.DeletePrefix(ctx, s.uploadDir(uploadID))
 	return artifact, nil
 }
 
@@ -517,7 +506,7 @@ func (s *Service) AbortUpload(ctx context.Context, operator *model.User, uploadI
 	if _, err := s.loadUpload(ctx, operator, uploadID); err != nil {
 		return err
 	}
-	_ = os.RemoveAll(s.uploadDir(uploadID))
+	_ = blob.DeletePrefix(ctx, s.uploadDir(uploadID))
 	return s.repo.DeleteUpload(ctx, uploadID)
 }
 
@@ -542,15 +531,17 @@ func (s *Service) loadUpload(ctx context.Context, operator *model.User, uploadID
 	return upload, nil
 }
 
+// uploadDir 返回上传会话分片目录的存储位置串（local 是目录路径，s3 是对象前缀）。
 func (s *Service) uploadDir(uploadID uint64) string {
-	return filepath.Join(s.root, "uploads", fmt.Sprintf("%d", uploadID))
+	return s.space.Ref(fmt.Sprintf("uploads/%d", uploadID))
 }
 
+// casPath 返回 CAS 对象的存储位置串（objects/<sha[:2]>/<sha>）。
 func (s *Service) casPath(sha string) string {
 	if len(sha) < 2 {
-		return filepath.Join(s.root, "objects", sha)
+		return s.space.Ref("objects/" + sha)
 	}
-	return filepath.Join(s.root, "objects", sha[:2], sha)
+	return s.space.Ref("objects/" + sha[:2] + "/" + sha)
 }
 
 // ---- 保留期与孤儿清理（issue #53）----
@@ -656,7 +647,7 @@ func (s *Service) sweepOnce(ctx context.Context, now time.Time) (sweepResult, er
 			return res, fmt.Errorf("list stale uploads: %w", err)
 		}
 		for _, upload := range stale {
-			_ = os.RemoveAll(s.uploadDir(upload.ID))
+			_ = blob.DeletePrefix(ctx, s.uploadDir(upload.ID))
 			if err := s.repo.DeleteUpload(ctx, upload.ID); err != nil {
 				return res, fmt.Errorf("delete stale upload %d: %w", upload.ID, err)
 			}
@@ -703,8 +694,8 @@ func (s *Service) removeCASIfUnreferenced(ctx context.Context, row *model.Artifa
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil // 查库异常，保守保留
 	}
-	// 删除本地并广播所有副本，避免经非属主副本删除时留下孤儿文件（issue #180）。
-	return peerfs.Remove(ctx, row.StoragePath)
+	// 本地路径删除并广播所有副本（peerfs），对象引用直接 DeleteObject。
+	return blob.Delete(ctx, row.StoragePath)
 }
 
 // removeStaleTempFiles 删除超过宽限时间的临时文件（崩溃残留）。

@@ -48,7 +48,7 @@ trap cleanup EXIT
 
 up=0
 for _ in $(seq 1 120); do
-  if curl -sf "$BASE/ping" >/dev/null 2>&1; then
+  if curl -sf "$BASE/healthz" >/dev/null 2>&1; then
     up=1
     break
   fi

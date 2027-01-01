@@ -61,7 +61,7 @@ usage() {
   echo "Examples:"
   echo "  ./scripts/gen.sh hz-new idl/common.proto"
   echo "  ./scripts/gen.sh hz-update idl/common.proto"
-  echo "  ./scripts/gen.sh hz-update idl/http/health.proto"
+  echo "  ./scripts/gen.sh hz-update idl/http/agent.proto"
   echo "  ./scripts/gen.sh hz-update-all"
   echo "  ./scripts/gen.sh hz-init idl/common.proto"
   echo "  ./scripts/gen.sh kitex idl/rpc/user.proto"

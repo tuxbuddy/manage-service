@@ -42,7 +42,7 @@ def save_inputs(out, driver, smoke, tmp, base, private):
         node["hostname"] = name
         node["environment"]["COORDINATION_ENABLED"] = "true"
     services["edge"] = base["service"]("base", 2, "512m", {},
-        "wget -q -O /dev/null http://127.0.0.1:18080/ready", entrypoint=["/edge"],
+        "wget -q -O /dev/null http://127.0.0.1:8080/ready", entrypoint=["/edge"],
         volumes=[f"{tmp / 'edge'}:/edge:ro", f"{out}:/out"], user=f"{os.getuid()}:{os.getgid()}",
         cap_drop=["ALL"], security_opt=["no-new-privileges"])
     if os.getenv("C01_OBSERVED") == "yes":
@@ -52,7 +52,7 @@ def save_inputs(out, driver, smoke, tmp, base, private):
             raise ValueError("use a separate disposal run for delivery controls")
         services["load"]["environment"]["C01_DELIVERY"] = "yes"
     cmd = services["load"]["command"]
-    cmd[cmd.index("-base")+1] = "http://edge:18080"
+    cmd[cmd.index("-base")+1] = "http://edge:8080"
     record = dict(b01=PIN, db=driver, smoke=smoke, app=base["APP_SHA"],
          config=base["CONFIG_SHA"], images=base["IMAGES"], args=cmd, load=digest(tmp / "load"),
          edge=digest(tmp / "edge"), limits={k: [v["cpus"], v["mem_limit"]] for k, v in services.items()})

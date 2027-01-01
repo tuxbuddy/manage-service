@@ -12,7 +12,7 @@ import (
 	"database/sql"
 
 	"github.com/cloudwego/hertz/pkg/app/server"
-	"github.com/oekit/hertz/health"
+	"github.com/oekit/core/version"
 	hzmetrics "github.com/oekit/hertz/metrics"
 
 	agenthandler "github.com/tuxbuddy/manage-service/gen/http/handler/agent"
@@ -21,6 +21,7 @@ import (
 	hertzrouter "github.com/tuxbuddy/manage-service/gen/http/router"
 	apprepo "github.com/tuxbuddy/manage-service/internal/app/repository"
 	mirrorhttp "github.com/tuxbuddy/manage-service/internal/transport/http/mirror"
+	"github.com/tuxbuddy/manage-service/internal/transport/http/ops"
 	parityhttp "github.com/tuxbuddy/manage-service/internal/transport/http/parity"
 )
 
@@ -124,18 +125,15 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	// 公开仓库文件服务：节点按 /repo/<id>/current 或 /repo/<id>/revisions/<rev> 拉取
 	mirrorhttp.NewHandler(apprepo.NewStore(d.PublishRoot, d.MaxPackageBytes)).Register(h)
 
-	// K8s / 运维探针 + 版本端点
-	health.RegisterHealthRoutes(h,
-		health.WithCheckers(health.NamedDBChecker("database", d.HealthDB)),
-	)
-	// 探针别名（issue #77 期望 3）：常见探针名统一公开且语义对齐——
-	// /healthz = 存活（同 /ping，不查依赖）、/readyz = 就绪（同 /health，
-	// 含 DB 检查）。此前 /healthz、/readyz 未注册：无凭据 401、带令牌 404，
-	// 与 /health 的公开行为不一致，误导运维探针配置。
-	h.GET("/healthz", health.PingHandler)
-	h.GET("/readyz", health.NewHealthHandler(
-		health.WithCheckers(health.NamedDBChecker("database", d.HealthDB)),
-	))
+	// 平台统一运维接口：/healthz、/readyz、/version、/status。
+	ops.Register(h, ops.Deps{
+		Service:   "manage-service",
+		Version:   version.Version,
+		Commit:    version.BuildCommit,
+		BuildTime: version.BuildTime,
+		StartTime: version.StartTime,
+		DB:        d.HealthDB,
+	})
 
 	// Prometheus 抓取面
 	h.GET("/metrics", hzmetrics.MetricsHandler())
@@ -173,7 +171,12 @@ func RegisterAgentRoutes(ah *server.Hertz, healthDB *sql.DB) {
 	parityhttp.RegisterSelfUpdateAgent(ah)
 	// 制品直链也要在 agent 专用监听器可用（agent 可只连 mTLS agent server 下载）。
 	ah.GET("/api/v1/agent-releases/artifacts/:name", parityhttp.DownloadReleaseArtifact)
-	health.RegisterHealthRoutes(ah,
-		health.WithCheckers(health.NamedDBChecker("database", healthDB)),
-	)
+	ops.Register(ah, ops.Deps{
+		Service:   "manage-service",
+		Version:   version.Version,
+		Commit:    version.BuildCommit,
+		BuildTime: version.BuildTime,
+		StartTime: version.StartTime,
+		DB:        healthDB,
+	})
 }

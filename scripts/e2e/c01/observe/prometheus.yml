@@ -13,7 +13,7 @@ scrape_configs:
     authorization:
       credentials_file: /lab-metrics
     static_configs:
-      - targets: ['r1:18080', 'r2:18080', 'r3:18080']
+      - targets: ['r1:8080', 'r2:8080', 'r3:8080']
     metric_relabel_configs:
       - source_labels: [__name__]
         regex: 'app_audit_queue_depth|app_audit_queue_dropped_total'

@@ -12033,7 +12033,7 @@
     }
   },
   "info": {
-    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 424 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 114/213；GET query 参数 26/205；响应 data 逐字段声明 344/424。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
+    "description": "manage-service 对外 HTTP 契约（OpenAPI 3.0.3）。\n\n覆盖全部 420 条已注册路由（含 IDL 生成、parity 手写、旧契约兼容与框架探针），与 docs/routes.json 同源：路由增删或属性变更而契约未重新生成时，CI 漂移测试判红。\n\n覆盖率（如实统计）：请求体 schema 114/213；GET query 参数 26/201；响应 data 逐字段声明 344/420。未逐字段声明的载荷以 additionalProperties:true 的通用对象给出（可在 handler 源码或 IDL 中查证），x-handler 字段标注每条路由的实现函数。\n\n版本 pin：info.version 为契约版本；服务运行时版本见 GET /version（构建期注入）。消费方按仓库 tag 拉取本文件做契约对账。\n\n重新生成：go test ./internal/transport/http/openapi -run TestOpenAPISpec -update",
     "license": {
       "name": "UNLICENSED"
     },
@@ -12043,18 +12043,18 @@
       "generation_source": "routeinv (docs/routes.json 同源) + go/packages 类型信息",
       "get_query_typed": [
         26,
-        205
+        201
       ],
-      "operations_total": 424,
+      "operations_total": 420,
       "request_body_typed": [
         114,
         213
       ],
       "response_data_typed": [
         344,
-        424
+        420
       ],
-      "routes_total": 424,
+      "routes_total": 420,
       "spec_regen_command": "go test ./internal/transport/http/openapi -run TestOpenAPISpec -update"
     }
   },
@@ -42942,90 +42942,6 @@
         "x-source": "parity"
       }
     },
-    "/buildVersion": {
-      "get": {
-        "operationId": "get_buildVersion",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "code": {
-                      "type": "integer"
-                    },
-                    "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "成功"
-          }
-        },
-        "security": [],
-        "tags": [
-          "infra"
-        ],
-        "x-contract": "infra",
-        "x-handler": "github.com/oekit/hertz/versionh.Handler",
-        "x-risk": "read",
-        "x-source": "infra"
-      }
-    },
-    "/health": {
-      "get": {
-        "operationId": "get_health",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "code": {
-                      "type": "integer"
-                    },
-                    "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "成功"
-          }
-        },
-        "security": [],
-        "tags": [
-          "infra"
-        ],
-        "x-contract": "infra",
-        "x-handler": "github.com/oekit/hertz/health.NewHealthHandler.func1",
-        "x-risk": "read",
-        "x-source": "infra"
-      }
-    },
     "/healthz": {
       "get": {
         "operationId": "get_healthz",
@@ -43063,7 +42979,7 @@
           "infra"
         ],
         "x-contract": "infra",
-        "x-handler": "github.com/oekit/hertz/health.PingHandler",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/ops.Register.func1",
         "x-risk": "read",
         "x-source": "infra"
       }
@@ -43292,50 +43208,6 @@
         "x-source": "parity"
       }
     },
-    "/live": {
-      "get": {
-        "description": "Liveness .",
-        "operationId": "get_live",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "code": {
-                      "type": "integer"
-                    },
-                    "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "成功"
-          }
-        },
-        "security": [],
-        "summary": "Liveness",
-        "tags": [
-          "health"
-        ],
-        "x-contract": "idl",
-        "x-handler": "github.com/tuxbuddy/manage-service/gen/http/handler/health.Liveness",
-        "x-risk": "read",
-        "x-source": "idl"
-      }
-    },
     "/metrics": {
       "get": {
         "operationId": "get_metrics",
@@ -43392,92 +43264,6 @@
         "x-source": "infra"
       }
     },
-    "/ping": {
-      "get": {
-        "operationId": "get_ping",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "code": {
-                      "type": "integer"
-                    },
-                    "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "成功"
-          }
-        },
-        "security": [],
-        "tags": [
-          "infra"
-        ],
-        "x-contract": "infra",
-        "x-handler": "github.com/oekit/hertz/health.PingHandler",
-        "x-risk": "read",
-        "x-source": "infra"
-      }
-    },
-    "/ready": {
-      "get": {
-        "description": "Readiness .",
-        "operationId": "get_ready",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "code": {
-                      "type": "integer"
-                    },
-                    "data": {
-                      "additionalProperties": true,
-                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
-                      "type": "object"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "成功"
-          }
-        },
-        "security": [],
-        "summary": "Readiness",
-        "tags": [
-          "health"
-        ],
-        "x-contract": "idl",
-        "x-handler": "github.com/tuxbuddy/manage-service/gen/http/handler/health.Readiness",
-        "x-risk": "read",
-        "x-source": "idl"
-      }
-    },
     "/readyz": {
       "get": {
         "operationId": "get_readyz",
@@ -43515,7 +43301,7 @@
           "infra"
         ],
         "x-contract": "infra",
-        "x-handler": "github.com/oekit/hertz/health.NewHealthHandler.func1",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/ops.Register.func2",
         "x-risk": "read",
         "x-source": "infra"
       }
@@ -43748,9 +43534,50 @@
         "x-source": "legacy-mirror"
       }
     },
+    "/status": {
+      "get": {
+        "operationId": "get_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "additionalProperties": true,
+                      "description": "通用载荷：结构未在契约中逐字段声明，见 x-handler 对应实现或 IDL",
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          }
+        },
+        "security": [],
+        "tags": [
+          "infra"
+        ],
+        "x-contract": "infra",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/ops.Register.func4",
+        "x-risk": "read",
+        "x-source": "infra"
+      }
+    },
     "/version": {
       "get": {
-        "description": "Version .",
         "operationId": "get_version",
         "responses": {
           "200": {
@@ -43782,14 +43609,13 @@
           }
         },
         "security": [],
-        "summary": "Version",
         "tags": [
-          "health"
+          "infra"
         ],
-        "x-contract": "idl",
-        "x-handler": "github.com/tuxbuddy/manage-service/gen/http/handler/health.Version",
+        "x-contract": "infra",
+        "x-handler": "github.com/tuxbuddy/manage-service/internal/transport/http/ops.Register.func3",
         "x-risk": "read",
-        "x-source": "idl"
+        "x-source": "infra"
       }
     }
   },
@@ -43881,10 +43707,6 @@
     {
       "description": "用户收藏",
       "name": "favorite"
-    },
-    {
-      "description": "健康检查探针",
-      "name": "health"
     },
     {
       "description": "故障队列、处置交接、项目值班策略、维护静默、通知回执与取证",

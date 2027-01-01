@@ -48,7 +48,7 @@ go run cmd/server/main.go
 
 ```bash
 # 检查 Redis 状态
-curl http://localhost:8888/health
+curl http://localhost:8080/readyz
 ```
 
 详细配置参考：[REDIS.md](docs/REDIS.md)
@@ -117,7 +117,7 @@ cat etc/config.yaml
 go run cmd/server/main.go
 
 # 健康检查
-curl http://localhost:8888/health
+curl http://localhost:8080/readyz
 ```
 
 ---

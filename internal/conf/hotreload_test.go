@@ -15,7 +15,7 @@ import (
 func TestApplyHotReloadWhitelistOnly(t *testing.T) {
 	live := &Config{}
 	live.Log.Level = "info"
-	live.Server.Port = 18080
+	live.Server.Port = 8080
 	live.Database.Host = "db.local"
 	live.Auth.JWTSecret = "local-secret"
 	live.Alert.CooldownSec = 1800
@@ -58,7 +58,7 @@ func TestApplyHotReloadWhitelistOnly(t *testing.T) {
 	}
 
 	// 非白名单字段一个都不能动
-	if live.Server.Port != 18080 {
+	if live.Server.Port != 8080 {
 		t.Errorf("server.port 被热更改写: %d", live.Server.Port)
 	}
 	if live.Database.Host != "db.local" {
@@ -183,7 +183,7 @@ func redisPassword(c *RedisConfig) string {
 // 远程就是启动配置真相源）；敏感字段保持 baseline 深拷贝里的本地值。
 func TestApplyStartupAppliesFullConfigAndKeepsSecrets(t *testing.T) {
 	live := &Config{}
-	live.Server.Port = 18080
+	live.Server.Port = 8080
 	live.Server.Mode = "release"
 	live.Auth.JWTSecret = "local-secret"
 	live.Auth.AdminInitialPassword = "local-admin"
@@ -273,7 +273,7 @@ func TestNacosConfigExampleTemplate(t *testing.T) {
 			t.Errorf("模板缺少热更白名单键 %q", key)
 		}
 	}
-	if got.Server.Port != 18080 || got.App.Name != "manage-service" {
+	if got.Server.Port != 8080 || got.App.Name != "manage-service" {
 		t.Fatalf("模板值未落到 Config: server.port=%d app.name=%q", got.Server.Port, got.App.Name)
 	}
 }

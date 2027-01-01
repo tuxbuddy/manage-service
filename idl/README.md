@@ -9,7 +9,6 @@ idl/
 ├── api/                # Hz HTTP 注解定义
 │   └── api.proto       # HTTP 方法注解（get/post/put/delete）
 ├── http/               # HTTP API 定义
-│   └── health.proto    # HTTP 健康检查服务
 └── rpc/                # Kitex RPC 服务定义
     └── health.proto    # RPC 探活服务
 ```
@@ -18,14 +17,8 @@ idl/
 
 用于定义 HTTP API 接口，支持 RESTful 风格。
 
-```protobuf
-// idl/http/health.proto
-service HealthService {
-    rpc Health(HealthCheckReq) returns (HealthCheckResp) {
-        option (api.get) = "/health";
-    }
-}
-```
+统一运维接口（`/healthz`、`/readyz`、`/version`、`/status`）由
+`internal/transport/http/ops` 直接注册，不在 HTTP IDL 中定义。
 
 ## RPC IDL (Kitex)
 
@@ -42,9 +35,8 @@ service HealthService {
 ## 代码生成
 
 ```bash
-# 生成 HTTP 代码
-make gen-http-new IDL=http/health.proto
-make gen-http-update IDL=http/health.proto
+# 生成 HTTP 代码（以具体 IDL 文件为准）
+make gen-http-update IDL=http/agent.proto
 
 # 生成 RPC 代码
 make gen-rpc IDL=rpc/health.proto

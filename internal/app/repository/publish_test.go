@@ -236,7 +236,7 @@ func TestPublishRPMSigned(t *testing.T) {
 		t.Fatalf("unexpected public key: %s", key)
 	}
 
-	config, err := env.repoSvc.NodeConfig(ctx, env.alice, repo.ID, "", "http://control.test:18080")
+	config, err := env.repoSvc.NodeConfig(ctx, env.alice, repo.ID, "", "http://control.test:8080")
 	if err != nil {
 		t.Fatalf("node config: %v", err)
 	}
@@ -244,7 +244,7 @@ func TestPublishRPMSigned(t *testing.T) {
 		!strings.Contains(config.GPGKey, "PGP PUBLIC KEY BLOCK") {
 		t.Fatalf("unexpected node config: %+v", config)
 	}
-	expectedBase := fmt.Sprintf("http://control.test:18080/repo/%d/current", repo.ID)
+	expectedBase := fmt.Sprintf("http://control.test:8080/repo/%d/current", repo.ID)
 	if config.RevisionURL != expectedBase {
 		t.Fatalf("revision url = %q, want %q", config.RevisionURL, expectedBase)
 	}
@@ -269,7 +269,7 @@ func TestPublishRPMSigned(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(unsignedDir, "repodata", "repomd.xml.asc")); !os.IsNotExist(err) {
 		t.Fatalf("unsigned revision contains signature: %v", err)
 	}
-	config, err = env.repoSvc.NodeConfig(ctx, env.alice, repo.ID, "", "http://control.test:18080")
+	config, err = env.repoSvc.NodeConfig(ctx, env.alice, repo.ID, "", "http://control.test:8080")
 	if err != nil || config.Signed || !strings.Contains(config.Files[0].Content, "gpgcheck=0") {
 		t.Fatalf("unsigned node config: %+v err %v", config, err)
 	}
@@ -326,7 +326,7 @@ func TestPublishDEBAndDistribution(t *testing.T) {
 		t.Fatalf("Packages filename not mirrored: %s", packages)
 	}
 
-	config, err := env.repoSvc.NodeConfig(ctx, env.alice, repo.ID, "", "http://control.test:18080")
+	config, err := env.repoSvc.NodeConfig(ctx, env.alice, repo.ID, "", "http://control.test:8080")
 	if err != nil {
 		t.Fatalf("deb node config: %v", err)
 	}
@@ -356,7 +356,7 @@ func TestPublishDEBAndDistribution(t *testing.T) {
 		t.Fatalf("distribution revision is empty: %+v", distributions[0])
 	}
 
-	agentConfigs, err := env.repoSvc.AgentRepositoryConfigs(ctx, agent.ID, "http://control.test:18080")
+	agentConfigs, err := env.repoSvc.AgentRepositoryConfigs(ctx, agent.ID, "http://control.test:8080")
 	if err != nil || len(agentConfigs) != 1 {
 		t.Fatalf("agent configs: %+v err %v", agentConfigs, err)
 	}
@@ -364,7 +364,7 @@ func TestPublishDEBAndDistribution(t *testing.T) {
 	if agentConfig.Config == nil || agentConfig.Error != "" {
 		t.Fatalf("agent config missing: %+v", agentConfig)
 	}
-	expectedPinned := fmt.Sprintf("http://control.test:18080/repo/%d/revisions/%s", repo.ID,
+	expectedPinned := fmt.Sprintf("http://control.test:8080/repo/%d/revisions/%s", repo.ID,
 		distributions[0].RevisionKey)
 	if agentConfig.Config.RevisionURL != expectedPinned {
 		t.Fatalf("pinned revision url = %q, want %q", agentConfig.Config.RevisionURL, expectedPinned)

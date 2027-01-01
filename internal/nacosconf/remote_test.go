@@ -34,7 +34,7 @@ func TestLoadRemoteFallsBackWhenNacosAbsent(t *testing.T) {
 	live.Nacos.DataId = "manage-service.yaml"
 	live.Nacos.FirstReadAttempts = -1 // 单次读、不退避（测试不等 2s 基数）
 	live.Log.Level = "info"
-	live.Server.Port = 18080
+	live.Server.Port = 8080
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -45,7 +45,7 @@ func TestLoadRemoteFallsBackWhenNacosAbsent(t *testing.T) {
 	if applied != nil {
 		t.Fatalf("失败时不应有生效字段: %v", applied)
 	}
-	if live.Log.Level != "info" || live.Server.Port != 18080 {
+	if live.Log.Level != "info" || live.Server.Port != 8080 {
 		t.Fatalf("首读失败不得改写 live: log=%q port=%d", live.Log.Level, live.Server.Port)
 	}
 }
@@ -54,7 +54,7 @@ func TestLoadRemoteFallsBackWhenNacosAbsent(t *testing.T) {
 func TestHotApplyAppliesWhitelistOnly(t *testing.T) {
 	live := &conf.Config{}
 	live.Log.Level = "info"
-	live.Server.Port = 18080
+	live.Server.Port = 8080
 	live.Alert.CooldownSec = 1800
 
 	next := *live
@@ -68,7 +68,7 @@ func TestHotApplyAppliesWhitelistOnly(t *testing.T) {
 	if live.Log.Level != "debug" || live.Alert.CooldownSec != 60 {
 		t.Fatalf("白名单字段未生效: log=%q cooldown=%d", live.Log.Level, live.Alert.CooldownSec)
 	}
-	if live.Server.Port != 18080 || live.Database.Host != "" {
+	if live.Server.Port != 8080 || live.Database.Host != "" {
 		t.Fatalf("非白名单字段被改写: port=%d db=%q", live.Server.Port, live.Database.Host)
 	}
 	// next 归库所有：回调不得改写它（ListenCtx 契约）

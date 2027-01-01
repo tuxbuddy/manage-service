@@ -38,7 +38,7 @@ func validManifestJSON(t *testing.T, channel string) []byte {
 				"version":   "0.3.0",
 				"os":        "linux",
 				"arch":      "arm64",
-				"url":       "http://10.0.0.1:18080/api/v1/agent-releases/artifacts/abc123",
+				"url":       "http://10.0.0.1:8080/api/v1/agent-releases/artifacts/abc123",
 				"sha256":    strings.Repeat("a", 64),
 				"size":      13208688,
 				"signature": base64.StdEncoding.EncodeToString([]byte("sig")),

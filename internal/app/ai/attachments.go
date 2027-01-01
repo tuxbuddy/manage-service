@@ -19,8 +19,8 @@ import (
 
 	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/pkg/encoding"
+	"github.com/tuxbuddy/manage-service/internal/pkg/blob"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
-	"github.com/tuxbuddy/manage-service/internal/pkg/peerfs"
 	"github.com/tuxbuddy/manage-service/internal/repo/db/model"
 	"gorm.io/gorm"
 )
@@ -85,22 +85,23 @@ func (s *Service) UploadAttachment(ctx context.Context, user *model.User, sessio
 	if err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeInternalError, "generate attachment id failed", err)
 	}
-	finalPath := filepath.Join(dir, token+"-"+filename)
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		return nil, apperrors.Wrap(apperrors.CodeInternalError, "store attachment failed", err)
-	}
+	finalRef := s.space.Ref(fmt.Sprintf("%d/%s-%s", sessionID, token, filename))
 	if strings.TrimSpace(mimeType) == "" || mimeType == "application/octet-stream" {
-		if detected := detectAttachmentMIME(finalPath, filename); detected != "" {
+		if detected := detectAttachmentMIME(tmpPath, filename); detected != "" {
 			mimeType = detected
 		}
 	}
+	// 落存储：local 是原子改名加写穿复制，s3 是上传后删本地临时文件。
+	if err := blob.PutFile(ctx, finalRef, tmpPath); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodeInternalError, "store attachment failed", err)
+	}
 	row := &model.AIAttachment{
 		SessionID: sessionID, UserID: user.ID, Filename: filename, MIME: mimeType,
-		Size: written, SHA256: src.Sum(), StoragePath: finalPath,
+		Size: written, SHA256: src.Sum(), StoragePath: finalRef,
 		CreatedAt: time.Now().UTC(),
 	}
 	if err := s.repo.CreateAttachment(ctx, row); err != nil {
-		_ = os.Remove(finalPath)
+		_ = blob.Delete(context.Background(), finalRef)
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "save attachment failed", err)
 	}
 	// 兜底清理由 bootstrap 的 RunAttachmentSweeper 每小时执行；
@@ -120,7 +121,7 @@ func (s *Service) SweepExpiredAttachments(ctx context.Context) (int, error) {
 		if _, err := s.repo.DeleteAttachment(ctx, row.ID); err != nil {
 			continue
 		}
-		_ = peerfs.Remove(ctx, row.StoragePath)
+		_ = blob.Delete(ctx, row.StoragePath)
 		removed++
 	}
 	return removed, nil
@@ -171,7 +172,7 @@ func (s *Service) DeleteAttachment(ctx context.Context, user *model.User, attach
 	if _, err := s.repo.DeleteAttachment(ctx, attachmentID); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "delete attachment failed", err)
 	}
-	_ = peerfs.Remove(ctx, row.StoragePath)
+	_ = blob.Delete(ctx, row.StoragePath)
 	return nil
 }
 
@@ -299,16 +300,23 @@ func (s *Service) attachmentContext(row *model.AIAttachment) string {
 
 // attachmentBytes 读取可注入的文本；docx/pdf 做有限解析，其他二进制返回说明。
 func (s *Service) attachmentBytes(row *model.AIAttachment) ([]byte, string) {
-	_ = peerfs.EnsureLocal(context.Background(), row.StoragePath)
 	switch strings.ToLower(filepath.Ext(row.Filename)) {
 	case ".docx":
-		text, err := extractDocxText(row.StoragePath, s.attachmentText)
+		raw, err := s.readAttachmentAll(row)
+		if err != nil {
+			return nil, "（附件读取失败）"
+		}
+		text, err := extractDocxText(raw, s.attachmentText)
 		if err != nil {
 			return nil, "（docx 解析失败： " + err.Error() + "）"
 		}
 		return text, ""
 	case ".pdf":
-		text, err := extractPDFText(row.StoragePath, s.attachmentText)
+		raw, err := s.readAttachmentAll(row)
+		if err != nil {
+			return nil, "（附件读取失败）"
+		}
+		text, err := extractPDFTextFromBytes(raw, s.attachmentText)
 		if err != nil {
 			return nil, "（PDF 解析失败： " + err.Error() + "）"
 		}
@@ -320,12 +328,12 @@ func (s *Service) attachmentBytes(row *model.AIAttachment) ([]byte, string) {
 		}
 		return nil, "（非文本附件，未解析内容）"
 	}
-	file, err := os.Open(row.StoragePath)
+	stream, _, err := blob.Open(context.Background(), row.StoragePath)
 	if err != nil {
 		return nil, "（附件读取失败）"
 	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, s.attachmentText+1))
+	defer stream.Close()
+	data, err := io.ReadAll(io.LimitReader(stream, s.attachmentText+1))
 	if err != nil {
 		return nil, "（附件读取失败）"
 	}
@@ -335,13 +343,22 @@ func (s *Service) attachmentBytes(row *model.AIAttachment) ([]byte, string) {
 	return data, ""
 }
 
-// extractDocxText 读取 docx 的 word/document.xml，提取纯文本。
-func extractDocxText(path string, limit int64) ([]byte, error) {
-	archive, err := zip.OpenReader(path)
+// readAttachmentAll 读整个附件内容（docx/pdf 解析需要完整字节；附件上限默认 20 MiB）。
+func (s *Service) readAttachmentAll(row *model.AIAttachment) ([]byte, error) {
+	stream, _, err := blob.Open(context.Background(), row.StoragePath)
 	if err != nil {
 		return nil, err
 	}
-	defer archive.Close()
+	defer stream.Close()
+	return io.ReadAll(io.LimitReader(stream, s.maxAttachmentSize+1))
+}
+
+// extractDocxText 读取 docx 的 word/document.xml，提取纯文本。
+func extractDocxText(data []byte, limit int64) ([]byte, error) {
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, err
+	}
 	for _, file := range archive.File {
 		if file.Name != "word/document.xml" {
 			continue
@@ -418,6 +435,24 @@ func extractPDFText(path string, limit int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), pdfExtractTimeout)
 	defer cancel()
 	return extractPDFTextContext(ctx, path, limit)
+}
+
+// extractPDFTextFromBytes 把附件字节落临时文件后交给 pdftotext（该工具只接受路径）。
+func extractPDFTextFromBytes(data []byte, limit int64) ([]byte, error) {
+	tmp, err := os.CreateTemp("", "manage-attachment-*.pdf")
+	if err != nil {
+		return nil, err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	return extractPDFText(name, limit)
 }
 
 func extractPDFTextContext(ctx context.Context, path string, limit int64) ([]byte, error) {

@@ -39,7 +39,7 @@
 server:
   # 热更不生效（监听地址启动期固化）；仅作文档完整度保留
   host: "0.0.0.0"
-  port: 18080
+  port: 8080
   mode: "debug"
   read_timeout: 120
   write_timeout: 300
@@ -146,6 +146,19 @@ release:
   dir: "./data/releases"
   max_artifact_bytes: 536870912
   max_manifest_bytes: 1048576
+
+# 文件型数据存储后端（运维物料 / AI 附件 / agent 发布物）：local（缺省）或 s3。
+# 敏感值（BLOB_S3_SECRET_KEY）只走 env，不在此文件。
+blob:
+  driver: "local"
+  s3:
+    endpoint: ""
+    region: "us-east-1"
+    bucket: ""
+    access_key: ""
+    prefix: ""
+    use_path_style: true
+    insecure_skip_verify: false
 
 command:
   default_timeout_sec: 120
