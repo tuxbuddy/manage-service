@@ -101,9 +101,13 @@ type Scope struct {
 	// Kind 资源 kind 过滤（空 = 全部）。
 	Kind string
 	// ProjectIDs 调用方可见的项目 id 集合（已按操作者可见性裁决）；
-	// 空 = 不限（仅系统侧调用允许）。
+	// nil 仅供系统内部查询全部项目，非 nil 的空切片表示没有任何项目。
 	ProjectIDs []uint64
 }
+
+// 用户列表总是传入非 nil 的可见项目集合。底层 K8s 仓库将零个 ID
+// 解释为查询全量，因此须在调用之前处理无项目的情况。
+func (s Scope) noProjects() bool { return s.ProjectIDs != nil && len(s.ProjectIDs) == 0 }
 
 // Registry Provider 注册表（并发安全；进程内单例 defaultRegistry）。
 type Registry struct {

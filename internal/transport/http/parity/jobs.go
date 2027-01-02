@@ -11,6 +11,7 @@ import (
 
 	jobsvc "github.com/tuxbuddy/manage-service/internal/app/job"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	"github.com/tuxbuddy/manage-service/internal/transport/http/middleware"
 )
 
 // RegisterJobs 注册作业中心路由。
@@ -450,6 +451,7 @@ func createJobSchedule(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
+	middleware.AuditCreatedID(c, row.ID)
 	resp.Success(c, map[string]any{"schedule": row})
 }
 
@@ -544,6 +546,7 @@ func createJobExecution(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
+	middleware.AuditCreatedID(c, view.ID)
 	resp.Success(c, map[string]any{"execution": view})
 }
 
@@ -591,6 +594,7 @@ func grantJobApproval(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	c.Header("Cache-Control", "private, no-store")
+	middleware.AuditCreatedID(c, cred.ID)
 	resp.Success(c, map[string]any{"credential": cred})
 }
 
@@ -691,6 +695,7 @@ func retryJobExecution(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
+	middleware.AuditCreatedID(c, view.ID)
 	resp.Success(c, map[string]any{"execution": view})
 }
 

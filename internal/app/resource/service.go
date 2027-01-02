@@ -112,6 +112,9 @@ func legacyBridgeID(agentID uint64) string {
 //     manage-service#40：k8s.node 与 container.instance 接入同一解析面）。
 func (s *Service) Resolve(ctx context.Context, operator *model.User, resourceID string,
 ) (*Resource, error) {
+	if operator == nil {
+		return nil, apperrors.Unauthorized("login required")
+	}
 	resourceID = strings.TrimSpace(resourceID)
 	if resourceID == "" {
 		return nil, apperrors.BadRequest("resource_id is required")
@@ -138,7 +141,7 @@ func (s *Service) Resolve(ctx context.Context, operator *model.User, resourceID 
 					continue
 				}
 				res, gerr := p.Get(ctx, scope, resourceID)
-				if gerr == nil && res != nil {
+				if gerr == nil && visibleResource(p, scope, res) {
 					return res, nil
 				}
 			}
@@ -264,7 +267,11 @@ func (s *Service) ListResources(ctx context.Context, operator *model.User,
 			// 单 Provider 失败不拖垮整表：跳过并继续（控制台可见其余源）。
 			continue
 		}
-		merged = append(merged, rows...)
+		for _, row := range rows {
+			if visibleResource(provider, scope, row) {
+				merged = append(merged, row)
+			}
+		}
 	}
 	sortResources(merged)
 	total := int64(len(merged))
@@ -279,9 +286,21 @@ func (s *Service) ListResources(ctx context.Context, operator *model.User,
 	return merged[start:end], total, page, pageSize, nil
 }
 
+// 在聚合边界再次核对归属，确保跨来源分页和单项查询使用相同范围。
+func visibleResource(p Provider, scope Scope, row *Resource) bool {
+	if row == nil {
+		return false
+	}
+	if row.ProjectID == 0 {
+		return p.Name() == CMDBProviderName
+	}
+	return scopeAllows(scope, row.ProjectID)
+}
+
 // visibleProjectIDs 操作者可见的项目 id 集合（超管 = 全部；普通用户 =
 // 所属项目）。项目数超分页上限时逐页穷举（控制面项目量级远小于资产量级）。
 func (s *Service) visibleProjectIDs(ctx context.Context, operator *model.User) ([]uint64, error) {
+	// nil 表示系统任务。即使没有成员关系，用户范围也必须与其区分。
 	ids := []uint64{}
 	for page := 1; page <= 100; page++ {
 		views, _, _, pageSize, err := s.projects.List(ctx, operator, page, listPageSizeMax, "")

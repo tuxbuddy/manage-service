@@ -37,7 +37,7 @@ type ExternalCMDBItem struct {
 	Name       string         `json:"name"`
 	IP         string         `json:"ip"`
 	Status     string         `json:"status"`
-	ProjectID  uint64         `json:"project_id"`
+	ProjectID  *uint64        `json:"project_id"`
 	Attributes map[string]any `json:"attributes"`
 }
 
@@ -99,7 +99,7 @@ func (p *cmdbProvider) List(ctx context.Context, scope Scope) ([]*Resource, erro
 		if id == "" {
 			continue
 		}
-		if it.ProjectID != 0 && !scopeAllows(scope, it.ProjectID) {
+		if !it.visible(scope) {
 			continue
 		}
 		out = append(out, cmdbItemResource(it))
@@ -120,7 +120,7 @@ func (p *cmdbProvider) Get(ctx context.Context, scope Scope, id string) (*Resour
 		if "cmdb-"+strings.TrimSpace(it.ID) != id && strings.TrimSpace(it.ID) != id {
 			continue
 		}
-		if it.ProjectID != 0 && !scopeAllows(scope, it.ProjectID) {
+		if !it.visible(scope) {
 			return nil, nil
 		}
 		return cmdbItemResource(it), nil
@@ -167,7 +167,19 @@ func (p *cmdbProvider) fetch(ctx context.Context) ([]ExternalCMDBItem, error) {
 	return out.Items, nil
 }
 
+// 未标注项目与显式全局资产的含义不同。只有内部全量快照保留未标注条目。
+func (it ExternalCMDBItem) visible(scope Scope) bool {
+	if it.ProjectID == nil {
+		return scope.ProjectIDs == nil
+	}
+	return *it.ProjectID == 0 || scopeAllows(scope, *it.ProjectID)
+}
+
 func cmdbItemResource(it ExternalCMDBItem) *Resource {
+	var projectID uint64
+	if it.ProjectID != nil {
+		projectID = *it.ProjectID
+	}
 	kind := strings.TrimSpace(it.Kind)
 	if kind == "" {
 		kind = KindCMDB
@@ -189,7 +201,7 @@ func cmdbItemResource(it ExternalCMDBItem) *Resource {
 	}
 	return &Resource{
 		Kind: kind, ID: "cmdb-" + strings.TrimSpace(it.ID), Hostname: strings.TrimSpace(it.Name),
-		IP: strings.TrimSpace(it.IP), Status: strings.TrimSpace(it.Status), ProjectID: it.ProjectID,
+		IP: strings.TrimSpace(it.IP), Status: strings.TrimSpace(it.Status), ProjectID: projectID,
 		Labels: labels, Source: ProviderSourceCMDB,
 	}
 }

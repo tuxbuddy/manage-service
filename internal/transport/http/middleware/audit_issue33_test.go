@@ -268,3 +268,45 @@ func TestAuditQueryFiltersAndCursor(t *testing.T) {
 		seen[id] = true
 	}
 }
+
+func TestAuditCreatedWorkflowIDs(t *testing.T) {
+	auth, token := newAuditTestEnv(t)
+	h := server.New()
+	h.Use(RequireAuth(auth, nil), Audit(auditsvc.NewService()))
+	cases := []struct {
+		pattern, path string
+		code          int
+		id            uint64
+		want          string
+	}{
+		{"job-executions", "job-executions", 200, 101, "101"},
+		{"job-executions/approvals", "job-executions/approvals", 200, 108, "108"},
+		{"job-executions/:execution_id/retry", "job-executions/101/retry", 200, 110, "110"},
+		{"patch-plans", "patch-plans", 200, 105, "105"},
+		{"remediation/plans", "remediation/plans", 200, 106, "106"},
+		{"patch-plans/:plan_id/retry", "patch-plans/105/retry", 409, 111, "105"},
+		{"job-schedules", "job-schedules", 400, 112, ""},
+	}
+	const root = "/api/v1/projects/1/"
+	expected := map[string]string{}
+	for _, tc := range cases {
+		h.POST("/api/v1/projects/:project_id/"+tc.pattern, func(_ context.Context, c *app.RequestContext) {
+			AuditCreatedID(c, tc.id)
+			c.String(tc.code, "private-body")
+		})
+		expected[root+tc.path] = tc.want
+	}
+	for _, tc := range cases {
+		ut.PerformRequest(h.Engine, http.MethodPost, root+tc.path, nil, ut.Header{Key: "Authorization", Value: "Bearer " + token})
+	}
+	for _, row := range waitForAuditRows(t, len(cases)) {
+		want, ok := expected[row.Path]
+		if !ok || row.ResourceID != want || row.SemanticAction == "" || strings.Contains(row.Detail, "private-body") {
+			t.Errorf("unexpected audit correspondence for %q: got ID %q want %q", row.Path, row.ResourceID, want)
+		}
+		delete(expected, row.Path)
+	}
+	if len(expected) != 0 {
+		t.Errorf("missing log entries: %v", expected)
+	}
+}
