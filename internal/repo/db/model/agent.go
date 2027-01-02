@@ -23,8 +23,9 @@ const (
 // 重复注册按 uuid 幂等更新；mac 只做辅助索引。若同一 mac 已属于另一个 uuid，
 // 注册会返回冲突，避免同一台机器出现两条资产。
 type Agent struct {
-	ID        uint64 `gorm:"primaryKey" json:"id"`
-	AgentUUID string `gorm:"uniqueIndex;size:64;not null" json:"agent_uuid"`
+	WorkflowCapabilitiesJSON string `gorm:"type:text" json:"-"`
+	ID                       uint64 `gorm:"primaryKey" json:"id"`
+	AgentUUID                string `gorm:"uniqueIndex;size:64;not null" json:"agent_uuid"`
 	// 资产归属：0 表示尚未分配到项目，仅超级管理员可管理。
 	ProjectID   uint64 `gorm:"not null;default:0;index" json:"project_id"`
 	ClusterID   uint64 `gorm:"not null;default:0;index" json:"cluster_id"`

@@ -123,7 +123,27 @@ func (s *Service) Resolve(ctx context.Context, operator *model.User, resourceID 
 		if apperrors.GetErrorCode(err) != apperrors.CodeNotFound {
 			return nil, err
 		}
-		return s.resolveK8s(ctx, operator, resourceID)
+		res, kerr := s.resolveK8s(ctx, operator, resourceID)
+		if kerr == nil {
+			return res, nil
+		}
+		if apperrors.GetErrorCode(kerr) != apperrors.CodeNotFound {
+			return nil, kerr
+		}
+		// 其它已注册 Provider 兜底（如外部 CMDB 只读 Provider）。
+		if ids, perr := s.visibleProjectIDs(ctx, operator); perr == nil {
+			scope := Scope{ProjectIDs: ids}
+			for _, p := range s.registry.All() {
+				if p.Name() == AgentsProviderName || p.Name() == K8sProviderName {
+					continue
+				}
+				res, gerr := p.Get(ctx, scope, resourceID)
+				if gerr == nil && res != nil {
+					return res, nil
+				}
+			}
+		}
+		return nil, kerr
 	}
 	// 可见性：资源必须落在调用方可见的项目里；不可见按不存在处理。
 	if _, err := s.projects.Get(ctx, operator, agent.ProjectID); err != nil {

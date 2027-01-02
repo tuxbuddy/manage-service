@@ -8,6 +8,8 @@ TuxBuddy Manage 控制面服务（manage-service）。基于 **CloudWeGo Hertz +
 
 Manage 维护账号、部门成员和角色。可选的 [Ark](https://github.com/tuxbuddy/ark) 通过内部接口实时核对台账访问权限。配置和退出流程见[会话说明](docs/AUTH_COOKIE_SESSION.md#ark-部门授权与统一退出)。
 
+[作业、补丁与处置验证](docs/OPERATIONS.md) 覆盖脚本与模板、审批和定时任务、补丁评估、分批安装、独立重启审批、告警关联、证据查询与案例归档。
+
 ## 当前进度
 
 第一阶段：**受管节点资产域**（注册 / 心跳 / 准入状态）：

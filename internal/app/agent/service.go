@@ -142,36 +142,37 @@ type RegisterInput struct {
 
 // View 返回给接口层的节点视图，Online 为服务端推导值。
 type View struct {
-	ID               uint64    `json:"id"`
-	AgentUUID        string    `json:"agent_uuid"`
-	ProjectID        uint64    `json:"project_id"`
-	ClusterID        uint64    `json:"cluster_id"`
-	AssetID          string    `json:"asset_id"`
-	SN               string    `json:"sn"`
-	Hostname         string    `json:"hostname"`
-	IP               string    `json:"ip"`
-	MAC              string    `json:"mac"`
-	OSName           string    `json:"os_name"`
-	OSFamily         string    `json:"os_family"`
-	OSVersionID      string    `json:"os_version_id"`
-	OSKernel         string    `json:"os_kernel"`
-	Arch             string    `json:"arch"`
-	ServerSubType    string    `json:"server_sub_type"`
-	AgentInstalled   bool      `json:"agent_installed"`
-	Maintainer       string    `json:"maintainer"`
-	MaintainerBak    string    `json:"maintainer_bak"`
-	CPUCount         int       `json:"cpu_count"`
-	MemoryKB         uint64    `json:"memory_kb"`
-	DiskKB           uint64    `json:"disk_kb"`
-	BusinessLevel1   string    `json:"business_level1"`
-	BusinessLevel2   string    `json:"business_level2"`
-	BusinessLevel3   string    `json:"business_level3"`
-	Department       string    `json:"department"`
-	OperationProduct string    `json:"operation_product"`
-	AgentVersion     string    `json:"agent_version"`
-	Status           string    `json:"status"`
-	Online           string    `json:"online"`
-	RegisteredAt     time.Time `json:"registered_at"`
+	Workflows        model.WorkflowCapabilities `json:"workflow_capabilities"`
+	ID               uint64                     `json:"id"`
+	AgentUUID        string                     `json:"agent_uuid"`
+	ProjectID        uint64                     `json:"project_id"`
+	ClusterID        uint64                     `json:"cluster_id"`
+	AssetID          string                     `json:"asset_id"`
+	SN               string                     `json:"sn"`
+	Hostname         string                     `json:"hostname"`
+	IP               string                     `json:"ip"`
+	MAC              string                     `json:"mac"`
+	OSName           string                     `json:"os_name"`
+	OSFamily         string                     `json:"os_family"`
+	OSVersionID      string                     `json:"os_version_id"`
+	OSKernel         string                     `json:"os_kernel"`
+	Arch             string                     `json:"arch"`
+	ServerSubType    string                     `json:"server_sub_type"`
+	AgentInstalled   bool                       `json:"agent_installed"`
+	Maintainer       string                     `json:"maintainer"`
+	MaintainerBak    string                     `json:"maintainer_bak"`
+	CPUCount         int                        `json:"cpu_count"`
+	MemoryKB         uint64                     `json:"memory_kb"`
+	DiskKB           uint64                     `json:"disk_kb"`
+	BusinessLevel1   string                     `json:"business_level1"`
+	BusinessLevel2   string                     `json:"business_level2"`
+	BusinessLevel3   string                     `json:"business_level3"`
+	Department       string                     `json:"department"`
+	OperationProduct string                     `json:"operation_product"`
+	AgentVersion     string                     `json:"agent_version"`
+	Status           string                     `json:"status"`
+	Online           string                     `json:"online"`
+	RegisteredAt     time.Time                  `json:"registered_at"`
 	// LastSeenAt 即最近一次心跳时间（freshness 口径）。
 	LastSeenAt time.Time `json:"last_seen_at"`
 	// TokenRevoked / AuthTokenExpiresAt 是接入令牌状态（issue #34）：
@@ -1173,6 +1174,7 @@ func (s *Service) toView(agent *model.Agent) *View {
 		BusinessLevel3:     agent.BusinessLevel3,
 		Department:         agent.Department,
 		OperationProduct:   agent.OperationProduct,
+		Workflows:          agent.Workflows(),
 		AgentVersion:       agent.AgentVersion,
 		Status:             agent.Status,
 		Online:             s.onlineOf(agent),

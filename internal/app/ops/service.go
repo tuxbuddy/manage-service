@@ -49,6 +49,9 @@ var validActions = map[string]bool{
 	model.OpsActionRestart:        true,
 	model.OpsActionRunArtifact:    true,
 	model.OpsActionPackageInstall: true,
+	model.OpsActionPatchApply:     true,
+	model.OpsActionReboot:         true,
+	model.OpsActionFileDistribute: true,
 	model.OpsActionFilePull:       true,
 	model.OpsActionPlugin:         true,
 }
@@ -128,6 +131,32 @@ func (s *Service) Create(ctx context.Context, operator *model.User, projectID ui
 func (s *Service) CreateWithAttempt(ctx context.Context, operator *model.User, projectID uint64,
 	action string, agentIDs []uint64, payload json.RawMessage, attempt int,
 ) (*View, error) {
+	return s.create(ctx, operator, projectID, action, agentIDs, payload, attempt, nil)
+}
+
+// WorkflowDispatch is an in-process capability. No HTTP or RPC request can
+// construct its transaction callback or supply an authoritative target map.
+type WorkflowDispatch struct {
+	Kind      string
+	ID        uint64
+	Resources map[uint64]string
+	Before    *time.Time
+	Attempt   int
+	Bind      func(*gorm.DB, *model.OpsTask, []*model.OpsTaskTarget) error
+}
+
+func (s *Service) CreateWorkflow(ctx context.Context, operator *model.User, projectID uint64, action string, agentIDs []uint64, payload json.RawMessage, w WorkflowDispatch) (*View, error) {
+	validAction := w.Kind == "job" && (action == model.OpsActionRunArtifact || action == model.OpsActionFileDistribute) || w.Kind == "patch" && (action == model.OpsActionPatchApply || action == model.OpsActionReboot)
+	if w.ID == 0 || w.Bind == nil || !validAction {
+		return nil, apperrors.Forbidden("invalid workflow binding")
+	}
+	if w.Before != nil && !time.Now().UTC().Before(*w.Before) {
+		return nil, apperrors.Forbidden("dispatch window closed")
+	}
+	return s.create(ctx, operator, projectID, action, agentIDs, payload, w.Attempt, &w)
+}
+
+func (s *Service) create(ctx context.Context, operator *model.User, projectID uint64, action string, agentIDs []uint64, payload json.RawMessage, attempt int, w *WorkflowDispatch) (*View, error) {
 	if attempt < 1 {
 		attempt = 1
 	}
@@ -135,6 +164,22 @@ func (s *Service) CreateWithAttempt(ctx context.Context, operator *model.User, p
 		return nil, apperrors.Unauthorized("login required")
 	}
 	action = strings.TrimSpace(action)
+	if w == nil {
+		switch action {
+		case model.OpsActionPatchApply, model.OpsActionReboot, model.OpsActionFileDistribute:
+			return nil, apperrors.Forbidden("use the approved job or patch workflow")
+		case model.OpsActionRunArtifact:
+			var ref struct {
+				ID uint64 `json:"artifact_id"`
+			}
+			if json.Unmarshal(payload, &ref) == nil && ref.ID != 0 {
+				art, err := dao.NewArtifactRepository().GetByID(ctx, ref.ID)
+				if err != nil || art.Source == "system" || art.ProjectID != 0 && art.ProjectID != projectID || art.ProjectID == 0 && !operator.IsSuperAdmin && art.CreatedBy != operator.ID {
+					return nil, apperrors.Forbidden("artifact unavailable for direct execution")
+				}
+			}
+		}
+	}
 	if !validActions[action] {
 		return nil, apperrors.BadRequest("unsupported action")
 	}
@@ -192,6 +237,12 @@ func (s *Service) CreateWithAttempt(ctx context.Context, operator *model.User, p
 		if agent.Status != model.AgentStatusAllowed {
 			return nil, apperrors.BadRequest(fmt.Sprintf("agent %d is blocked", agentID))
 		}
+		if w != nil && (agent.AgentUUID == "" || agent.AgentUUID != w.Resources[agentID] || agent.ProjectID != projectID) {
+			return nil, apperrors.Forbidden("workflow target identity changed")
+		}
+		if w != nil && !supportsWorkflow(agent, action, nil) {
+			return nil, apperrors.Forbidden(fmt.Sprintf("agent %d lacks %s capability", agentID, action))
+		}
 		if !operator.IsSuperAdmin && agent.ProjectID != projectID {
 			return nil, apperrors.Forbidden(fmt.Sprintf("agent %d does not belong to this project", agentID))
 		}
@@ -201,6 +252,16 @@ func (s *Service) CreateWithAttempt(ctx context.Context, operator *model.User, p
 		})
 	}
 	task.Summary = fmt.Sprintf("%s to %d agents", action, len(targets))
+	if w != nil {
+		task.Workflow, task.WorkflowID, task.DispatchBefore = w.Kind, w.ID, w.Before
+		for _, target := range targets {
+			target.BoundResource = w.Resources[target.AgentID]
+		}
+		if err := s.tasks.CreateAndBind(ctx, task, targets, w.Bind); err != nil {
+			return nil, err
+		}
+		return toView(task, targets), nil
+	}
 	if err := s.tasks.CreateWithTargets(ctx, task, targets); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "create ops task failed", err)
 	}
@@ -313,6 +374,13 @@ func (s *Service) Cancel(ctx context.Context, operator *model.User, taskID uint6
 		task.Status == model.OpsTaskCanceled || task.Status == model.OpsTaskUnknown {
 		return s.Get(ctx, operator, taskID)
 	}
+	if task.Workflow != "" {
+		if err := s.tasks.CancelWorkflow(ctx, taskID, time.Now().UTC()); err != nil {
+			return nil, apperrors.WrapDB(err)
+		}
+		s.refreshTask(ctx, taskID)
+		return s.Get(ctx, operator, taskID)
+	}
 	if err := s.tasks.CancelTask(ctx, taskID, time.Now().UTC()); err != nil {
 		return nil, apperrors.Wrap(apperrors.CodeDBError, "cancel task failed", err)
 	}
@@ -328,6 +396,9 @@ func (s *Service) Retry(ctx context.Context, operator *model.User, taskID uint64
 	}
 	if err := s.projects.RequireAdmin(ctx, operator, original.ProjectID); err != nil {
 		return nil, err
+	}
+	if original.Workflow != "" {
+		return nil, apperrors.Forbidden("retry from the originating workflow with fresh approval")
 	}
 	targets, changed, err := s.reconciledTargets(ctx, taskID)
 	if err != nil {
@@ -488,6 +559,42 @@ type AgentTask struct {
 
 // Pull 由 agent 领取待执行目标。
 func (s *Service) Pull(ctx context.Context, agentID uint64, limit int) ([]*AgentTask, error) {
+	return s.PullWithManifest(ctx, agentID, limit, "")
+}
+
+func supportsWorkflow(agent *model.Agent, action string, live *string) bool {
+	c := agent.Workflows()
+	var need string
+	var enabled bool
+	switch action {
+	case model.OpsActionFileDistribute:
+		need, enabled = "file.distribute", c.Distribute
+	case model.OpsActionPatchApply:
+		need, enabled = "patch.apply", c.Apply
+	case model.OpsActionReboot:
+		need, enabled = "reboot", c.Reboot
+	case model.OpsActionRunArtifact:
+		return true
+	default:
+		return false
+	}
+	if !enabled || live == nil {
+		return enabled
+	}
+	if len(*live) > 256 {
+		return false
+	}
+	for _, name := range strings.Split(*live, ",") {
+		if name == need {
+			return true
+		}
+	}
+	return false
+}
+
+// PullWithManifest also checks the opt-ins on the current poll. A disabled or
+// downgraded agent must never receive a new action on an older inventory alone.
+func (s *Service) PullWithManifest(ctx context.Context, agentID uint64, limit int, live string) ([]*AgentTask, error) {
 	state, err := s.agents.OpsPullState(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -529,6 +636,30 @@ func (s *Service) Pull(ctx context.Context, agentID uint64, limit int) ([]*Agent
 		task, ok := tasksByID[target.TaskID]
 		if !ok {
 			continue
+		}
+		if task.Workflow != "" {
+			reason := ""
+			a, aerr := s.agents.GetByID(ctx, agentID)
+			creator, uerr := dao.NewUserRepository().GetByID(ctx, task.CreatorID)
+			switch {
+			case aerr != nil || a.ProjectID != task.ProjectID || a.AgentUUID != target.BoundResource || a.Status != model.AgentStatusAllowed:
+				reason = "target identity changed"
+			case !supportsWorkflow(a, task.Action, &live):
+				reason = "workflow capability disabled or unavailable"
+			case task.DispatchBefore != nil && !now.Before(*task.DispatchBefore):
+				reason = "dispatch window closed"
+			case uerr != nil || creator.Status != model.UserStatusActive || s.projects.RequireAdmin(ctx, creator, task.ProjectID) != nil:
+				reason = "creator is no longer authorized"
+			case task.Status == model.OpsTaskCanceled:
+				reason = "workflow canceled"
+			}
+			if reason != "" {
+				if err := s.tasks.MarkTarget(ctx, target.ID, map[string]any{"status": model.OpsTargetFailed, "message": "DENIED_BY_CONTROL_PLANE: " + reason, "finished_at": now, "updated_at": now}); err != nil {
+					return nil, err
+				}
+				s.refreshTask(ctx, task.ID)
+				continue
+			}
 		}
 		timeout := defaultTimeout
 		var payload struct {
@@ -587,6 +718,7 @@ func (s *Service) Report(ctx context.Context, agentID, targetID uint64, status, 
 	if state.Status != model.AgentStatusAllowed {
 		return apperrors.Forbidden("agent is blocked")
 	}
+	reported := strings.ToLower(strings.TrimSpace(status))
 	normalized, normalizedMessage, err := normalizeTargetReportStatus(status, message)
 	if err != nil {
 		return err
@@ -607,7 +739,16 @@ func (s *Service) Report(ctx context.Context, agentID, targetID uint64, status, 
 		"status": status, "message": truncate(message, 500), "result": string(result),
 		"finished_at": now, "updated_at": now,
 	}
-	if err := s.tasks.MarkTarget(ctx, targetID, fields); err != nil {
+	if target.BoundResource != "" {
+		fields["reported_status"] = reported
+		if reported == model.OpsTargetDenied && !strings.Contains(message, "DENIED_BY_") {
+			fields["message"] = truncate("DENIED_BY_LOCAL_POLICY: "+message, 500)
+		}
+		// Preserve a final receipt under concurrent retries of the agent outbox.
+		if err := s.tasks.RecordWorkflowResult(ctx, targetID, agentID, fields); err != nil {
+			return apperrors.WrapDB(err)
+		}
+	} else if err := s.tasks.MarkTarget(ctx, targetID, fields); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "save target result failed", err)
 	}
 	// plugin_action 的 result 带回了 agent 的最新插件快照；顺手刷新清单，

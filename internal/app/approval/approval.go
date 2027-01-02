@@ -40,6 +40,12 @@ import (
 const (
 	// ActionDiagnosisCreate 远程内核诊断任务创建。
 	ActionDiagnosisCreate = "diagnosis.create"
+	// ActionJobExecute 作业执行（脚本 / Playbook 中 L2 及以上风险）。
+	ActionJobExecute = "job.execute"
+	// ActionPatchApply 补丁治理计划执行。
+	ActionPatchApply = "patch.apply"
+	// ActionPatchReboot 补丁治理中的重启动作。
+	ActionPatchReboot = "patch.reboot"
 )
 
 // 拒绝原因（稳定枚举：rejected 计数 label 与回执文案共用，低基数）。

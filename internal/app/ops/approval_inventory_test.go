@@ -27,6 +27,10 @@ func TestB06ActionInventory(t *testing.T) {
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		t.Fatal(err)
 	}
+	// Exercise the corresponding flows in job/dispatch_test.go, job/job_test.go,
+	// patch/execution_test.go and patch/service_test.go. The file step is a
+	// distinct operation covered by the mandatory L2+ playbook credential.
+	credentialActions := map[string]bool{"diagnosis.net_path": true, "job.execute": true, "job.distribute": true, "patch.apply": true, "patch.reboot": true}
 	seen := make(map[string]bool)
 	actions := make(map[string]bool)
 	required, covered, separated := 0, 0, 0
@@ -46,7 +50,7 @@ func TestB06ActionInventory(t *testing.T) {
 		}
 		if r.Credential {
 			covered++
-			if !r.Required || r.Key != "diagnosis.net_path" {
+			if !r.Required || !credentialActions[r.Key] {
 				t.Fatalf("recheck credential evidence for %q", r.Key)
 			}
 		}
@@ -59,7 +63,7 @@ func TestB06ActionInventory(t *testing.T) {
 			t.Fatalf("unreviewed agent action: %s", action)
 		}
 	}
-	if len(rows) != 20 || required != 20 || covered != 1 || separated != 0 {
+	if len(rows) != 24 || required != 24 || covered != len(credentialActions) || separated != 0 {
 		t.Fatal("recheck the B06 denominator and implementation evidence")
 	}
 	t.Logf("assessment only: %d registered operations, %d/%d bound one-time credential, %d/%d mandatory independent reviewer",

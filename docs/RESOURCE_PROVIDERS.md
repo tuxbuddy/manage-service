@@ -112,3 +112,10 @@ kind 过滤 / 项目可见性 / 脏数据兜底）、跨 Provider 列表（跨�
 id 解析 / scope 与 kind 过滤 / 只读声明 / 输出无凭据字段；
 `internal/app/k8s/service_test.go`：替换语义 / 桥接 id / 结构化 unsupported /
 入参与落库行无凭据字段。
+
+## 外部 CMDB 只读 Provider（cmdb，2026-12-27）
+
+- 注册条件：环境变量 EXTERNAL_CMDB_URL 非空即注册（Provider 名 cmdb，Source external_cmdb，kind 默认 cmdb.ci）；EXTERNAL_CMDB_TOKEN 作为 Bearer 头，EXTERNAL_CMDB_TIMEOUT_SEC 缺省 5 秒。
+- 外部契约：GET EXTERNAL_CMDB_URL 返回 {"items":[{"id","name","ip","status","project_id","kind","attributes"}]} 或直接数组；attributes 会扁平化成 labels。
+- 可见性：project_id=0 视为全局只读资产（所有登录用户可见）；>0 的按调用方可见项目过滤。Provider 只读、低风险、无需审批；失败只影响本 Provider（列表迭代跳过，单资源解析回落 404）。
+- 查询：GET /api/v1/resources?source=cmdb；GET /api/v1/resource-providers 可见其能力声明；GET /api/v1/resources/cmdb-<external id> 走 Resolve 的 Provider 兜底。

@@ -218,5 +218,49 @@
     "required": true,
     "credential": false,
     "independent": false
+  },
+  {
+    "key": "job.execute",
+    "ops": "",
+    "target": "L2/L3 脚本或作业模板的目标 ID、资源 UUID 集合",
+    "parameters": "发布版本、内容摘要、参数、步骤、批次、失败阈值、重试来源",
+    "policy": "项目管理员，L3 由全局管理员审批，Agent 本地脚本策略",
+    "audit": "job.approve 与 job.execute 关联审批编号、步骤和回执",
+    "required": true,
+    "credential": true,
+    "independent": false
+  },
+  {
+    "key": "job.distribute",
+    "ops": "file_distribute",
+    "target": "模板中获批的制品、主机集合和目标路径",
+    "parameters": "模板版本、制品 ID、SHA-256、路径、超时和批次",
+    "policy": "job.execute 强制 L2，allow_file_distribute 与 distribution_roots、节点路径策略",
+    "audit": "job.approve 与 job.execute 的文件步骤回执",
+    "required": true,
+    "credential": true,
+    "independent": false
+  },
+  {
+    "key": "patch.apply",
+    "ops": "patch_apply",
+    "target": "计划与主机 ID、UUID、发行版及架构快照",
+    "parameters": "待修复发现、原版本、精确目标版本、窗口、批次及失败上限",
+    "policy": "项目管理员审批，节点 allow_patch_apply、enable_inventory 与本地策略",
+    "audit": "patch.approve 与 patch.apply 关联安装任务、版本和复评",
+    "required": true,
+    "credential": true,
+    "independent": false
+  },
+  {
+    "key": "patch.reboot",
+    "ops": "reboot",
+    "target": "同一计划中经清单核验、确需重启的目标子集",
+    "parameters": "计划摘要、目标子集、窗口、批次和延迟",
+    "policy": "独立 patch.reboot 一次性凭证，节点 allow_reboot 与本地策略",
+    "audit": "patch.reboot_approve 与 patch.reboot 关联重启任务及启动标识复核",
+    "required": true,
+    "credential": true,
+    "independent": false
   }
 ]

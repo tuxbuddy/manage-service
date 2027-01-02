@@ -102,6 +102,14 @@ func RegisterMainRoutes(h *server.Hertz, d MainRouteDeps) {
 	// 安全基线面（TuxBuddy#35 一期，#116）：列表/概览/扫描历史 + 手动触发
 	// （baseline.scan_enabled 门控）。
 	parityhttp.RegisterBaseline(h)
+	// 作业中心：脚本库 / Playbook / 目标选择器 / 调度 / 执行 / 危险规则。
+	parityhttp.RegisterJobs(h)
+	// 补丁管理：补丁目录 / 基线 / 评估 / 治理计划 / 审批 / 调度 / 风险视图。
+	parityhttp.RegisterPatch(h)
+	// 处置（Remediation）：待修复清单 + 从证据创建补丁治理计划。
+	parityhttp.RegisterRemediation(h)
+	// 统一证据查询面：按资源 / kind / evidence_id 聚合评估、验证与诊断证据。
+	parityhttp.RegisterEvidence(h)
 	// 远程终端（会话式 shell）：浏览器会话接口 + 主监听器上的 agent 拉取/回传面。
 	parityhttp.RegisterTerminal(h)
 	parityhttp.RegisterTerminalAgentMain(h)

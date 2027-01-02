@@ -188,6 +188,12 @@ func RegisterProvider(p Provider) error {
 // RegisterBuiltinProviders 装配内置 Provider（幂等：进程内重复 Init 不
 // 重复注册；测试装配与生产 bootstrap 共用）。
 func RegisterBuiltinProviders() {
+	// 外部 CMDB 只读 Provider：仅在 EXTERNAL_CMDB_URL 配置时注册（幂等）。
+	if p := NewCMDBProviderFromEnv(); p != nil {
+		if _, ok := defaultRegistry.Lookup(CMDBProviderName); !ok {
+			defaultRegistry.MustRegister(p)
+		}
+	}
 	if _, ok := defaultRegistry.Lookup(AgentsProviderName); ok {
 		return
 	}

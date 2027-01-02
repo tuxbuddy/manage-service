@@ -38,6 +38,9 @@ const (
 	artifactSourceOperator = "operator"
 	// artifactSourceAgent 节点侧制品（诊断 profiling 制品 / file_pull 物料）：带过期时刻。
 	artifactSourceAgent = "agent"
+	// artifactSourceSystem 控制面系统制品（作业中心脚本正文）：不自动过期，
+	// 调用方（job 域）已完成项目授权与审批，不走人工上传写权限校验。
+	artifactSourceSystem = "system"
 )
 
 type Service struct {
@@ -100,6 +103,15 @@ func (s *Service) SaveAgentArtifact(ctx context.Context, operator *model.User, p
 	name, filename, contentType string, reader io.Reader, size int64,
 ) (*model.Artifact, error) {
 	return s.save(ctx, operator, projectID, name, filename, contentType, reader, size, artifactSourceAgent)
+}
+
+// SaveSystemArtifact 由控制面为作业脚本等系统制品落库：调用方已完成项目
+// 授权（作业域），跳过人工上传的写权限校验；不设过期时刻（脚本内容小且
+// 内容寻址去重）。
+func (s *Service) SaveSystemArtifact(ctx context.Context, operator *model.User, projectID uint64,
+	name, filename, contentType string, reader io.Reader, size int64,
+) (*model.Artifact, error) {
+	return s.save(ctx, operator, projectID, name, filename, contentType, reader, size, artifactSourceSystem)
 }
 
 func (s *Service) save(ctx context.Context, operator *model.User, projectID uint64,

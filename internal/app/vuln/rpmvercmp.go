@@ -14,6 +14,9 @@ import "strings"
 //
 // 只用于 OCSA 公告的 version/release 比较；OSV 侧匹配在服务端做，不走这里。
 
+// RPMVersionCmp 供其它域复用的 rpm 版本比较（a<b 返回 -1，相等 0，a>b 返回 1）。
+func RPMVersionCmp(a, b string) int { return rpmvercmp(a, b) }
+
 // rpmvercmp 返回 -1/0/1（a<b / 相等 / a>b）。
 func rpmvercmp(a, b string) int {
 	if a == b {

@@ -34,6 +34,12 @@ const (
 // 与 issue #29 点名的三类副作用面一一对应：命令下发、运维任务创建/重试、
 // 仓库任务重试/取消。新增保护端点在此登记即可，无需改中间件逻辑。
 var idempotentEndpoints = map[string]bool{
+	"POST /api/v1/projects/:project_id/patch-plans/:plan_id/retry":         true,
+	"POST /api/v1/projects/:project_id/job-executions":                     true,
+	"POST /api/v1/projects/:project_id/job-executions/:execution_id/retry": true,
+	"POST /api/v1/projects/:project_id/patch-plans":                        true,
+	"POST /api/v1/projects/:project_id/remediation/plans":                  true,
+
 	"POST /api/v1/projects/:project_id/commands/:command_id/run":     true, // 命令下发
 	"POST /api/v1/projects/:project_id/ops-tasks":                    true, // 运维任务创建
 	"POST /api/v1/ops-tasks/:task_id/retry":                          true, // 运维任务重试

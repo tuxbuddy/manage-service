@@ -4,6 +4,10 @@ package openapi
 
 // domainDescriptions 各业务域的中文说明（消费方按 tag 对账到域）。
 var domainDescriptions = map[string]string{
+	"jobs":                "处置编排、版本预演、受控下发与分批回执",
+	"patch":               "补丁目录、合规评估、治理计划和版本复验",
+	"evidence":            "按项目和资源查询补丁、诊断、验证与 BPF 证据",
+	"remediation":         "待修复清单与关联诊断和告警的处置建议",
 	"agent":               "节点（agent）注册、查询、状态与证书生命周期",
 	"agentca":             "节点客户端证书签发 / 吊销 / CRL",
 	"ai":                  "AI 会话与仓库诊断分析（转发 ai-service）",

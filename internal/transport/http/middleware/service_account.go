@@ -38,6 +38,8 @@ func ServiceReadScope(method, path string) string {
 	switch path {
 	case AgentObservationPath:
 		return authsvc.ScopeObserveAgents
+	case "/api/v1/projects/:project_id/k8s-inventory":
+		return authsvc.ScopeReadK8s
 	case "/api/v1/agents", "/api/v1/agents/:agent_id", "/api/v1/projects", "/api/v1/projects/:project_id/clusters":
 		return authsvc.ScopeReadAgents
 	case "/api/v1/repositories/:repository_id", "/api/v1/repositories/:repository_id/tasks":
@@ -116,6 +118,11 @@ func authenticateServiceAccount(ctx context.Context, c *app.RequestContext,
 		path = string(c.Path())
 	}
 	risk := RiskLevel(string(c.Method()), path)
+	if risk != RiskRead && workflowPath(path) {
+		resp.Fail(ctx, c, apperrors.Forbidden("workflow changes require an authenticated user"))
+		c.Abort()
+		return
+	}
 	operation := ServiceReadScope(string(c.Method()), c.FullPath())
 	if !authsvc.AllowsServiceOperation(sa, risk, operation) {
 		scopes := authsvc.ParseScopes(sa.Scopes)

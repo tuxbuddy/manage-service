@@ -629,6 +629,19 @@ func startBackgroundWorkers(app *oekibootstrap.App, cfg *conf.Config, logger log
 				func(ctx context.Context) { appservices.Get().Baseline.RunScheduler(ctx, logger) })
 		})
 	}
+	// 作业定时调度：到期调度触发 Playbook 执行；L2+ 需人工审批的调度跳过。
+	// 多副本下走领导门，避免重复触发。
+	async.GoSafeLabeled("job-scheduler", func() {
+		coord.Supervise(app.Context(),
+			coord.New("job-scheduler", coord.LeaderTTL(time.Minute)), time.Minute,
+			func(ctx context.Context) { appservices.Get().Job.RunScheduler(ctx, logger) })
+	})
+	// 补丁定时评估：到期调度触发基线评估（写 run/assessment 行）。
+	async.GoSafeLabeled("patch-scheduler", func() {
+		coord.Supervise(app.Context(),
+			coord.New("patch-scheduler", coord.LeaderTTL(time.Minute)), time.Minute,
+			func(ctx context.Context) { appservices.Get().Patch.RunScheduler(ctx, logger) })
+	})
 	// issue #22：节点任务 requeue 有「读-改」竞态（双副本并发会把刚被
 	// 领取的任务打回 pending）⇒ 领导门。
 	async.GoSafeLabeled("node-task-reaper", func() {

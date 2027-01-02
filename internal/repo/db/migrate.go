@@ -261,6 +261,14 @@ func schemaModels() []any {
 		&model.RelayACLRule{},
 		&model.RelayOpenEvent{},
 		&model.RelayIngressConfig{},
+		&model.JobScript{}, &model.JobScriptVersion{},
+		&model.JobPlaybook{}, &model.JobPlaybookVersion{}, &model.JobPlaybookStep{},
+		&model.JobTargetSelector{}, &model.JobSchedule{},
+		&model.JobExecution{}, &model.JobExecutionTarget{}, &model.JobExecutionStep{},
+		&model.JobDangerRule{},
+		&model.PatchCatalog{}, &model.PatchBaseline{}, &model.PatchAssessmentRun{},
+		&model.PatchAssessment{}, &model.PatchAssessmentItem{}, &model.PatchPlan{},
+		&model.PatchPlanTarget{}, &model.PatchSchedule{},
 	}
 }
 

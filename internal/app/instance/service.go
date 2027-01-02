@@ -292,14 +292,15 @@ func capInventoryRows[T any](rows []T) []T {
 
 // InventoryPayload 是 agent 上报的完整清单。
 type InventoryPayload struct {
-	OSKernel   string               `json:"os_kernel"`
-	CPUCount   int                  `json:"cpu_count"`
-	MemoryKB   uint64               `json:"memory_kb"`
-	DiskKB     uint64               `json:"disk_kb"`
-	Packages   []InventoryPackage   `json:"packages"`
-	Patches    []InventoryPatch     `json:"patches"`
-	Plugins    []InventoryPlugin    `json:"plugins"`
-	SystemArgs []InventorySystemArg `json:"system_args"`
+	Workflows  model.WorkflowCapabilities `json:"workflow_capabilities"`
+	OSKernel   string                     `json:"os_kernel"`
+	CPUCount   int                        `json:"cpu_count"`
+	MemoryKB   uint64                     `json:"memory_kb"`
+	DiskKB     uint64                     `json:"disk_kb"`
+	Packages   []InventoryPackage         `json:"packages"`
+	Patches    []InventoryPatch           `json:"patches"`
+	Plugins    []InventoryPlugin          `json:"plugins"`
+	SystemArgs []InventorySystemArg       `json:"system_args"`
 	// 主机资产四类（原版主机详情页签），采集见 manage-agent inventory_assets.go。
 	Users []InventoryUser      `json:"users"`
 	NICs  []InventoryNIC       `json:"nics"`
@@ -508,7 +509,9 @@ func (s *Service) ReplaceInventory(ctx context.Context, agentID uint64, in Inven
 	if err := s.inventory.ReplaceAssets(ctx, agentID, users, nics, disks, pci); err != nil {
 		return apperrors.Wrap(apperrors.CodeDBError, "replace inventory assets failed", err)
 	}
-	fields := map[string]any{"last_seen_at": now}
+	// An inventory without a manifest revokes every optional action on downgrade.
+	caps, _ := json.Marshal(in.Workflows)
+	fields := map[string]any{"last_seen_at": now, "workflow_capabilities_json": string(caps)}
 	if in.OSKernel != "" {
 		fields["os_kernel"] = in.OSKernel
 	}
@@ -529,6 +532,7 @@ func (s *Service) ReplaceInventory(ctx context.Context, agentID uint64, in Inven
 
 // InventoryView 节点清单视图。
 type InventoryView struct {
+	Workflows  model.WorkflowCapabilities `json:"workflow_capabilities"`
 	AgentID    uint64                     `json:"agent_id"`
 	Packages   []*model.InstancePackage   `json:"packages"`
 	Patches    []*model.InstancePatch     `json:"patches"`
@@ -542,7 +546,8 @@ type InventoryView struct {
 }
 
 func (s *Service) GetInventory(ctx context.Context, operator *model.User, agentID uint64) (*InventoryView, error) {
-	if _, err := agentsvc.NewService().GetFor(ctx, operator, agentID); err != nil {
+	a, err := agentsvc.NewService().GetFor(ctx, operator, agentID)
+	if err != nil {
 		return nil, err
 	}
 	packages, err := s.inventory.ListPackages(ctx, agentID, "")
@@ -571,7 +576,7 @@ func (s *Service) GetInventory(ctx context.Context, operator *model.User, agentI
 	nics, _ := s.inventory.ListNICs(ctx, agentID)
 	disks, _ := s.inventory.ListDisks(ctx, agentID)
 	pci, _ := s.inventory.ListPCI(ctx, agentID)
-	return &InventoryView{AgentID: agentID, Packages: packages, Patches: patches, Plugins: plugins,
+	return &InventoryView{Workflows: a.Workflows, AgentID: agentID, Packages: packages, Patches: patches, Plugins: plugins,
 		SystemArgs: args, Users: users, NICs: nics, Disks: disks, PCI: pci}, nil
 }
 

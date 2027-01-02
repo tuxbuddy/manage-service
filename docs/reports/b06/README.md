@@ -4,6 +4,12 @@
 
 **结论为限制试点。** 本轮建议 20 类动作要求逐次审批。现有 1 类强制使用绑定目标与参数的一次性凭证，19 类未见同等强制要求，0 类强制申请人与审批人为不同自然人。已复核的诊断链能追到复测，部分关联仍靠多表核对。门槛 8 未通过，门槛 10 的全量发布检查未完成。没有开放执行权限、改动默认开关或执行生产变更。
 
+## 作业与补丁平台增量复核
+
+原始评估保留在下文。新增 L2/L3 作业执行、文件分发步骤、精确版本安装和重启四种受控操作。当前清单覆盖 24 类操作，其中 5 类有强制绑定的一次性凭证。文件分发由所属模板的 `job.execute` 覆盖，重启要求单独的 `patch.reboot`。独立两人复核仍为 0 类。覆盖的是入口规则，未统计线上请求量。
+
+[作业分批与重试](../../../internal/app/job/dispatch_test.go)、[文件步骤](../../../internal/app/job/job_test.go)、[补丁分批](../../../internal/app/patch/execution_test.go) 和 [安装及重启](../../../internal/app/patch/service_test.go) 提供执行证据。
+
 ## 版本与口径
 
 - 以 [A10 v0.9.0 源码](https://github.com/tuxbuddy/manage-service/tree/2ba74293b723f689224e5a9be7e9fbae681aee4d)、[A06 Agent](https://github.com/tuxbuddy/manage-agent/tree/3fd5fa4e7f36489c665470d687939839525467a5) 和 [部署模板](https://github.com/tuxbuddy/deploy/blob/58896d547b145e16489c1433e360a6ddfc3dc32e/configs/manage-service.yaml) 为基准。另在 [A07 修复后的分支基线](https://github.com/tuxbuddy/manage-service/commit/8ca33a802c07b8f233b33a6d31105a3b4743f708) 和[主线快照](https://github.com/tuxbuddy/manage-service/commit/e09a880a0667fb4c21c1c1305a02868218db9615) 复跑。候选源码的 30 个顶层用例通过，分支基线和主线各 34 个通过。另在与 A06 相同的宿主代码上跑通 4 个节点用例。源码测试未修改既有制品。A07 的去重和旧引用限制不反推回 0.9.0。

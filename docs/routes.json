@@ -1,17 +1,17 @@
 {
   "summary": {
-    "total": 420,
+    "total": 483,
     "by_source": {
       "idl": 49,
       "infra": 5,
       "legacy-mirror": 4,
-      "parity": 362
+      "parity": 425
     },
     "by_contract": {
       "idl": 49,
       "infra": 5,
       "legacy-mirror": 4,
-      "manual": 362
+      "manual": 425
     },
     "by_domain": {
       "agent": 12,
@@ -35,23 +35,27 @@
       "diagnosis": 10,
       "duty_week": 2,
       "events": 7,
+      "evidence": 2,
       "favorite": 4,
       "incidents": 12,
       "infra": 5,
       "ingress": 11,
       "instance": 30,
-      "k8s": 1,
+      "jobs": 31,
+      "k8s": 2,
       "metric": 11,
       "oidc": 9,
       "openapi": 2,
       "ops": 8,
       "org": 10,
+      "patch": 25,
       "peer_storage": 3,
       "plugin_data": 3,
       "project": 7,
       "relay": 12,
       "relay_acl": 5,
       "release": 3,
+      "remediation": 4,
       "repository": 98,
       "repository_node": 6,
       "resources": 3,
@@ -72,11 +76,11 @@
       "peer-hmac": 3,
       "public": 20,
       "service-account": 1,
-      "user": 363
+      "user": 426
     },
     "by_risk": {
-      "admin": 41,
-      "read": 201,
+      "admin": 79,
+      "read": 226,
       "write": 178
     }
   },
@@ -2796,6 +2800,32 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/projects/:project_id/evidence",
+      "domain": "evidence",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listEvidence"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/evidence/:evidence_id",
+      "domain": "evidence",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getEvidence"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/projects/:project_id/incidents",
       "domain": "incidents",
       "source": "parity",
@@ -2858,6 +2888,422 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.assetContext"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/job-danger-rules",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listJobDangerRules"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-danger-rules",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createJobDangerRule"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:project_id/job-danger-rules/:rule_id",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteJobDangerRule"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/job-executions",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listJobExecutions"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-executions",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createJobExecution"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/job-executions/:execution_id",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getJobExecution"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-executions/:execution_id/cancel",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.cancelJobExecution"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-executions/:execution_id/reconcile",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.reconcileJobExecution"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-executions/:execution_id/retry",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.retryJobExecution"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-executions/approvals",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.grantJobApproval"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-executions/preview",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.previewJobExecution"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/job-playbooks",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listJobPlaybooks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-playbooks",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createJobPlaybook"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/job-playbooks/:playbook_id",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getJobPlaybook"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-playbooks/:playbook_id/validate",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.validateJobPlaybook"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-playbooks/:playbook_id/versions",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.publishJobPlaybookVersion"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/job-schedules",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listJobSchedules"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-schedules",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createJobSchedule"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:project_id/job-schedules/:schedule_id",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteJobSchedule"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-schedules/:schedule_id/pause",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.pauseJobSchedule"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-schedules/:schedule_id/resume",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.resumeJobSchedule"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/job-scripts",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listJobScripts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-scripts",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createJobScript"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/job-scripts/:script_id",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getJobScript"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/projects/:project_id/job-scripts/:script_id",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.updateJobScript"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-scripts/:script_id/render",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.renderJobScript"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-scripts/:script_id/versions",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.publishJobScriptVersion"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/job-selectors",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listJobSelectors"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-selectors",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createJobSelector"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:project_id/job-selectors/:selector_id",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deleteJobSelector"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/job-targets/preview",
+      "domain": "jobs",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.previewJobTargets"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/k8s-inventory",
+      "domain": "k8s",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.arkK8sInventory"
     },
     {
       "method": "GET",
@@ -3014,6 +3460,331 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.projectOverview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/patch-assessments",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listPatchAssessments"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/patch-assessments/:run_id",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getPatchAssessment"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/patch-assessments/:run_id/assessments/:assessment_id/items",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listPatchAssessmentItems"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/patch-assessments/:run_id/export",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.exportPatchReport"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/patch-baselines",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listPatchBaselines"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/patch-baselines",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createPatchBaseline"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:project_id/patch-baselines/:baseline_id",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deletePatchBaseline"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/patch-baselines/:baseline_id/assess",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.assessPatchBaseline"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/patch-catalog",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listPatchCatalog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/patch-catalog",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createPatchCatalogEntry"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/patch-catalog/sync",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.syncPatchCatalog"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/patch-plans",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listPatchPlans"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/patch-plans",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createPatchPlan"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/patch-plans/:plan_id",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getPatchPlan"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/patch-plans/:plan_id/approval",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.grantPatchPlanApproval"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/patch-plans/:plan_id/cancel",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.cancelPatchPlan"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/patch-plans/:plan_id/execute",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.executePatchPlan"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/patch-plans/:plan_id/reboot",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.requestPatchPlanReboot"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/patch-plans/:plan_id/reboot-approval",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.grantPatchPlanRebootApproval"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/patch-plans/:plan_id/reconcile",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.reconcilePatchPlan"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/patch-plans/:plan_id/retry",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.retryPatchPlan"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/patch-risks",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.patchRiskSummary"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/patch-schedules",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.listPatchSchedules"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/patch-schedules",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createPatchSchedule"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:project_id/patch-schedules/:schedule_id",
+      "domain": "patch",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.deletePatchSchedule"
     },
     {
       "method": "GET",
@@ -3300,6 +4071,58 @@
         "main"
       ],
       "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createRelayNode"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/remediation/backlog",
+      "domain": "remediation",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.remediationBacklog"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/projects/:project_id/remediation/plans",
+      "domain": "remediation",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "admin",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.createRemediationPlan"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/remediation/plans/:plan_id",
+      "domain": "remediation",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.getRemediationPlan"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/projects/:project_id/remediation/suggestions",
+      "domain": "remediation",
+      "source": "parity",
+      "contract": "manual",
+      "auth": "user",
+      "risk": "read",
+      "listeners": [
+        "main"
+      ],
+      "handler": "github.com/tuxbuddy/manage-service/internal/transport/http/parity.remediationSuggestion"
     },
     {
       "method": "GET",
