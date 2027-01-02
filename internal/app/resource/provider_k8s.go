@@ -56,6 +56,9 @@ func (p *k8sProvider) Capability() Capability {
 
 // List 范围内 K8s 资源快照（kind 过滤透传；空 scope = 系统侧全量，有界）。
 func (p *k8sProvider) List(ctx context.Context, scope Scope) ([]*Resource, error) {
+	if scope.noProjects() {
+		return nil, nil
+	}
 	rows, err := dao.NewK8sResourceRepository().ListScoped(ctx,
 		scope.ProjectIDs, kindFilter(scope.Kind), maxProviderSnapshot)
 	if err != nil {
@@ -72,7 +75,7 @@ func (p *k8sProvider) List(ctx context.Context, scope Scope) ([]*Resource, error
 // id）；scope 内不可见返回 nil（存在性不泄露，与 #6 一致）。
 func (p *k8sProvider) Get(ctx context.Context, scope Scope, id string) (*Resource, error) {
 	id = strings.TrimSpace(id)
-	if id == "" {
+	if id == "" || scope.noProjects() {
 		return nil, nil
 	}
 	// 非本 Provider 的 id 形态直接不认（linux.host 的 uuid 不会命中 k8s 行）。

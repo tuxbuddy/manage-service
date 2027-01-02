@@ -268,3 +268,95 @@ func TestAuditQueryFiltersAndCursor(t *testing.T) {
 		seen[id] = true
 	}
 }
+
+func TestAuditCreatedWorkflowIDs(t *testing.T) {
+	auth, token := newAuditTestEnv(t)
+	h := server.New()
+	h.Use(RequireAuth(auth, nil), Audit(auditsvc.NewService()))
+	cases := []struct {
+		pattern, path string
+		code          int
+		id            uint64
+		want          string
+	}{
+		{"job-executions", "job-executions", 200, 101, "101"},
+		{"job-executions/approvals", "job-executions/approvals", 200, 108, "108"},
+		{"job-executions/:execution_id/retry", "job-executions/101/retry", 200, 110, "110"},
+		{"patch-plans", "patch-plans", 200, 105, "105"},
+		{"remediation/plans", "remediation/plans", 200, 106, "106"},
+		{"patch-plans/:plan_id/retry", "patch-plans/105/retry", 409, 111, "105"},
+		{"job-schedules", "job-schedules", 400, 112, ""},
+	}
+	const root = "/api/v1/projects/1/"
+	expected := map[string]string{}
+	for _, tc := range cases {
+		h.POST("/api/v1/projects/:project_id/"+tc.pattern, func(_ context.Context, c *app.RequestContext) {
+			AuditCreatedID(c, tc.id)
+			c.String(tc.code, "private-body")
+		})
+		expected[root+tc.path] = tc.want
+	}
+	for _, tc := range cases {
+		ut.PerformRequest(h.Engine, http.MethodPost, root+tc.path, nil, ut.Header{Key: "Authorization", Value: "Bearer " + token})
+	}
+	for _, row := range waitForAuditRows(t, len(cases)) {
+		want, ok := expected[row.Path]
+		if !ok || row.ResourceID != want || row.SemanticAction == "" || strings.Contains(row.Detail, "private-body") {
+			t.Errorf("unexpected audit correspondence for %q: got ID %q want %q", row.Path, row.ResourceID, want)
+		}
+		delete(expected, row.Path)
+	}
+	if len(expected) != 0 {
+		t.Errorf("missing log entries: %v", expected)
+	}
+}
+
+func TestWorkflowAuditReplay(t *testing.T) {
+	auth, token := newAuditTestEnv(t)
+	h := server.New()
+	h.Use(RequireAuth(auth, nil), Audit(auditsvc.NewService()), Idempotency(dao.NewIdempotencyRepository(), IdempotencyConfig{}))
+	calls := 0
+	h.POST("/api/v1/projects/:project_id/job-executions", func(_ context.Context, c *app.RequestContext) {
+		calls++
+		AuditCreatedID(c, 59)
+		c.Data(200, "application/json", []byte(`{"code":0,"data":{"execution":{"id":59,"message":"private-result"}}}`))
+	})
+	for n := 0; n < 2; n++ {
+		body := `{"idempotency_key":"same-job"}`
+		result := ut.PerformRequest(h.Engine, http.MethodPost, "/api/v1/projects/1/job-executions",
+			&ut.Body{Body: strings.NewReader(body), Len: len(body)},
+			ut.Header{Key: "Content-Type", Value: "application/json"},
+			ut.Header{Key: "Authorization", Value: "Bearer " + token})
+		if result.Code != 200 {
+			t.Fatalf("request %d: %d", n, result.Code)
+		}
+	}
+	rows := waitForAuditRows(t, 2)
+	if calls != 1 || len(rows) != 2 {
+		t.Fatalf("calls %d audit rows %d", calls, len(rows))
+	}
+	for _, row := range rows {
+		if row.ResourceID != "59" || row.SemanticAction != model.SemanticJobExecute || strings.Contains(row.Detail, "private-result") {
+			t.Errorf("audit mismatch for %q, ID %q", row.SemanticAction, row.ResourceID)
+		}
+	}
+}
+func TestReplayPlanResourceID(t *testing.T) {
+	snapshot := &model.IdempotencyRecord{ResponseStatus: 200, ResponseBody: `{"code":0,"data":{"plan":{"id":42}}}`}
+	if workflowReplayID("patch_plan", snapshot) != 42 || workflowReplayID("job_execution", snapshot) != 0 || workflowReplayID("command", snapshot) != 0 {
+		t.Fatal("expected ID only for the matching resource type")
+	}
+	snapshot.ResponseStatus = 409
+	if workflowReplayID("patch_plan", snapshot) != 0 {
+		t.Fatal("rejected replay must not set result ID")
+	}
+	snapshot.ResponseStatus = 200
+	snapshot.ResponseBody = `{"code":1,"data":{"plan":{"id":20}}}`
+	if workflowReplayID("patch_plan", snapshot) != 0 {
+		t.Fatal("failure must not set result ID")
+	}
+	snapshot.ResponseBody = "{"
+	if workflowReplayID("patch_plan", snapshot) != 0 {
+		t.Fatal("invalid snapshot must not set result ID")
+	}
+}

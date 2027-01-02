@@ -23,6 +23,14 @@ import (
 
 var auditQueueMetricsOnce sync.Once
 
+const createdIDKey = "audit.created_id"
+
+// AuditCreatedID links a successful create or retry to its persisted object.
+// Only store the database ID supplied by a handler. Never inspect response bodies.
+func AuditCreatedID(c *app.RequestContext, id uint64) {
+	c.Set(createdIDKey, id)
+}
+
 type auditMetric struct {
 	desc  *prometheus.Desc
 	kind  prometheus.ValueType
@@ -110,6 +118,9 @@ func Audit(svc *auditsvc.Service) app.HandlerFunc {
 		resourceID := ""
 		if resourceParam != "" {
 			resourceID = c.Param(resourceParam)
+		}
+		if id := c.GetUint64(createdIDKey); id != 0 && resourceType != "" && c.Response.StatusCode() >= 200 && c.Response.StatusCode() < 300 {
+			resourceID = strconv.FormatUint(id, 10)
 		}
 		entry := auditsvc.Entry{
 			UserID: user.ID, Username: user.Username, Action: action,

@@ -59,7 +59,7 @@ func (p *agentsProvider) Capability() Capability {
 // List 项目可见性内（scope.ProjectIDs）的 agent → linux.host 快照
 // （单条 ListScoped 查询；空 scope = 系统侧全量，均有界）。
 func (p *agentsProvider) List(ctx context.Context, scope Scope) ([]*Resource, error) {
-	all := len(scope.ProjectIDs) == 0
+	all := scope.ProjectIDs == nil
 	rows, _, err := dao.NewAgentRepository().ListScoped(ctx, 1, maxProviderSnapshot,
 		dao.AgentFilter{}, scope.ProjectIDs, all)
 	if err != nil {
@@ -104,9 +104,9 @@ func (p *agentsProvider) Get(ctx context.Context, scope Scope, id string) (*Reso
 	return agentResource(agent), nil
 }
 
-// scopeAllows 项目可见性判断（空 scope = 不限，仅系统侧）。
+// scopeAllows 项目可见性判断（仅系统内部 nil 范围不限）。
 func scopeAllows(scope Scope, projectID uint64) bool {
-	if len(scope.ProjectIDs) == 0 {
+	if scope.ProjectIDs == nil {
 		return true
 	}
 	for _, id := range scope.ProjectIDs {

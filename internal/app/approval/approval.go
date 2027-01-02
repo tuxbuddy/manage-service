@@ -137,6 +137,8 @@ type GrantInput struct {
 
 // Credential 是签发结果：Token 原文只在此返回一次（库内仅存哈希）。
 type Credential struct {
+	// ID is used only to correlate the grant with the execution in the audit log.
+	ID         uint64    `json:"-"`
 	Token      string    `json:"token"`
 	Action     string    `json:"action"`
 	ParamsHash string    `json:"params_hash"`
@@ -179,6 +181,7 @@ func Grant(ctx context.Context, in GrantInput) (*Credential, error) {
 	}
 	GrantedCounter(in.Action)
 	return &Credential{
+		ID:    cred.ID,
 		Token: token, Action: in.Action, ParamsHash: paramsHash,
 		ExpiresAt: cred.ExpiresAt,
 	}, nil

@@ -12,6 +12,7 @@ import (
 	remediationsvc "github.com/tuxbuddy/manage-service/internal/app/remediation"
 	apperrors "github.com/tuxbuddy/manage-service/internal/pkg/errors"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	"github.com/tuxbuddy/manage-service/internal/transport/http/middleware"
 )
 
 // RegisterRemediation 注册处置域路由。
@@ -61,6 +62,7 @@ func createRemediationPlan(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
+	middleware.AuditCreatedID(c, view.ID)
 	resp.Success(c, map[string]any{"plan": view})
 }
 

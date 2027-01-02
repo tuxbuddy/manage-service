@@ -11,6 +11,7 @@ import (
 
 	patchsvc "github.com/tuxbuddy/manage-service/internal/app/patch"
 	"github.com/tuxbuddy/manage-service/internal/pkg/resp"
+	"github.com/tuxbuddy/manage-service/internal/transport/http/middleware"
 )
 
 // RegisterPatch 注册补丁管理路由。
@@ -326,6 +327,7 @@ func createPatchPlan(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
+	middleware.AuditCreatedID(c, row.ID)
 	resp.Success(c, map[string]any{"plan": row})
 }
 
@@ -472,6 +474,7 @@ func retryPatchPlan(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
+	middleware.AuditCreatedID(c, view.ID)
 	resp.Success(c, map[string]any{"plan": view})
 }
 
