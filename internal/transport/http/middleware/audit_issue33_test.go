@@ -310,3 +310,53 @@ func TestAuditCreatedWorkflowIDs(t *testing.T) {
 		t.Errorf("missing log entries: %v", expected)
 	}
 }
+
+func TestWorkflowAuditReplay(t *testing.T) {
+	auth, token := newAuditTestEnv(t)
+	h := server.New()
+	h.Use(RequireAuth(auth, nil), Audit(auditsvc.NewService()), Idempotency(dao.NewIdempotencyRepository(), IdempotencyConfig{}))
+	calls := 0
+	h.POST("/api/v1/projects/:project_id/job-executions", func(_ context.Context, c *app.RequestContext) {
+		calls++
+		AuditCreatedID(c, 59)
+		c.Data(200, "application/json", []byte(`{"code":0,"data":{"execution":{"id":59,"message":"private-result"}}}`))
+	})
+	for n := 0; n < 2; n++ {
+		body := `{"idempotency_key":"same-job"}`
+		result := ut.PerformRequest(h.Engine, http.MethodPost, "/api/v1/projects/1/job-executions",
+			&ut.Body{Body: strings.NewReader(body), Len: len(body)},
+			ut.Header{Key: "Content-Type", Value: "application/json"},
+			ut.Header{Key: "Authorization", Value: "Bearer " + token})
+		if result.Code != 200 {
+			t.Fatalf("request %d: %d", n, result.Code)
+		}
+	}
+	rows := waitForAuditRows(t, 2)
+	if calls != 1 || len(rows) != 2 {
+		t.Fatalf("calls %d audit rows %d", calls, len(rows))
+	}
+	for _, row := range rows {
+		if row.ResourceID != "59" || row.SemanticAction != model.SemanticJobExecute || strings.Contains(row.Detail, "private-result") {
+			t.Errorf("audit mismatch for %q, ID %q", row.SemanticAction, row.ResourceID)
+		}
+	}
+}
+func TestReplayPlanResourceID(t *testing.T) {
+	snapshot := &model.IdempotencyRecord{ResponseStatus: 200, ResponseBody: `{"code":0,"data":{"plan":{"id":42}}}`}
+	if workflowReplayID("patch_plan", snapshot) != 42 || workflowReplayID("job_execution", snapshot) != 0 || workflowReplayID("command", snapshot) != 0 {
+		t.Fatal("expected ID only for the matching resource type")
+	}
+	snapshot.ResponseStatus = 409
+	if workflowReplayID("patch_plan", snapshot) != 0 {
+		t.Fatal("rejected replay must not set result ID")
+	}
+	snapshot.ResponseStatus = 200
+	snapshot.ResponseBody = `{"code":1,"data":{"plan":{"id":20}}}`
+	if workflowReplayID("patch_plan", snapshot) != 0 {
+		t.Fatal("failure must not set result ID")
+	}
+	snapshot.ResponseBody = "{"
+	if workflowReplayID("patch_plan", snapshot) != 0 {
+		t.Fatal("invalid snapshot must not set result ID")
+	}
+}

@@ -183,8 +183,37 @@ func runIdempotent(ctx context.Context, c *app.RequestContext,
 	finished = true
 }
 
+// On a replay the create handler never runs. Restore only the numeric workflow
+// ID from a successful stored result, keeping the cached response unchanged.
+func workflowReplayID(kind string, rec *model.IdempotencyRecord) uint64 {
+	if (kind != "job_execution" && kind != "patch_plan") || rec.ResponseStatus < 200 || rec.ResponseStatus >= 300 {
+		return 0
+	}
+	type resource struct {
+		ID uint64 `json:"id"`
+	}
+	var snapshot struct {
+		Code int `json:"code"`
+		Data struct {
+			Execution resource `json:"execution"`
+			Plan      resource `json:"plan"`
+		} `json:"data"`
+	}
+	if json.Unmarshal([]byte(rec.ResponseBody), &snapshot) != nil || snapshot.Code != 0 {
+		return 0
+	}
+	if kind == "job_execution" {
+		return snapshot.Data.Execution.ID
+	}
+	return snapshot.Data.Plan.ID
+}
+
 // replayIdempotent 逐字节回放首次响应（判据：命中响应与首次一致）。
 func replayIdempotent(c *app.RequestContext, rec *model.IdempotencyRecord) {
+	_, kind, _ := semanticActionFor(string(c.Method()), c.FullPath())
+	if id := workflowReplayID(kind, rec); id != 0 {
+		AuditCreatedID(c, id)
+	}
 	c.SetStatusCode(rec.ResponseStatus)
 	if rec.ResponseContentType != "" {
 		c.SetContentType(rec.ResponseContentType)
