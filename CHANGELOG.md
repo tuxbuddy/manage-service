@@ -3,6 +3,17 @@
 > 本文件由 `scripts/gen-changelog.sh` 从 git tag + 提交信息自动生成，请勿手工编辑。
 > 发版流程见 docs/RELEASE.md：`--new vX.Y.Z` 生成待发版段 → 提交 → 立刻打 tag。
 
+## [v0.13.0] - 2027-01-02
+
+### 新增
+
+- add versioned jobs, controlled patch plans and evidence-based remediation (d130341)
+- 适配 oekit/kitex v0.18 并升级依赖到最新 (9740aa9)
+
+### 修复
+
+- align Kitex transport with the current SDK contract (816a70f)
+
 ## [v0.12.2] - 2027-01-01
 
 ### 修复
