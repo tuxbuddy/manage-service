@@ -237,6 +237,24 @@ func semanticActionFor(method, fullPath string) (string, string, string) {
 // semanticActionRoutes 受审计语义映射的路由（method + FullPath 模板）。
 // 覆盖 issue #33 点名的高危动作面 + 常用副作用写端点；新增映射在此登记。
 var semanticActionRoutes = map[string]auditSemanticRoute{
+	"POST /api/v1/projects/:project_id/job-executions/approvals":               {model.SemanticJobApprove, "approval_credential", ""},
+	"POST /api/v1/projects/:project_id/job-executions":                         {model.SemanticJobExecute, "job_execution", ""},
+	"POST /api/v1/projects/:project_id/job-executions/:execution_id/retry":     {model.SemanticJobRetry, "job_execution", "execution_id"},
+	"POST /api/v1/projects/:project_id/job-executions/:execution_id/cancel":    {model.SemanticJobCancel, "job_execution", "execution_id"},
+	"POST /api/v1/projects/:project_id/job-executions/:execution_id/reconcile": {model.SemanticJobReconcile, "job_execution", "execution_id"},
+	"POST /api/v1/projects/:project_id/job-scripts/:script_id/versions":        {model.SemanticJobScriptPublish, "job_script", "script_id"},
+	"POST /api/v1/projects/:project_id/job-playbooks/:playbook_id/versions":    {model.SemanticJobPlaybookPublish, "job_playbook", "playbook_id"},
+	"POST /api/v1/projects/:project_id/job-schedules":                          {model.SemanticJobSchedule, "job_schedule", ""},
+	"POST /api/v1/projects/:project_id/patch-plans":                            {model.SemanticPatchPlan, "patch_plan", ""},
+	"POST /api/v1/projects/:project_id/patch-plans/:plan_id/approval":          {model.SemanticPatchApprove, "patch_plan", "plan_id"},
+	"POST /api/v1/projects/:project_id/patch-plans/:plan_id/execute":           {model.SemanticPatchApply, "patch_plan", "plan_id"},
+	"POST /api/v1/projects/:project_id/patch-plans/:plan_id/reboot-approval":   {model.SemanticPatchRebootApprove, "patch_plan", "plan_id"},
+	"POST /api/v1/projects/:project_id/patch-plans/:plan_id/reboot":            {model.SemanticPatchReboot, "patch_plan", "plan_id"},
+	"POST /api/v1/projects/:project_id/patch-plans/:plan_id/cancel":            {model.SemanticPatchCancel, "patch_plan", "plan_id"},
+	"POST /api/v1/projects/:project_id/patch-plans/:plan_id/retry":             {model.SemanticPatchPlan, "patch_plan", "plan_id"},
+	"POST /api/v1/projects/:project_id/patch-plans/:plan_id/reconcile":         {model.SemanticPatchReconcile, "patch_plan", "plan_id"},
+	"POST /api/v1/projects/:project_id/remediation/plans":                      {model.SemanticRemediationPlan, "patch_plan", ""},
+
 	"POST /api/v1/projects/:project_id/commands/:command_id/run": {
 		model.SemanticCommandRun, "command", "command_id"},
 	"POST /api/v1/projects/:project_id/ops-tasks": {

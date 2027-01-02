@@ -26,7 +26,7 @@ import (
 	"github.com/cloudwego/kitex/pkg/endpoint"
 	"github.com/cloudwego/kitex/pkg/rpcinfo"
 	"github.com/oekit/kitex/kitexmeta"
-	nnskitex "github.com/oekit/kitex/nns/kitex"
+	nnskitex "github.com/oekit/kitex/nns"
 	kitexotel "github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel"
 	nnsclient "github.com/oekit/nns/client"
 	"github.com/oekit/registry"

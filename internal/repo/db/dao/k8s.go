@@ -59,6 +59,7 @@ type K8sResourceRow struct {
 	model.K8sResource
 	ProjectID     uint64 `gorm:"column:project_id"`
 	ClusterID     uint64 `gorm:"column:cluster_id"`
+	AgentUUID     string `gorm:"column:agent_uuid"`
 	AgentHostname string `gorm:"column:hostname"`
 	AgentIP       string `gorm:"column:ip"`
 	AgentArch     string `gorm:"column:arch"`
@@ -68,7 +69,7 @@ type K8sResourceRow struct {
 // k8sAgentColumns join 侧取用的 agent 列（显式列出避免与资源列重名：
 // agents.status / agents.name 等绝不带出）。
 const k8sAgentColumns = "k8s_resources.*, agents.project_id, agents.cluster_id, " +
-	"agents.hostname, agents.ip, agents.arch, agents.os_kernel"
+	"agents.agent_uuid, agents.hostname, agents.ip, agents.arch, agents.os_kernel"
 
 // k8sScopedSelect 项目可见性 join（空 projectIDs = 系统侧不限）。
 func (r *K8sResourceRepository) k8sScopedSelect(projectIDs []uint64) *gorm.DB {

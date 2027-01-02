@@ -31,6 +31,7 @@ import (
 func RegisterAgentRuntime(h *server.Hertz) {
 	h.GET("/api/v1/agents/:agent_id/runtime-status", agentRuntimeStatus)
 	h.GET(middleware.AgentObservationPath, observeAgents)
+	h.GET("/api/v1/projects/:project_id/k8s-inventory", arkK8sInventory)
 }
 
 // RegisterAgentToken 注册接入令牌生命周期路由（issue #34，仅主监听器）：

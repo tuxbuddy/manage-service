@@ -51,11 +51,25 @@ var adminPathExact = []string{
 	"/api/v1/projects/:project_id/alert-silences/:silence_id",
 }
 
+// Workflow writes are interactive. A service account id is not a user id
+// and must never be persisted as an approval grantor or schedule owner.
+func workflowPath(path string) bool {
+	const prefix = "/api/v1/projects/"
+	if !strings.HasPrefix(path, prefix) {
+		return false
+	}
+	_, rest, ok := strings.Cut(strings.TrimPrefix(path, prefix), "/")
+	return ok && (strings.HasPrefix(rest, "job-") || strings.HasPrefix(rest, "patch-") || strings.HasPrefix(rest, "remediation/"))
+}
+
 // RiskLevel 端点风险级别：GET/HEAD 只读；权限/身份/生命周期写操作为 admin，
 // 其余写为 write（与 docs/routes.json 的 risk 字段同源同值）。
 func RiskLevel(method, path string) string {
 	if method == "GET" || method == "HEAD" {
 		return RiskRead
+	}
+	if workflowPath(path) {
+		return RiskAdmin
 	}
 	for _, p := range adminPathExact {
 		if path == p {

@@ -47,6 +47,7 @@ const (
 	// 必须独占，不加入 read/write/admin 的继承链。
 	ScopeObserveAgents = "agents:observe"
 	// Project scopes are exclusive and never inherit generic reads.
+	ScopeReadK8s          = "k8s:read"
 	ScopeReadAgents       = "agents:read"
 	ScopeReadRepositories = "repositories:read"
 	ScopeCommandStatus    = "commands:status"
@@ -64,11 +65,11 @@ const TokenSourceAPIKey = "api-key"
 
 // validScopes 合法 scope 集合。
 var validScopes = map[string]bool{ScopeRead: true, ScopeWrite: true, ScopeAdmin: true, ScopeObserveAgents: true,
-	ScopeReadAgents: true, ScopeReadRepositories: true, ScopeCommandStatus: true}
+	ScopeReadK8s: true, ScopeReadAgents: true, ScopeReadRepositories: true, ScopeCommandStatus: true}
 
 func isProjectScope(scope string) bool {
 	switch scope {
-	case ScopeObserveAgents, ScopeReadAgents, ScopeReadRepositories, ScopeCommandStatus:
+	case ScopeObserveAgents, ScopeReadK8s, ScopeReadAgents, ScopeReadRepositories, ScopeCommandStatus:
 		return true
 	}
 	return false
@@ -100,7 +101,7 @@ func NormalizeScopes(in []string) ([]string, error) {
 			continue
 		}
 		if !validScopes[s] {
-			return nil, apperrors.BadRequest("invalid scope " + s + " (allowed: agents:observe, agents:read, repositories:read, commands:status, read, write, admin)")
+			return nil, apperrors.BadRequest("invalid scope " + s + " (allowed: agents:observe, agents:read, k8s:read, repositories:read, commands:status, read, write, admin)")
 		}
 		if seen[s] {
 			continue
@@ -109,7 +110,7 @@ func NormalizeScopes(in []string) ([]string, error) {
 		out = append(out, s)
 	}
 	if len(out) == 0 {
-		return nil, apperrors.BadRequest("at least one scope is required (agents:observe, agents:read, repositories:read, commands:status, read, write, admin)")
+		return nil, apperrors.BadRequest("at least one scope is required (agents:observe, agents:read, k8s:read, repositories:read, commands:status, read, write, admin)")
 	}
 	if len(out) > 1 {
 		for _, scope := range out {

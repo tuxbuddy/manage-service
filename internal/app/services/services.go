@@ -16,14 +16,18 @@ import (
 	bpftelemetry "github.com/tuxbuddy/manage-service/internal/app/bpftelemetry"
 	commandsvc "github.com/tuxbuddy/manage-service/internal/app/command"
 	diagnosisapp "github.com/tuxbuddy/manage-service/internal/app/diagnosis"
+	evidencesvc "github.com/tuxbuddy/manage-service/internal/app/evidence"
 	instancesvc "github.com/tuxbuddy/manage-service/internal/app/instance"
+	jobsvc "github.com/tuxbuddy/manage-service/internal/app/job"
 	k8ssvc "github.com/tuxbuddy/manage-service/internal/app/k8s"
 	metricsvc "github.com/tuxbuddy/manage-service/internal/app/metric"
 	opssvc "github.com/tuxbuddy/manage-service/internal/app/ops"
 	orgsvc "github.com/tuxbuddy/manage-service/internal/app/org"
+	patchsvc "github.com/tuxbuddy/manage-service/internal/app/patch"
 	plugindata "github.com/tuxbuddy/manage-service/internal/app/plugindata"
 	projectsvc "github.com/tuxbuddy/manage-service/internal/app/project"
 	relaysvc "github.com/tuxbuddy/manage-service/internal/app/relay"
+	remediationsvc "github.com/tuxbuddy/manage-service/internal/app/remediation"
 	resourcesvc "github.com/tuxbuddy/manage-service/internal/app/resource"
 	selfupdatesvc "github.com/tuxbuddy/manage-service/internal/app/selfupdate"
 	tasksvc "github.com/tuxbuddy/manage-service/internal/app/task"
@@ -69,6 +73,14 @@ type Services struct {
 	// Baseline 安全基线面（TuxBuddy#35 一期）：ops plugin_action 触发 +
 	// data_type=45 发现对账（默认关）。
 	Baseline *baselineapp.Service
+	// Job 作业中心：脚本 / Playbook / 目标选择器 / 调度 / 执行 / 危险规则。
+	Job *jobsvc.Service
+	// Patch 补丁管理：目录 / 基线 / 评估 / 治理计划 / 调度 / 风险。
+	Patch *patchsvc.Service
+	// Remediation 处置：待修复清单聚合 + 从清单/证据创建计划（复用 patch 域）。
+	Remediation *remediationsvc.Service
+	// Evidence 统一证据查询面：跨 patch / verification / diagnosis 的只读聚合。
+	Evidence *evidencesvc.Service
 }
 
 var loaded *Services
@@ -77,10 +89,16 @@ var loaded *Services
 func Init() {
 	agentSvc := agent.NewService()
 	opsSvc := opssvc.NewService()
+	artifactSvc := artifactsvc.NewService()
+	alertSvc := alertapp.NewService()
+	patchSvc := patchsvc.NewService(opsSvc)
+	patchSvc.WithAssessmentAlerts(alertSvc)
+	jobSvc := jobsvc.NewService(opsSvc, artifactSvc)
+	jobSvc.WithScheduleAlerts(alertSvc)
 	loaded = &Services{
 		Instance:     instancesvc.NewService(),
 		Agent:        agentSvc,
-		Artifact:     artifactsvc.NewService(),
+		Artifact:     artifactSvc,
 		Ops:          opsSvc,
 		Diagnosis:    diagnosisapp.NewService(),
 		Metric:       metricsvc.NewService(),
@@ -92,7 +110,7 @@ func Init() {
 		BPF:          bpftelemetry.NewService(),
 		Task:         tasksvc.NewService(),
 		Resource:     resourcesvc.NewService(),
-		Alert:        alertapp.NewService(),
+		Alert:        alertSvc,
 		SelfUpdate:   selfupdatesvc.NewService(),
 		AgentRelease: agentreleasesvc.NewService(),
 		Verify:       verifyapp.NewService(),
@@ -101,6 +119,10 @@ func Init() {
 		Relay:        relaysvc.NewService(agentSvc),
 		Vuln:         vulnsvc.NewService(opsSvc),
 		Baseline:     baselineapp.NewService(opsSvc),
+		Job:          jobSvc,
+		Patch:        patchSvc,
+		Remediation:  remediationsvc.NewService(patchSvc),
+		Evidence:     evidencesvc.NewService(),
 	}
 	// 内置资源 Provider 装配（#7 / #40）：agents（inventory → linux.host）
 	// 与 k8s（节点侧只读采集 → k8s.node / container.instance）。幂等：

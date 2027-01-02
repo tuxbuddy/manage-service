@@ -181,7 +181,7 @@ func pullAgentOpsTasks(ctx context.Context, c *app.RequestContext) {
 		resp.Fail(ctx, c, err)
 		return
 	}
-	tasks, err := S().Ops.Pull(ctx, agentID, queryInt(c, "limit", 5))
+	tasks, err := S().Ops.PullWithManifest(ctx, agentID, queryInt(c, "limit", 5), string(c.QueryArgs().Peek("workflow_capabilities")))
 	if err != nil {
 		resp.Fail(ctx, c, err)
 		return

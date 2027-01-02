@@ -44,3 +44,19 @@ func ReportAgentK8sResources(ctx context.Context, c *app.RequestContext) {
 	}
 	resp.Success(c, map[string]any{"ok": true, "resources": count})
 }
+
+// Only a project-scoped k8s:read principal may request this narrow snapshot.
+func arkK8sInventory(ctx context.Context, c *app.RequestContext) {
+	c.Header("Cache-Control", "private, no-store")
+	id, err := pathID(c, "project_id")
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	inventory, err := S().K8s.ArkInventory(ctx, id)
+	if err != nil {
+		resp.Fail(ctx, c, err)
+		return
+	}
+	resp.Success(c, inventory)
+}

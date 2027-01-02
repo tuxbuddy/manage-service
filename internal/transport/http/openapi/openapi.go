@@ -314,6 +314,13 @@ func errorSchema() map[string]any {
 // responses 构建 200/401 响应；镜像文件面按二进制流给 schema。
 func (g *generator) responses(r routeinv.Route, body *ast.BlockStmt) map[string]any {
 	errorRef := map[string]any{"$ref": "#/components/schemas/Error"}
+	if r.Method == "GET" && pathTemplate(r.Path) == "/api/v1/projects/{project_id}/patch-assessments/{run_id}/export" {
+		g.respTyped++
+		return map[string]any{
+			"200": map[string]any{"description": "逐主机和软件包的补丁合规报告", "content": map[string]any{"text/csv": map[string]any{"schema": map[string]any{"type": "string"}}}},
+			"401": map[string]any{"description": "需要登录", "content": map[string]any{"application/json": map[string]any{"schema": errorRef}}},
+		}
+	}
 	switch r.Source {
 	case routeinv.SourceLegacyMirror:
 		// 仓库文件镜像：二进制流（RPM/元数据文件），结构明确 → 计入已声明。

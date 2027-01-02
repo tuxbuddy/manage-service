@@ -6,6 +6,22 @@ import "strings"
 // 「下发命令」「吊销证书」这类高危动作，这里给出可枚举的点分动作集。
 // 新增动作：追加常量 + semanticSet；高危动作同时登记 highRiskSemanticSet。
 const (
+	SemanticJobApprove         = "job.approve"
+	SemanticJobExecute         = "job.execute"
+	SemanticJobRetry           = "job.retry"
+	SemanticJobCancel          = "job.cancel"
+	SemanticJobReconcile       = "job.reconcile"
+	SemanticJobScriptPublish   = "job.script_publish"
+	SemanticJobPlaybookPublish = "job.playbook_publish"
+	SemanticJobSchedule        = "job.schedule"
+	SemanticPatchPlan          = "patch.plan"
+	SemanticPatchApprove       = "patch.approve"
+	SemanticPatchApply         = "patch.apply"
+	SemanticPatchRebootApprove = "patch.reboot_approve"
+	SemanticPatchReboot        = "patch.reboot"
+	SemanticPatchCancel        = "patch.cancel"
+	SemanticPatchReconcile     = "patch.reconcile"
+	SemanticRemediationPlan    = "remediation.plan"
 	SemanticCommandRun         = "command.run"
 	SemanticOpsCreate          = "ops.create"
 	SemanticOpsRetry           = "ops.retry"
@@ -51,6 +67,23 @@ const (
 
 // semanticSet 业务语义动作全集（NormalizeSemanticAction 的白名单）。
 var semanticSet = map[string]bool{
+	SemanticJobApprove:         true,
+	SemanticJobExecute:         true,
+	SemanticJobRetry:           true,
+	SemanticJobCancel:          true,
+	SemanticJobReconcile:       true,
+	SemanticJobScriptPublish:   true,
+	SemanticJobPlaybookPublish: true,
+	SemanticJobSchedule:        true,
+	SemanticPatchPlan:          true,
+	SemanticPatchApprove:       true,
+	SemanticPatchApply:         true,
+	SemanticPatchRebootApprove: true,
+	SemanticPatchReboot:        true,
+	SemanticPatchCancel:        true,
+	SemanticPatchReconcile:     true,
+	SemanticRemediationPlan:    true,
+
 	SemanticCommandRun:          true,
 	SemanticOpsCreate:           true,
 	SemanticOpsRetry:            true,
@@ -94,6 +127,23 @@ var semanticSet = map[string]bool{
 // highRiskSemanticSet 高危动作集（判据 2：高危动作可枚举查询）。
 // 平台侧按 semantic_action IN (此集合) 即可拉出全部高危操作审计。
 var highRiskSemanticSet = map[string]bool{
+	SemanticJobApprove:         true,
+	SemanticJobExecute:         true,
+	SemanticJobRetry:           true,
+	SemanticJobCancel:          true,
+	SemanticJobReconcile:       true,
+	SemanticJobScriptPublish:   true,
+	SemanticJobPlaybookPublish: true,
+	SemanticJobSchedule:        true,
+	SemanticPatchPlan:          true,
+	SemanticPatchApprove:       true,
+	SemanticPatchApply:         true,
+	SemanticPatchRebootApprove: true,
+	SemanticPatchReboot:        true,
+	SemanticPatchCancel:        true,
+	SemanticPatchReconcile:     true,
+	SemanticRemediationPlan:    true,
+
 	SemanticCommandRun:         true,
 	SemanticRepositoryPublish:  true,
 	SemanticRepositorySync:     true,

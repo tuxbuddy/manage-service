@@ -23,6 +23,12 @@ func NewOpsTaskRepository() *OpsTaskRepository {
 func (r *OpsTaskRepository) CreateWithTargets(ctx context.Context, task *model.OpsTask,
 	targets []*model.OpsTaskTarget,
 ) error {
+	return r.CreateAndBind(ctx, task, targets, nil)
+}
+
+// The task, all leases and the workflow's own target links commit together.
+// A stale controller cannot publish an orphan task for the next agent poll.
+func (r *OpsTaskRepository) CreateAndBind(ctx context.Context, task *model.OpsTask, targets []*model.OpsTaskTarget, bind func(*gorm.DB, *model.OpsTask, []*model.OpsTaskTarget) error) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(task).Error; err != nil {
 			return err
@@ -34,7 +40,13 @@ func (r *OpsTaskRepository) CreateWithTargets(ctx context.Context, task *model.O
 			target.TaskID = task.ID
 		}
 		// 单条批量 INSERT 替代逐行 Create（上限 500 行，事务持有时间显著缩短）。
-		return tx.CreateInBatches(targets, 200).Error
+		if err := tx.CreateInBatches(targets, 200).Error; err != nil {
+			return err
+		}
+		if bind != nil {
+			return bind(tx, task, targets)
+		}
+		return nil
 	})
 }
 
@@ -204,7 +216,7 @@ type TaskCleanupFilter struct {
 
 func (r *OpsTaskRepository) cleanupQuery(ctx context.Context, f TaskCleanupFilter) *gorm.DB {
 	query := r.db.WithContext(ctx).Model(&model.OpsTask{}).
-		Where("project_id = ?", f.ProjectID).
+		Where("project_id = ? AND (workflow IS NULL OR workflow='')", f.ProjectID).
 		Where("status IN ?", TerminalTaskStatuses)
 	if len(f.Statuses) > 0 {
 		query = query.Where("status IN ?", f.Statuses)
@@ -425,4 +437,19 @@ func (r *OpsTaskRepository) ReapUnclaimed(ctx context.Context, cutoff time.Time,
 		return nil
 	})
 	return taskIDs, err
+}
+
+// Cancellation of a leased side effect cannot assert that it did not run.
+func (r *OpsTaskRepository) CancelWorkflow(ctx context.Context, id uint64, now time.Time) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.OpsTaskTarget{}).Where("task_id=? AND status=?", id, model.OpsTargetPending).
+			Updates(map[string]any{"status": model.OpsTargetCanceled, "finished_at": now, "updated_at": now}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.OpsTaskTarget{}).Where("task_id=? AND status IN ?", id, []string{model.OpsTargetSent, model.OpsTargetRunning}).
+			Updates(map[string]any{"status": model.OpsTargetUnknown, "message": "canceled after lease; reconcile before retry", "finished_at": now, "updated_at": now}).Error
+	})
+}
+func (r *OpsTaskRepository) RecordWorkflowResult(ctx context.Context, id, agentID uint64, fields map[string]any) error {
+	return r.db.WithContext(ctx).Model(&model.OpsTaskTarget{}).Where("id=? AND agent_id=? AND status IN ?", id, agentID, []string{model.OpsTargetSent, model.OpsTargetRunning, model.OpsTargetUnknown}).Updates(fields).Error
 }

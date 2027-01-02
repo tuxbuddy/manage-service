@@ -12,9 +12,9 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3
 	github.com/aws/smithy-go v1.32.0
-	github.com/cloudwego/gopkg v0.2.1
+	github.com/cloudwego/gopkg v0.3.0
 	github.com/cloudwego/hertz v0.10.6
-	github.com/cloudwego/kitex v0.16.4
+	github.com/cloudwego/kitex v0.17.0
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
@@ -22,26 +22,26 @@ require (
 	github.com/hertz-contrib/cors v0.1.0
 	github.com/klauspost/compress v1.21.0
 	github.com/oekit/authx v0.26.3
-	github.com/oekit/bootstrap v0.9.6
-	github.com/oekit/concurrency v0.55.8
-	github.com/oekit/core v0.25.6
+	github.com/oekit/bootstrap v0.9.7
+	github.com/oekit/concurrency v0.55.9
+	github.com/oekit/core v0.25.7
 	github.com/oekit/gormx v0.23.3
 	github.com/oekit/hertz v0.22.9
 	github.com/oekit/hertz/hertzotel v0.1.4
 	github.com/oekit/httpx v0.21.3
-	github.com/oekit/kitex v0.15.3
-	github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel v0.7.20
+	github.com/oekit/kitex v0.18.0
+	github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel v0.7.22
 	github.com/oekit/logx v0.20.2
-	github.com/oekit/metrics v0.8.4
+	github.com/oekit/metrics v0.8.5
 	github.com/oekit/middleware v0.34.7
-	github.com/oekit/nns v0.19.2
+	github.com/oekit/nns v0.19.3
 	github.com/oekit/nns-endpoint v0.7.2
 	github.com/oekit/nns/nacos v0.3.0
-	github.com/oekit/pkg v0.94.4
+	github.com/oekit/pkg v0.95.1
 	github.com/oekit/redisx v0.27.6
 	github.com/oekit/registry v0.12.4
 	github.com/oekit/registry/nacos v0.4.2
-	github.com/oekit/tracing v0.11.2
+	github.com/oekit/tracing v0.11.3
 	github.com/prometheus/client_golang v1.25.0
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/ulikunitz/xz v0.5.18
@@ -89,7 +89,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.3 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/buger/jsonparser v1.7.0 // indirect
-	github.com/bytedance/gopkg v0.1.4 // indirect
+	github.com/bytedance/gopkg v0.2.0 // indirect
 	github.com/bytedance/sonic v1.16.0 // indirect
 	github.com/bytedance/sonic/loader v0.5.3 // indirect
 	github.com/cenkalti/backoff/v7 v7.1.0 // indirect
