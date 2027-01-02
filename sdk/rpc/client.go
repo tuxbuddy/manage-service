@@ -18,7 +18,7 @@ import (
 	"github.com/cloudwego/kitex/pkg/loadbalance"
 	"github.com/cloudwego/kitex/pkg/loadbalance/lbcache"
 	ekit "github.com/oekit/kitex"
-	nnskitex "github.com/oekit/kitex/nns/kitex"
+	nnskitex "github.com/oekit/kitex/nns"
 	kitexotel "github.com/oekit/kitex/observability/tracing/instrumentation/kitexotel"
 	nnsclient "github.com/oekit/nns/client"
 	ekiterr "github.com/oekit/pkg/errors"

@@ -1,5 +1,9 @@
 # TuxBuddy Manage SDK
 
+## v0.2.1
+
+- 适配 OeKit Kitex v0.18 的 import 路径调整（`nns/kitex` → `nns`），并升级依赖到最新版本。API 与协议不变。
+
 ## v0.2.0
 
 与 Manage Service v0.8.0 联调，保留 Go 1.26 和快照 schema 1。先升级服务端，再签发项目密钥。
